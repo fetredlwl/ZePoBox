@@ -1,0 +1,15 @@
+[package]
+name = "zepobox"
+version = "0.1.0"
+edition = "2024"
+description = "Kinder-Hörbox für Spotify, Podcasts, ARD Sounds und Radio – schlank genug für einen Pi Zero"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+
+[profile.release]
+# Klein und schnell für den Pi Zero
+lto = true
+codegen-units = 1
+strip = true
