@@ -15,4 +15,11 @@ Der Plan steht in [docs/bauplan.md](docs/bauplan.md).
 
 ## Lizenz
 
-GPL-3.0-only (die Lizenzdatei folgt).
+Der Quellcode der ZePoBox steht unter der [MIT-Lizenz](LICENSE), wie die MuPiBox. Teile, die aus der MuPiBox
+übernommen sind, tragen zusätzlich deren Hinweis „Copyright MuPiBox.de“ (ebenfalls MIT).
+
+Die Oberfläche nutzt [Slint](https://slint.dev). Slint ist für Geräte wie diese Box unter der GPLv3 lizenziert.
+Das fertige Programm für die Box (ZePoBox zusammen mit Slint) wird deshalb unter der **GPLv3** weitergegeben: Wer
+es verändert weitergibt, muss den Quellcode offenlegen. Der eigene Code der ZePoBox bleibt davon unberührt MIT.
+
+Spotify Soloist ist nicht Teil dieses Projekts. Die Box lädt ihn bei der Einrichtung direkt von Spotify.

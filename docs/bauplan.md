@@ -36,8 +36,10 @@ Entschieden (20.12.2026):
 ### 2.1 Sprache und Oberfläche
 - **Rust** für das ganze Programm: ein Binary, wenig Speicher, keine Laufzeitumgebung.
 - **Slint** für die Oberfläche am Display (Backend `linuxkms`, Software- oder GPU-Renderer, Touch über libinput).
-  - Lizenz: Für Geräte wie unsere Box gilt Slint als „embedded“. Kostenlos ist das nur unter **GPLv3**. Unser
-    Projekt wird also GPLv3, wie die MuPiBox auch. Das ist für uns unproblematisch.
+  - Lizenz (entschieden 20.12.2026): Unser eigener Code steht unter **MIT**, wie die MuPiBox. Für Geräte wie
+    unsere Box gilt Slint als „embedded“ und ist nur unter der **GPLv3** kostenlos. Das fertige Box-Programm
+    (unser Code + Slint) wird deshalb unter GPLv3 weitergegeben; unser Code bleibt MIT. Aus der MuPiBox übernommene
+    Teile behalten den Hinweis „Copyright MuPiBox.de“ (MIT).
   - Ausweichlösung, falls Slint auf dem Zero nicht flüssig genug ist: **LVGL** (C, MIT-Lizenz) über Rust-Bindings.
     Das entscheidet sich in Stufe 1.
 - Eltern-Webseite: einfaches HTML/CSS/JS ohne Framework-Build, ausgeliefert von **axum** (Rust).
