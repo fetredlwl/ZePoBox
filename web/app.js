@@ -85,11 +85,13 @@ const PAGES = {
   updates: { parent: 'einstellungen', title: 'Updates', icon: 'sync', sub: 'Neue Version holen', render: pageUpdates },
   backup: { parent: 'einstellungen', title: 'Backup', icon: 'save', sub: 'Sichern und zurückholen', render: pageBackup },
   protokolle: { parent: 'einstellungen', title: 'Protokolle', icon: 'doc', sub: 'Was die Box zuletzt gemeldet hat', render: pageLogs },
+  homeassistant: { parent: 'einstellungen', title: 'Home Assistant', icon: 'home2', sub: 'Anzeigen und steuern in Home Assistant', render: pageHa },
 }
 const GROUPS = [
   ['Audio', ['lautstaerke', 'bluetooth']],
   ['Strom', ['autoaus', 'neustart']],
   ['Netzwerk', ['wlan']],
+  ['Dienste', ['homeassistant']],
   ['Sicherheit', ['passwort']],
   ['System', ['ueber', 'updates', 'backup', 'protokolle']],
 ]
@@ -651,6 +653,125 @@ async function pageVolume(main) {
 
 const IDLE = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120]
 const DISPLAY = [0, 1, 2, 3, 5, 10, 15, 30]
+/* ---------- Home Assistant (wie im Fork: an/aus, Koppeln für 60 s, gekoppelte Home Assistants) ---------- */
+
+const haState = { pairUntil: 0 }
+const HA_SCOPES = { read: 'Anzeigen', control: 'Steuern', notify: 'Nachrichten und Ansagen', power: 'Neu starten & Ausschalten' }
+
+// Text in die Zwischenablage; ohne HTTPS gibt es navigator.clipboard nicht – dann execCommand, sonst markieren
+async function copyText(text, el) {
+  try {
+    if (window.isSecureContext && navigator.clipboard) {
+      await navigator.clipboard.writeText(text)
+      return toast('Kopiert')
+    }
+  } catch {}
+  const area = document.createElement('textarea')
+  area.value = text
+  area.setAttribute('readonly', '')
+  area.className = 'offscreen'
+  document.body.append(area)
+  area.select()
+  let ok = false
+  try {
+    ok = document.execCommand('copy')
+  } catch {}
+  area.parentNode.removeChild(area)
+  if (ok) return toast('Kopiert')
+  if (el) window.getSelection()?.selectAllChildren(el)
+  toast('Bitte den markierten Schlüssel selbst kopieren', 'info')
+}
+
+async function pageHa(main) {
+  const r = await api('/api/ha')
+  if (!r.ok) throw new Error(errText(r))
+  drawHa(main, r.body)
+}
+
+function drawHa(main, d) {
+  stopTimers()
+  const on = d.enabled === true
+  if (d.pairing_left > 0) haState.pairUntil = Math.max(haState.pairUntil, Date.now() + d.pairing_left * 1000)
+  const state = on
+    ? d.listening
+      ? `<div class="status-line"><span class="dot ok"></span><span>Bereit unter <b translate="no">https://${esc(location.hostname)}:${esc(d.port)}</b></span></div>`
+      : `<div class="note warn">${icon('info', 18)}<span>Die Schnittstelle startet nicht. Ein Neustart der Box hilft meist.</span></div>`
+    : ''
+  let html = `<section class="card"><div class="card-head"><h2>Home Assistant</h2><span class="chip ${on && d.listening ? 'ok' : ''}">${on ? 'an' : 'aus'}</span></div>${state}
+    <div class="row"><span class="lbl"><b>Home Assistant erlauben</b><small>Home Assistant kann die Box dann anzeigen und steuern (Integration „MuPiBox“ über HACS). Nur im Heimnetz und verschlüsselt.</small></span>
+    <label class="switch"><input type="checkbox" id="ha-on" ${on ? 'checked' : ''} aria-label="Home Assistant erlauben"><span></span></label></div></section>`
+  if (on && d.listening) {
+    const left = Math.max(0, Math.round((haState.pairUntil - Date.now()) / 1000))
+    const key = String(d.fingerprint ?? '').replace(/(.{4})(?=.)/g, '$1 ')
+    html += card('Koppeln', `<p class="help">1. In Home Assistant die Integration „MuPiBox“ hinzufügen – die Box wird gefunden, sonst die Adresse oben eingeben. 2. Den Schlüssel unten kopieren und in Home Assistant einfügen. 3. Hier „Koppeln erlauben“ tippen und in Home Assistant auf „Weiter“. 4. Den Code eingeben, den das Display der Box zeigt.</p>
+      <div class="field"><label>Schlüssel der Box</label><p class="mono-block ha-key" id="ha-key" translate="no">${esc(key)}</p><div class="btns"><button class="btn" id="ha-copy">${icon('copy', 18)}Schlüssel kopieren</button></div>
+      <small>Home Assistant fragt beim Koppeln nach diesem Schlüssel. Er beweist, dass Home Assistant mit dieser Box spricht – nie einen Schlüssel aus einer anderen Quelle einfügen.</small></div>
+      <div class="btns"><button class="btn primary" id="ha-pair" ${left ? 'disabled' : ''}>${left ? `<span id="ha-left">Offen … noch ${left} s</span>` : 'Koppeln erlauben (60 s)'}</button>${left ? '<button class="btn" id="ha-pair-stop">Beenden</button>' : ''}</div>`)
+    const clients = d.clients ?? []
+    const scopeText = (list) => (list ?? []).map((x) => HA_SCOPES[x] ?? x).join(' · ')
+    html += card('Gekoppelt', clients.length
+      ? `<div class="rows">${clients.map((c, i) => `<div class="entry"><span class="avatar">${icon('home2', 18)}</span><span class="lbl"><b translate="no">${esc(c.client_name)}</b>
+          <small>${esc(scopeText(c.scopes))} · seit ${esc(new Date(c.paired_at * 1000).toLocaleDateString('de-DE'))}</small></span>
+          <button class="btn danger sm" data-ha-rm="${i}">Entfernen</button></div>`).join('')}</div>`
+      : '<p class="help">Noch kein Home Assistant gekoppelt.</p>')
+  }
+  main.innerHTML = html
+  const again = async (text, kind = 'ok') => {
+    if (text) toast(text, kind)
+    const r = await api('/api/ha')
+    if (r.ok && currentId() === 'homeassistant') drawHa(main, r.body)
+  }
+  $('#ha-on', main).onchange = async (e) => {
+    const want = e.target.checked
+    e.target.disabled = true
+    const r = await api('/api/ha/enabled', { method: 'POST', body: { on: want } })
+    if (!r.ok || !want) haState.pairUntil = 0
+    again(r.ok ? (want ? 'Home Assistant erlaubt' : 'Home Assistant aus') : errText(r), r.ok ? 'ok' : 'info')
+  }
+  // (die 64 Zeichen ohne die Leerzeichen der Gruppen – so nimmt Home Assistant den Schlüssel)
+  $('#ha-copy', main)?.addEventListener('click', () => copyText(String(d.fingerprint ?? '').replace(/\s+/g, '').toLowerCase(), $('#ha-key', main)))
+  $('#ha-pair', main)?.addEventListener('click', async () => {
+    const r = await api('/api/ha/pairing', { method: 'POST', body: {} })
+    if (!r.ok) return toast(errText(r), 'info')
+    haState.pairUntil = Date.now() + (r.body?.expires_in ?? 60) * 1000
+    again('Koppeln ist 60 s erlaubt – jetzt in Home Assistant starten')
+  })
+  $('#ha-pair-stop', main)?.addEventListener('click', async () => {
+    await api('/api/ha/pairing', { method: 'DELETE' })
+    haState.pairUntil = 0
+    again('Koppeln beendet')
+  })
+  for (const b of $$('[data-ha-rm]', main)) {
+    b.onclick = () => {
+      const c = (d.clients ?? [])[Number(b.dataset.haRm)]
+      if (!c) return
+      confirmSheet('Kopplung entfernen?', `„${c.client_name}“ kann die Box danach nicht mehr anzeigen und steuern, bis es neu gekoppelt wird.`, 'Entfernen', async () => {
+        const r = await api(`/api/ha/clients/${encodeURIComponent(c.client_id)}`, { method: 'DELETE' })
+        again(r.ok ? 'Kopplung entfernt' : errText(r), r.ok ? 'ok' : 'info')
+        return r
+      })
+    }
+  }
+  if (!on || !d.listening) return
+  if (haState.pairUntil > Date.now()) {
+    // solange Koppeln offen ist: die Restzeit jede Sekunde, danach die Liste neu (ein neues Home Assistant)
+    every(1000, () => {
+      const left = Math.round((haState.pairUntil - Date.now()) / 1000)
+      const el = $('#ha-left', main)
+      if (left > 0 && el) el.textContent = `Offen … noch ${left} s`
+      else if (left <= 0) {
+        haState.pairUntil = 0
+        again()
+      }
+    })
+  }
+  // (eine Kopplung, die gerade am Display fertig wird: das neue Home Assistant erscheint)
+  every(5000, async () => {
+    const r = await api('/api/ha')
+    if (r.ok && currentId() === 'homeassistant' && (r.body.clients ?? []).length !== (d.clients ?? []).length) drawHa(main, r.body)
+  })
+}
+
 async function pageAutoOff(main) {
   const st = await loadSettings()
   const never = (v) => (v === 0 ? 'nie' : `${v} min`)

@@ -1109,6 +1109,19 @@ export component AppWindow inherits Window {
     in property <image> parents-qr;
     in-out property <int> parents-seconds: 60;
     in property <string> busy-text;
+    // Home Assistant koppeln: 0 zu, 1 wartet auf Home Assistant, 2 Rechte erlauben?, 3 Code zeigen
+    in property <int> ha-stage;
+    in property <string> ha-client;
+    in property <string> ha-scopes;
+    in property <string> ha-extra;
+    in property <string> ha-code;
+    in property <string> ha-key;
+    in property <int> ha-seconds;
+    // Nachricht von Home Assistant
+    in-out property <bool> ha-msg-visible;
+    in property <string> ha-msg-title;
+    in property <string> ha-msg-text;
+    in-out property <int> ha-msg-seconds;
     // Nachfrage vor dem Löschen: 0 keine, 1 WLAN vergessen, 2 Bluetooth-Gerät entfernen
     in-out property <int> confirm-kind;
     in-out property <int> confirm-index;
@@ -1129,6 +1142,8 @@ export component AppWindow inherits Window {
     callback bt-remove(int);
     callback output-toggle;
     callback parents-close;
+    callback ha-decide(bool);
+    callback ha-cancel;
 
     // Passwort gültig? (8–63 Zeichen bzw. 64 Hex; offenes Netz: leer)
     property <bool> form-valid: (!root.form-ask-ssid || root.form-ssid != "")
@@ -2673,6 +2688,236 @@ export component AppWindow inherits Window {
                             color: T.ink;
                             horizontal-alignment: center;
                             vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Nachricht von Home Assistant (helle Karte wie der Eltern-QR-Code; ein Tipp schließt sie) ----------
+    if root.ha-msg-visible && root.ha-stage == 0: Rectangle {
+        background: #0a08148c;
+        TouchArea {
+            clicked => {
+                root.ha-msg-visible = false;
+            }
+        }
+        Timer {
+            interval: 1s;
+            running: root.ha-msg-visible;
+            triggered => {
+                root.ha-msg-seconds -= 1;
+                if root.ha-msg-seconds <= 0 {
+                    root.ha-msg-visible = false;
+                }
+            }
+        }
+        Rectangle {
+            width: Math.min(640px, parent.width - 48px);
+            height: msg-col.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 28px;
+            background: T.cream;
+            drop-shadow-color: T.shadow;
+            drop-shadow-offset-y: 6px;
+            msg-col := VerticalLayout {
+                padding-left: 34px;
+                padding-right: 34px;
+                padding-top: 22px;
+                padding-bottom: 22px;
+                spacing: 10px;
+                if root.ha-msg-title != "": Text {
+                    text: root.ha-msg-title;
+                    font-size: 26px;
+                    font-weight: 600;
+                    color: T.ink;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.ha-msg-text;
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: T.ink;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // ---------- Home Assistant koppeln (dunkle Karte wie im Fork: Schlüssel, Rechte, Code) ----------
+    if root.ha-stage != 0: Rectangle {
+        background: #000000e0;
+        TouchArea { }
+        Rectangle {
+            width: Math.min(720px, parent.width - 24px);
+            height: Math.min(parent.height - 16px, ha-col.preferred-height);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 14px;
+            background: #1a1c20;
+            drop-shadow-color: #00000080;
+            drop-shadow-blur: 24px;
+            ha-col := VerticalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                padding-top: 14px;
+                padding-bottom: 14px;
+                spacing: 4px;
+                Text {
+                    text: "Home Assistant koppeln";
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: #e4e4e7;
+                    horizontal-alignment: center;
+                }
+                if root.ha-stage == 1: Text {
+                    text: "Jetzt in Home Assistant die Kopplung starten.";
+                    font-size: 16px;
+                    color: #e4e4e7;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if root.ha-stage >= 2: Text {
+                    text: "„" + root.ha-client + "“ möchte koppeln";
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: #e4e4e7;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if root.ha-stage == 2: VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: root.ha-scopes;
+                        font-size: 15px;
+                        color: #9ca3af;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Es fragt außerdem nach:";
+                        font-size: 15px;
+                        color: #e4e4e7;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: root.ha-extra;
+                        font-size: 15px;
+                        font-weight: 600;
+                        color: #f4c46b;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 12px;
+                        padding-top: 8px;
+                        padding-bottom: 4px;
+                        for b[i] in ["Nur Anzeigen und Steuern", "Alles erlauben"]: Rectangle {
+                            width: habtext.preferred-width + 36px;
+                            height: 50px;
+                            border-radius: 10px;
+                            background: i == 1 ? (habtouch.pressed ? #276ba3 : #2f7fc0) : (habtouch.pressed ? #ffffff1a : transparent);
+                            border-width: i == 1 ? 0px : 1px;
+                            border-color: #ffffff4d;
+                            habtext := Text {
+                                text: b;
+                                font-size: 16px;
+                                font-weight: i == 1 ? 600 : 400;
+                                color: i == 1 ? #ffffff : #e4e4e7;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            habtouch := TouchArea {
+                                clicked => {
+                                    root.ha-decide(i == 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.ha-stage == 3: VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "Diesen Code in Home Assistant eingeben:";
+                        font-size: 15px;
+                        color: #e4e4e7;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: root.ha-code;
+                        font-family: "DejaVu Sans Mono";
+                        font-size: 56px;
+                        font-weight: 700;
+                        letter-spacing: 6px;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: root.ha-scopes;
+                        font-size: 15px;
+                        color: #9ca3af;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                Text {
+                    text: "Schlüssel der Box – er muss zu dem in Home Assistant passen:";
+                    font-size: 13px;
+                    color: #9ca3af;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: keytext.preferred-width + 20px;
+                        height: keytext.preferred-height + 12px;
+                        border-radius: 6px;
+                        background: #ffffff0f;
+                        keytext := Text {
+                            text: root.ha-key;
+                            font-family: "DejaVu Sans Mono";
+                            font-size: 15px;
+                            color: #e4e4e7;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    padding-top: 8px;
+                    spacing: 12px;
+                    Text {
+                        text: "Verschwindet in " + root.ha-seconds + " Sek";
+                        font-size: 13px;
+                        color: #9ca3af;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        width: canceltext.preferred-width + 36px;
+                        height: 44px;
+                        horizontal-stretch: 0;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: #ffffff40;
+                        background: canceltouch.pressed ? #ffffff1a : transparent;
+                        canceltext := Text {
+                            text: "Abbrechen";
+                            font-size: 15px;
+                            color: #e4e4e7;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        canceltouch := TouchArea {
+                            clicked => {
+                                root.ha-cancel();
+                            }
                         }
                     }
                 }

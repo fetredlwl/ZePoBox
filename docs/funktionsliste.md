@@ -50,7 +50,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Einstellungen › Lautstärke (Start, Höchst) | ✅ | Hörschutz |
 | Einstellungen › Automatisch ausschalten, Display aus | ✅ | |
 | Einstellungen › Bluetooth, WLAN | ✅ | dieselben Funktionen wie am Display |
-| Einstellungen › Home Assistant (Kopplung) | 🧩 | Stufe 3, gleiche Schnittstelle wie der Fork, damit die HA-Erweiterung passt |
+| Einstellungen › Home Assistant (Kopplung) | ✅ | wie im Fork: Schalter, Schlüssel kopieren, „Koppeln erlauben (60 s)“, Gekoppelt-Liste mit „Entfernen“ |
 | Einstellungen › Passwort | ✅ | auch: alle anderen Geräte abmelden |
 | Einstellungen › Backup (herunterladen, einspielen) | ✅ | Medienliste, Einstellungen, Weiterhören (ohne Passwort und Schlüssel) |
 | Einstellungen › Updates | ✅ | eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten |
@@ -58,6 +58,29 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Theme, Ansicht, Startbilder, Displaytexte | 🧩 | Stufe 3 |
 | Soundkarte, Drehregler, MuPiHAT, Lüfter, LAN, Freigaben, HTTPS, Chromium, Experten, Sprache | ➖ | gibt es auf der neuen Box nicht oder nicht nötig |
 | Telegram, MQTT, WLED, TIDAL, NAS, Upload eigener Dateien | ➖ | entschieden 20.12.2026 |
+
+## Home Assistant (`/api/ha/v1`, Integration „MuPiBox“ über HACS)
+
+Dieselbe Schnittstelle wie im Fork (Vertrag 1.1.1), damit die Integration unverändert passt: HTTPS auf Port 8443,
+Bekanntgabe im Heimnetz als `_mupibox._tcp`, Kopplung mit Schlüssel und Code am Display.
+
+| Funktion (Fork) | ZePoBox | Bemerkung |
+|---|---|---|
+| Kopplung: Schlüssel (SPKI-Fingerabdruck), CA der Box, Code am Display, Rechte wählen | ✅ | Display-Fenster wie im Fork, auf Deutsch; Token nur als Hash gespeichert |
+| Zustand: Wiedergabe, Lautstärke, Gerät (WLAN, Adresse, Laufzeit), CPU/Temperatur/RAM/Speicher | ✅ | Spotify-Cover nur von `i.scdn.co` (wie die Integration es erwartet) |
+| Steuern: Play, Pause, Stopp, Titel vor/zurück, Lautstärke, Spulen | ✅ | Hörschutz gilt auch für Home Assistant; geht etwas nicht, sagt die Box warum |
+| Medien durchsuchen und abspielen (Kategorien › Künstler › Alben) | ✅ | Podcasts und ARD: angefangene Folge, sonst die neueste |
+| Hören mit (Lautsprecher/Kopfhörer) | ✅ | |
+| Schlaftimer (0–720 min) | ✅ | |
+| Nachricht am Display, Ansage | ✅ | nur mit Recht „Nachrichten“; Ansagen nacheinander |
+| Neu starten, Ausschalten | ✅ | nur mit Recht „Ausschalten“ |
+| Bild vom Display (Kamera) | ✅ | nie, solange Code, Eltern-QR-Code oder WLAN-Passwort zu sehen sind |
+| Update verfügbar? | ✅ | installiert wird nur auf der Eltern-Seite |
+| Favoriten, Suche-Ereignisse, Spielzeit/Profile, Wartung | 🧩 | die Integration fragt sie nur ab, wenn die Box sie anbietet; kommen mit den jeweiligen Stufen |
+
+Geprüft am PC: Kopplung über echtes TLS (Rust-Test und Python mit strenger Zertifikatsprüfung wie in Home Assistant),
+alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `media_contract`, `pairing_contract`,
+`sleep_timer_contract`). Mit einem echten Home Assistant noch nicht: siehe [sd-karte.md](sd-karte.md).
 
 ## Sicherheit (besser als im Fork, wo es einfach geht)
 
@@ -73,13 +96,13 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Erreichbarkeit | Eltern-Seite antwortet nur Geräten aus dem Heimnetz (private Adressen) und nur unter der Adresse der Box (gegen DNS-Rebinding) |
 | Browser | strenge Content-Security-Policy (nur eigene Skripte, keine fremden Rahmen), `nosniff`, kein Referrer |
 | Dienst | `NoNewPrivileges`, System nur lesbar (`ProtectSystem=strict`), schreiben nur in die eigenen Ordner; Port 80 ohne root |
+| Home Assistant | aus, bis die Eltern es einschalten; nur Heimnetz, nur HTTPS (TLS 1.2/1.3, eigene CA der Box); Koppeln nur 60 s nach „Koppeln erlauben“ und mit dem Code vom Display, nach 5 falschen Codes Schluss; Rechte „Nachrichten“ und „Ausschalten“ nur nach „Alles erlauben“ am Display; Token zufällig, gespeichert nur als SHA-256 (0600); unbekannte Rechte werden nicht vergeben |
+| Ansagen | ein Text, der mit „-“ beginnt, wird nie zur Option von pico2wave/espeak-ng |
 | Tests | `cargo test`: u. a. die ganze Eltern-Seite von außen (ohne Anmeldung, falsche Adresse, ohne CSRF-Token, zu große Anfragen, schlechte Links) |
 | Bekannt | WLAN-Passwort und Soloist-Schlüssel stehen beim Start von `nmcli`/Soloist kurz in der Prozessliste (nur für Benutzer der Box sichtbar) |
 
 ## Noch offen (eigene Stufen)
 
-1. **Home Assistant**: die HA-Erweiterung des Forks spricht `…/api/ha/v1` über HTTPS mit eigenem Zertifikat und Kopplung.
-   Damit sie unverändert passt, braucht die Box dieselbe Schnittstelle (Kopplung, Zustand, Steuerung, Schlaftimer,
-   Ansagen). Größter offener Punkt.
-2. Spielzeit: Tageslimits, Ruhezeiten, Sperrbildschirm.
+1. Spielzeit: Tageslimits, Ruhezeiten, Sperrbildschirm.
+2. Wunschliste mit Freigabe über Home Assistant.
 3. Suche (Podcasts, Radio, Spotify), Hör-Verlauf, weitere Themes, Sortieren (R18).

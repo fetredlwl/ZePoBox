@@ -183,7 +183,7 @@ Grundlage: Handbuch und Code unseres Forks. Vorschlag, was übernommen wird:
 | **System** | WLAN einrichten, Updates, Backup/Restore, Protokolle | 2 |
 | **Suche am Display** | Spotify (Alben, Künstler, Playlists, Songs), Podcasts, ARD | 3 |
 | **Vorrat** | „Nur in der Suche“, vom Kind geholt, entfernen | 3 |
-| **Home Assistant** | Integration wie bisher: Zustand, Steuerung, Kopplung (bestehende Schnittstelle beibehalten, damit die HA-Erweiterung weiter passt) | 3 |
+| **Home Assistant** | Integration wie bisher: Zustand, Steuerung, Kopplung (bestehende Schnittstelle beibehalten, damit die HA-Erweiterung weiter passt) – **fertig 21.12.2026** | 3 |
 | **Wunschliste** | Wünsche mit Freigabe über Home Assistant | 3 |
 | **Entdecken** | Empfehlungen in der Suche | 3 |
 | **Playlists** | Kind legt Playlists an (Spotify-Recht `playlist-modify-private`) | 3 |
@@ -363,7 +363,8 @@ Was genau fertig ist und was fehlt: [funktionsliste.md](funktionsliste.md). Inst
 
 **Stufe 3 – Fork-Funktionen**
 - **Home Assistant** mit derselben Schnittstelle wie der Fork (`/api/ha/v1`, HTTPS, Kopplung), damit die
-  HA-Erweiterung passt. Danach Wunschliste mit HA.
+  HA-Erweiterung passt (fertig 21.12.2026: Rust mit rustls/ring und rcgen, Port 8443, Daten in
+  `/var/lib/zepobox/ha`). Danach Wunschliste mit HA.
 - Suche am Display, Vorrat, Entdecken, Playlists, Hör-Verlauf, Offline-Folgen, weitere Themes.
 
 **Stufe 4 – Feinschliff**

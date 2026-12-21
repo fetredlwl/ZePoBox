@@ -105,6 +105,23 @@ Danach zeigt das Display die ZePoBox-Startseite.
 | Inhalte hinzufügen | Eltern-Seite › Bibliothek › Hinzufügen › Link aus der Spotify-App („Teilen › Link kopieren“), ARD Audiothek, Podcast-Feed oder Radio-Stream |
 | Backup | Eltern-Seite › Einstellungen › Backup |
 | Update | Eltern-Seite › Einstellungen › Updates |
+| Home Assistant | siehe unten |
+
+### Home Assistant koppeln
+
+1. Eltern-Seite › Einstellungen › **Home Assistant** › „Home Assistant erlauben“ einschalten. Es erscheint
+   „Bereit unter https://…:8443“.
+2. In Home Assistant die Integration **MuPiBox** (HACS) hinzufügen. Die Box wird meist von selbst gefunden;
+   sonst die Adresse der Box eintippen.
+3. Auf der Eltern-Seite „Schlüssel kopieren“ und in Home Assistant einfügen.
+4. Auf der Eltern-Seite **„Koppeln erlauben (60 s)“** tippen, dann in Home Assistant auf „Weiter“.
+5. Am Display der Box: wenn Home Assistant mehr möchte als Anzeigen und Steuern, „Nur Anzeigen und Steuern“
+   oder „Alles erlauben“ wählen. Dann zeigt das Display einen **sechsstelligen Code** – den in Home Assistant
+   eingeben.
+6. Ausprobieren: Player in Home Assistant (Pause, Lautstärke, Medien durchsuchen), Schlaftimer, Nachricht
+   (Benachrichtigung an die Box), Display-Bild (Kamera).
+
+Eine Kopplung löst du auf der Eltern-Seite unter „Gekoppelt“ › „Entfernen“.
 
 Fällt dir etwas auf, notiere bitte **was du gemacht hast** und **was passiert ist**. Das Protokoll der Box hilft beim
 Finden; es steht auf der Eltern-Seite unter **Einstellungen › Protokolle** oder per SSH:
@@ -128,6 +145,8 @@ Einstellungen › Updates.
 | `ssh: Could not resolve hostname zepobox.local` | 1–2 Minuten warten; sonst im Router nach dem Gerät „zepobox“ schauen und die IP-Adresse statt `zepobox.local` nehmen |
 | Install-Skript bricht beim Laden des Pakets ab | Auf GitHub unter Actions prüfen, ob der Lauf fertig und grün ist; dann das Skript noch einmal starten (es darf mehrmals laufen) |
 | Display bleibt schwarz | `sudo reboot`; hilft das nicht: `journalctl -u zepobox -n 50` |
+| Home Assistant findet die Box nicht | In Home Assistant die Adresse der Box eintippen (steht auf der Eltern-Seite unter „Bereit unter …“, ohne `https://` und `:8443`) |
+| Home Assistant: „Kopplung nicht erlaubt“ | Auf der Eltern-Seite zuerst „Koppeln erlauben (60 s)“ tippen, dann innerhalb einer Minute in Home Assistant auf „Weiter“ |
 | Kein Ton | `wpctl status` zeigt die Ausgänge; mit MupiHAT muss beim Installieren `--mupihat` dabei gewesen sein |
 | Bluetooth-Kopfhörer koppeln, aber kein Ton | Kopfhörer aus- und wieder einschalten; im Player oben rechts auf das Kopfhörer-Feld tippen |
 | Eltern-Seite geht nicht auf | Handy im selben WLAN (kein Gast-WLAN)? Adresse steht in den Display-Einstellungen oben in der Titelzeile |

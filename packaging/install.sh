@@ -62,7 +62,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q --no-install-recommends \
 	pipewire wireplumber pipewire-pulse pipewire-alsa libspa-0.2-bluetooth dbus-user-session \
-	mpv libinput10 libxkbcommon0 libudev1 libssl3t64 libfontconfig1 fonts-dejavu-core \
+	mpv libinput10 libxkbcommon0 libudev1 libssl3t64 libfontconfig1 fonts-dejavu-core avahi-daemon avahi-utils \
 	network-manager bluez rfkill espeak-ng \
 	gpiod polkitd ca-certificates curl tar
 # Freundlichere Stimme für Ansagen (aus „non-free“; fehlt sie, spricht espeak-ng)

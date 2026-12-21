@@ -11,11 +11,11 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -44,6 +44,7 @@ pub struct Web {
     pub http: reqwest::Client,
     /// Nur eine Änderung der Medienliste zur Zeit
     pub media_lock: tokio::sync::Mutex<()>,
+    pub ha: Arc<crate::ha::Ha>,
 }
 
 type Ctx = State<Arc<Web>>;
@@ -585,8 +586,27 @@ async fn bt_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<BtBody>) -
 
 // ---------- System: Über, Updates, Backup, Protokoll ----------
 
-fn installed_version() -> String {
+pub fn installed_version() -> String {
     std::fs::read_to_string("/opt/zepobox/VERSION").map(|s| s.trim().to_string()).unwrap_or_else(|_| "Entwicklung".into())
+}
+
+/// Die neueste Version auf GitHub (Kurz-Kennung, veröffentlicht am); None: GitHub nicht erreichbar,
+/// leere Kennung: noch keine Version veröffentlicht
+pub async fn latest_release_info(http: &reqwest::Client) -> Option<(String, String)> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/dev");
+    let latest = match http.get(&url).header("Accept", "application/vnd.github+json").send().await {
+        // (404: noch keine Version veröffentlicht – GitHub ist trotzdem erreichbar)
+        Ok(res) if res.status() == StatusCode::NOT_FOUND => Value::Null,
+        Ok(res) if res.status().is_success() => res.json().await.unwrap_or(Value::Null),
+        _ => return None,
+    };
+    let sha = latest["target_commitish"].as_str().unwrap_or_default();
+    let short: String = sha.chars().take(7).filter(char::is_ascii_hexdigit).collect();
+    Some((short, latest["published_at"].as_str().unwrap_or_default().to_string()))
+}
+
+pub async fn latest_release(http: &reqwest::Client) -> Option<String> {
+    latest_release_info(http).await.map(|(short, _)| short)
 }
 
 async fn get_info(State(web): Ctx, headers: HeaderMap) -> Response {
@@ -611,21 +631,14 @@ async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
         return r;
     }
     let installed = installed_version();
-    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/dev");
-    // (404: noch keine Version veröffentlicht – GitHub ist trotzdem erreichbar)
-    let (reachable, latest) = match web.http.get(&url).header("Accept", "application/vnd.github+json").send().await {
-        Ok(res) if res.status() == StatusCode::NOT_FOUND => (true, Value::Null),
-        Ok(res) if res.status().is_success() => (true, res.json().await.unwrap_or(Value::Null)),
-        _ => (false, Value::Null),
-    };
-    let sha = latest["target_commitish"].as_str().unwrap_or_default();
-    let latest_short: String = sha.chars().take(7).filter(char::is_ascii_hexdigit).collect();
+    let found = latest_release_info(&web.http).await;
+    let (latest_short, published) = found.clone().unwrap_or_default();
     Json(json!({
         "installed": installed,
         "latest": latest_short,
-        "published": latest["published_at"].as_str().unwrap_or_default(),
+        "published": published,
         "available": latest_short.len() == 7 && latest_short != installed,
-        "reachable": reachable,
+        "reachable": found.is_some(),
     }))
     .into_response()
 }
@@ -753,6 +766,92 @@ asset!(font_fredoka_ext, "fonts/fredoka-latin-ext-wght-normal.woff2", "font/woff
 asset!(font_nunito, "fonts/nunito-sans-latin-wght-normal.woff2", "font/woff2");
 asset!(font_nunito_ext, "fonts/nunito-sans-latin-ext-wght-normal.woff2", "font/woff2");
 
+// ---------- Home Assistant (Einstellungen › Home Assistant) ----------
+
+async fn get_ha(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let ha = &web.ha;
+    let listening = ha.listening().await;
+    let clients: Vec<Value> = ha
+        .clients()
+        .iter()
+        .map(|c| json!({ "client_id": c.client_id, "client_name": c.client_name, "scopes": c.scopes, "paired_at": c.paired_at }))
+        .collect();
+    Json(json!({
+        "enabled": ha.enabled(),
+        "listening": listening,
+        "port": crate::ha::PORT,
+        "fingerprint": if listening { ha.fingerprint() } else { None },
+        "pairing_left": ha.pairing_left(),
+        "clients": clients,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct OnBody {
+    on: bool,
+}
+
+async fn set_ha(State(web): Ctx, headers: HeaderMap, Json(b): Json<OnBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    match web.ha.set_enabled(b.on).await {
+        Ok(listening) => Json(json!({ "ok": true, "listening": listening })).into_response(),
+        Err(e) => {
+            log::warn!("Home Assistant: {e:#}");
+            fail(StatusCode::INTERNAL_SERVER_ERROR, "Home Assistant lässt sich gerade nicht einschalten. Ein Neustart der Box hilft meist.")
+        }
+    }
+}
+
+async fn ha_pair_open(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    if !web.ha.listening().await {
+        return bad("Home Assistant ist aus.");
+    }
+    match web.ha.open_window() {
+        Ok(secs) => Json(json!({ "ok": true, "expires_in": secs })).into_response(),
+        Err(_) => fail(StatusCode::CONFLICT, "Eine Kopplung läuft schon – am Display abbrechen oder warten."),
+    }
+}
+
+async fn ha_pair_end(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    web.ha.end_pairing();
+    ok()
+}
+
+async fn ha_remove(State(web): Ctx, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    match web.ha.remove_client(&id) {
+        Ok(true) => {
+            log::info!("Home Assistant: eine Kopplung wurde auf der Eltern-Seite entfernt");
+            ok()
+        }
+        Ok(false) => fail(StatusCode::NOT_FOUND, "Diese Kopplung gibt es nicht."),
+        Err(e) => internal(e),
+    }
+}
+
+/// Die Schnittstelle für Home Assistant gibt es nur verschlüsselt
+async fn ha_plain() -> Response {
+    (
+        StatusCode::UPGRADE_REQUIRED,
+        Json(json!({ "success": false, "error": "https_required", "message": format!("The Home Assistant API is at https://<box>:{}/api/ha/v1", crate::ha::PORT) })),
+    )
+        .into_response()
+}
+
 // ---------- Schutz für alle Anfragen ----------
 
 /// Nur Aufrufe an die Box selbst: IP-Adresse, `localhost`, `*.local` oder ihr Name
@@ -851,6 +950,12 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/logs", get(get_logs))
         .route("/api/backup", get(get_backup))
         .route("/api/restore", post(restore))
+        .route("/api/ha", get(get_ha))
+        .route("/api/ha/enabled", post(set_ha))
+        .route("/api/ha/pairing", post(ha_pair_open).delete(ha_pair_end))
+        .route("/api/ha/clients/{id}", axum::routing::delete(ha_remove))
+        .route("/api/ha/v1", any(ha_plain))
+        .route("/api/ha/v1/{*rest}", any(ha_plain))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(middleware::from_fn(protect))
         .with_state(web)
@@ -978,6 +1083,7 @@ mod tests {
         std::fs::write(dir.join("media.json"), r#"{"items":[]}"#).unwrap();
         let auth = Auth::load(Some(dir.join("auth.json")));
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let ha = crate::ha::Ha::new(config.clone(), Shared::default(), tx.clone(), Bt::new(true), reqwest::Client::new(), crate::ui::Ui::detached());
         let web = Arc::new(Web {
             auth: auth.clone(),
             shared: Shared::default(),
@@ -987,6 +1093,7 @@ mod tests {
             bt: Bt::new(true),
             http: reqwest::Client::new(),
             media_lock: tokio::sync::Mutex::new(()),
+            ha,
         });
         Box_ { router: router(web), auth, remote: rx, dir }
     }

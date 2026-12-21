@@ -1,4 +1,4 @@
-//! Was die Eltern-Seite (und später Home Assistant) der Box sagt, und was die Box von sich zeigt.
+//! Was die Eltern-Seite und Home Assistant der Box sagen, und was die Box von sich zeigt.
 //!
 //! Die Webseite läuft in eigenen Aufgaben; sie ändert nichts direkt am Abspielen, sondern schickt `Remote`
 //! an den Kern. Der Kern legt nach jeder Änderung einen `Snapshot` ab, den die Webseite liest.
@@ -7,7 +7,26 @@ use std::sync::{Arc, RwLock};
 
 use serde::Serialize;
 
-#[derive(Debug, Clone)]
+/// Antwort des Kerns auf einen Befehl von Home Assistant (Err: warum es nicht geht)
+pub type Reply = tokio::sync::oneshot::Sender<Result<(), String>>;
+
+/// Steuerung von Home Assistant (mit Antwort, damit kein falsches „geklappt“ zurückgeht)
+#[derive(Debug, Clone, PartialEq)]
+pub enum Control {
+    /// Weiter; läuft nichts: das zuletzt Gehörte
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Previous,
+    Volume(u8),
+    /// An diese Stelle (ms)
+    Seek(u64),
+    /// Diesen Eintrag der Medienliste spielen (Podcasts: angefangene oder neueste Folge)
+    Item(String),
+}
+
+#[derive(Debug)]
 pub enum Remote {
     /// Eintrag der Medienliste spielen (an der gemerkten Stelle weiter)
     Play(String),
@@ -29,6 +48,14 @@ pub enum Remote {
     RestartSpotify,
     /// Weiterhören-Stellen aus einem Backup übernehmen
     RestoreState(Box<crate::state::State>),
+    /// Home Assistant: Kopplung am Display zeigen (oder schließen)
+    HaView(crate::ha::View),
+    /// Home Assistant: Nachricht am Display
+    HaMessage { title: String, text: String, seconds: u64 },
+    /// Home Assistant: Steuerung mit Antwort
+    Control(Control, Reply),
+    /// Ausgang (Kopfhörer) von Home Assistant gewechselt: neu nachsehen
+    OutputChanged,
 }
 
 /// Zustand der Box für die Eltern-Seite
@@ -56,6 +83,11 @@ pub struct Snapshot {
     pub ssid: String,
     pub ip: String,
     pub headphones: String,
+    /// Quelle des Gespielten: "spotify", "podcast", "ard", "radio"
+    pub source: String,
+    /// Künstler des Gespielten (aus der Medienliste)
+    pub artist: String,
+    pub display_on: bool,
 }
 
 pub type Shared = Arc<RwLock<Snapshot>>;

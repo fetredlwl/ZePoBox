@@ -504,10 +504,6 @@ select.input { appearance: auto; }
 @media (prefers-color-scheme: light) { :root[data-theme="auto"] .mupi-d { display: none !important; } }
 @media (prefers-color-scheme: dark) { :root[data-theme="auto"] .mupi-l { display: none !important; } }
 
-/* the language of the app: button in the top bar (and on the login page), sheet with the languages */
-.lang-btn {
-  height: var(--mp-hit); padding: 0 12px; flex: none;
-
 /* (aus app.css des Forks) Anmeldung allein auf der Seite, ohne Seitenleiste und Reiter */
 a.btn { text-decoration: none; color: inherit; }
 .shell.no-nav { display: block; }
@@ -524,3 +520,14 @@ a.btn { text-decoration: none; color: inherit; }
 .log-box { height: auto; max-height: 65vh; overflow: auto; white-space: pre-wrap; font-size: 12px; padding: 10px; }
 .help.tight { margin: 0; }
 .help.steps { padding-left: 20px; margin: 0; }
+
+/* Home Assistant (wie im Fork) */
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.card-head h2 { margin: 0; }
+.status-line { display: flex; align-items: center; gap: 8px; font-size: 14px; overflow-wrap: anywhere; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--mp-muted); flex: none; display: inline-block; }
+.dot.ok { background: var(--mp-success); }
+.mono-block { margin: 0; padding: 10px 12px; border-radius: var(--mp-r-sm); background: var(--mp-field); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.mono-block.ha-key { -webkit-user-select: all; user-select: all; font-size: 14px; line-height: 1.6; word-spacing: 2px; }
+.btn.sm { min-height: 36px; height: 36px; padding: 0 12px; font-size: 13px; flex: none; }
+.offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }

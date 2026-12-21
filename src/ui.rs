@@ -64,6 +64,10 @@ pub enum Command {
     /// „Hören mit“: Lautsprecher ↔ Kopfhörer
     OutputToggle,
     ParentsClose,
+    /// Kopplung mit Home Assistant am Display: auch Nachrichten und Ausschalten erlauben?
+    HaDecide(bool),
+    /// Kopplung mit Home Assistant am Display abbrechen
+    HaCancel,
 }
 
 /// Ein Cover auf der Bühne
@@ -186,6 +190,10 @@ pub enum UiMsg {
     Parents(Option<String>),
     /// „Bitte warten“ (leer: weg)
     Busy(String),
+    /// Kopplung mit Home Assistant
+    Ha(crate::ha::View),
+    /// Nachricht von Home Assistant (zeigt sich `seconds` lang, ein Tipp schließt sie)
+    HaMessage { title: String, text: String, seconds: u64 },
 }
 
 #[derive(Clone)]
@@ -201,6 +209,61 @@ impl Ui {
     pub fn send(&self, msg: UiMsg) {
         let _ = self.weak.upgrade_in_event_loop(move |w| apply_now(&w, msg));
     }
+
+    /// Ohne Display (Tests): Nachrichten gehen ins Leere
+    #[cfg(test)]
+    pub fn detached() -> Ui {
+        Ui { weak: slint::Weak::default() }
+    }
+
+    /// Bild vom Display als PNG für Home Assistant. Err(true): das Display zeigt gerade etwas Geheimes (Code zum
+    /// Koppeln, QR-Code der Eltern-Seite, WLAN-Passwort) – dann gibt es kein Bild; Err(false): ging nicht.
+    pub async fn screenshot_png(&self) -> Result<Vec<u8>, bool> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.weak
+            .upgrade_in_event_loop(move |w| {
+                // (Code zum Koppeln, QR-Code mit Anmelde-Link, WLAN-Passwort im Klartext)
+                let secret = w.get_parents_visible() || w.get_ha_stage() != 0 || w.get_screen() == Screen::WifiForm as i32;
+                let shot = if secret { Err(true) } else { w.window().take_snapshot().map_err(|_| false) };
+                let _ = tx.send(shot);
+            })
+            .map_err(|_| false)?;
+        let buffer = rx.await.map_err(|_| false)??;
+        tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut out, buffer.width(), buffer.height());
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut writer = enc.write_header().map_err(|_| false)?;
+                writer.write_image_data(buffer.as_bytes()).map_err(|_| false)?;
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(|_| false)?
+    }
+}
+
+/// Rechte für Menschen
+fn scope_text(scopes: &[String]) -> String {
+    scopes
+        .iter()
+        .map(|s| match s.as_str() {
+            "read" => "Anzeigen",
+            "control" => "Steuern",
+            "notify" => "Nachrichten und Ansagen",
+            "power" => "Neu starten und Ausschalten",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Der Fingerabdruck in zwei Zeilen zu je acht Vierergruppen
+fn key_lines(grouped: &str) -> String {
+    let groups: Vec<&str> = grouped.split(' ').collect();
+    groups.chunks(8).map(|c| c.join(" ")).collect::<Vec<_>>().join("\n")
 }
 
 thread_local! {
@@ -406,6 +469,33 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             }
         },
         UiMsg::Busy(text) => w.set_busy_text(text.into()),
+        UiMsg::Ha(view) => {
+            use crate::ha::View;
+            let (stage, client, scopes, extra, code, key, seconds) = match view {
+                View::Hidden => (0, String::new(), String::new(), String::new(), String::new(), String::new(), 0),
+                View::Waiting { seconds, fingerprint } => (1, String::new(), String::new(), String::new(), String::new(), fingerprint, seconds),
+                View::Approve { client, scopes, extra, seconds, fingerprint } => {
+                    (2, client, scope_text(&scopes), scope_text(&extra), String::new(), fingerprint, seconds)
+                }
+                View::Code { client, code, scopes, seconds, fingerprint } => {
+                    let spaced = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code };
+                    (3, client, scope_text(&scopes), String::new(), spaced, fingerprint, seconds)
+                }
+            };
+            w.set_ha_client(client.into());
+            w.set_ha_scopes(scopes.into());
+            w.set_ha_extra(extra.into());
+            w.set_ha_code(code.into());
+            w.set_ha_key(key_lines(&key).into());
+            w.set_ha_seconds(seconds as i32);
+            w.set_ha_stage(stage);
+        }
+        UiMsg::HaMessage { title, text, seconds } => {
+            w.set_ha_msg_title(title.into());
+            w.set_ha_msg_text(text.into());
+            w.set_ha_msg_seconds(seconds as i32);
+            w.set_ha_msg_visible(true);
+        }
     }
 }
 
@@ -476,6 +566,8 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_bt_remove, |i| Command::BtRemove(i.max(0) as usize));
     on!(on_output_toggle, | | Command::OutputToggle);
     on!(on_parents_close, | | Command::ParentsClose);
+    on!(on_ha_decide, |all| Command::HaDecide(all));
+    on!(on_ha_cancel, | | Command::HaCancel);
     {
         let send = send.clone();
         let weak = w.as_weak();

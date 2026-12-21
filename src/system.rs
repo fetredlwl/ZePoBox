@@ -38,7 +38,24 @@ pub fn parse_volume(text: &str) -> Option<u8> {
 
 /// Liest einen Namen vor (Tipp auf den Namen unter dem Cover, wie bei der MuPiBox).
 /// Mit pico2wave (klingt freundlicher), sonst espeak-ng; fehlt beides, bleibt es still.
+/// Es spricht gerade jemand (Ansagen laufen nacheinander, nie durcheinander)
+static SPEAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub fn speaking() -> bool {
+    SPEAKING.try_lock().is_err()
+}
+
+/// Ein Text, der mit „-“ beginnt, wäre für pico2wave und espeak-ng eine Option (z. B. „-w Datei“ schriebe eine Datei)
+fn speakable(text: &str) -> &str {
+    text.trim_start_matches(|c: char| c == '-' || c.is_whitespace())
+}
+
 pub async fn say(text: &str, simulated: bool) {
+    let _turn = SPEAKING.lock().await;
+    let text = speakable(text);
+    if text.is_empty() {
+        return;
+    }
     if simulated {
         log::info!("Vorlesen: {} Zeichen (Ersatz)", text.chars().count());
         return;
@@ -151,6 +168,13 @@ pub async fn watch_power_button(config: PowerConfig, on_hold: impl Fn() + Send +
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spoken_text_is_never_an_option() {
+        assert_eq!(speakable("-w /var/lib/zepobox/media.json"), "w /var/lib/zepobox/media.json");
+        assert_eq!(speakable(" --stdin"), "stdin");
+        assert_eq!(speakable("Gute Nacht - schlaf gut"), "Gute Nacht - schlaf gut");
+    }
 
     #[test]
     fn volume_from_wpctl() {

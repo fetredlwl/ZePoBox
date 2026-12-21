@@ -13,6 +13,7 @@ mod bt;
 mod config;
 mod covers;
 mod episodes;
+mod ha;
 mod import;
 mod media;
 mod mpv;
@@ -69,6 +70,9 @@ fn main() -> anyhow::Result<()> {
     let (remote_tx, remote_rx) = tokio::sync::mpsc::unbounded_channel();
     let net = net::Net::new(config.simulate);
     let bt = bt::Bt::new(config.simulate);
+    // Home Assistant (eigener HTTPS-Port, nur wenn die Eltern es einschalten)
+    let ha = ha::Ha::new(config.clone(), shared.clone(), remote_tx.clone(), bt.clone(), episodes::http_client(), handle.clone());
+    runtime.spawn(ha.clone().run());
     let web_state = std::sync::Arc::new(web::Web {
         auth: auth.clone(),
         shared: shared.clone(),
@@ -78,9 +82,10 @@ fn main() -> anyhow::Result<()> {
         bt: bt.clone(),
         http: episodes::http_client(),
         media_lock: tokio::sync::Mutex::new(()),
+        ha: ha.clone(),
     });
     runtime.spawn(web::serve(web_state, config.web.port));
-    let links = app::Links { auth, shared, remote: remote_rx, net, bt };
+    let links = app::Links { auth, shared, remote: remote_rx, net, bt, ha };
     runtime.spawn(app::run(config, handle, command_rx, command_tx, links));
     window.run()?;
     runtime.shutdown_timeout(std::time::Duration::from_secs(3));

@@ -9,6 +9,7 @@ use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
 use crate::AppWindow;
+use crate::ha::View;
 use crate::ui::{BtData, NetData, NowData, NowKind, NowState, Screen, StageData, UiMsg, WifiData, apply_now};
 
 struct ShotPlatform {
@@ -36,6 +37,8 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
         window.set_size(PhysicalSize::new(w, h));
         for (name, msgs) in scenes() {
             // Jede Szene beginnt vom Grundzustand
+            ui.set_ha_msg_visible(false);
+            apply_now(&ui, UiMsg::Ha(View::Hidden));
             for msg in base().into_iter().chain(msgs) {
                 apply_now(&ui, msg);
             }
@@ -150,6 +153,9 @@ fn headphones(connected: bool) -> Vec<BtData> {
     vec![BtData { name: "Beispiel-Kopfhörer".into(), mac: "00:11:22:33:44:55".into(), connected, busy: false }]
 }
 
+/// Erfundener Schlüssel für die Bilder (vier Zeichen je Gruppe wie auf der Eltern-Seite)
+const KEY: &str = "3f2a 9c41 d0b7 5e88 a1c6 7f30 2b9d e4a5 0c7e 81f2 46ad 9b13 c5e0 7a2f d816 3e94";
+
 fn scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
     let albums = stage(&[("Lumi 1: Der Mondgarten", 1), ("Lumi 2: Sternschnuppen", 1), ("Lumi 3: Die Nachtwolke", 1)], false);
     let mut episodes = stage(
@@ -182,6 +188,28 @@ fn scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
         ("einstellungen", vec![UiMsg::SettingsTitle("Einstellungen: zepobox - 192.168.178.42".into()), UiMsg::Screen(Screen::Settings)]),
         ("ausschalten", vec![UiMsg::Screen(Screen::Settings)]),
         ("eltern-qr", vec![UiMsg::Screen(Screen::Settings), UiMsg::Parents(Some(format!("http://192.168.178.42/#login={}", "0".repeat(64))))]),
+        ("ha-warten", vec![UiMsg::Ha(View::Waiting { seconds: 54, fingerprint: KEY.into() })]),
+        (
+            "ha-rechte",
+            vec![UiMsg::Ha(View::Approve {
+                client: "Home Assistant".into(),
+                scopes: vec!["read".into(), "control".into()],
+                extra: vec!["notify".into(), "power".into()],
+                seconds: 280,
+                fingerprint: KEY.into(),
+            })],
+        ),
+        (
+            "ha-code",
+            vec![UiMsg::Ha(View::Code {
+                client: "Home Assistant".into(),
+                code: "482913".into(),
+                scopes: vec!["read".into(), "control".into()],
+                seconds: 268,
+                fingerprint: KEY.into(),
+            })],
+        ),
+        ("ha-nachricht", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player), UiMsg::HaMessage { title: "Abendessen".into(), text: "In fünf Minuten gibt es Essen!".into(), seconds: 30 }]),
         ("wlan", vec![UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi)]),
         ("wlan-loeschen", vec![UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi)]),
         ("wlan-passwort", vec![UiMsg::WifiForm { title: "Nachbar-WLAN".into(), ssid: "Nachbar-WLAN".into(), ask_ssid: false, secured: true }, UiMsg::Screen(Screen::WifiForm)]),

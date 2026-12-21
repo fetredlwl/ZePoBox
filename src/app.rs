@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -16,7 +17,8 @@ use crate::auth::Auth;
 use crate::bt::Bt;
 use crate::config::{Config, PowerKind};
 use crate::net::Net;
-use crate::remote::{Remote, Shared, Snapshot};
+use crate::ha::Ha;
+use crate::remote::{Control, Remote, Shared, Snapshot};
 use settings::{SettingsMsg, SettingsState};
 use crate::covers::{self, Covers};
 use crate::episodes::{self, Episode, Show};
@@ -116,6 +118,9 @@ pub struct App {
     /// Zustand für die Eltern-Seite
     shared: Shared,
     last_volume_guard: Instant,
+    ha: Arc<Ha>,
+    /// Von Home Assistant gewünscht: die Folgen werden noch geladen, dann die neueste spielen
+    pending_play: Option<String>,
 }
 
 /// Verbindung zur Eltern-Seite
@@ -125,10 +130,11 @@ pub struct Links {
     pub remote: UnboundedReceiver<Remote>,
     pub net: Net,
     pub bt: Bt,
+    pub ha: Arc<Ha>,
 }
 
 pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command>, command_tx: UnboundedSender<Command>, links: Links) {
-    let Links { auth, shared, remote: mut remote_rx, net, bt } = links;
+    let Links { auth, shared, remote: mut remote_rx, net, bt, ha } = links;
     let media = MediaList::load(&config.media_file()).unwrap_or_else(|e| {
         log::error!("Medienliste: {e:#}");
         MediaList::default()
@@ -205,6 +211,8 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
         settings: SettingsState::default(),
         shared,
         last_volume_guard: Instant::now(),
+        ha,
+        pending_play: None,
     };
     app.start().await;
 
@@ -650,6 +658,8 @@ impl App {
             Command::BtRemove(i) => self.bt_remove(i),
             Command::OutputToggle => self.output_toggle(),
             Command::ParentsClose => self.close_parents(),
+            Command::HaDecide(all) => self.ha.decide(all),
+            Command::HaCancel => self.ha.end_pairing(),
         }
     }
 
@@ -684,20 +694,7 @@ impl App {
                 }
             }
             Remote::TogglePlay => self.toggle_play(),
-            Remote::Stop => {
-                self.save_progress(true);
-                match self.current.as_ref().map(|c| c.engine) {
-                    Some(EngineKind::Spotify) => self.spotify.send(SpotifyCmd::Pause),
-                    Some(EngineKind::Mpv) => self.mpv.send(MpvCmd::Stop),
-                    None => {}
-                }
-                self.current = None;
-                self.now = NowPlaying::default();
-                self.push_now();
-                if self.screen == Screen::Player {
-                    self.go(Screen::Home);
-                }
-            }
+            Remote::Stop => self.stop_remote(),
             Remote::Next => {
                 if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
                     self.spotify.send(SpotifyCmd::Next);
@@ -728,8 +725,159 @@ impl App {
                 }
                 self.reload().await;
             }
+            Remote::HaView(view) => {
+                if view != crate::ha::View::Hidden {
+                    // (Code und Schlüssel müssen lesbar sein)
+                    self.last_touch = Instant::now();
+                    self.set_display(true);
+                }
+                self.ui.send(UiMsg::Ha(view));
+            }
+            Remote::HaMessage { title, text, seconds } => {
+                self.last_touch = Instant::now();
+                self.set_display(true);
+                self.ui.send(UiMsg::HaMessage { title, text, seconds });
+            }
+            Remote::Control(c, reply) => {
+                let result = self.ha_control(c).await;
+                let _ = reply.send(result);
+            }
+            Remote::OutputChanged => {
+                // kurz warten, bis PipeWire den Ausgang gewechselt hat
+                let (bt, tx) = (self.bt.clone(), self.internal.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    let _ = tx.send(Internal::Settings(SettingsMsg::Bt(bt.status().await)));
+                });
+            }
         }
         self.publish();
+    }
+
+    /// Stopp von der Eltern-Seite oder aus Home Assistant
+    fn stop_remote(&mut self) {
+        self.save_progress(true);
+        match self.current.as_ref().map(|c| c.engine) {
+            Some(EngineKind::Spotify) => self.spotify.send(SpotifyCmd::Pause),
+            Some(EngineKind::Mpv) => self.mpv.send(MpvCmd::Stop),
+            None => {}
+        }
+        self.current = None;
+        self.now = NowPlaying::default();
+        self.push_now();
+        if self.screen == Screen::Player {
+            self.go(Screen::Home);
+        }
+    }
+
+    /// Steuerung aus Home Assistant; Err sagt, warum es gerade nicht geht (nie ein falsches „geklappt“)
+    async fn ha_control(&mut self, c: Control) -> Result<(), String> {
+        let playing = matches!(self.now.status, Status::Playing | Status::Loading);
+        let spotify_list = self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify && c.list);
+        match c {
+            Control::Play => match &self.current {
+                Some(_) if playing => Ok(()),
+                Some(_) => {
+                    self.toggle_play();
+                    Ok(())
+                }
+                None => {
+                    // nichts geladen: weiter mit dem zuletzt Gehörten (wie „Weiterhören“)
+                    let last = self
+                        .state
+                        .resume
+                        .iter()
+                        .filter(|(id, _)| self.media.item(id).is_some())
+                        .max_by_key(|(_, r)| r.updated)
+                        .map(|(id, _)| id.clone());
+                    match last {
+                        Some(id) => self.play_any(&id),
+                        None => Err("Nothing is loaded to play - start something on the box first".into()),
+                    }
+                }
+            },
+            Control::Pause => {
+                if self.current.is_some() && playing {
+                    self.toggle_play();
+                }
+                Ok(())
+            }
+            Control::Stop => {
+                self.stop_remote();
+                Ok(())
+            }
+            Control::Next | Control::Previous if !spotify_list => Err("Next and previous only work with Spotify albums and playlists".into()),
+            Control::Next => {
+                self.spotify.send(SpotifyCmd::Next);
+                Ok(())
+            }
+            Control::Previous => {
+                self.spotify.send(SpotifyCmd::Prev);
+                Ok(())
+            }
+            Control::Volume(v) => {
+                if self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some()) {
+                    return Err("The sleep timer is fading out right now".into());
+                }
+                self.volume = v;
+                self.apply_volume().await;
+                Ok(())
+            }
+            Control::Seek(ms) => match self.current.as_ref() {
+                None => Err("Nothing plays".into()),
+                Some(c) if c.live => Err("A live stream cannot be seeked".into()),
+                Some(c) if c.engine == EngineKind::Spotify => {
+                    let target = if self.now.duration_ms > 0 { ms.min(self.now.duration_ms.saturating_sub(1000)) } else { ms };
+                    self.spotify.send(SpotifyCmd::Seek(target));
+                    Ok(())
+                }
+                Some(_) => {
+                    self.mpv.send(MpvCmd::SeekTo(ms));
+                    Ok(())
+                }
+            },
+            Control::Item(id) => self.play_any(&id),
+        }
+    }
+
+    /// Einen Eintrag spielen, auch Podcasts und ARD-Sendungen (angefangene Folge, sonst die neueste)
+    fn play_any(&mut self, id: &str) -> Result<(), String> {
+        let Some(item) = self.media.item(id).cloned() else {
+            return Err("This entry is no longer in the library".into());
+        };
+        if item.source.has_episodes() {
+            if let Some(r) = self.state.resume.get(id).cloned()
+                && let Some(episode_id) = r.episode.clone()
+                && !r.episode_url.is_empty()
+            {
+                let episode = Episode {
+                    id: episode_id,
+                    title: r.episode_title.clone(),
+                    date: String::new(),
+                    duration: r.duration_ms / 1000,
+                    url: r.episode_url.clone(),
+                    image: r.episode_image.clone(),
+                };
+                self.play_episode(id, episode, item.title.clone(), Screen::Home);
+                return Ok(());
+            }
+            if let Some(Some(show)) = self.shows.get(id).cloned()
+                && let Some(newest) = show.episodes.first().cloned()
+            {
+                self.play_episode(id, newest, show.title.clone(), Screen::Home);
+                return Ok(());
+            }
+            self.pending_play = Some(id.to_string());
+            self.load_show(&item);
+            return Ok(());
+        }
+        if matches!(item.source, Source::Spotify { .. })
+            && let Some(problem) = self.spotify_problem()
+        {
+            return Err(problem.replace('\n', " "));
+        }
+        self.play_item(id, true, Screen::Home);
+        Ok(())
     }
 
     /// Neue Medienliste oder Einstellungen von der Eltern-Seite
@@ -805,6 +953,20 @@ impl App {
             ssid: self.settings.net.ssid.clone(),
             ip: self.settings.net.ip.clone(),
             headphones: self.settings.bt.paired.iter().find(|d| d.connected).map(|d| d.name.clone()).unwrap_or_default(),
+            source: self
+                .current
+                .as_ref()
+                .and_then(|c| self.media.item(&c.item))
+                .map(|i| match i.source {
+                    Source::Spotify { .. } => "spotify",
+                    Source::Podcast { .. } => "podcast",
+                    Source::Ard { .. } => "ard",
+                    Source::Radio { .. } => "radio",
+                })
+                .unwrap_or_default()
+                .to_string(),
+            artist: self.current.as_ref().and_then(|c| self.media.item(&c.item)).map(|i| i.artist.clone()).unwrap_or_default(),
+            display_on: self.display_on,
         };
         if let Ok(mut s) = self.shared.write() {
             *s = snapshot;
@@ -1002,10 +1164,21 @@ impl App {
                             self.item_covers.insert(item.clone(), show.image.clone());
                             self.push_home(false);
                         }
+                        let newest = show.episodes.first().cloned();
+                        let title = show.title.clone();
                         self.shows.insert(item.clone(), Some(show));
+                        if self.pending_play.as_deref() == Some(item.as_str()) {
+                            self.pending_play = None;
+                            if let Some(e) = newest {
+                                self.play_episode(&item, e, title, Screen::Home);
+                            }
+                        }
                     }
                     Err(e) => {
                         log::warn!("Folgen von {item}: {e}");
+                        if self.pending_play.as_deref() == Some(item.as_str()) {
+                            self.pending_play = None;
+                        }
                         if !matches!(self.shows.get(&item), Some(Some(_))) {
                             self.shows.insert(item.clone(), None);
                         }
