@@ -10,7 +10,7 @@ use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
 use crate::AppWindow;
 use crate::ha::View;
-use crate::ui::{BtData, NetData, NowData, NowKind, NowState, Screen, StageData, UiMsg, WifiData, apply_now};
+use crate::ui::{BtData, NetData, NowData, NowKind, NowState, Screen, SetupData, StageData, UiMsg, WifiData, apply_now};
 
 struct ShotPlatform {
     window: Rc<MinimalSoftwareWindow>,
@@ -126,9 +126,11 @@ fn base() -> Vec<UiMsg> {
         UiMsg::Speaking(String::new()),
         UiMsg::Popup(None),
         UiMsg::DisplayOff(false),
-        UiMsg::Goodbye(false),
+        UiMsg::Goodbye(false, false),
+        UiMsg::Updating(false),
         UiMsg::Parents(None),
         UiMsg::Busy(String::new()),
+        UiMsg::Wps(0),
         UiMsg::Output { field: false, state: 0 },
         UiMsg::Screen(Screen::Home),
     ]
@@ -155,6 +157,51 @@ fn headphones(connected: bool) -> Vec<BtData> {
 
 /// Erfundener Schlüssel für die Bilder (vier Zeichen je Gruppe wie auf der Eltern-Seite)
 const KEY: &str = "3f2a 9c41 d0b7 5e88 a1c6 7f30 2b9d e4a5 0c7e 81f2 46ad 9b13 c5e0 7a2f d816 3e94";
+
+/// Ein Schritt der Einrichtung (erfundene Adresse)
+fn setup(step: i32, change: impl FnOnce(&mut SetupData)) -> Vec<UiMsg> {
+    let mut d = SetupData {
+        step,
+        wifi: "Beispiel-WLAN".into(),
+        update: 1,
+        update_text: "Die Box ist auf dem neuesten Stand.".into(),
+        spotify_text: "noch nicht eingerichtet".into(),
+        address: "192.168.178.42".into(),
+        code: "482 913".into(),
+        ..SetupData::default()
+    };
+    change(&mut d);
+    vec![UiMsg::Setup(d), UiMsg::Screen(Screen::Setup)]
+}
+
+fn setup_scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
+    let qr = format!("http://192.168.178.42/#login={}", "0".repeat(64));
+    vec![
+        ("einrichtung-willkommen", setup(0, |_| {})),
+        ("einrichtung-wlan", setup(1, |d| d.wifi.clear())),
+        ("einrichtung-wlan-verbunden", setup(1, |_| {})),
+        ("einrichtung-wps", [setup(1, |d| d.wifi.clear()), vec![UiMsg::Wps(87)]].concat()),
+        ("einrichtung-name", [vec![UiMsg::SetupName("ZePoBox".into())], setup(2, |_| {})].concat()),
+        (
+            "einrichtung-update",
+            setup(3, |d| {
+                d.update = 2;
+                d.update_text = "Neue Version wird geladen.\nDie Box startet danach von selbst neu (5–15 Minuten).".into();
+            }),
+        ),
+        ("einrichtung-handy", setup(4, |d| d.url = qr.clone())),
+        (
+            "einrichtung-handy-verbunden",
+            setup(4, |d| {
+                d.phone = true;
+                d.spotify_ok = true;
+                d.spotify_text = "verbunden".into();
+                d.items = 12;
+            }),
+        ),
+        ("einrichtung-fertig", setup(5, |_| {})),
+    ]
+}
 
 fn scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
     let albums = stage(&[("Lumi 1: Der Mondgarten", 1), ("Lumi 2: Sternschnuppen", 1), ("Lumi 3: Die Nachtwolke", 1)], false);
@@ -183,11 +230,17 @@ fn scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
         ("titelliste", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
         ("player-radio", vec![UiMsg::Now(now("radio")), UiMsg::Screen(Screen::Player)]),
         ("hinweis", vec![UiMsg::Popup(Some("Spotify ist mit keinem Konto verbunden.\nEltern: in der Spotify-App das Gerät „ZePoBox“ wählen.".into()))]),
-        ("tschuess", vec![UiMsg::Goodbye(true)]),
+        ("tschuess", vec![UiMsg::Goodbye(true, false)]),
+        ("neustart", vec![UiMsg::Goodbye(true, true)]),
+        ("update-laeuft", vec![UiMsg::Updating(true)]),
         ("hoeren-mit-kopfhoerer", vec![UiMsg::Output { field: true, state: 1 }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
         ("einstellungen", vec![UiMsg::SettingsTitle("Einstellungen: zepobox - 192.168.178.42".into()), UiMsg::Screen(Screen::Settings)]),
         ("ausschalten", vec![UiMsg::Screen(Screen::Settings)]),
-        ("eltern-qr", vec![UiMsg::Screen(Screen::Settings), UiMsg::Parents(Some(format!("http://192.168.178.42/#login={}", "0".repeat(64))))]),
+        ("eltern-qr", vec![UiMsg::Screen(Screen::Settings), UiMsg::Parents(Some(crate::ui::LoginLink {
+                url: format!("http://192.168.178.42/#login={}", "0".repeat(64)),
+                address: "192.168.178.42".into(),
+                code: "482 913".into(),
+            }))]),
         ("ha-warten", vec![UiMsg::Ha(View::Waiting { seconds: 54, fingerprint: KEY.into() })]),
         (
             "ha-rechte",
@@ -219,4 +272,7 @@ fn scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
         ("bluetooth-suche", vec![UiMsg::Bt { powered: true, paired: headphones(false), found: vec![BtData { name: "Kopfhörer im Kopplungsmodus".into(), mac: "66:77:88:99:AA:BB".into(), connected: false, busy: false }], scanning: true }, UiMsg::Screen(Screen::Bluetooth)]),
         ("bluetooth-aus", vec![UiMsg::Bt { powered: false, paired: vec![], found: vec![], scanning: false }, UiMsg::Screen(Screen::Bluetooth)]),
     ]
+    .into_iter()
+    .chain(setup_scenes())
+    .collect()
 }

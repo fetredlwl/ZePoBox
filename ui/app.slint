@@ -1010,6 +1010,71 @@ component OutputCapsule inherits Rectangle {
     }
 }
 
+// ---------- Einrichtung einer neuen Box ----------
+
+// Großer Knopf des Assistenten (wie „OK“ im Hinweis: Apricot mit Schatten; `soft`: hell)
+component SetupButton inherits PressButton {
+    in property <string> text;
+    in property <bool> soft: false;
+    height: 60px;
+    min-width: slabel.preferred-width + 56px;
+    fill: root.soft ? T.row : T.apricot;
+    shadow: 5px;
+    shadow-color: root.soft ? T.shadow : T.apricot-shadow;
+    slabel := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        font-size: 21px;
+        font-weight: 700;
+        color: T.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Eine Zeile der Liste „Was noch fehlt“ (Haken oder leerer Kreis)
+component SetupCheck inherits HorizontalLayout {
+    in property <bool> ok;
+    in property <string> label;
+    in property <string> detail;
+    spacing: 12px;
+    height: 40px;
+    Rectangle {
+        width: 30px;
+        height: 30px;
+        y: 5px;
+        border-radius: 15px;
+        background: root.ok ? #3ccb7f : transparent;
+        border-width: root.ok ? 0px : 2px;
+        border-color: T.ink.with-alpha(0.35);
+        if root.ok: Glyph {
+            d: Icons.check;
+            ink: #ffffff;
+            size: 20px;
+            line: 3;
+            x: 5px;
+            y: 5px;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Text {
+            text: root.label;
+            font-size: 19px;
+            font-weight: 600;
+            color: T.ink;
+            overflow: elide;
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            font-size: 14px;
+            color: T.ink.with-alpha(0.7);
+            overflow: elide;
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "ZePoBox";
     preferred-width: 800px;
@@ -1061,6 +1126,12 @@ export component AppWindow inherits Window {
     in property <string> popup-text;
     in property <bool> display-off;
     in property <bool> goodbye;
+    // „Tschüss!“ beim Neustart: „Bis gleich!“
+    in property <bool> goodbye-reboot;
+    // Name der Box (aus dem Assistenten bzw. von der Eltern-Seite)
+    in property <string> box-name: "ZePoBox";
+    // Das Update läuft: Hinweis über allem, bis die Box neu startet
+    in property <bool> updating;
 
     callback category-chosen(int);
     callback home-open(int);
@@ -1107,7 +1178,10 @@ export component AppWindow inherits Window {
     in property <bool> parents-visible;
     in property <string> parents-url;
     in property <image> parents-qr;
-    in-out property <int> parents-seconds: 60;
+    in-out property <int> parents-seconds: 120;
+    // Ohne Kamera: Adresse und Code zum Abtippen
+    in property <string> parents-address;
+    in property <string> parents-code;
     in property <string> busy-text;
     // Home Assistant koppeln: 0 zu, 1 wartet auf Home Assistant, 2 Rechte erlauben?, 3 Code zeigen
     in property <int> ha-stage;
@@ -1144,6 +1218,31 @@ export component AppWindow inherits Window {
     callback parents-close;
     callback ha-decide(bool);
     callback ha-cancel;
+
+    // ---------- Einrichtung (neue Box) ----------
+    // Schritt: 0 Willkommen, 1 WLAN, 2 Name, 3 Update, 4 Handy, 5 Fertig
+    in property <int> setup-step;
+    in property <string> setup-wifi;
+    in-out property <string> setup-name;
+    // 0 prüft, 1 aktuell, 2 lädt, 3 ging nicht
+    in property <int> setup-update;
+    in property <string> setup-update-text;
+    in property <string> setup-url;
+    in property <string> setup-address;
+    in property <string> setup-code;
+    in property <image> setup-qr;
+    in property <bool> setup-phone;
+    in property <bool> setup-spotify-ok;
+    in property <string> setup-spotify-text;
+    in property <int> setup-items;
+    callback setup-next;
+    // WPS: Sekunden, bis die Box aufgibt (0: kein Hinweis)
+    in property <int> wps-seconds;
+    callback wifi-wps;
+    callback wps-cancel;
+    callback setup-choose-wifi;
+    callback setup-name-done;
+    callback setup-new-qr;
 
     // Passwort gültig? (8–63 Zeichen bzw. 64 Hex; offenes Netz: leer)
     property <bool> form-valid: (!root.form-ask-ssid || root.form-ssid != "")
@@ -1993,6 +2092,15 @@ export component AppWindow inherits Window {
             }
             DButton {
                 y: 2px;
+                text: "WPS";
+                icon: DIcons.wifi;
+                outline: true;
+                clicked => {
+                    root.wifi-wps();
+                }
+            }
+            DButton {
+                y: 2px;
                 text: "Netz hinzufügen";
                 icon: DIcons.plus;
                 clicked => {
@@ -2387,6 +2495,462 @@ export component AppWindow inherits Window {
         }
     }
 
+    // ---------- Einrichtung einer neuen Box (Willkommen, WLAN, Update, Handy, Fertig) ----------
+    if root.screen == 8 && root.setup-step != 2: Rectangle {
+        TouchArea { }
+        // wo wir sind: sechs Punkte
+        HorizontalLayout {
+            y: 16px;
+            height: 12px;
+            alignment: center;
+            spacing: 10px;
+            for i in 6: Rectangle {
+                width: i == root.setup-step ? 32px : 12px;
+                border-radius: 6px;
+                background: i <= root.setup-step ? T.apricot : T.cream.with-alpha(0.6);
+            }
+        }
+        Rectangle {
+            width: Math.min(740px, parent.width - 40px);
+            height: Math.min(420px, parent.height - 60px);
+            x: (parent.width - self.width) / 2;
+            y: 44px + (parent.height - 44px - self.height - 16px) / 2;
+            border-radius: 32px;
+            background: T.cream;
+            drop-shadow-color: T.shadow;
+            drop-shadow-offset-y: 8px;
+
+            // 0 · Willkommen
+            if root.setup-step == 0: VerticalLayout {
+                padding: 36px;
+                spacing: 18px;
+                Text {
+                    text: "Hallo! Ich bin deine neue ZePoBox.";
+                    font-size: 32px;
+                    font-weight: 600;
+                    color: T.ink;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "In drei kurzen Schritten bin ich bereit: WLAN, Name, Update.\nDanach geht es bequem am Handy weiter: Spotify einrichten und die ersten Hörspiele auf die Box bringen.";
+                    font-size: 20px;
+                    color: T.ink;
+                    wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    alignment: end;
+                    SetupButton {
+                        width: 240px;
+                        text: "Los geht's";
+                        clicked => {
+                            root.setup-next();
+                        }
+                    }
+                }
+            }
+
+            // 1 · WLAN
+            if root.setup-step == 1: VerticalLayout {
+                padding: 36px;
+                spacing: 18px;
+                Text {
+                    text: "WLAN";
+                    font-size: 32px;
+                    font-weight: 600;
+                    color: T.ink;
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    Glyph {
+                        d: DIcons.wifi;
+                        ink: root.setup-wifi != "" ? #3ccb7f : T.ink.with-alpha(0.4);
+                        size: 44px;
+                        solid: true;
+                    }
+                    Text {
+                        text: root.setup-wifi != ""
+                            ? "Verbunden mit „" + root.setup-wifi + "“."
+                            : "Die Box braucht Internet. Wähle dein WLAN und tippe das Passwort ein – oder nimm die WPS-Taste am Router, dann geht es ohne Passwort.";
+                        font-size: 20px;
+                        color: T.ink;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 16px;
+                    if root.setup-wifi == "": SetupButton {
+                        soft: true;
+                        width: 240px;
+                        text: "WPS-Taste";
+                        clicked => {
+                            root.wifi-wps();
+                        }
+                    }
+                    if root.setup-wifi != "": SetupButton {
+                        soft: true;
+                        width: 240px;
+                        text: "Anderes WLAN";
+                        clicked => {
+                            root.setup-choose-wifi();
+                        }
+                    }
+                    SetupButton {
+                        width: 240px;
+                        text: root.setup-wifi != "" ? "Weiter" : "WLAN wählen";
+                        clicked => {
+                            if root.setup-wifi != "" {
+                                root.setup-next();
+                            } else {
+                                root.setup-choose-wifi();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3 · Update
+            if root.setup-step == 3: VerticalLayout {
+                padding: 36px;
+                spacing: 18px;
+                Text {
+                    text: "Update";
+                    font-size: 32px;
+                    font-weight: 600;
+                    color: T.ink;
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    Rectangle {
+                        width: 44px;
+                        height: 44px;
+                        border-radius: 22px;
+                        background: root.setup-update == 1 ? #3ccb7f : root.setup-update == 3 ? T.ink.with-alpha(0.25) : T.apricot;
+                        opacity: (root.setup-update == 0 || root.setup-update == 2) && !pulse.on ? 0.35 : 1;
+                        pulse := Timer {
+                            property <bool> on: true;
+                            interval: 600ms;
+                            running: root.screen == 8 && (root.setup-update == 0 || root.setup-update == 2);
+                            triggered => {
+                                self.on = !self.on;
+                            }
+                        }
+                        if root.setup-update == 1: Glyph {
+                            d: Icons.check;
+                            ink: #ffffff;
+                            size: 28px;
+                            line: 3;
+                            x: 8px;
+                            y: 8px;
+                        }
+                    }
+                    Text {
+                        text: root.setup-update-text;
+                        font-size: 20px;
+                        color: T.ink;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.setup-update == 2: Text {
+                    text: "Bitte den Strom nicht abziehen.";
+                    font-size: 17px;
+                    color: T.ink.with-alpha(0.7);
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    alignment: end;
+                    SetupButton {
+                        width: 240px;
+                        text: "Weiter";
+                        enabled: root.setup-update == 1 || root.setup-update == 3;
+                        clicked => {
+                            root.setup-next();
+                        }
+                    }
+                }
+            }
+
+            // 4 · Weiter am Handy: QR-Code, dann was noch fehlt
+            if root.setup-step == 4: Rectangle {
+                property <length> qr: Math.min(260px, self.height - 56px);
+                Rectangle {
+                    x: 28px;
+                    y: (parent.height - self.height) / 2;
+                    width: parent.qr;
+                    height: parent.qr;
+                    border-radius: 20px;
+                    background: #ffffff;
+                    border-width: 1px;
+                    border-color: #00000014;
+                    if root.setup-url != "" && !root.setup-phone: Image {
+                        x: 14px;
+                        y: 14px;
+                        width: parent.width - 28px;
+                        height: parent.height - 28px;
+                        source: root.setup-qr;
+                        image-rendering: pixelated;
+                    }
+                    if root.setup-phone: VerticalLayout {
+                        alignment: center;
+                        spacing: 12px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 84px;
+                                height: 84px;
+                                border-radius: 42px;
+                                background: #3ccb7f;
+                                Glyph {
+                                    d: Icons.check;
+                                    ink: #ffffff;
+                                    size: 52px;
+                                    line: 3;
+                                    x: 16px;
+                                    y: 16px;
+                                }
+                            }
+                        }
+                        Text {
+                            text: "Handy verbunden";
+                            font-size: 20px;
+                            font-weight: 600;
+                            color: T.ink;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    if root.setup-url == "" && !root.setup-phone: Text {
+                        x: 16px;
+                        width: parent.width - 32px;
+                        height: parent.height;
+                        text: "Die Box ist gerade nicht im WLAN.";
+                        font-size: 18px;
+                        color: T.ink;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                VerticalLayout {
+                    x: 28px + parent.qr + 28px;
+                    y: 28px;
+                    width: parent.width - self.x - 28px;
+                    height: parent.height - 56px;
+                    spacing: 6px;
+                    Text {
+                        text: root.setup-phone ? "Weiter am Handy" : "Spotify und Hörspiele";
+                        font-size: 28px;
+                        font-weight: 600;
+                        color: T.ink;
+                    }
+                    Text {
+                        text: root.setup-phone
+                            ? "Am Handy verbindest du jetzt Spotify und holst die ersten Hörspiele auf die Box. Hier siehst du, was schon klappt."
+                            : "Das geht am Handy: Code mit der Handy-Kamera scannen (das Handy muss im selben WLAN sein).";
+                        font-size: 17px;
+                        color: T.ink;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 6px; }
+                    SetupCheck {
+                        ok: true;
+                        label: "WLAN";
+                        detail: root.setup-wifi;
+                    }
+                    SetupCheck {
+                        ok: root.setup-spotify-ok;
+                        label: "Spotify";
+                        detail: root.setup-spotify-text;
+                    }
+                    SetupCheck {
+                        ok: root.setup-items > 0;
+                        label: "Hörspiele und Musik";
+                        detail: root.setup-items == 0 ? "noch keine auf der Box" : root.setup-items == 1 ? "1 Eintrag" : root.setup-items + " Einträge";
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    if root.setup-url != "": Text {
+                        text: "Ohne Kamera: im Browser " + root.setup-address + " öffnen\nund den Code " + root.setup-code + " eingeben.";
+                        font-size: 15px;
+                        color: T.ink.with-alpha(0.75);
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 14px;
+                        alignment: end;
+                        if root.setup-phone: SetupButton {
+                            soft: true;
+                            horizontal-stretch: 1;
+                            text: "Noch ein Handy";
+                            clicked => {
+                                root.setup-new-qr();
+                            }
+                        }
+                        if root.setup-url == "" && !root.setup-phone: SetupButton {
+                            soft: true;
+                            horizontal-stretch: 1;
+                            text: "WLAN";
+                            clicked => {
+                                root.setup-choose-wifi();
+                            }
+                        }
+                        SetupButton {
+                            soft: !root.setup-phone;
+                            horizontal-stretch: 1;
+                            text: root.setup-phone ? "Fertig" : "Später";
+                            clicked => {
+                                root.setup-next();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5 · Fertig, mit dem Weg zur Eltern-Seite (ohne Adressen: die braucht niemand)
+            if root.setup-step == 5: VerticalLayout {
+                padding: 32px;
+                padding-bottom: 28px;
+                spacing: 12px;
+                Text {
+                    text: "Fertig! " + root.box-name + " ist bereit.";
+                    font-size: 32px;
+                    font-weight: 600;
+                    color: T.ink;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.setup-items == 0
+                        ? "Noch sind keine Hörspiele drauf. Die kommen über das Handy dazu – so geht das, auch später:"
+                        : "Neue Hörspiele, Musik und Radio kommen über das Handy dazu – so geht das:";
+                    font-size: 18px;
+                    color: T.ink;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    border-radius: 14px;
+                    background: T.row;
+                    height: way.preferred-height + 20px;
+                    way := VerticalLayout {
+                        x: 16px;
+                        y: 10px;
+                        width: parent.width - 32px;
+                        spacing: 6px;
+                        for line[i] in [
+                            "3 Sekunden auf das WLAN-Zeichen oben drücken",
+                            "„Eltern-WebApp“ antippen",
+                            "Den Code mit der Handy-Kamera scannen",
+                        ]: HorizontalLayout {
+                            spacing: 12px;
+                            Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 14px;
+                                background: T.ink;
+                                Text {
+                                    text: i + 1;
+                                    color: T.row;
+                                    font-size: 16px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Text {
+                                text: line;
+                                font-size: 18px;
+                                color: T.ink;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 16px;
+                    if root.setup-items == 0: SetupButton {
+                        soft: true;
+                        width: 260px;
+                        text: "Jetzt am Handy";
+                        clicked => {
+                            root.settings-tile(3);
+                        }
+                    }
+                    SetupButton {
+                        width: 240px;
+                        text: "Los geht's";
+                        clicked => {
+                            root.setup-next();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Einrichtung: Name der Box (Bildschirmtastatur) ----------
+    if root.screen == 8 && root.setup-step == 2: Rectangle {
+        background: D.bg;
+        TouchArea { }
+        Rectangle {
+            y: 0px;
+            width: parent.width;
+            height: 56px;
+            background: D.bar;
+            Text {
+                x: 20px;
+                text: "Wie soll die Box heißen?";
+                color: D.text;
+                font-size: 20px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        VerticalLayout {
+            x: 16px;
+            y: 64px;
+            width: parent.width - 32px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 12px;
+                DField {
+                    horizontal-stretch: 1;
+                    text: root.setup-name;
+                    placeholder: "Name der Box";
+                    focused: true;
+                }
+                DButton {
+                    height: 56px;
+                    width: 160px;
+                    font: 18px;
+                    text: "Weiter";
+                    enabled: root.setup-name != "";
+                    clicked => {
+                        root.setup-name-done();
+                    }
+                }
+            }
+            Text {
+                text: "So heißt die Box in der Spotify-App und auf der Eltern-Seite.";
+                color: D.muted;
+                font-size: 15px;
+                wrap: word-wrap;
+            }
+        }
+        Keyboard {
+            y: parent.height - self.height;
+            width: parent.width;
+            height: 228px;
+            rows: root.keyboard;
+            key(v) => {
+                root.key-pressed(v);
+            }
+        }
+    }
+
     // ---------- Neustart / Ausschalten (ion-alert) ----------
     if root.power-dialog: Rectangle {
         background: #00000099;
@@ -2415,7 +2979,7 @@ export component AppWindow inherits Window {
                 x: 24px;
                 y: 64px;
                 width: parent.width - 48px;
-                text: "ZePoBox neu starten oder ausschalten?";
+                text: root.box-name + " neu starten oder ausschalten?";
                 color: D.muted;
                 font-size: 17px;
                 wrap: word-wrap;
@@ -2572,7 +3136,7 @@ export component AppWindow inherits Window {
                     color: T.ink;
                 }
                 Text {
-                    text: "Mit dem Smartphone scannen oder im Browser öffnen:";
+                    text: "Mit der Handy-Kamera scannen. Ohne Kamera: im Browser öffnen und den Code eingeben:";
                     font-size: 17px;
                     font-weight: 500;
                     color: T.ink;
@@ -2581,15 +3145,24 @@ export component AppWindow inherits Window {
                 Rectangle {
                     border-radius: 10px;
                     background: #2a214014;
-                    height: urltext.preferred-height + 16px;
-                    urltext := Text {
+                    height: pcol.preferred-height + 16px;
+                    pcol := VerticalLayout {
                         x: 12px;
+                        y: 8px;
                         width: parent.width - 24px;
-                        text: root.parents-url;
-                        font-size: 15px;
-                        color: T.ink;
-                        wrap: char-wrap;
-                        vertical-alignment: center;
+                        Text {
+                            text: root.parents-address;
+                            font-size: 20px;
+                            font-weight: 600;
+                            color: T.ink;
+                            wrap: char-wrap;
+                        }
+                        Text {
+                            text: "Code " + root.parents-code;
+                            font-size: 20px;
+                            font-weight: 600;
+                            color: T.ink;
+                        }
                     }
                 }
                 Text {
@@ -2618,6 +3191,66 @@ export component AppWindow inherits Window {
                         color: T.cream;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- WPS: auf die Taste am Router warten ----------
+    if root.wps-seconds > 0: Rectangle {
+        background: #000000b3;
+        TouchArea { }
+        Rectangle {
+            width: Math.min(560px, parent.width - 40px);
+            height: wcol.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 8px;
+            background: #1e1e1e;
+            wcol := VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                HorizontalLayout {
+                    spacing: 16px;
+                    Glyph {
+                        d: DIcons.wifi;
+                        ink: D.primary;
+                        size: 40px;
+                        solid: true;
+                    }
+                    Text {
+                        text: "Drücke jetzt die WPS-Taste an deinem Router.";
+                        color: D.text;
+                        font-size: 22px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: "Sie heißt meist „WPS“ oder zeigt zwei Pfeile im Kreis; bei der Fritz!Box: kurz die Taste „Connect“ bzw. „WPS“ drücken. Die Box holt sich dann WLAN-Name und Passwort selbst.";
+                    color: D.muted;
+                    font-size: 16px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Noch " + root.wps-seconds + " Sekunden";
+                        color: D.text;
+                        font-size: 18px;
+                        vertical-alignment: center;
+                    }
+                    DButton {
+                        height: 48px;
+                        font: 17px;
+                        text: "Abbrechen";
+                        outline: true;
+                        clicked => {
+                            root.wps-cancel();
+                        }
                     }
                 }
             }
@@ -2925,6 +3558,51 @@ export component AppWindow inherits Window {
         }
     }
 
+    // ---------- Update läuft: bitte nicht ausschalten ----------
+    if root.updating: Rectangle {
+        background: T.night;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: T.background;
+            image-fit: ImageFit.cover;
+        }
+        TouchArea { }
+        Rectangle {
+            width: Math.min(600px, parent.width - 48px);
+            height: ucol.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 32px;
+            background: T.cream;
+            drop-shadow-color: T.shadow;
+            drop-shadow-offset-y: 8px;
+            ucol := VerticalLayout {
+                padding: 32px;
+                spacing: 12px;
+                Text {
+                    text: root.box-name + " bekommt ein Update";
+                    font-size: 28px;
+                    font-weight: 600;
+                    color: T.ink;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Das dauert ein paar Minuten. Danach startet die Box von selbst neu.";
+                    font-size: 19px;
+                    color: T.ink;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Bitte nicht ausschalten.";
+                    font-size: 19px;
+                    font-weight: 600;
+                    color: T.ink;
+                }
+            }
+        }
+    }
+
     // ---------- Tschüss ----------
     if root.goodbye: Rectangle {
         background: T.night;
@@ -2935,13 +3613,22 @@ export component AppWindow inherits Window {
             image-fit: ImageFit.cover;
         }
         TouchArea { }
-        Text {
-            text: "Tschüss!";
-            font-size: 44px;
-            font-weight: 700;
-            color: T.on-band;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+        VerticalLayout {
+            alignment: center;
+            spacing: 10px;
+            Text {
+                text: root.goodbye-reboot ? "Bis gleich!" : "Tschüss!";
+                font-size: 44px;
+                font-weight: 700;
+                color: T.on-band;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: root.box-name + (root.goodbye-reboot ? " startet neu …" : " schaltet sich aus.");
+                font-size: 22px;
+                color: T.on-band;
+                horizontal-alignment: center;
+            }
         }
     }
 

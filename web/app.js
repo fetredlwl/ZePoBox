@@ -75,13 +75,15 @@ const PAGES = {
   bibliothek: { title: 'Bibliothek', render: pageLibrary },
   einstellungen: { title: 'Einstellungen', render: pageSettings },
   spotify: { parent: 'bibliothek', title: 'Spotify einrichten', icon: 'music', render: pageSpotify },
+  inhalte: { parent: 'bibliothek', title: 'Inhalte auf die Box bringen', icon: 'bulb', sub: 'Ideen und Anleitung', render: pageContent },
+  einrichten: { parent: 'start', title: 'Box einrichten', icon: 'check', render: pageSetup },
   lautstaerke: { parent: 'einstellungen', title: 'Lautstärke', icon: 'vol', sub: 'Jetzt, Maximum (Hörschutz), beim Start', render: pageVolume },
   bluetooth: { parent: 'einstellungen', title: 'Bluetooth', icon: 'bt', sub: 'Kopfhörer koppeln', render: pageBt },
   autoaus: { parent: 'einstellungen', title: 'Automatisch ausschalten', icon: 'moon', sub: 'Ohne Wiedergabe, Display', render: pageAutoOff },
   neustart: { parent: 'einstellungen', title: 'Neu starten & Ausschalten', icon: 'power', sub: 'Die ganze Box', render: pagePower },
   wlan: { parent: 'einstellungen', title: 'WLAN', icon: 'wifi', sub: 'Netze und Adresse der Box', render: pageWifi },
   passwort: { parent: 'einstellungen', title: 'Passwort & Anmeldung', icon: 'lock', sub: 'Freiwillig, für den PC', render: pagePassword },
-  ueber: { parent: 'einstellungen', title: 'Über die Box', icon: 'info', sub: 'Version, Adresse, Lizenzen', render: pageAbout },
+  ueber: { parent: 'einstellungen', title: 'Über die Box', icon: 'info', sub: 'Name, Version, Lizenzen', render: pageAbout },
   updates: { parent: 'einstellungen', title: 'Updates', icon: 'sync', sub: 'Neue Version holen', render: pageUpdates },
   backup: { parent: 'einstellungen', title: 'Backup', icon: 'save', sub: 'Sichern und zurückholen', render: pageBackup },
   protokolle: { parent: 'einstellungen', title: 'Protokolle', icon: 'doc', sub: 'Was die Box zuletzt gemeldet hat', render: pageLogs },
@@ -156,7 +158,7 @@ function renderChrome(id) {
   $('#tabbar').innerHTML = AREAS.map(
     (a) => `<button class="tab" data-go="${a.id}" ${a.id === area ? 'aria-current="page"' : ''}><span class="pill">${icon(a.icon, 21)}</span><span>${a.title}</span></button>`,
   ).join('')
-  $('#sidebar').innerHTML = `<div class="brand"><span class="brand-dot"><img src="logo.svg" alt=""></span>ZePoBox</div>
+  $('#sidebar').innerHTML = `<div class="brand"><span class="brand-dot"><img src="logo.svg" alt=""></span>${esc(app.snap?.box_name || 'ZePoBox')}</div>
     ${AREAS.map((a) => `<button class="side-link" data-go="${a.id}" ${a.id === area ? 'aria-current="page"' : ''}>${icon(a.icon)}${a.title}</button>`).join('')}`
   for (const el of $$('[data-go]')) el.onclick = () => go(el.dataset.go)
 }
@@ -274,12 +276,24 @@ function renderLogin(message = '') {
     <div class="logo"><img src="logo.svg" alt=""></div>
     <div class="login-head"><h1>ZePoBox</h1><p class="help">Die Eltern-Seite der Box</p></div>
     ${message ? `<p class="login-msg">${esc(message)}</p>` : ''}
+    <form class="card" id="code-form"><div class="field"><label for="code">Code vom Display</label>
+      <div class="input-wrap"><input class="input mono" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456" required></div></div>
+      <button class="btn primary block" type="submit">Anmelden</button></form>
     ${app.hasPassword ? `<form class="card" id="login-form"><div class="field"><label for="pw">Passwort</label>
       <div class="input-wrap"><input class="input" id="pw" type="password" autocomplete="current-password" required></div></div>
       <button class="btn primary block" type="submit">Anmelden</button></form>` : ''}
-    <div class="login-other"><p class="eyebrow">${app.hasPassword ? 'Oder' : 'So meldest du dich an'}</p>
-      <div class="entry">${icon('mobile', 22)}<span class="lbl"><b>QR-Code am Display</b><small>Am Display lange (3 Sekunden) auf das WLAN-Zeichen oben rechts drücken, dann „Eltern-WebApp“ antippen und den QR-Code mit dem Handy scannen.</small></span></div>
+    <div class="login-other"><p class="eyebrow">So kommst du an den Code</p>
+      <div class="entry">${icon('mobile', 22)}<span class="lbl"><b>QR-Code oder Code am Display</b><small>Am Display lange (3 Sekunden) auf das WLAN-Zeichen oben rechts drücken, dann „Eltern-WebApp“ antippen. Den QR-Code mit dem Handy scannen – oder den Code darunter hier eingeben.</small></span></div>
     </div></div>`
+  $('#code-form').addEventListener('submit', async (e) => {
+    e.preventDefault()
+    const btn = $('#code-form button')
+    btn.disabled = true
+    const r = await api('/api/login/code', { method: 'POST', body: { code: $('#code').value } })
+    btn.disabled = false
+    if (!r.ok) return renderLogin(errText(r))
+    loggedIn(r.body)
+  })
   $('#login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault()
     const btn = $('#login-form button')
@@ -291,11 +305,16 @@ function renderLogin(message = '') {
   })
 }
 
-function loggedIn(body) {
+async function loggedIn(body) {
   $('#shell').classList.remove('no-nav')
   app.csrf = body.csrf
   app.hasPassword = !!body.hasPassword
   if (!PAGES[currentId()] || location.hash.startsWith('#login')) history.replaceState(null, '', '#/start')
+  // Neue Box: gleich in den Assistenten
+  if (currentId() === 'start') {
+    const r = await api('/api/setup')
+    if (r.ok && !r.body.done) history.replaceState(null, '', '#/einrichten')
+  }
   route()
 }
 
@@ -414,7 +433,9 @@ async function refreshStart() {
   if (!s || currentId() !== 'start') return
   const spotifyWarn = s.spotify !== 'ready' && s.spotify !== 'off' && s.spotify !== 'starting'
   main.innerHTML = `
-    ${spotifyWarn ? `<button class="notice-body notice" data-go="spotify">${icon('music', 20)}<span><b>Spotify: ${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</b><small>Hier tippen, um Spotify einzurichten.</small></span></button>` : ''}
+    ${s.setup ? `<button class="notice-body notice" data-go="einrichten">${icon('check', 20)}<span><b>Einrichtung fortsetzen</b><small>Noch ein paar Schritte, dann ist die Box bereit.</small></span></button>` : ''}
+    ${!s.setup && !s.items ? `<button class="notice-body notice" data-go="inhalte">${icon('bulb', 20)}<span><b>Noch keine Hörspiele auf der Box</b><small>Hier tippen: so kommen Hörspiele, Musik und Radio drauf.</small></span></button>` : ''}
+    ${spotifyWarn && !s.setup ? `<button class="notice-body notice" data-go="spotify">${icon('music', 20)}<span><b>Spotify: ${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</b><small>Hier tippen, um Spotify einzurichten.</small></span></button>` : ''}
     ${nowCard(s)}
     ${sleepCard(s)}
     <div class="tiles">
@@ -479,8 +500,8 @@ async function pageLibrary(main) {
   main.innerHTML = `
     <div class="pills" role="tablist">${CATS.map(([id, name]) => `<button role="tab" data-cat="${id}" aria-selected="${id === app.libCat}">${name} (${app.media.items.filter((i) => i.category === id).length})</button>`).join('')}</div>
     <div class="btns"><button class="btn primary" id="add">${icon('plus', 18)}Hinzufügen</button></div>
-    <div class="covers">${items.length ? items.map((i) => coverTile(i)).join('') : `<p class="covers-empty help">Hier ist noch nichts. Mit „Hinzufügen“ einen Link einfügen.</p>`}</div>
-    ${card('', `<div class="navlist"><button class="navrow" data-go="spotify"><span class="tile">${icon('music', 18)}</span><span class="lbl"><b>Spotify einrichten</b><small>${esc(SPOTIFY_TEXT[s.spotify] || '')}</small></span><span class="chev">${icon('chevron', 18)}</span></button></div>`, 'nav-card')}`
+    <div class="covers">${items.length ? items.map((i) => coverTile(i)).join('') : `<p class="covers-empty help">Hier ist noch nichts. Mit „Hinzufügen“ einen Link einfügen – wie das geht, steht unter „Ideen“.</p>`}</div>
+    ${card('', `<div class="navlist">${navRow('inhalte')}<button class="navrow" data-go="spotify"><span class="tile">${icon('music', 18)}</span><span class="lbl"><b>Spotify einrichten</b><small>${esc(SPOTIFY_TEXT[s.spotify] || '')}</small></span><span class="chev">${icon('chevron', 18)}</span></button></div>`, 'nav-card')}`
   for (const b of $$('[data-cat]', main)) b.onclick = () => ((app.libCat = b.dataset.cat), pageLibrary(main))
   $('#add', main).onclick = () => openAddSheet(main)
   for (const t of $$('[data-item]', main)) t.onclick = () => openItemSheet(app.media.items.find((i) => i.id === t.dataset.item), main)
@@ -540,10 +561,17 @@ function openItemSheet(item, main) {
   })
 }
 
-function openAddSheet(main) {
+const ADD_HINT = {
+  spotify: ['Link aus der Spotify-App: Album, Playlist oder Hörbuch › ⋯ › Teilen › Link kopieren.', 'https://open.spotify.com/album/…'],
+  ard: ['Link einer Sendung aus der ARD Audiothek (Seite der Sendung, nicht einer einzelnen Folge).', 'https://www.ardaudiothek.de/sendung/…'],
+  podcast: ['Adresse des Podcast-Feeds (RSS), steht meist bei „Abonnieren“ oder „RSS“.', 'https://…/feed.xml'],
+  radio: ['Stream-Adresse des Senders (endet oft auf .mp3, .aac oder .m3u).', 'https://…/stream.mp3'],
+}
+function openAddSheet(main, kind = '', after = null) {
+  const [hint, ph] = ADD_HINT[kind] || ['Link einfügen: Spotify (Album, Playlist, Hörbuch), ARD Audiothek (Sendung), Podcast-Feed oder Radio-Stream.', 'https://open.spotify.com/album/…']
   openSheet(`<h2>Hinzufügen</h2>
-    <p class="help tight">Link einfügen: Spotify (Album, Playlist, Hörbuch), ARD Audiothek (Sendung), Podcast-Feed oder Radio-Stream.</p>
-    <div class="field"><label for="a-link">Link</label><input class="input" id="a-link" maxlength="2000" placeholder="https://open.spotify.com/album/…" autocomplete="off"></div>
+    <p class="help tight">${esc(hint)}</p>
+    <div class="field"><label for="a-link">Link</label><input class="input" id="a-link" maxlength="2000" placeholder="${esc(ph)}" autocomplete="off"></div>
     <div class="btns"><button class="btn primary" id="a-check">Prüfen</button></div><div id="a-more"></div>`, (s, close) => {
     $('#a-check', s).onclick = async () => {
       const btn = $('#a-check', s)
@@ -562,7 +590,8 @@ function openAddSheet(main) {
         if (await saveMedia([...app.media.items, full], 'Hinzugefügt')) {
           app.libCat = full.category
           close()
-          pageLibrary(main)
+          if (after) after()
+          else pageLibrary(main)
         }
       }
     }
@@ -581,8 +610,9 @@ async function pageSpotify(main) {
     if (sp.state === 'ready') {
       main.innerHTML = card('', `<div class="now-empty"><div class="mupi-circle">${icon('check', 40)}</div><b>Spotify ist eingerichtet</b>
         <small>Die Box heißt in der Spotify-App „${esc(sp.deviceName)}“. Der Spotify-Player erneuert sich von selbst.</small></div>
-        <div class="btns"><button class="btn" id="newkey">Neuen Schlüssel eingeben</button></div>`)
+        <div class="btns">${app.snap?.setup ? `<button class="btn primary" data-go="einrichten">Weiter mit der Einrichtung</button>` : ''}<button class="btn" id="newkey">Neuen Schlüssel eingeben</button></div>`)
       $('#newkey').onclick = () => drawSteps(sp, true)
+      for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
       return
     }
     drawSteps(sp, false)
@@ -617,6 +647,151 @@ async function pageSpotify(main) {
   }
   await draw()
   every(3000, () => draw(true))
+}
+
+/* ---------- Einrichtung einer neuen Box (nach dem QR-Code am Display) ---------- */
+
+async function pageSetup(main) {
+  let shown = ''
+  // (nur neu zeichnen, wenn sich etwas geändert hat: sonst ginge ein Tipp ins Leere)
+  const show = (html) => {
+    if (html === shown) return false
+    shown = html
+    main.innerHTML = html
+    return true
+  }
+  const draw = async () => {
+    if (currentId() !== 'einrichten') return
+    const s = await loadSnap()
+    if (!s) return
+    if (!s.setup) {
+      if (!show(card('', `<div class="now-empty"><div class="mupi-circle">${icon('check', 40)}</div><b>Die Box ist eingerichtet</b>
+        <small>Alles Weitere findest du unter Bibliothek und Einstellungen.</small></div>
+        <div class="btns"><button class="btn primary" data-go="inhalte">Inhalte hinzufügen</button><button class="btn" data-go="start">Zur Startseite</button></div>`)))
+        return
+      for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+      return
+    }
+    const spotifyOk = s.spotify === 'ready'
+    const steps = [
+      {
+        done: spotifyOk,
+        title: 'Spotify verbinden',
+        text: spotifyOk ? `Verbunden. In der Spotify-App heißt die Box „${esc(s.box_name)}“.` : `Für Hörspiele und Musik von Spotify (Konto mit Premium). Ohne Spotify gehen ARD Audiothek, Podcasts und Radio trotzdem.`,
+        go: 'spotify',
+        btn: spotifyOk ? 'Ansehen' : 'Einrichten',
+      },
+      {
+        done: s.items > 0,
+        title: 'Hörspiele und Musik auf die Box',
+        text: s.items > 0 ? `${s.items} ${s.items === 1 ? 'Eintrag' : 'Einträge'} auf der Box. Es dürfen gern mehr werden.` : 'Ideen und Schritt-für-Schritt-Anleitung: Spotify, ARD Audiothek, Podcasts, Radio oder die Kacheln einer MuPiBox.',
+        go: 'inhalte',
+        btn: s.items > 0 ? 'Mehr hinzufügen' : 'Los geht\'s',
+      },
+      {
+        done: app.hasPassword,
+        title: 'Passwort für den PC (freiwillig)',
+        text: app.hasPassword ? 'Gesetzt. Die Eltern-Seite geht auch am PC.' : 'Dieses Handy bleibt 180 Tage angemeldet. Mit Passwort geht die Eltern-Seite auch am PC.',
+        go: 'passwort',
+        btn: app.hasPassword ? 'Ändern' : 'Passwort setzen',
+      },
+    ]
+    const next = steps.findIndex((x) => !x.done)
+    const html = `
+      ${card('', `<p class="help">Fast geschafft! WLAN, Name und Update sind erledigt. Jetzt noch diese Punkte – in Ruhe, du kannst jederzeit hierher zurück (Start › „Einrichtung fortsetzen“).</p>`)}
+      ${steps
+        .map((x, i) =>
+          card(
+            '',
+            `<div class="setup-step${x.done ? ' done' : ''}"><span class="setup-mark">${x.done ? icon('check', 18) : i + 1}</span>
+              <span class="lbl"><b>${x.title}</b><small>${x.text}</small></span></div>
+            <div class="btns"><button class="btn${i === next ? ' primary' : ''}" data-go="${x.go}">${x.btn}</button></div>`,
+          ),
+        )
+        .join('')}
+      ${card('', `<p class="help">Fertig? Dann zeigt das Display die Startseite.</p><div class="btns"><button class="btn${next < 0 ? ' primary' : ''}" id="finish">Einrichtung abschließen</button></div>`)}`
+    if (!show(html)) return
+    for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+    $('#finish').onclick = async () => {
+      const r = await api('/api/setup/done', { method: 'POST' })
+      if (!r.ok) return toast(errText(r), 'info')
+      toast('Die Box ist bereit')
+      await loadSnap()
+      go(s.items > 0 ? 'start' : 'inhalte')
+    }
+  }
+  await draw()
+  every(4000, draw)
+}
+
+/* ---------- Inhalte auf die Box bringen: Ideen und Anleitung ---------- */
+
+async function pageContent(main) {
+  const s = (await loadSnap()) || {}
+  await loadMedia()
+  const spotifyOk = s.spotify === 'ready'
+  const how = (title, steps, buttons, extra = '') =>
+    card(title, `<ol class="help steps">${steps.map((x) => `<li>${x}</li>`).join('')}</ol>${extra}<div class="btns">${buttons}</div>`)
+  const add = (kind, label = 'Link einfügen') => `<button class="btn primary" data-add="${kind}">${icon('plus', 18)}${label}</button>`
+  const ext = (href, label) => `<a class="btn" href="${href}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}${label}</a>`
+  main.innerHTML = `
+    ${card('', `<p class="help">Auf der Box ist, was du hier hinzufügst – sie zeigt es sofort am Display. Jeder Eintrag ist ein Link: zu einem Album, einer Sendung, einem Podcast oder einem Sender.
+      ${app.media.items.length ? `Gerade sind <b>${app.media.items.length}</b> Einträge auf der Box.` : 'Gerade ist die Box noch leer.'}</p>
+      <p class="help"><b>Tipp:</b> Einträge mit gleichem „Künstler“ liegen am Display hinter einem Cover – praktisch für Hörspielserien mit vielen Folgen.</p>`)}
+    ${how(
+      'Hörspiele und Musik von Spotify',
+      ['In der Spotify-App das Hörspiel, Album oder die Playlist öffnen.', 'Auf ⋯ (drei Punkte) › Teilen › <b>Link kopieren</b> tippen.', 'Hier „Link einfügen“ antippen und den Link einsetzen.'],
+      spotifyOk ? add('spotify') : `<button class="btn primary" data-go="spotify">Erst Spotify einrichten</button>${add('spotify', 'Trotzdem einfügen')}`,
+      spotifyOk ? '' : note('Spotify ist noch nicht eingerichtet: Einträge lassen sich schon anlegen, spielen aber erst danach.', true),
+    )}
+    ${how(
+      'ARD Audiothek: kostenlos, ohne Konto',
+      ['In der ARD Audiothek eine Sendung für Kinder suchen (Hörspiele, Geschichten, Wissen).', 'Die Seite der <b>Sendung</b> öffnen und den Link teilen bzw. aus der Adresszeile kopieren.', 'Hier einfügen. Neue Folgen erscheinen dann von selbst auf der Box.'],
+      `${ext('https://www.ardaudiothek.de/', 'ARD Audiothek öffnen')}${add('ard')}`,
+    )}
+    ${how(
+      'Podcasts',
+      ['Auf der Webseite des Podcasts nach „RSS“, „Feed“ oder „Abonnieren“ schauen.', 'Die Adresse des Feeds kopieren (endet oft auf .xml, .rss oder /feed).', 'Hier einfügen. Die Box holt die Folgen selbst.'],
+      add('podcast'),
+    )}
+    ${how(
+      'Radio',
+      ['Die Stream-Adresse des Senders suchen, z. B. im Verzeichnis radio-browser.info.', 'Die Adresse kopieren (endet oft auf .mp3, .aac oder .m3u).', 'Hier einfügen.'],
+      `${ext('https://www.radio-browser.info/', 'radio-browser.info öffnen')}${add('radio')}`,
+    )}
+    ${card(
+      'Von einer MuPiBox übernehmen',
+      `<p class="help">Die Datei <b>data.json</b> einer MuPiBox enthält ihre Kacheln. Wähle sie hier aus: Neue Einträge kommen dazu, vorhandene bleiben. Was die ZePoBox noch nicht spielen kann (z. B. ganze Künstler, lokale Dateien), wird ausgelassen und gezählt.</p>
+      <div class="field"><input class="input" type="file" id="mupi-file" accept="application/json,.json"></div>
+      <div class="btns"><button class="btn primary" id="mupi-go">${icon('download', 18)}Übernehmen</button></div><div id="mupi-out"></div>`,
+    )}
+    ${card('', `<div class="navlist">${navRow('backup')}</div><p class="help">Backup einer anderen ZePoBox einspielen: dort unter Einstellungen › Backup herunterladen und hier zurückholen.</p>`, 'nav-card')}
+    ${s.setup ? card('', `<div class="btns"><button class="btn primary" data-go="einrichten">Zurück zur Einrichtung</button></div>`) : ''}`
+  for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+  for (const b of $$('[data-add]', main))
+    b.onclick = () =>
+      openAddSheet(main, b.dataset.add, async () => {
+        await loadSnap()
+        pageContent(main)
+      })
+  $('#mupi-go').onclick = async () => {
+    const f = $('#mupi-file').files?.[0]
+    if (!f) return toast('Bitte erst die data.json wählen.', 'info')
+    if (f.size > 1900 * 1024) return toast('Die Datei ist zu groß.', 'info')
+    const btn = $('#mupi-go')
+    btn.disabled = true
+    const r = await api('/api/media/import-mupibox', { method: 'POST', body: { data: await f.text() } })
+    btn.disabled = false
+    if (!r.ok) return toast(errText(r), 'info')
+    const b = r.body
+    const lines = [`<b>${b.added}</b> ${b.added === 1 ? 'Eintrag' : 'Einträge'} übernommen.`]
+    if (b.known) lines.push(`${b.known} waren schon da.`)
+    for (const x of b.skipped) lines.push(`Ausgelassen: ${x.count} × ${esc(x.what)}`)
+    $('#mupi-out').innerHTML = note(lines.join('<br>'))
+    toast(b.added ? 'Übernommen' : 'Nichts Neues dabei')
+    await loadMedia()
+    await loadSnap()
+  }
 }
 
 /* ---------- Einstellungen ---------- */
@@ -910,9 +1085,22 @@ async function pageAbout(main) {
   const r = await api('/api/info')
   if (!r.ok) throw new Error(errText(r))
   const i = r.body
-  main.innerHTML = `${card('', kv([['Name in Spotify', i.name], ['Version', `${i.version} (${i.build})`], ['Adresse', i.ip], ['WLAN', i.ssid], ['Name im Netz', `${i.host}.local`], ['Angemeldete Geräte', String(i.sessions)]]))}
+  main.innerHTML = `${card('Name der Box', `<p class="help">So heißt die Box überall: in der Spotify-App, am Display (Update, Neustart, Ausschalten), hier auf der Eltern-Seite und in Home Assistant. Zum Übernehmen startet die Box kurz neu.</p>
+      <div class="field"><label for="box-name">Name</label><input class="input" id="box-name" maxlength="30" value="${esc(i.name)}" autocomplete="off"></div>
+      <div class="btns"><button class="btn primary" id="name-save">Speichern</button></div>`)}
+    ${card('', kv([['Version', `${i.version} (${i.build})`], ['Adresse', i.ip], ['WLAN', i.ssid], ['Name im Netz', `${i.host}.local`], ['Angemeldete Geräte', String(i.sessions)]]))}
     ${card('Lizenzen', `<p class="help">ZePoBox ist freie Software: eigener Code unter MIT, das Box-Programm mit der Oberfläche Slint unter GPLv3. Aufbau und Aussehen folgen der MuPiBox (MIT, Copyright MuPiBox.de). Schriften Fredoka und Nunito Sans: SIL Open Font License. Spotify-Wiedergabe mit Spotify Soloist (wird von Spotify selbst geladen).</p>
       <p class="help"><a href="https://github.com/fetredlwl/ZePoBox" target="_blank" rel="noopener noreferrer">Quelltext auf GitHub</a></p>`)}`
+  $('#name-save').onclick = async () => {
+    const name = $('#box-name').value.trim()
+    if (!name) return toast('Der Name braucht mindestens ein Zeichen.', 'info')
+    if (name === i.name) return toast('Das ist schon der Name der Box.', 'info')
+    const r = await api('/api/name', { method: 'POST', body: { name } })
+    if (!r.ok) return toast(errText(r), 'info')
+    if (app.snap) app.snap.box_name = name
+    renderChrome('ueber')
+    toast(r.body?.restart ? `Gespeichert. Die Box startet kurz neu und heißt dann „${name}“.` : 'Gespeichert')
+  }
 }
 
 async function pageUpdates(main) {

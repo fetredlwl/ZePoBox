@@ -128,6 +128,26 @@ async fn login_link(State(web): Ctx, Json(b): Json<LinkBody>) -> Response {
 }
 
 #[derive(Deserialize)]
+struct CodeBody {
+    code: String,
+}
+
+/// Anmelden mit dem Code vom Display (Handy ohne QR-Scanner)
+async fn login_code(State(web): Ctx, Json(b): Json<CodeBody>) -> Response {
+    if b.code.len() > 20 {
+        return fail(StatusCode::UNAUTHORIZED, "Der Code stimmt nicht.");
+    }
+    match web.auth.login_code(&b.code) {
+        Ok(token) => {
+            let _ = web.remote.send(Remote::LinkUsed);
+            logged_in(token, &web)
+        }
+        Err(LoginError::Wait(s)) => fail(StatusCode::TOO_MANY_REQUESTS, &format!("Zu viele Versuche. Bitte {s} Sekunden warten.")),
+        Err(_) => fail(StatusCode::UNAUTHORIZED, "Der Code stimmt nicht oder ist abgelaufen. Am Display steht der aktuelle."),
+    }
+}
+
+#[derive(Deserialize)]
 struct PasswordBody {
     password: String,
 }
@@ -443,7 +463,7 @@ async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
     }
     let s = web.shared.read().map(|s| s.clone()).unwrap_or_default();
     let has_key = std::fs::read_to_string(&web.config.spotify.api_key_file).is_ok_and(|k| !k.trim().is_empty());
-    Json(json!({ "state": s.spotify, "detail": s.spotify_detail, "hasKey": has_key, "deviceName": web.config.device_name })).into_response()
+    Json(json!({ "state": s.spotify, "detail": s.spotify_detail, "hasKey": has_key, "deviceName": s.box_name })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -615,10 +635,11 @@ async fn get_info(State(web): Ctx, headers: HeaderMap) -> Response {
     }
     let s = web.shared.read().map(|s| s.clone()).unwrap_or_default();
     Json(json!({
-        "name": web.config.device_name,
+        "name": s.box_name,
         "version": env!("CARGO_PKG_VERSION"),
         "build": installed_version(),
-        "host": net::hostname(),
+        // (am PC nicht den Namen des Rechners zeigen)
+        "host": if web.config.simulate { "zepobox".to_string() } else { net::hostname() },
         "ip": s.ip,
         "ssid": s.ssid,
         "sessions": web.auth.session_count(),
@@ -649,11 +670,15 @@ async fn start_update(State(web): Ctx, headers: HeaderMap) -> Response {
     }
     if web.config.simulate {
         log::warn!("Update würde jetzt starten (Ersatz)");
+        let _ = web.remote.send(Remote::Updating);
         return ok();
     }
     // Das Update läuft als eigener Dienst mit root-Rechten (polkit erlaubt nur diesen einen Start)
     match tokio::process::Command::new("systemctl").args(["start", "--no-block", "zepobox-update.service"]).status().await {
-        Ok(s) if s.success() => ok(),
+        Ok(s) if s.success() => {
+            let _ = web.remote.send(Remote::Updating);
+            ok()
+        }
         Ok(s) => internal(format!("systemctl start zepobox-update: {s}")),
         Err(e) => internal(e),
     }
@@ -741,6 +766,86 @@ async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> 
         None => Remote::Reload,
     });
     ok()
+}
+
+// ---------- Einrichtung einer neuen Box ----------
+
+async fn get_setup(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let s = web.shared.read().map(|s| s.clone()).unwrap_or_default();
+    Json(json!({ "done": s.setup.is_empty(), "step": s.setup })).into_response()
+}
+
+/// Neuer Name der Box: Spotify, Home Assistant, Display und Eltern-Seite; die Box startet dafür kurz neu
+async fn set_name(State(web): Ctx, headers: HeaderMap, Json(body): Json<NameBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let Some(name) = crate::setup::clean_name(&body.name) else {
+        return bad("Der Name braucht 1 bis 30 Zeichen (ohne \" \\ < >).");
+    };
+    let _ = web.remote.send(Remote::Rename(name));
+    Json(json!({ "ok": true, "restart": !web.config.simulate })).into_response()
+}
+
+async fn setup_done(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let _ = web.remote.send(Remote::SetupDone);
+    ok()
+}
+
+#[derive(Deserialize)]
+struct ImportBody {
+    /// Inhalt der data.json einer MuPiBox
+    data: String,
+}
+
+/// Kacheln aus einer MuPiBox übernehmen: neue kommen dazu, vorhandene (gleiche Quelle) bleiben, wie sie sind
+async fn import_mupibox(State(web): Ctx, headers: HeaderMap, Json(b): Json<ImportBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let (imported, skipped) = match crate::import::convert(&b.data) {
+        Ok(x) => x,
+        Err(e) => {
+            log::info!("MuPiBox-Übernahme: {e}");
+            return bad("Das ist keine data.json einer MuPiBox.");
+        }
+    };
+    let _lock = web.media_lock.lock().await;
+    let mut list = match MediaList::load(&web.config.media_file()) {
+        Ok(l) => l,
+        Err(e) => return internal(e),
+    };
+    let mut added = 0;
+    let mut known = 0;
+    for item in imported.items {
+        if list.items.iter().any(|i| i.source == item.source || i.id == item.id) {
+            known += 1;
+            continue;
+        }
+        list.items.push(item);
+        added += 1;
+    }
+    if let Err(e) = check_media(&list, web.config.simulate) {
+        return bad(&e);
+    }
+    if added > 0 {
+        let text = match serde_json::to_vec_pretty(&list) {
+            Ok(t) => t,
+            Err(e) => return internal(e),
+        };
+        if let Err(e) = state::write_atomic(&web.config.media_file(), &text) {
+            return internal(e);
+        }
+        let _ = web.remote.send(Remote::Reload);
+    }
+    let skipped: Vec<Value> = skipped.into_iter().map(|(what, n)| json!({ "what": what, "count": n })).collect();
+    Json(json!({ "added": added, "known": known, "skipped": skipped })).into_response()
 }
 
 // ---------- Seite ----------
@@ -931,6 +1036,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/session", get(session))
         .route("/api/login/link", post(login_link))
         .route("/api/login/password", post(login_password))
+        .route("/api/login/code", post(login_code))
         .route("/api/logout", post(logout))
         .route("/api/password", post(set_password))
         .route("/api/logout-others", post(logout_others))
@@ -938,6 +1044,9 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/control", post(control))
         .route("/api/media", get(get_media).put(put_media))
         .route("/api/media/resolve", post(resolve))
+        .route("/api/media/import-mupibox", post(import_mupibox))
+        .route("/api/setup", get(get_setup))
+        .route("/api/setup/done", post(setup_done))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/spotify", get(get_spotify))
         .route("/api/spotify/key", post(set_spotify_key))
@@ -946,6 +1055,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/wifi/forget", post(wifi_forget))
         .route("/api/bt", get(get_bt).post(bt_action))
         .route("/api/info", get(get_info))
+        .route("/api/name", post(set_name))
         .route("/api/update", get(get_update).post(start_update))
         .route("/api/logs", get(get_logs))
         .route("/api/backup", get(get_backup))
@@ -1144,6 +1254,14 @@ mod tests {
         assert_eq!(send(&b, req("POST", "/api/login/link", None, None, Some(&body))).await.0, StatusCode::UNAUTHORIZED);
         // Ohne Passwort kein Passwort-Login
         assert_eq!(send(&b, req("POST", "/api/login/password", None, None, Some(r#"{"password":"123456"}"#))).await.0, StatusCode::UNAUTHORIZED);
+        // Code vom Display: falsch abgewiesen, richtig einmal angemeldet
+        b.auth.magic_link();
+        let code = b.auth.magic_code();
+        let wrong = if code == "000000" { "000001" } else { "000000" };
+        assert_eq!(send(&b, req("POST", "/api/login/code", None, None, Some(&format!(r#"{{"code":"{wrong}"}}"#)))).await.0, StatusCode::UNAUTHORIZED);
+        let body = format!(r#"{{"code":"{} {}"}}"#, &code[..3], &code[3..]);
+        assert_eq!(send(&b, req("POST", "/api/login/code", None, None, Some(&body))).await.0, StatusCode::OK);
+        assert_eq!(send(&b, req("POST", "/api/login/code", None, None, Some(&body))).await.0, StatusCode::UNAUTHORIZED);
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 

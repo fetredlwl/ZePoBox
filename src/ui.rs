@@ -57,6 +57,9 @@ pub enum Command {
     WifiChange(usize),
     WifiForget(usize),
     WifiSubmit { ssid: String, password: String },
+    /// WLAN per WPS-Taste am Router
+    WifiWps,
+    WpsCancel,
     BtPower(bool),
     BtScan,
     BtPair(usize),
@@ -68,6 +71,14 @@ pub enum Command {
     HaDecide(bool),
     /// Kopplung mit Home Assistant am Display abbrechen
     HaCancel,
+    /// Einrichtung: weiter zum nächsten Schritt
+    SetupNext,
+    /// Einrichtung: WLAN wählen
+    SetupWifi,
+    /// Einrichtung: Name der Box übernehmen
+    SetupName(String),
+    /// Einrichtung: neuer QR-Code (noch ein Handy)
+    SetupQr,
 }
 
 /// Ein Cover auf der Bühne
@@ -130,6 +141,8 @@ pub enum Screen {
     Wifi = 5,
     WifiForm = 6,
     Bluetooth = 7,
+    /// Einrichtungsassistent einer neuen Box
+    Setup = 8,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -159,6 +172,39 @@ pub struct BtData {
     pub busy: bool,
 }
 
+/// Ein Schritt des Einrichtungsassistenten
+#[derive(Debug, Clone, Default)]
+pub struct SetupData {
+    /// 0 Willkommen, 1 WLAN, 2 Name, 3 Update, 4 Handy, 5 Fertig
+    pub step: i32,
+    /// Verbundenes WLAN (leer: keins)
+    pub wifi: String,
+    /// 0 prüft, 1 aktuell, 2 lädt, 3 ging nicht
+    pub update: i32,
+    pub update_text: String,
+    /// Einmal-Link für den QR-Code (leer: keiner, z. B. ohne WLAN)
+    pub url: String,
+    /// Ein Handy hat den QR-Code benutzt
+    pub phone: bool,
+    pub spotify_ok: bool,
+    pub spotify_text: String,
+    /// Kacheln auf der Box
+    pub items: usize,
+    /// Ohne Kamera: Adresse und Code zum Abtippen
+    pub address: String,
+    pub code: String,
+}
+
+/// Anmeldung am Handy: QR-Code, und für Handys ohne QR-Scanner Adresse und Code zum Abtippen
+#[derive(Debug, Clone, Default)]
+pub struct LoginLink {
+    pub url: String,
+    /// z. B. „192.168.178.42“
+    pub address: String,
+    /// z. B. „482 913“
+    pub code: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum UiMsg {
     /// Gezeigte Reiter (0 Hörspiele, 1 Musik, 2 Sonstiges) und der gewählte
@@ -174,7 +220,12 @@ pub enum UiMsg {
     Popup(Option<String>),
     Screen(Screen),
     DisplayOff(bool),
-    Goodbye(bool),
+    /// „Tschüss!“: an, und ob die Box nur neu startet
+    Goodbye(bool, bool),
+    /// Name der Box (Update-, Neustart- und Ausschaltbild, Dialoge)
+    BoxName(String),
+    /// „Update läuft – bitte nicht ausschalten“
+    Updating(bool),
     /// Kopf der Einstellungen: „Einstellungen: Name - Adresse“
     SettingsTitle(String),
     /// WLAN-Zeichen oben rechts (verbunden?)
@@ -187,13 +238,19 @@ pub enum UiMsg {
     /// „Hören mit“: Feld zeigen? 0 Lautsprecher, 1 Kopfhörer, 2 verbindet, 3 nicht gefunden
     Output { field: bool, state: i32 },
     /// QR-Code mit Einmal-Link (None: zu)
-    Parents(Option<String>),
+    Parents(Option<LoginLink>),
     /// „Bitte warten“ (leer: weg)
     Busy(String),
+    /// WPS: Sekunden, bis die Box aufgibt (0: Hinweis weg)
+    Wps(u32),
     /// Kopplung mit Home Assistant
     Ha(crate::ha::View),
     /// Nachricht von Home Assistant (zeigt sich `seconds` lang, ein Tipp schließt sie)
     HaMessage { title: String, text: String, seconds: u64 },
+    /// Einrichtungsassistent
+    Setup(SetupData),
+    /// Einrichtung: Feld für den Namen (mit Tastatur) vorbelegen
+    SetupName(String),
 }
 
 #[derive(Clone)]
@@ -223,7 +280,10 @@ impl Ui {
         self.weak
             .upgrade_in_event_loop(move |w| {
                 // (Code zum Koppeln, QR-Code mit Anmelde-Link, WLAN-Passwort im Klartext)
-                let secret = w.get_parents_visible() || w.get_ha_stage() != 0 || w.get_screen() == Screen::WifiForm as i32;
+                let secret = w.get_parents_visible()
+                    || w.get_ha_stage() != 0
+                    || w.get_screen() == Screen::WifiForm as i32
+                    || (w.get_screen() == Screen::Setup as i32 && w.get_setup_url() != "");
                 let shot = if secret { Err(true) } else { w.window().take_snapshot().map_err(|_| false) };
                 let _ = tx.send(shot);
             })
@@ -416,7 +476,12 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_screen(s as i32);
         }
         UiMsg::DisplayOff(off) => w.set_display_off(off),
-        UiMsg::Goodbye(on) => w.set_goodbye(on),
+        UiMsg::Goodbye(on, reboot) => {
+            w.set_goodbye_reboot(reboot);
+            w.set_goodbye(on);
+        }
+        UiMsg::BoxName(name) => w.set_box_name(name.into()),
+        UiMsg::Updating(on) => w.set_updating(on),
         UiMsg::SettingsTitle(t) => w.set_settings_title(t.into()),
         UiMsg::WifiOn(on) => w.set_wifi(on),
         UiMsg::Wifi(d) => {
@@ -455,11 +520,13 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_out_field(field);
             w.set_out_state(state);
         }
-        UiMsg::Parents(url) => match url {
-            Some(url) => {
-                w.set_parents_qr(qr_image(&url));
-                w.set_parents_url(url.into());
-                w.set_parents_seconds(60);
+        UiMsg::Parents(link) => match link {
+            Some(link) => {
+                w.set_parents_qr(qr_image(&link.url));
+                w.set_parents_url(link.url.into());
+                w.set_parents_address(link.address.into());
+                w.set_parents_code(link.code.into());
+                w.set_parents_seconds(120);
                 w.set_parents_visible(true);
             }
             None => {
@@ -469,6 +536,7 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             }
         },
         UiMsg::Busy(text) => w.set_busy_text(text.into()),
+        UiMsg::Wps(seconds) => w.set_wps_seconds(seconds as i32),
         UiMsg::Ha(view) => {
             use crate::ha::View;
             let (stage, client, scopes, extra, code, key, seconds) = match view {
@@ -496,6 +564,29 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_ha_msg_seconds(seconds as i32);
             w.set_ha_msg_visible(true);
         }
+        UiMsg::Setup(d) => {
+            // (QR-Code nur neu zeichnen, wenn sich der Link ändert)
+            if w.get_setup_url().as_str() != d.url {
+                w.set_setup_qr(if d.url.is_empty() { Image::default() } else { qr_image(&d.url) });
+                w.set_setup_url(d.url.into());
+            }
+            w.set_setup_wifi(d.wifi.into());
+            w.set_setup_update(d.update);
+            w.set_setup_update_text(d.update_text.into());
+            w.set_setup_phone(d.phone);
+            w.set_setup_spotify_ok(d.spotify_ok);
+            w.set_setup_spotify_text(d.spotify_text.into());
+            w.set_setup_items(d.items as i32);
+            w.set_setup_address(d.address.into());
+            w.set_setup_code(d.code.into());
+            w.set_setup_step(d.step);
+        }
+        UiMsg::SetupName(name) => {
+            KEY_MODE.with(|m| m.set(0));
+            w.set_keyboard(keyboard(0));
+            w.set_setup_name(name.into());
+            w.set_form_focus(2);
+        }
     }
 }
 
@@ -510,6 +601,16 @@ fn key_pressed(w: &AppWindow, value: &str) {
         "SHIFT" => set_mode(if mode == 1 { 0 } else { 1 }),
         "ALT" => set_mode(2),
         "ABC" => set_mode(0),
+        _ if w.get_form_focus() == 2 => {
+            // Name der Box (Einrichtung)
+            let mut text = w.get_setup_name().to_string();
+            if value == "BKSP" {
+                text.pop();
+            } else if text.chars().count() < 30 {
+                text.push_str(value);
+            }
+            w.set_setup_name(text.into());
+        }
         _ => {
             let ssid = w.get_form_focus() == 0 && w.get_form_ask_ssid();
             let mut text = if ssid { w.get_form_ssid().to_string() } else { w.get_form_password().to_string() };
@@ -558,6 +659,8 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_wifi_scan, | | Command::WifiScan);
     on!(on_wifi_row, |i| Command::WifiRow(i.max(0) as usize));
     on!(on_wifi_add, | | Command::WifiAdd);
+    on!(on_wifi_wps, | | Command::WifiWps);
+    on!(on_wps_cancel, | | Command::WpsCancel);
     on!(on_wifi_change, |i| Command::WifiChange(i.max(0) as usize));
     on!(on_wifi_forget, |i| Command::WifiForget(i.max(0) as usize));
     on!(on_bt_power, |on| Command::BtPower(on));
@@ -568,6 +671,18 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_parents_close, | | Command::ParentsClose);
     on!(on_ha_decide, |all| Command::HaDecide(all));
     on!(on_ha_cancel, | | Command::HaCancel);
+    on!(on_setup_next, | | Command::SetupNext);
+    on!(on_setup_choose_wifi, | | Command::SetupWifi);
+    on!(on_setup_new_qr, | | Command::SetupQr);
+    {
+        let send = send.clone();
+        let weak = w.as_weak();
+        w.on_setup_name_done(move || {
+            if let Some(w) = weak.upgrade() {
+                send(Command::SetupName(w.get_setup_name().to_string()));
+            }
+        });
+    }
     {
         let send = send.clone();
         let weak = w.as_weak();

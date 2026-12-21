@@ -56,6 +56,12 @@ pub enum Remote {
     Control(Control, Reply),
     /// Ausgang (Kopfhörer) von Home Assistant gewechselt: neu nachsehen
     OutputChanged,
+    /// Einrichtung auf dem Handy abgeschlossen: das Display zeigt „Fertig“
+    SetupDone,
+    /// Neuer Name der Box (Eltern-Seite); die Box startet dafür neu
+    Rename(String),
+    /// Das Update wurde auf der Eltern-Seite gestartet
+    Updating,
 }
 
 /// Zustand der Box für die Eltern-Seite
@@ -88,6 +94,10 @@ pub struct Snapshot {
     /// Künstler des Gespielten (aus der Medienliste)
     pub artist: String,
     pub display_on: bool,
+    /// Einrichtung: leer, wenn die Box eingerichtet ist, sonst der Schritt am Display ("welcome", "wifi", …)
+    pub setup: String,
+    /// Einträge der Medienliste
+    pub items: usize,
 }
 
 pub type Shared = Arc<RwLock<Snapshot>>;

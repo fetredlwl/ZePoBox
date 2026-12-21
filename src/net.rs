@@ -162,7 +162,7 @@ impl Net {
         Net { simulated, sim: std::sync::Arc::new(std::sync::Mutex::new(sim)) }
     }
 
-    async fn wifi_device() -> String {
+    pub async fn wifi_device() -> String {
         if let Ok(text) = run(&["-t", "-f", "DEVICE,TYPE", "device"], Duration::from_secs(5)).await {
             for line in text.lines() {
                 let f = split_terse(line);

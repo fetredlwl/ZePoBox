@@ -20,6 +20,7 @@ mod mpv;
 mod net;
 mod player;
 mod remote;
+mod setup;
 mod shots;
 mod sim;
 mod soloist;
@@ -27,6 +28,7 @@ mod state;
 mod system;
 mod ui;
 mod web;
+mod wps;
 
 use std::path::PathBuf;
 

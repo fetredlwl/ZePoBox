@@ -5983,6 +5983,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
+ "tracing",
  "windows-link 0.101.0",
 ]
 
@@ -7371,6 +7372,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_repr",
+ "tokio",
  "tracing",
  "uds_windows",
  "uuid",
@@ -7487,6 +7489,7 @@ dependencies = [
  "tokio-tungstenite",
  "toml",
  "tower",
+ "zbus",
 ]
 
 [[package]]

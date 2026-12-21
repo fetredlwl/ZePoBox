@@ -18,7 +18,8 @@ use argon2::Argon2;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const MAGIC_VALID: Duration = Duration::from_secs(60);
+/// So lange gilt ein Einmal-Link bzw. sein Code (lang genug, um Adresse und Code am Handy abzutippen)
+pub const MAGIC_VALID: Duration = Duration::from_secs(180);
 const SESSION_DAYS: u64 = 180;
 const MAX_SESSIONS: usize = 20;
 const FREE_TRIES: u32 = 5;
@@ -44,9 +45,16 @@ struct StoredSession {
 #[derive(Default)]
 struct Inner {
     stored: Stored,
-    magic: Option<(String, Instant)>,
+    magic: Option<Magic>,
     failures: u32,
     blocked_until: Option<Instant>,
+}
+
+/// Der offene Einmal-Link: Token (nur als Hash) und der kurze Code zum Abtippen
+struct Magic {
+    hash: String,
+    code: String,
+    until: Instant,
 }
 
 #[derive(Clone)]
@@ -136,8 +144,16 @@ impl Auth {
     /// Neuer Einmal-Link (ersetzt den alten); gibt das Token zurück
     pub fn magic_link(&self) -> String {
         let token = random_token();
-        self.lock().magic = Some((sha256_hex(&token), Instant::now() + MAGIC_VALID));
+        let mut bytes = [0u8; 4];
+        getrandom::fill(&mut bytes).expect("Zufallszahlen des Systems");
+        let code = format!("{:06}", u32::from_le_bytes(bytes) % 1_000_000);
+        self.lock().magic = Some(Magic { hash: sha256_hex(&token), code, until: Instant::now() + MAGIC_VALID });
         token
+    }
+
+    /// Der Code zum Einmal-Link (6 Ziffern; leer: kein Link offen)
+    pub fn magic_code(&self) -> String {
+        self.lock().magic.as_ref().map(|m| m.code.clone()).unwrap_or_default()
     }
 
     /// Der Einmal-Link ist zu (QR-Code geschlossen)
@@ -148,7 +164,7 @@ impl Auth {
     /// Einmal-Link einlösen: gibt ein Sitzungs-Token zurück
     pub fn redeem(&self, token: &str) -> Option<String> {
         let mut inner = self.lock();
-        let (hash, until) = inner.magic.take()?;
+        let Magic { hash, until, .. } = inner.magic.take()?;
         if Instant::now() > until || !same(&hash, &sha256_hex(token)) {
             // (ein falscher Versuch macht den Link ungültig: kein Raten)
             return None;
@@ -171,37 +187,63 @@ impl Auth {
         token
     }
 
-    /// Anmelden mit Passwort (langsam: Argon2; im Hintergrund-Thread aufrufen)
-    pub fn login(&self, password: &str) -> Result<String, LoginError> {
-        let phc = {
-            let inner = self.lock();
-            if let Some(until) = inner.blocked_until {
-                let now = Instant::now();
-                if now < until {
-                    return Err(LoginError::Wait((until - now).as_secs().max(1)));
-                }
-            }
-            inner.stored.password.clone()
-        };
-        if phc.is_empty() {
-            return Err(LoginError::NoPassword);
+    /// Gebremst nach zu vielen falschen Versuchen (Passwort und Code zusammen)?
+    fn braked(inner: &Inner) -> Result<(), LoginError> {
+        match inner.blocked_until {
+            Some(until) if Instant::now() < until => Err(LoginError::Wait((until - Instant::now()).as_secs().max(1))),
+            _ => Ok(()),
         }
-        if verify_password(password, &phc) {
-            let mut inner = self.lock();
-            inner.failures = 0;
-            inner.blocked_until = None;
-            drop(inner);
-            return Ok(self.new_session());
-        }
+    }
+
+    fn wrong(&self, what: &str) -> LoginError {
         let mut inner = self.lock();
         inner.failures += 1;
         if inner.failures >= FREE_TRIES {
             let step = (inner.failures - FREE_TRIES).min(5);
             let wait = Duration::from_secs((30u64 << step).min(900));
             inner.blocked_until = Some(Instant::now() + wait);
-            log::warn!("Eltern-Seite: {} falsche Passwörter, Pause {} s", inner.failures, wait.as_secs());
+            log::warn!("Eltern-Seite: {} falsche Versuche ({what}), Pause {} s", inner.failures, wait.as_secs());
         }
-        Err(LoginError::Wrong)
+        LoginError::Wrong
+    }
+
+    fn right(&self) -> String {
+        let mut inner = self.lock();
+        inner.failures = 0;
+        inner.blocked_until = None;
+        drop(inner);
+        self.new_session()
+    }
+
+    /// Anmelden mit Passwort (langsam: Argon2; im Hintergrund-Thread aufrufen)
+    pub fn login(&self, password: &str) -> Result<String, LoginError> {
+        let phc = {
+            let inner = self.lock();
+            Self::braked(&inner)?;
+            inner.stored.password.clone()
+        };
+        if phc.is_empty() {
+            return Err(LoginError::NoPassword);
+        }
+        if verify_password(password, &phc) {
+            return Ok(self.right());
+        }
+        Err(self.wrong("Passwort"))
+    }
+
+    /// Anmelden mit dem Code vom Display (für Handys ohne QR-Scanner); gilt wie der Einmal-Link nur einmal
+    pub fn login_code(&self, code: &str) -> Result<String, LoginError> {
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        let mut inner = self.lock();
+        Self::braked(&inner)?;
+        let ok = inner.magic.as_ref().is_some_and(|m| Instant::now() <= m.until && code.len() == 6 && same(&m.code, &code));
+        if ok {
+            inner.magic = None;
+            drop(inner);
+            return Ok(self.right());
+        }
+        drop(inner);
+        Err(self.wrong("Code"))
     }
 
     /// Gilt das Sitzungs-Token? (merkt sich die Benutzung höchstens einmal am Tag, schont die SD-Karte)
@@ -289,6 +331,30 @@ mod tests {
         assert!(!auth.check(""));
         auth.logout(&session);
         assert!(!auth.check(&session));
+    }
+
+    #[test]
+    fn code_once_and_braked() {
+        let auth = Auth::load(None);
+        assert_eq!(auth.login_code("123456"), Err(LoginError::Wrong), "kein Link offen");
+        let token = auth.magic_link();
+        let code = auth.magic_code();
+        assert!(code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()));
+        let wrong = if code == "000000" { "000001" } else { "000000" };
+        assert_eq!(auth.login_code(wrong), Err(LoginError::Wrong));
+        // mit Leerzeichen wie am Display („482 913“)
+        let session = auth.login_code(&format!("{} {}", &code[..3], &code[3..])).expect("gilt");
+        assert!(auth.check(&session));
+        assert!(auth.redeem(&token).is_none(), "Link und Code gelten zusammen nur einmal");
+        assert_eq!(auth.magic_code(), "");
+        // zu viele falsche Versuche: Pause
+        auth.magic_link();
+        let code = auth.magic_code();
+        let wrong = if code == "000000" { "000001" } else { "000000" };
+        for _ in 0..FREE_TRIES {
+            let _ = auth.login_code(wrong);
+        }
+        assert!(matches!(auth.login_code(&code), Err(LoginError::Wait(_))));
     }
 
     #[test]

@@ -80,16 +80,30 @@ Das Skript lädt Pakete und die ZePoBox (5–15 Minuten). Am Ende steht entweder
 
 Danach zeigt das Display die ZePoBox-Startseite.
 
-## 5. Eltern-Seite und Spotify einrichten
+## 5. Einrichtungsassistent, Eltern-Seite und Spotify
 
-1. Am Display **3 Sekunden lang auf das WLAN-Zeichen** oben rechts drücken: die Einstellungen öffnen sich.
-2. **Eltern-WebApp** antippen und den QR-Code mit dem Handy scannen. Das Handy ist jetzt angemeldet (180 Tage).
-   Der QR-Code gilt 60 Sekunden und nur einmal.
-3. Auf dem Handy erscheint eine Notiz **„Spotify: noch nicht eingerichtet“** – antippen und den drei Schritten folgen:
+Eine neue Box zeigt am Display den **Einrichtungsassistenten**: Willkommen, WLAN (schon verbunden, wenn das WLAN im
+Imager eingetragen war; sonst von Hand wählen oder **„WPS-Taste“** antippen und am Router die WPS-Taste drücken),
+Name der Box, Update, dann **„Spotify und Hörspiele“** mit einem QR-Code für das Handy: Spotify und die ersten
+Hörspiele richtet man am Handy ein. (Eine Box, die schon vorher lief,
+zeigt ihn nicht.)
+
+1. Den QR-Code mit dem Handy scannen (ohne QR-Scanner: die Adresse darunter im Browser öffnen und den Code
+   eingeben). Das Handy ist jetzt angemeldet (180 Tage) und landet in „Box einrichten“.
+   Der QR-Code erneuert sich am Display von selbst, bis ein Handy ihn benutzt hat.
+2. Auf dem Handy **„Spotify verbinden“** antippen und den drei Schritten folgen:
    Schlüssel bei Spotify holen (mit dem Konto **der Box** anmelden), einfügen, dann in der Spotify-App das Gerät
-   **„ZePoBox“** wählen und kurz etwas abspielen. Die Seite wird grün, sobald es geklappt hat.
-4. Freiwillig: unter **Einstellungen › Passwort & Anmeldung** ein Passwort setzen, dann geht die Eltern-Seite auch am
-   PC: `http://zepobox.local`.
+   **„ZePoBox“** (bzw. den gewählten Namen) wählen und kurz etwas abspielen. Die Seite wird grün, sobald es geklappt hat.
+3. **„Hörspiele und Musik auf die Box“**: Anleitung je Quelle mit „Link einfügen“; dort lassen sich auch die Kacheln
+   der MuPiBox übernehmen (die `data.json` aus Schritt 1 auswählen).
+4. Freiwillig: ein Passwort setzen, dann geht die Eltern-Seite auch am PC: `http://zepobox.local`.
+5. **„Einrichtung abschließen“**: das Display zeigt „Fertig!“ und, wie man später wieder auf die Eltern-Seite kommt.
+
+Den Namen der Box ändert man später auf der Eltern-Seite unter **Einstellungen › Über die Box** (die Box startet dafür
+kurz neu).
+
+Später öffnet sich die Eltern-Seite am Display so: **3 Sekunden lang auf das WLAN-Zeichen** oben rechts drücken ›
+**Eltern-WebApp** › QR-Code scannen.
 
 ## 6. Was du testen kannst
 

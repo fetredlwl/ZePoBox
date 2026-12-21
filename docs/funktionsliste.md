@@ -22,10 +22,13 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | „Läuft gerade“ mit Stopp | ✅ | |
 | Einstellungen (lange auf WLAN drücken): Netzwerk, Bluetooth, Neustart/Ausschalten, Eltern-WebApp | ✅ | Kacheln pixelgleich zum Handbuch-Bild |
 | WLAN: Netze in Reichweite, verbinden mit Passwort (Bildschirmtastatur), gespeicherte löschen, Adresse der Box | ✅ | über NetworkManager (`nmcli`); feste IP/zwei Adapter/LAN entfallen (die neue Box hat nur WLAN) |
+| WLAN per WPS-Taste am Router | ✅ | neu: Knopf „WPS“ auf der WLAN-Seite und im Einrichtungsassistenten, 2 Minuten warten; nur Push-Button (keine PIN); geht nicht mit reinem WPA3; auf der Box noch zu prüfen |
 | Bluetooth: an/aus, gekoppelte Geräte, suchen, koppeln, entfernen | ✅ | über BlueZ (`bluetoothctl`) |
 | „Hören mit“: Lautsprecher oder Kopfhörer | ✅ | Feld im Player wie im Fork; mit Kopfhörer gilt der Hörschutz (Maximum) alle 3 s |
-| Eltern-WebApp: Adresse und QR-Code am Display | ✅ | QR-Code öffnet die Eltern-Seite mit Einmal-Anmeldung (besser als Abtippen) |
+| Eltern-WebApp: Adresse und QR-Code am Display | ✅ | QR-Code öffnet die Eltern-Seite mit Einmal-Anmeldung (besser als Abtippen); für Handys ohne QR-Scanner Adresse und 6-stelliger Code (gilt einmal, 3 Minuten, Bremse wie beim Passwort) |
 | Popups nur bei echtem Problem (R1), ein Zurück (R4) | ✅ | |
+| Name der Box: einmal vergeben, überall genutzt (Spotify, Display bei Update/Neustart/Ausschalten, Eltern-Seite, Home Assistant) | ✅ | wie im Fork; änderbar unter Einstellungen › Über die Box; Startbild beim Hochfahren kommt mit dem SD-Karten-Image |
+| Einrichtungsassistent einer neuen Box: Willkommen, WLAN, Name, Update, Handy (QR-Code), Fertig | ✅ | neu (gibt es im Fork nicht): keine Installationsdatei, kein SSH; Stand bleibt über Neustarts erhalten |
 | Sortieren durch langes Drücken (R18) | 🧩 | im Fork ein Schalter, ab Werk aus; ZePoBox sortiert wie der Fork ab Werk (A–Z) |
 | Spielzeit: Sperrbildschirm, Restzeit-Chip | 🧩 | Stufe 2 (mit Eltern-Seite) |
 | Suche am Display (Spotify, Podcasts, ARD, Radio, Wünsche, Playlists) | 🧩 | Stufe 3; Spotify-Suche braucht die Web API mit Anmeldung |
@@ -45,6 +48,8 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Bibliothek: Podcasts suchen, Radiosender suchen | 🧩 | Stufe 3 |
 | Bibliothek: Auf Spotify suchen, Sync | 🧩 | Stufe 3 (Web API) |
 | Spotify einrichten (Assistent, Bauplan 3.1a) | ✅ | Schlüssel einfügen, Soloist startet neu, Seite wird grün, sobald gekoppelt |
+| Einrichtung fortsetzen (nach dem QR-Code einer neuen Box) | ✅ | neu: Liste Spotify, Inhalte, Passwort; „Einrichtung abschließen“ schaltet das Display auf die Startseite |
+| Bibliothek › Ideen: Inhalte auf die Box bringen | ✅ | neu: Anleitung je Quelle (Spotify, ARD Audiothek, Podcast, Radio) mit „Link einfügen“; Kacheln einer MuPiBox übernehmen (`data.json` hochladen) |
 | Spielzeit: Schlaftimer, Sofort-Aktionen | ✅ | |
 | Spielzeit: Tageslimits, Ruhezeiten | 🧩 | Stufe 2b |
 | Einstellungen › Lautstärke (Start, Höchst) | ✅ | Hörschutz |
@@ -91,7 +96,7 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 | Anmelden raten | nach 5 Fehlversuchen Wartezeit, die wächst |
 | Eingaben | Größenbegrenzung für Anfragen, Links nur `https`/`http`/`spotify:`, keine Pfade aus Eingaben |
 | Systembefehle | nur feste Programme mit getrennten Argumenten (kein Shell-Aufruf), WLAN-Namen und Passwörter als einzelne Argumente |
-| Rechte | Programm läuft als eigener Benutzer ohne root; Ausschalten, Neustart, WLAN und das Update über polkit-Regeln nur für genau diese Aktionen |
+| Rechte | Programm läuft als eigener Benutzer ohne root; Ausschalten, Neustart, WLAN und das Update über polkit-Regeln nur für genau diese Aktionen; WPS: D-Bus-Regel nur für den WPS-Teil von `wpa_supplicant` |
 | Soloist-Schlüssel | Datei nur für den Box-Benutzer lesbar (0600), in der App nie wieder angezeigt |
 | Erreichbarkeit | Eltern-Seite antwortet nur Geräten aus dem Heimnetz (private Adressen) und nur unter der Adresse der Box (gegen DNS-Rebinding) |
 | Browser | strenge Content-Security-Policy (nur eigene Skripte, keine fremden Rahmen), `nosniff`, kein Referrer |

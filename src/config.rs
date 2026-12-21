@@ -207,6 +207,7 @@ impl Config {
             config.timers.sleep_choices = TimerConfig::default().sleep_choices;
         }
         config.apply_parent_settings();
+        config.apply_box_name();
         Ok(config)
     }
 
@@ -226,6 +227,19 @@ impl Config {
                 self.timers.display_off_minutes = p.display_off_minutes;
             }
             Err(e) => log::warn!("settings.json unlesbar: {e}"),
+        }
+    }
+
+    /// Name der Box aus dem Einrichtungsassistenten (gilt vor `device_name` aus config.toml)
+    pub fn name_file(&self) -> PathBuf {
+        self.data_dir.join("name.txt")
+    }
+
+    pub fn apply_box_name(&mut self) {
+        let Ok(text) = std::fs::read_to_string(self.name_file()) else { return };
+        match crate::setup::clean_name(&text) {
+            Some(name) => self.device_name = name,
+            None => log::warn!("name.txt: kein gültiger Name"),
         }
     }
 

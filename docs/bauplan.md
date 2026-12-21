@@ -197,6 +197,39 @@ Grundlage: Handbuch und Code unseres Forks. Vorschlag, was übernommen wird:
 | ~~Telegram, MQTT, WLED~~ | | entfällt |
 | ~~VNC, Lüfter-Steuerung~~ | | entfällt |
 
+## 5a. Einrichtung einer neuen Box (entschieden 21.12.2026)
+
+**Ziel:** SD-Karte bespielen, einstecken, fertig – auch für eine Box, die man für jemand anderen baut. Keine
+Installationsdatei, kein SSH, keine Optionen.
+
+**Teil 1 – Assistent (fertig):** Eine neue Box (kein `setup.json`, und noch nie benutzt: keine Anmeldung, kein
+Spotify-Schlüssel, keine Weiterhören-Stellen) zeigt am Display:
+
+| Schritt | Display | Box |
+|---|---|---|
+| Willkommen | „Hallo! Ich bin deine neue ZePoBox.“ | entfernt die Platzhalter aus `media.example.json` |
+| WLAN | verbunden? sonst „WLAN wählen“ (Liste und Bildschirmtastatur wie in den Einstellungen) oder „WPS-Taste“ | übersprungen, wenn schon online; WPS: holt WLAN-Name und Passwort über `wpa_supplicant` (D-Bus) und legt damit eine normale NetworkManager-Verbindung an |
+| Name | Feld mit Bildschirmtastatur, Vorgabe „ZePoBox“ | `name.txt`; gilt für Spotify-App, Display, Eltern-Seite, Home Assistant (einmal Neustart des Dienstes); später änderbar unter Einstellungen › Über die Box |
+| Update | „Suche nach einer neuen Version …“, dann das Bild „… bekommt ein Update – bitte nicht ausschalten“ | lädt die neueste Version (`zepobox-update`), startet neu, macht beim Handy weiter |
+| Spotify und Hörspiele | QR-Code (Einmal-Anmeldung, erneuert sich alle 50 s), daneben die Liste WLAN · Spotify · Hörspiele; „Später“ überspringt | Spotify und Inhalte richtet man **am Handy** ein (Spotify-Anmeldung braucht einen Browser) |
+| Fertig | „Fertig! <Name> ist bereit.“ und der Weg für später in drei Schritten (WLAN-Zeichen 3 s › Eltern-WebApp › Code scannen); bei leerer Box „Jetzt am Handy“ | eingerichtet; **keine Adressen am Display** (helfen Nicht-Technikern nicht) |
+
+Auf dem Handy führt „Box einrichten“ durch Spotify, **„Inhalte auf die Box bringen“** (Bibliothek › Ideen: Anleitung je
+Quelle, Kacheln einer MuPiBox übernehmen) und ein freiwilliges Passwort; „Einrichtung abschließen“ schaltet das
+Display weiter. Der Name der Box steht auch auf dem Update-, Neustart- und Ausschaltbild („Bis gleich!“ / „Tschüss!“)
+und im Neustart-Dialog. Die Seite „Ideen“ bleibt danach in der Bibliothek; die Startseite weist auf sie hin, solange die Box
+leer ist. Während der Einrichtung schaltet sich die Box nicht von selbst aus und das Display bleibt an. Der Stand steht
+in `setup.json` und übersteht Neustarts. Ausprobieren am PC: `ZEPOBOX_EINRICHTEN=1 cargo run`.
+
+**Teil 2 – fertiges SD-Karten-Image (offen):** GitHub Actions baut aus Raspberry Pi OS Lite ein Image mit der ZePoBox
+(`zepobox-<version>.img.xz`), gespielt mit dem Raspberry Pi Imager („Eigenes Image“). SSH aus, kein Standard-Passwort.
+Hardware erkennt die Box beim ersten Start selbst (Waveshare-Display im Image eingestellt, MupiHAT über I2C) und startet
+einmal neu. `install.sh` bleibt für vorhandene Karten und Updates. Auf der Box zu prüfen: stört die Display-Einstellung
+eine Box mit HDMI-Display, unter welcher I2C-Adresse meldet sich der MupiHAT.
+Dazu gehört das **Startbild beim Hochfahren** (bis das Programm läuft, sieht man heute Linux-Text): `quiet` und
+`logo.nologo` in `cmdline.txt`, dazu ein Startbild mit dem Namen der Box (Plymouth, vom Namen in `name.txt`
+erzeugt). Im Programm selbst zeigen Update, Neustart und Ausschalten den Namen schon.
+
 ## 6. Oberfläche am Display
 
 **Die Oberfläche ist ein Nachbau der MuPiBox (Fork), nichts Eigenes:** Kinder-Theme im km-Layout, Ansicht „Bühne“

@@ -12,7 +12,7 @@
 #   --update               wie bei der ersten Installation (Optionen aus /etc/zepobox/install.conf), ohne Fragen
 #
 # Das Skript kann mehrmals laufen (z. B. für ein Update): es ändert nur, was noch fehlt.
-# Den Spotify-Schlüssel und alles Weitere stellst du danach auf der Eltern-Seite ein (QR-Code am Display).
+# Danach führt die Box am Display durch die Einrichtung; Spotify und Inhalte gehen auf dem Handy (QR-Code).
 
 set -euo pipefail
 
@@ -151,6 +151,20 @@ polkit.addRule(function (action, subject) {
 	return polkit.Result.NOT_HANDLED;
 });
 EOF
+# WLAN per WPS-Taste: mit wpa_supplicant nur über dessen WPS-Teil sprechen (Zugangsdaten holen, nicht speichern)
+cat > /etc/dbus-1/system.d/zepobox-wps.conf <<'EOF'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<!-- ZePoBox: WLAN per WPS-Taste am Router (Benutzer zepobox) -->
+<busconfig>
+  <policy user="zepobox">
+    <allow send_destination="fi.w1.wpa_supplicant1" send_interface="fi.w1.wpa_supplicant1" send_member="GetInterface"/>
+    <allow send_destination="fi.w1.wpa_supplicant1" send_interface="fi.w1.wpa_supplicant1.Interface.WPS"/>
+    <allow send_destination="fi.w1.wpa_supplicant1" send_interface="org.freedesktop.DBus.Properties"/>
+    <allow receive_sender="fi.w1.wpa_supplicant1"/>
+  </policy>
+</busconfig>
+EOF
 cat > /etc/udev/rules.d/90-zepobox-backlight.rules <<'EOF'
 # ZePoBox schaltet das Display-Licht (Gruppe video)
 SUBSYSTEM=="backlight", RUN+="/bin/sh -c 'chgrp video /sys%p/brightness /sys%p/bl_power; chmod g+w /sys%p/brightness /sys%p/bl_power'"
@@ -217,6 +231,6 @@ else
 fi
 if [ "${UPDATE}" = 0 ]; then
 	echo
-	echo "Weiter am Display: lange (3 Sekunden) auf das WLAN-Zeichen oben rechts drücken › „Eltern-WebApp“"
-	echo "und den QR-Code mit dem Handy scannen. Dort Spotify einrichten und Hörspiele hinzufügen."
+	echo "Weiter am Display: Eine neue Box führt durch die Einrichtung (WLAN, Name, Update, dann QR-Code fürs Handy)."
+	echo "Lief die Box schon vorher: lange (3 Sekunden) auf das WLAN-Zeichen drücken › „Eltern-WebApp“."
 fi

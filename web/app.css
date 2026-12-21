@@ -531,3 +531,12 @@ a.btn { text-decoration: none; color: inherit; }
 .mono-block.ha-key { -webkit-user-select: all; user-select: all; font-size: 14px; line-height: 1.6; word-spacing: 2px; }
 .btn.sm { min-height: 36px; height: 36px; padding: 0 12px; font-size: 13px; flex: none; }
 .offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }
+
+/* Einrichtung einer neuen Box: nummerierte Schritte mit Haken */
+.setup-step { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 10px; }
+.setup-step .lbl { flex: 1; min-width: 0; }
+.setup-step .lbl b { display: block; font-size: 16px; }
+.setup-step .lbl small { display: block; color: var(--mp-muted); margin-top: 2px; }
+.setup-mark { width: 30px; height: 30px; flex: none; border-radius: 50%; display: grid; place-items: center; font-weight: 700;
+  background: var(--mp-primary-soft); color: var(--mp-primary-text); }
+.setup-step.done .setup-mark { background: var(--mp-success, #2fdf75); color: #fff; }

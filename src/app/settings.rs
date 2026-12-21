@@ -20,6 +20,9 @@ pub enum SettingsMsg {
     Found(Result<Vec<Device>, String>),
     Paired { result: Result<(), String> },
     Output(Result<bool, String>),
+    /// WPS: der Router hat geantwortet (jetzt wird verbunden) bzw. es ging nicht
+    WpsGot(String),
+    WpsFailed(crate::wps::WpsError),
 }
 
 /// Das offene WLAN-Formular
@@ -46,6 +49,8 @@ pub struct SettingsState {
     pub not_found: bool,
     pub last_net_check: Option<Instant>,
     pub last_bt_check: Option<Instant>,
+    /// WPS läuft: seit wann, und wie man es abbricht
+    pub wps: Option<(Instant, tokio::sync::oneshot::Sender<()>)>,
 }
 
 /// Signal in Prozent → Striche (0…4)
@@ -114,6 +119,18 @@ impl App {
         Some(if port == 80 { format!("http://{ip}") } else { format!("http://{ip}:{port}") })
     }
 
+    /// Neuer Einmal-Link für das Handy (ohne WLAN: keiner)
+    pub(super) fn login_link(&self) -> Option<crate::ui::LoginLink> {
+        let base = self.parents_base()?;
+        let token = self.auth.magic_link();
+        let code = self.auth.magic_code();
+        Some(crate::ui::LoginLink {
+            url: format!("{base}/#login={token}"),
+            address: base.trim_start_matches("http://").to_string(),
+            code: format!("{} {}", &code[..3], &code[3..]),
+        })
+    }
+
     pub(super) fn settings_tile(&mut self, tile: usize) {
         match tile {
             0 => {
@@ -127,11 +144,8 @@ impl App {
                 self.go(Screen::Bluetooth);
                 self.refresh_bt();
             }
-            3 => match self.parents_base() {
-                Some(base) => {
-                    let token = self.auth.magic_link();
-                    self.ui.send(UiMsg::Parents(Some(format!("{base}/#login={token}"))));
-                }
+            3 => match self.login_link() {
+                Some(link) => self.ui.send(UiMsg::Parents(Some(link))),
                 None => self.popup("Die Box ist nicht mit dem WLAN verbunden.\nErst unter „Netzwerk“ ein WLAN wählen."),
             },
             _ => {}
@@ -240,6 +254,39 @@ impl App {
             let result = net.connect(&ssid, &password, secured, saved.as_deref()).await;
             SettingsMsg::Connected { ssid, result: result.map_err(|e| format!("{e:#}")) }
         });
+    }
+
+    /// WPS-Taste am Router: die Box wartet 2 Minuten, holt WLAN-Name und Passwort und verbindet sich
+    pub(super) fn wifi_wps(&mut self) {
+        if self.settings.wps.is_some() {
+            return;
+        }
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        self.settings.wps = Some((Instant::now(), cancel_tx));
+        self.ui.send(UiMsg::Wps(crate::wps::WAIT.as_secs() as u32));
+        let (net, tx, simulated) = (self.net.clone(), self.internal.clone(), self.config.simulate);
+        tokio::spawn(async move {
+            let iface = if simulated { "wlan0".to_string() } else { net::Net::wifi_device().await };
+            let msg = |m| Internal::Settings(m);
+            match crate::wps::push_button(&iface, simulated, cancel_rx).await {
+                Ok(c) => {
+                    let _ = tx.send(msg(SettingsMsg::WpsGot(c.ssid.clone())));
+                    let secured = !c.key.is_empty();
+                    let result = net.connect(&c.ssid, &c.key, secured, None).await;
+                    let _ = tx.send(msg(SettingsMsg::Connected { ssid: c.ssid, result: result.map_err(|e| format!("{e:#}")) }));
+                }
+                Err(e) => {
+                    let _ = tx.send(msg(SettingsMsg::WpsFailed(e)));
+                }
+            }
+        });
+    }
+
+    pub(super) fn wps_cancel(&mut self) {
+        if let Some((_, cancel)) = self.settings.wps.take() {
+            let _ = cancel.send(());
+        }
+        self.ui.send(UiMsg::Wps(0));
     }
 
     pub(super) fn wifi_forget(&mut self, i: usize) {
@@ -378,12 +425,25 @@ impl App {
                         }
                         self.refresh_net();
                         self.load_networks(false);
+                        self.setup_wifi_connected();
                     }
                     Err(e) => {
                         log::warn!("WLAN verbinden: {e}");
                         self.popup(&format!("Mit „{ssid}“ hat es nicht geklappt.\nStimmt das Passwort?"));
                         self.refresh_net();
                     }
+                }
+            }
+            SettingsMsg::WpsGot(ssid) => {
+                self.settings.wps = None;
+                self.ui.send(UiMsg::Wps(0));
+                self.ui.send(UiMsg::Busy(format!("Verbinde mit „{ssid}“ …")));
+            }
+            SettingsMsg::WpsFailed(e) => {
+                self.settings.wps = None;
+                self.ui.send(UiMsg::Wps(0));
+                if let Some(text) = e.text() {
+                    self.popup(text);
                 }
             }
             SettingsMsg::Forgot => {
@@ -446,6 +506,10 @@ impl App {
 
     /// Ab und zu nachsehen: WLAN (für das Zeichen oben) und Bluetooth (Kopfhörer an oder aus?)
     pub(super) fn settings_tick(&mut self) {
+        if let Some((since, _)) = &self.settings.wps {
+            let left = crate::wps::WAIT.saturating_sub(since.elapsed()).as_secs().max(1);
+            self.ui.send(UiMsg::Wps(left as u32));
+        }
         let due = |t: Option<Instant>, every: u64| t.is_none_or(|t| t.elapsed() >= Duration::from_secs(every));
         if due(self.settings.last_net_check, 30) {
             self.refresh_net();

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 mod settings;
+mod wizard;
 
 use crate::auth::Auth;
 use crate::bt::Bt;
@@ -20,6 +21,7 @@ use crate::net::Net;
 use crate::ha::Ha;
 use crate::remote::{Control, Remote, Shared, Snapshot};
 use settings::{SettingsMsg, SettingsState};
+use wizard::Wizard;
 use crate::covers::{self, Covers};
 use crate::episodes::{self, Episode, Show};
 use crate::media::{Artist, MediaItem, MediaList, Source};
@@ -68,6 +70,10 @@ enum Internal {
     ShowLoaded { item: String, result: Result<Show, String> },
     CoverUrl { item: String, url: String },
     Cover(String, Option<PathBuf>),
+    /// Einrichtung: gibt es eine neuere Version? (None: nicht herauszufinden)
+    Update(Option<bool>),
+    /// Der Update-Dienst ist fertig, ohne dass die Box neu gestartet hat (true: mit Fehler)
+    UpdateEnded(bool),
 }
 
 struct Sleep {
@@ -121,6 +127,8 @@ pub struct App {
     ha: Arc<Ha>,
     /// Von Home Assistant gewünscht: die Folgen werden noch geladen, dann die neueste spielen
     pending_play: Option<String>,
+    /// Einrichtungsassistent (neue Box)
+    wizard: Wizard,
 }
 
 /// Verbindung zur Eltern-Seite
@@ -140,6 +148,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
         MediaList::default()
     });
     let state = State::load(&config.state_file());
+    let setup = crate::setup::Setup::load(&config);
     let http = episodes::http_client();
     let (events_tx, mut events) = unbounded_channel();
     let (internal_tx, mut internal) = unbounded_channel();
@@ -213,6 +222,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
         last_volume_guard: Instant::now(),
         ha,
         pending_play: None,
+        wizard: Wizard::new(setup),
     };
     app.start().await;
 
@@ -226,6 +236,8 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
             Some(ev) = events.recv() => app.on_event(ev),
             Some(msg) = internal.recv() => match msg {
                 Internal::Settings(msg) => app.on_settings(msg).await,
+                Internal::Update(newer) => app.setup_update_result(newer),
+                Internal::UpdateEnded(failed) => app.update_ended(failed),
                 other => app.on_internal(other),
             },
             Some(r) = remote_rx.recv() => app.on_remote(r).await,
@@ -255,6 +267,7 @@ impl App {
         system::set_volume(self.volume, self.config.simulate).await;
         system::set_backlight(true, self.config.simulate);
         self.ui.send(UiMsg::Volume(self.volume));
+        self.ui.send(UiMsg::BoxName(self.config.device_name.clone()));
         self.build_home();
         self.push_categories();
         self.push_home(true);
@@ -263,6 +276,7 @@ impl App {
         self.refresh_net();
         self.refresh_bt();
         self.push_output();
+        self.wizard_start();
         self.publish();
     }
 
@@ -573,6 +587,7 @@ impl App {
                 let simulated = self.config.simulate;
                 tokio::spawn(async move { system::say(&text, simulated).await });
             }
+            Command::Back if self.setup_back() => {}
             Command::Back => match self.screen {
                 Screen::Player => {
                     let back = if self.player_back == Screen::List && self.list.is_none() { Screen::Home } else { self.player_back };
@@ -583,6 +598,8 @@ impl App {
                     self.go(Screen::Wifi);
                 }
                 Screen::Wifi | Screen::Bluetooth => self.open_settings(),
+                // (während der Einrichtung führt kein Weg an ihr vorbei)
+                _ if self.setup_active() => {}
                 _ => self.go(Screen::Home),
             },
             Command::OpenPlayer => {
@@ -652,6 +669,8 @@ impl App {
             Command::WifiChange(i) => self.wifi_change(i),
             Command::WifiForget(i) => self.wifi_forget(i),
             Command::WifiSubmit { ssid, password } => self.wifi_submit(ssid, password),
+            Command::WifiWps => self.wifi_wps(),
+            Command::WpsCancel => self.wps_cancel(),
             Command::BtPower(on) => self.bt_power(on),
             Command::BtScan => self.bt_scan(),
             Command::BtPair(i) => self.bt_pair(i),
@@ -660,6 +679,10 @@ impl App {
             Command::ParentsClose => self.close_parents(),
             Command::HaDecide(all) => self.ha.decide(all),
             Command::HaCancel => self.ha.end_pairing(),
+            Command::SetupNext => self.setup_next().await,
+            Command::SetupWifi => self.setup_wifi(),
+            Command::SetupName(name) => self.setup_name(name),
+            Command::SetupQr => self.setup_qr(),
         }
     }
 
@@ -715,7 +738,13 @@ impl App {
             Remote::Sleep(minutes) => self.set_sleep(minutes),
             Remote::Reload => self.reload().await,
             Remote::Power(reboot) => self.shutdown(if reboot { "Neustart (Eltern-Seite)" } else { "Ausschalten (Eltern-Seite)" }, reboot).await,
-            Remote::LinkUsed => self.ui.send(UiMsg::Parents(None)),
+            Remote::LinkUsed => {
+                self.ui.send(UiMsg::Parents(None));
+                self.setup_link_used();
+            }
+            Remote::SetupDone => self.setup_done_remote(),
+            Remote::Rename(name) => self.rename(name).await,
+            Remote::Updating => self.update_started(),
             Remote::RestartSpotify => self.spotify.send(SpotifyCmd::Restart),
             Remote::RestoreState(state) => {
                 // (der Kern schreibt state.json selbst, sonst überschriebe er das Backup beim nächsten Sichern)
@@ -967,6 +996,8 @@ impl App {
                 .to_string(),
             artist: self.current.as_ref().and_then(|c| self.media.item(&c.item)).map(|i| i.artist.clone()).unwrap_or_default(),
             display_on: self.display_on,
+            setup: self.wizard.step_name(),
+            items: self.media.items.len(),
         };
         if let Ok(mut s) = self.shared.write() {
             *s = snapshot;
@@ -1155,8 +1186,8 @@ impl App {
 
     fn on_internal(&mut self, msg: Internal) {
         match msg {
-            // (kommt in der Hauptschleife zu on_settings)
-            Internal::Settings(_) => {}
+            // (kommen in der Hauptschleife zu on_settings bzw. setup_update_result)
+            Internal::Settings(_) | Internal::Update(_) | Internal::UpdateEnded(_) => {}
             Internal::ShowLoaded { item, result } => {
                 match result {
                     Ok(show) => {
@@ -1323,6 +1354,14 @@ impl App {
             }
         }
 
+        // Während der Einrichtung und eines Updates bleibt die Box an (Display und Strom)
+        if self.setup_active() || self.wizard.updating {
+            self.setup_tick();
+            self.settings_tick();
+            self.publish();
+            return;
+        }
+
         // Display aus
         let display_after = self.config.timers.display_off_minutes;
         if display_after > 0 && self.display_on && self.last_touch.elapsed() >= Duration::from_secs(u64::from(display_after) * 60) {
@@ -1371,7 +1410,7 @@ impl App {
         }
         self.set_display(true);
         self.ui.send(UiMsg::Popup(None));
-        self.ui.send(UiMsg::Goodbye(true));
+        self.ui.send(UiMsg::Goodbye(true, reboot));
         tokio::time::sleep(Duration::from_secs(2)).await;
         if reboot {
             system::reboot(&self.config.power).await;
@@ -1385,7 +1424,7 @@ impl App {
             self.current = None;
             self.now = NowPlaying::default();
             self.push_now();
-            self.ui.send(UiMsg::Goodbye(false));
+            self.ui.send(UiMsg::Goodbye(false, false));
             self.ui.send(UiMsg::Parents(None));
             self.go(Screen::Home);
             system::set_volume(self.volume, true).await;
