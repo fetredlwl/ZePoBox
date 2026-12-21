@@ -981,9 +981,9 @@ const ADD_MODES = [
 ]
 const ADD_HELP = {
   link: 'Link einfügen: Spotify (Album, Playlist, Hörbuch), ARD Audiothek (Sendung), Podcast-Feed oder Radio-Stream.',
-  podcast: 'Sucht im Podcast-Verzeichnis von Apple (deutsche Auswahl).',
+  podcast: 'Sucht im Podcast-Verzeichnis von Apple, nur in den Rubriken für Kinder.',
   ard: 'Sucht Sendungen in der ARD Audiothek.',
-  radio: 'Sucht Sender bei radio-browser.info (nur geprüfte Sender, die die Box abspielen kann).',
+  radio: 'Sucht Kindersender bei radio-browser.info (nur geprüfte Sender, die die Box abspielen kann). Tipp: „Kinder“ eingeben.',
 }
 
 // kind: gleich mit dieser Quelle öffnen (aus der Anleitung „Inhalte“); after: statt zurück zur Bibliothek

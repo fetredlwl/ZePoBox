@@ -351,14 +351,14 @@ fn key_lines(grouped: &str) -> String {
 thread_local! {
     /// Schon geöffnete Cover (nur im Oberflächen-Thread)
     static IMAGES: RefCell<HashMap<PathBuf, Image>> = RefCell::new(HashMap::new());
-    /// Ebene der Bildschirmtastatur: 0 klein, 1 groß, 2 Zahlen und Zeichen
+    /// Ebene der Bildschirmtastatur: 0 klein, 1 groß für einen Buchstaben, 2 Zahlen und Zeichen, 3 dauerhaft groß
     static KEY_MODE: Cell<u8> = const { Cell::new(0) };
 }
 
 /// Tastatur wie im Fork (simple-keyboard, deutsches Layout)
 fn keyboard(mode: u8) -> ModelRc<KeyRow> {
     let rows: [&str; 4] = match mode {
-        1 => ["Q W E R T Z U I O P Ü", "A S D F G H J K L Ö Ä", "{shift} Y X C V B N M {shift}", "{alt} , {space} . {bksp}"],
+        1 | 3 => ["Q W E R T Z U I O P Ü", "A S D F G H J K L Ö Ä", "{shift} Y X C V B N M {shift}", "{alt} , {space} . {bksp}"],
         2 => ["1 2 3 4 5 6 7 8 9 0 =", "% @ # $ § & * ° ^ / \\ ' \"", "_ ~ - + ; : { } [ ] ( )", "{default} ! {space} ? {bksp}"],
         _ => ["q w e r t z u i o p ü", "a s d f g h j k l ö ä", "{shift} y x c v b n m {shift}", "{alt} , {space} . {bksp}"],
     };
@@ -369,14 +369,14 @@ fn keyboard(mode: u8) -> ModelRc<KeyRow> {
                     row.split(' ')
                         .map(|k| {
                             let (label, value, wide, special) = match k {
-                                "{shift}" => ("⇧", "SHIFT", 1.5, true),
+                                "{shift}" => (if mode == 3 { "⇪" } else { "⇧" }, "SHIFT", 1.5, true),
                                 "{bksp}" => ("⌫", "BKSP", 1.5, true),
                                 "{alt}" => ("123", "ALT", 1.5, true),
                                 "{default}" => ("ABC", "ABC", 1.5, true),
                                 "{space}" => ("", " ", 5.0, false),
                                 k => (k, k, 1.0, false),
                             };
-                            Key { label: label.into(), value: value.into(), wide, special, active: mode == 1 && value == "SHIFT" }
+                            Key { label: label.into(), value: value.into(), wide, special, active: matches!(mode, 1 | 3) && value == "SHIFT" }
                         })
                         .collect(),
                 ),
@@ -678,9 +678,30 @@ fn key_pressed(w: &AppWindow, value: &str) {
         w.set_keyboard(keyboard(m));
     };
     match value {
-        "SHIFT" => set_mode(if mode == 1 { 0 } else { 1 }),
+        // wie am Handy: einmal tippen = ein großer Buchstabe, zweimal = dauerhaft groß, dann wieder klein
+        "SHIFT" => set_mode(next_shift_mode(mode)),
         "ALT" => set_mode(2),
         "ABC" => set_mode(0),
+        _ if mode == 1 && value != "BKSP" => {
+            set_mode(0);
+            type_key(w, value);
+        }
+        _ => type_key(w, value),
+    }
+}
+
+/// Ebene nach einem Tipp auf ⇧
+fn next_shift_mode(mode: u8) -> u8 {
+    match mode {
+        0 | 2 => 1,
+        1 => 3,
+        _ => 0,
+    }
+}
+
+/// Schreibt eine Taste in das gewählte Feld
+fn type_key(w: &AppWindow, value: &str) {
+    match value {
         _ if w.get_form_focus() == 2 => {
             // Name der Box (Einrichtung)
             let mut text = w.get_setup_name().to_string();
@@ -779,4 +800,18 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
         }
     });
     w.set_keyboard(keyboard(0));
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::next_shift_mode;
+
+    #[test]
+    fn shift_like_a_phone() {
+        // klein → ein großer Buchstabe → dauerhaft groß → klein; aus Zahlen direkt zu einem großen Buchstaben
+        assert_eq!(next_shift_mode(0), 1);
+        assert_eq!(next_shift_mode(1), 3);
+        assert_eq!(next_shift_mode(3), 0);
+        assert_eq!(next_shift_mode(2), 1);
+    }
 }

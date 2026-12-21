@@ -488,8 +488,9 @@ impl App {
         let item = self.media.item(&current.item).cloned();
         let item_cover = item.as_ref().map(|i| self.item_cover(i)).unwrap_or_default();
         let episode_cover = current.episode.as_ref().map(|e| e.image.clone()).unwrap_or_default();
-        // eigenes Cover des Eintrags zuerst (wie in der Liste), dann das der Quelle
-        let cover_source = [item.as_ref().map(|i| i.cover.clone()).unwrap_or_default(), episode_cover, self.now.cover.clone(), item_cover]
+        // Dasselbe Bild wie die Kachel in der Übersicht (eigenes Cover, sonst das Bild der Sendung); erst ohne
+        // beides das Bild der Folge bzw. der Quelle
+        let cover_source = [item.as_ref().map(|i| i.cover.clone()).unwrap_or_default(), item_cover, episode_cover, self.now.cover.clone()]
             .into_iter()
             .find(|s| !s.is_empty())
             .unwrap_or_default();
@@ -502,7 +503,7 @@ impl App {
         };
         let kind = match item.as_ref().map(|i| &i.source) {
             Some(Source::Radio { .. }) => NowKind::Radio,
-            Some(Source::Podcast { .. } | Source::Ard { .. }) if episode_cover_missing(&current) => NowKind::Podcast,
+            Some(Source::Podcast { .. } | Source::Ard { .. }) if cover_source.is_empty() => NowKind::Podcast,
             _ => NowKind::Cover,
         };
         let index = self.now.track_index.unwrap_or(0) as usize;
@@ -988,9 +989,9 @@ impl App {
                 let title = item.map(|i| i.title.clone()).unwrap_or_default();
                 let cover = [
                     item.map(|i| i.cover.clone()).unwrap_or_default(),
+                    item.map(|i| self.item_cover(i)).unwrap_or_default(),
                     c.episode.as_ref().map(|e| e.image.clone()).unwrap_or_default(),
                     self.now.cover.clone(),
-                    item.map(|i| self.item_cover(i)).unwrap_or_default(),
                 ]
                 .into_iter()
                 .find(|s| s.starts_with("https://") || s.starts_with("http://"))
@@ -1704,11 +1705,6 @@ impl App {
             self.shutting_down = false;
         }
     }
-}
-
-/// Folge ohne eigenes Bild: „Läuft gerade“ zeigt das Podcast-Zeichen (wie die MuPiBox)
-fn episode_cover_missing(current: &Current) -> bool {
-    current.episode.as_ref().is_some_and(|e| e.image.is_empty())
 }
 
 #[cfg(test)]

@@ -208,8 +208,10 @@ grep -qE '^[[:space:]]*dtoverlay=vc4-kms-v3d' "${NEU}" || KMS_FEHLT=1
 	[ "${KMS_FEHLT:-0}" = 1 ] && { [ "${MUPIHAT}" = 1 ] && echo "dtoverlay=vc4-kms-v3d,noaudio" || echo "dtoverlay=vc4-kms-v3d"; }
 	echo "disable_splash=1"
 	if [ "${DISPLAY_MODEL}" = ws-43 ]; then
+		# (Nicht das Overlay des offiziellen 7″-Displays: dessen Taktung nimmt das Waveshare nicht ganz an,
+		# dann reißen Schrift und Kanten zeilenweise aus und das Bild zittert. Eigenes Overlay seit Kernel 6.6.)
 		echo "# Waveshare 4.3\" DSI, 800×480"
-		echo "dtoverlay=vc4-kms-dsi-7inch"
+		echo "dtoverlay=vc4-kms-dsi-waveshare-800x480"
 	fi
 	if [ "${MUPIHAT}" = 1 ]; then
 		echo "# MupiHAT: Verstärker MAX98357A über I2S, Strom aus nach dem Herunterfahren (KILL an GPIO 4)"
