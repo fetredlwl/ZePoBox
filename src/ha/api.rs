@@ -947,7 +947,10 @@ mod tests {
         assert_eq!(s, 200);
         assert_eq!(info["generation"], "classic");
         assert_eq!(info["device_id"], ha.device_id);
-        assert_eq!(info["web_url"], "http://192.168.1.5:8080/");
+        // (die Eltern-Seite: Port 80 auf der Box, 8080 am PC)
+        let port = ha.config.web.port;
+        let expected = if port == 80 { "http://192.168.1.5/".to_string() } else { format!("http://192.168.1.5:{port}/") };
+        assert_eq!(info["web_url"], expected);
         assert!(info["capabilities"].as_array().unwrap().iter().any(|c| c == "sleep_timer"));
         let (s, st) = call(&ha, "GET", "/api/ha/v1/state", Some(&token), None).await;
         assert_eq!(s, 200);
