@@ -8372,6 +8372,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hyper",
  "hyper-util",
+ "image",
  "log",
  "png",
  "qrcodegen",

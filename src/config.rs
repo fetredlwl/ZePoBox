@@ -140,6 +140,8 @@ pub struct SpotifyConfig {
     pub soloist_path: PathBuf,
     /// Soloist selbst laden und vor Ablauf erneuern
     pub auto_update: bool,
+    /// Client ID und Secret für die Spotify-Suche (spotify_search.rs)
+    pub search_file: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -179,6 +181,7 @@ impl Default for Config {
                 api_key_file: data_dir.join("soloist.key"),
                 soloist_path: data_dir.join("soloist").join(if linux { "soloist" } else { "soloist.exe" }),
                 auto_update: linux,
+                search_file: data_dir.join("spotify-suche.json"),
             },
             data_dir,
             cache_dir,

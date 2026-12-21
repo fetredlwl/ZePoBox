@@ -29,6 +29,7 @@ mod setup;
 mod shots;
 mod sim;
 mod soloist;
+mod spotify_search;
 mod state;
 mod system;
 mod themes;

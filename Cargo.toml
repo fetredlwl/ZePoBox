@@ -15,6 +15,8 @@ chrono = { version = "0.4.46", default-features = false, features = ["clock", "s
 env_logger = "0.11.13"
 futures-util = "0.3.34"
 getrandom = "0.3"
+# Cover verkleinern (das Display zeigt sie höchstens 400 Pixel groß)
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 hyper = { version = "1.13.1", features = ["server", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio", "service"] }
 log = "0.4.35"

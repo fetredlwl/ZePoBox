@@ -366,6 +366,29 @@ async fn resolve(State(web): Ctx, headers: HeaderMap, Json(b): Json<ResolveBody>
 struct SearchBody {
     kind: crate::search::Kind,
     q: String,
+    /// Nur Inhalte für Kinder (Vorgabe, wie in der MuPiBox)
+    #[serde(default = "yes")]
+    kids: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+struct SuggestBody {
+    kind: crate::search::Kind,
+}
+
+/// Vorschläge für Kinder, ohne Suchbegriff (Bibliothek › Hinzufügen › Podcast bzw. Radio)
+async fn suggest_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<SuggestBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    match crate::search::suggestions(&web.http, b.kind).await {
+        Ok(hits) => Json(json!({ "hits": hits })).into_response(),
+        Err(e) => bad(&e),
+    }
 }
 
 /// Podcasts, ARD-Sendungen und Radiosender suchen (Bibliothek › Hinzufügen)
@@ -373,7 +396,19 @@ async fn search_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<SearchB
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
-    match crate::search::search(&web.http, b.kind, &b.q).await {
+    let found = if b.kind == crate::search::Kind::Spotify {
+        let Some(keys) = crate::spotify_search::load(&web.config.spotify.search_file) else {
+            return bad("Die Spotify-Suche ist noch nicht eingerichtet.");
+        };
+        let term = crate::search::clean(&b.q, 100);
+        if term.chars().count() < 2 {
+            return bad("Bitte mindestens zwei Buchstaben eingeben.");
+        }
+        crate::spotify_search::search(&web.http, &keys, &term).await
+    } else {
+        crate::search::search(&web.http, b.kind, &b.q, b.kids).await
+    };
+    match found {
         Ok(hits) => Json(json!({ "hits": hits })).into_response(),
         Err(e) => bad(&e),
     }
@@ -554,7 +589,50 @@ async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
     }
     let s = web.shared.read().map(|s| s.clone()).unwrap_or_default();
     let has_key = std::fs::read_to_string(&web.config.spotify.api_key_file).is_ok_and(|k| !k.trim().is_empty());
-    Json(json!({ "state": s.spotify, "detail": s.spotify_detail, "hasKey": has_key, "deviceName": s.box_name })).into_response()
+    let search = crate::spotify_search::load(&web.config.spotify.search_file).is_some();
+    Json(json!({ "state": s.spotify, "detail": s.spotify_detail, "hasKey": has_key, "search": search, "deviceName": s.box_name })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchKeysBody {
+    client_id: String,
+    client_secret: String,
+}
+
+/// Client ID und Secret für die Spotify-Suche: erst bei Spotify ausprobieren, dann speichern.
+/// Beide leer: Suche wieder ausschalten
+async fn set_spotify_search(State(web): Ctx, headers: HeaderMap, Json(b): Json<SearchKeysBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let file = &web.config.spotify.search_file;
+    if b.client_id.trim().is_empty() && b.client_secret.trim().is_empty() {
+        let _ = std::fs::remove_file(file);
+        log::info!("Spotify-Suche ausgeschaltet");
+        return ok();
+    }
+    let Some(client_id) = crate::spotify_search::clean_part(&b.client_id) else {
+        return bad("Die Client ID sieht nicht richtig aus. Bitte sie ganz kopieren (32 Zeichen).");
+    };
+    let Some(client_secret) = crate::spotify_search::clean_part(&b.client_secret) else {
+        return bad("Das Client Secret sieht nicht richtig aus. Erst „View client secret“ antippen, dann kopieren.");
+    };
+    if client_id == client_secret {
+        return bad("Client ID und Client Secret sind gleich. Bitte beim zweiten Feld das Secret einfügen.");
+    }
+    let keys = crate::spotify_search::Keys { client_id, client_secret };
+    if !web.config.simulate
+        && let Err(e) = crate::spotify_search::check(&web.http, &keys).await
+    {
+        return bad(&e);
+    }
+    let data = serde_json::to_vec_pretty(&keys).unwrap_or_default();
+    if let Err(e) = state::write_private(file, &data) {
+        return internal(e);
+    }
+    log::info!("Spotify-Suche eingerichtet");
+    ok()
 }
 
 #[derive(Deserialize)]
@@ -1228,6 +1306,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/setup", get(get_setup))
         .route("/api/setup/done", post(setup_done))
         .route("/api/media/search", post(search_media))
+        .route("/api/media/suggest", post(suggest_media))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/themes", get(get_themes))
         .route("/api/themes/{id}/background", get(get_theme_background))
@@ -1236,6 +1315,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/playtime/action", post(playtime_action))
         .route("/api/spotify", get(get_spotify))
         .route("/api/spotify/key", post(set_spotify_key))
+        .route("/api/spotify/search", post(set_spotify_search))
         .route("/api/wifi", get(get_wifi))
         .route("/api/wifi/connect", post(wifi_connect))
         .route("/api/wifi/forget", post(wifi_forget))
@@ -1379,6 +1459,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut config = Config { simulate: true, data_dir: dir.clone(), cache_dir: dir.join("cache"), runtime_dir: dir.join("run"), media_file: None, ..Config::default() };
         config.spotify.api_key_file = dir.join("soloist.key");
+        config.spotify.search_file = dir.join("spotify-suche.json");
         std::fs::write(dir.join("media.json"), r#"{"items":[]}"#).unwrap();
         let auth = Auth::load(Some(dir.join("auth.json")));
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1515,6 +1596,23 @@ mod tests {
         assert!(info.contains("\"hasKey\":true") && !info.contains("beispiel-schluessel"));
         let (_, _, backup) = send(&b, req("GET", "/api/backup", Some(&session), None, None)).await;
         assert!(!backup.contains("beispiel-schluessel") && backup.contains("zepobox-backup-1"));
+
+        // Spotify-Suche: Zugangsdaten prüfen, speichern, nie zurückgeben; beide leer schaltet sie aus
+        let search = |id: &str, secret: &str| format!(r#"{{"clientId":"{id}","clientSecret":"{secret}"}}"#);
+        let (id, secret) = ("0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210");
+        for (i, s) in [("zu-kurz", secret), (id, "x;y"), (id, id)] {
+            assert_eq!(send(&b, req("POST", "/api/spotify/search", Some(&session), Some(&csrf), Some(&search(i, s)))).await.0, StatusCode::BAD_REQUEST);
+        }
+        let (status, _, body) = send(&b, req("POST", "/api/media/search", Some(&session), Some(&csrf), Some(r#"{"kind":"spotify","q":"Test"}"#))).await;
+        assert!(status == StatusCode::BAD_REQUEST && body.contains("nicht eingerichtet"));
+        assert_eq!(send(&b, req("POST", "/api/spotify/search", Some(&session), Some(&csrf), Some(&search(&id.to_uppercase(), secret)))).await.0, StatusCode::OK);
+        assert!(crate::spotify_search::load(&b.dir.join("spotify-suche.json")).is_some_and(|k| k.client_id == id));
+        let (_, _, info) = send(&b, req("GET", "/api/spotify", Some(&session), None, None)).await;
+        assert!(info.contains("\"search\":true") && !info.contains(secret));
+        let (_, _, backup) = send(&b, req("GET", "/api/backup", Some(&session), None, None)).await;
+        assert!(!backup.contains(secret));
+        assert_eq!(send(&b, req("POST", "/api/spotify/search", Some(&session), Some(&csrf), Some(&search("", "")))).await.0, StatusCode::OK);
+        assert!(!b.dir.join("spotify-suche.json").exists());
 
         // Abmelden: die Sitzung gilt nicht mehr
         assert_eq!(send(&b, req("POST", "/api/logout", Some(&session), Some(&csrf), None)).await.0, StatusCode::OK);

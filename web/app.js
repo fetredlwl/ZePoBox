@@ -975,26 +975,34 @@ function openItemSheet(item, main) {
 // Hinzufügen: Link einfügen oder suchen (Podcasts, ARD Audiothek, Radio – wie die Suchen der Bibliothek im Fork)
 const ADD_MODES = [
   ['link', 'Link'],
+  ['spotify', 'Spotify'],
   ['podcast', 'Podcast'],
   ['ard', 'ARD Audiothek'],
   ['radio', 'Radio'],
 ]
 const ADD_HELP = {
   link: 'Link einfügen: Spotify (Album, Playlist, Hörbuch), ARD Audiothek (Sendung), Podcast-Feed oder Radio-Stream.',
-  podcast: 'Sucht im Podcast-Verzeichnis von Apple, nur in den Rubriken für Kinder.',
+  spotify: 'Sucht bei Spotify: Künstler, Hörspiele und Alben, Playlists und Podcasts.',
+  podcast: 'Sucht im Podcast-Verzeichnis von Apple. „Für Kinder“ zeigt nur Podcasts aus den Rubriken für Kinder.',
   ard: 'Sucht Sendungen in der ARD Audiothek.',
-  radio: 'Sucht Kindersender bei radio-browser.info (nur geprüfte Sender, die die Box abspielen kann). Tipp: „Kinder“ eingeben.',
+  radio: 'Sucht Sender bei radio-browser.info (nur geprüfte Sender, die die Box abspielen kann). „Für Kinder“ zeigt nur Kindersender.',
 }
 
 // kind: gleich mit dieser Quelle öffnen (aus der Anleitung „Inhalte“); after: statt zurück zur Bibliothek
 function openAddSheet(main, kind = '', after = null) {
   let mode = 'link'
   let hits = []
+  let kids = true
+  // Spotify-Suche eingerichtet? (wird beim ersten Wechsel auf „Spotify“ gefragt)
+  let spotifySearch = null
+  // (Vorschläge nur einmal je Art laden, solange das Blatt offen ist)
+  const suggested = {}
   openSheet(`<h2>Hinzufügen</h2>
     <div class="pills" role="tablist" id="a-modes">${ADD_MODES.map(([id, name]) => `<button role="tab" data-mode="${id}" aria-selected="${id === mode}">${name}</button>`).join('')}</div>
     <p class="help tight" id="a-help"></p>
-    <div class="field"><label for="a-link" id="a-label">Link</label><input class="input" id="a-link" maxlength="2000" autocomplete="off" enterkeyhint="search"></div>
-    <div class="btns"><button class="btn primary" id="a-check">Prüfen</button></div><div id="a-hits" class="hits"></div><div id="a-more"></div>`, (s, close) => {
+    <div class="field" id="a-field"><label for="a-link" id="a-label">Link</label><input class="input" id="a-link" maxlength="2000" autocomplete="off" enterkeyhint="search"></div>
+    <div class="pills" role="tablist" id="a-kids" hidden><button role="tab" data-kids="1" aria-selected="true">Für Kinder</button><button role="tab" data-kids="0" aria-selected="false">Alles</button></div>
+    <div class="btns" id="a-btns"><button class="btn primary" id="a-check">Prüfen</button></div><div id="a-hits" class="hits"></div><div id="a-more"></div>`, (s, close) => {
     const showForm = (item, chosen) => {
       $('#a-hits', s).innerHTML = ''
       $('#a-more', s).innerHTML = `${note(`${chosen ? 'Gewählt' : 'Gefunden'}: ${esc(KINDS[item.source.kind])}`)}${itemForm(item)}<div class="btns"><button class="btn primary" id="a-save">Hinzufügen</button></div>`
@@ -1011,6 +1019,38 @@ function openAddSheet(main, kind = '', after = null) {
       }
       $('#a-more', s).scrollIntoView({ block: 'nearest' })
     }
+    const showHits = (list, title, empty) => {
+      hits = list
+      $('#a-hits', s).innerHTML =
+        (title && list.length ? `<h3 class="hits-title">${esc(title)}</h3>` : '') +
+        (list.length
+          ? list
+              .map(
+                (h, i) => `<button class="hit" data-hit="${i}"><span class="hit-cover">${icon(mode === 'radio' ? 'wifi' : 'music', 20)}${h.cover ? `<img src="${esc(h.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span>
+                <span class="lbl"><b>${esc(h.title)}</b>${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</span><span class="chev">${icon('plus', 18)}</span></button>`,
+              )
+              .join('')
+          : empty)
+      for (const el of $$('[data-hit]', s)) {
+        el.onclick = () => {
+          const h = hits[Number(el.dataset.hit)]
+          showForm({ id: newId(), artist: '', title: h.title, category: h.category || (mode === 'radio' ? 'other' : app.libCat), cover: h.cover || '', source: h.source }, true)
+        }
+      }
+    }
+    // Vorschläge für Kinder (Podcasts mit ARD, Radio), solange noch nichts gesucht ist
+    const suggest = async () => {
+      const kindNow = mode
+      if (kindNow !== 'podcast' && kindNow !== 'radio' && kindNow !== 'ard') return
+      const key = kindNow === 'radio' ? 'radio' : 'podcast'
+      if (!suggested[key]) {
+        $('#a-hits', s).innerHTML = `<p class="help">Vorschläge werden geladen …</p>`
+        const r = await api('/api/media/suggest', { method: 'POST', body: { kind: key } })
+        suggested[key] = r.ok ? r.body.hits || [] : []
+      }
+      if (mode !== kindNow || $('#a-link', s).value.trim()) return
+      showHits(suggested[key], 'Vorschläge für Kinder', '')
+    }
     const setMode = (m) => {
       mode = m
       for (const b of $$('[data-mode]', s)) b.setAttribute('aria-selected', String(b.dataset.mode === m))
@@ -1018,14 +1058,39 @@ function openAddSheet(main, kind = '', after = null) {
       $('#a-label', s).textContent = m === 'link' ? 'Link' : 'Suchbegriff'
       const input = $('#a-link', s)
       input.value = ''
-      input.placeholder = m === 'link' ? 'https://open.spotify.com/album/…' : m === 'radio' ? 'z. B. Kinderradio' : 'z. B. Hörspiel'
+      input.placeholder = m === 'link' ? 'https://open.spotify.com/album/…' : m === 'radio' ? 'z. B. Kinderradio' : m === 'spotify' ? 'Hörspiel, Künstler oder Album' : 'z. B. Hörspiel'
       $('#a-check', s).textContent = m === 'link' ? 'Prüfen' : 'Suchen'
       $('#a-hits', s).innerHTML = ''
       $('#a-more', s).innerHTML = ''
+      $('#a-kids', s).hidden = m !== 'podcast' && m !== 'radio'
+      $('#a-field', s).hidden = false
+      $('#a-btns', s).hidden = false
+      if (m === 'spotify') spotifyMode()
+      suggest()
+    }
+    // Spotify: erst einrichten (Client ID und Secret), dann suchen
+    const spotifyMode = async () => {
+      if (spotifySearch === null) {
+        const r = await api('/api/spotify')
+        spotifySearch = r.ok && !!r.body.search
+      }
+      if (mode !== 'spotify' || spotifySearch) return
+      $('#a-field', s).hidden = true
+      $('#a-btns', s).hidden = true
+      $('#a-help', s).innerHTML = `Für die Suche braucht die Box einmal eine eigene „App“ bei Spotify. Ohne sie geht es auch: unter „Link“ einen Spotify-Link einfügen.`
+      spotifySearchSetup($('#a-more', s), () => {
+        spotifySearch = true
+        setMode('spotify')
+      })
     }
     for (const b of $$('[data-mode]', s)) b.onclick = () => setMode(b.dataset.mode)
+    for (const b of $$('[data-kids]', s))
+      b.onclick = () => {
+        kids = b.dataset.kids === '1'
+        for (const x of $$('[data-kids]', s)) x.setAttribute('aria-selected', String(x === b))
+        if ($('#a-link', s).value.trim()) run()
+      }
     setMode(ADD_HELP[kind] ? kind : 'link')
-    if (kind === 'spotify') $('#a-help', s).textContent = 'Link aus der Spotify-App: Album, Playlist oder Hörbuch › ⋯ › Teilen › Link kopieren.'
     const run = async () => {
       const btn = $('#a-check', s)
       if (btn.disabled) return
@@ -1036,7 +1101,7 @@ function openAddSheet(main, kind = '', after = null) {
       const r =
         mode === 'link'
           ? await api('/api/media/resolve', { method: 'POST', body: { link: value } })
-          : await api('/api/media/search', { method: 'POST', body: { kind: mode, q: value } })
+          : await api('/api/media/search', { method: 'POST', body: { kind: mode, q: value, kids } })
       btn.disabled = false
       btn.textContent = label
       if (!r.ok) return toast(errText(r), 'info')
@@ -1044,21 +1109,11 @@ function openAddSheet(main, kind = '', after = null) {
       if (mode === 'link') {
         return showForm({ id: newId(), artist: '', title: r.body.title || '', category: r.body.category || app.libCat, cover: r.body.cover || '', source: r.body.source }, false)
       }
-      hits = r.body.hits || []
-      $('#a-hits', s).innerHTML = hits.length
-        ? hits
-            .map(
-              (h, i) => `<button class="hit" data-hit="${i}"><span class="hit-cover">${icon(mode === 'radio' ? 'wifi' : 'music', 20)}${h.cover ? `<img src="${esc(h.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span>
-                <span class="lbl"><b>${esc(h.title)}</b>${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</span><span class="chev">${icon('plus', 18)}</span></button>`,
-            )
-            .join('')
-        : `<p class="help">Nichts gefunden. Anders schreiben oder kürzer suchen.</p>`
-      for (const el of $$('[data-hit]', s)) {
-        el.onclick = () => {
-          const h = hits[Number(el.dataset.hit)]
-          showForm({ id: newId(), artist: '', title: h.title, category: mode === 'radio' ? 'other' : app.libCat, cover: h.cover || '', source: h.source }, true)
-        }
-      }
+      showHits(
+        r.body.hits || [],
+        '',
+        `<p class="help">Nichts gefunden. Anders schreiben oder kürzer suchen${kids && mode !== 'ard' ? ' – oder „Alles“ wählen' : ''}.</p>`,
+      )
     }
     $('#a-check', s).onclick = run
     $('#a-link', s).onkeydown = (e) => {
@@ -1067,9 +1122,47 @@ function openAddSheet(main, kind = '', after = null) {
   })
 }
 
+/* ---------- Spotify-Suche einrichten: eigene App im Spotify-Entwicklerbereich (wie die MuPiBox) ---------- */
+
+const SP_CREATE = 'https://developer.spotify.com/dashboard/create'
+const SP_APP = [
+  ['App name', 'ZePoBox Suche'],
+  ['App description', 'Suche für meine ZePoBox'],
+  ['Redirect URIs', 'http://127.0.0.1:8000/callback'],
+]
+
+function spotifySearchSetup(el, done) {
+  el.innerHTML = `<ol class="help steps">
+      <li>„Spotify-Seite öffnen“ antippen und mit dem <b>Spotify-Konto der Box</b> anmelden – wie beim Schlüssel für den Player.
+        <div class="btns"><a class="btn" href="${SP_CREATE}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a></div></li>
+      <li>Im Formular „Create app“ diese drei Felder ausfüllen. Antippen kopiert den Text:
+        <div class="sp-copy">${SP_APP.map(([label, text]) => `<div><small>${esc(label)}</small><button class="btn" data-copy="${esc(text)}">${icon('copy', 16)}<span class="mono">${esc(text)}</span></button></div>`).join('')}</div>
+        Nach der Adresse bei „Redirect URIs“ auf „Add“ tippen. Sie ist nur ein Platzhalter, den Spotify verlangt – https braucht die Box für die Suche nicht.</li>
+      <li>Fragt Spotify nach der Schnittstelle („Which API/SDKs…“): <b>Web API</b> ankreuzen. Den Bedingungen zustimmen und „Save“ tippen.</li>
+      <li>Auf der Seite der neuen App steht die <b>Client ID</b>: kopieren und unten einfügen. Dann „View client secret“ antippen und das <b>Client Secret</b> genauso.</li>
+    </ol>
+    <div class="field"><label for="sp-id">Client ID</label><input class="input mono" id="sp-id" autocomplete="off" spellcheck="false" placeholder="32 Zeichen"></div>
+    <div class="field"><label for="sp-secret">Client Secret</label><input class="input mono" id="sp-secret" autocomplete="off" spellcheck="false" placeholder="32 Zeichen"></div>
+    <div class="btns"><button class="btn primary" id="sp-save">Prüfen und speichern</button></div>`
+  for (const b of $$('[data-copy]', el)) b.onclick = () => copyText(b.dataset.copy, b)
+  $('#sp-save', el).onclick = async () => {
+    const btn = $('#sp-save', el)
+    if (btn.disabled) return
+    btn.disabled = true
+    btn.textContent = 'Prüfe bei Spotify …'
+    const r = await api('/api/spotify/search', { method: 'POST', body: { clientId: $('#sp-id', el).value, clientSecret: $('#sp-secret', el).value } })
+    btn.disabled = false
+    btn.textContent = 'Prüfen und speichern'
+    if (!r.ok) return toast(errText(r), 'info')
+    toast('Die Spotify-Suche ist eingerichtet')
+    done()
+  }
+}
+
 /* ---------- Spotify einrichten (Bauplan 3.1a) ---------- */
 
 async function pageSpotify(main) {
+  let shownReady = false
   const draw = async (keepInput = false) => {
     if (currentId() !== 'spotify') return
     const r = await api('/api/spotify')
@@ -1077,13 +1170,40 @@ async function pageSpotify(main) {
     const sp = r.body
     if (keepInput && document.activeElement?.id === 'key') return
     if (sp.state === 'ready') {
-      main.innerHTML = card('', `<div class="now-empty"><div class="mupi-circle">${icon('check', 40)}</div><b>Spotify ist eingerichtet</b>
+      // (schon gezeigt: nicht neu zeichnen, sonst wäre Getipptes weg)
+      if (keepInput && shownReady) return
+      shownReady = true
+      main.innerHTML =
+        card('', `<div class="now-empty"><div class="mupi-circle">${icon('check', 40)}</div><b>Spotify ist eingerichtet</b>
         <small>Die Box heißt in der Spotify-App „${esc(sp.deviceName)}“. Der Spotify-Player erneuert sich von selbst.</small></div>
-        <div class="btns">${app.snap?.setup ? `<button class="btn primary" data-go="einrichten">Weiter mit der Einrichtung</button>` : ''}<button class="btn" id="newkey">Neuen Schlüssel eingeben</button></div>`)
-      $('#newkey').onclick = () => drawSteps(sp, true)
+        <div class="btns">${app.snap?.setup ? `<button class="btn primary" data-go="einrichten">Weiter mit der Einrichtung</button>` : ''}<button class="btn" id="newkey">Neuen Schlüssel eingeben</button></div>`) +
+        card(
+          'Suchen',
+          sp.search
+            ? `<p class="help">Die Suche ist eingerichtet: Bibliothek › Hinzufügen › Spotify.</p><div class="btns"><button class="btn" id="sp-new">Neue Zugangsdaten</button><button class="btn" id="sp-off">Suche ausschalten</button></div><div id="sp-setup"></div>`
+            : `<p class="help">Der Player spielt nur ab. Zum Suchen wie in der MuPiBox braucht die Box einmal eine eigene „App“ bei Spotify (kostet nichts, etwa drei Minuten).</p><div id="sp-setup"></div>`,
+        )
+      $('#newkey').onclick = () => {
+        shownReady = false
+        drawSteps(sp, true)
+      }
       for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+      const again = () => {
+        shownReady = false
+        draw()
+      }
+      if (!sp.search) spotifySearchSetup($('#sp-setup'), again)
+      if ($('#sp-new')) $('#sp-new').onclick = () => spotifySearchSetup($('#sp-setup'), again)
+      if ($('#sp-off'))
+        $('#sp-off').onclick = async () => {
+          const r = await api('/api/spotify/search', { method: 'POST', body: { clientId: '', clientSecret: '' } })
+          if (!r.ok) return toast(errText(r), 'info')
+          toast('Spotify-Suche ausgeschaltet')
+          again()
+        }
       return
     }
+    shownReady = false
     drawSteps(sp, false)
   }
   const drawSteps = (sp, forceKey) => {
@@ -1345,7 +1465,7 @@ async function copyText(text, el) {
   area.parentNode.removeChild(area)
   if (ok) return toast('Kopiert')
   if (el) window.getSelection()?.selectAllChildren(el)
-  toast('Bitte den markierten Schlüssel selbst kopieren', 'info')
+  toast('Bitte den markierten Text selbst kopieren', 'info')
 }
 
 async function pageHa(main) {

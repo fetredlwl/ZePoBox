@@ -1,5 +1,9 @@
 //! Cover: aus dem Internet in den Arbeitsspeicher-Ordner (`runtime_dir/cover`) geladen, damit die Oberfläche
 //! sie als Datei öffnen kann. Nach dem Ausschalten sind sie weg (Cover von Spotify dürfen nur kurz bleiben).
+//!
+//! Gespeichert wird eine verkleinerte Fassung (höchstens `MAX_SIDE` Pixel): Podcast-Bilder sind oft
+//! 3000 × 3000 Pixel groß. Die Oberfläche müsste sie sonst selbst auspacken – auf dem Pi 3 je eine Sekunde, in
+//! der sich nichts bedienen lässt, und 36 MB Speicher pro Bild.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -65,11 +69,39 @@ async fn fetch(http: &reqwest::Client, dir: &Path, url: &str) -> anyhow::Result<
         _ => "jpg",
     };
     let bytes = response.bytes().await?;
-    anyhow::ensure!(bytes.len() < 4 * 1024 * 1024, "Cover zu groß");
+    anyhow::ensure!(bytes.len() < 8 * 1024 * 1024, "Cover zu groß");
+    // (verkleinern braucht Rechenzeit: nebenher und immer nur eins zugleich, damit für die Oberfläche
+    // genug vom Pi übrig bleibt, auch wenn eine Liste mit fünfzig Folgenbildern auf einmal lädt)
+    static ONE_AT_A_TIME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _turn = ONE_AT_A_TIME.acquire().await?;
+    let (bytes, ext) = tokio::task::spawn_blocking(move || match shrink(&bytes) {
+        Some(small) => small,
+        // nicht lesbar (z. B. SVG): so lassen, die Oberfläche versucht es selbst
+        None => (bytes.to_vec(), ext),
+    })
+    .await?;
     tokio::fs::create_dir_all(dir).await?;
     let path = dir.join(format!("{:016x}.{ext}", crate::episodes::fnv1a(url)));
     tokio::fs::write(&path, &bytes).await?;
     Ok(path)
+}
+
+/// So groß zeigt das Display ein Cover höchstens (Player); Kacheln sind kleiner
+pub const MAX_SIDE: u32 = 400;
+
+/// Verkleinert ein Bild auf höchstens `MAX_SIDE` Pixel: JPEG, oder PNG, wenn es durchsichtige Stellen hat.
+/// None: kein Bild, das sich lesen lässt
+pub fn shrink(bytes: &[u8]) -> Option<(Vec<u8>, &'static str)> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let img = if img.width() > MAX_SIDE || img.height() > MAX_SIDE { img.thumbnail(MAX_SIDE, MAX_SIDE) } else { img };
+    let mut out = std::io::Cursor::new(Vec::new());
+    if img.color().has_alpha() {
+        img.write_to(&mut out, image::ImageFormat::Png).ok()?;
+        Some((out.into_inner(), "png"))
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88).encode_image(&img.to_rgb8()).ok()?;
+        Some((out.into_inner(), "jpg"))
+    }
 }
 
 /// Cover-Adresse zu einem Spotify-Album oder einer Playlist über oEmbed (ohne Anmeldung)
@@ -82,4 +114,28 @@ pub async fn spotify_cover(http: &reqwest::Client, uri: &str) -> anyhow::Result<
     let answer: serde_json::Value =
         http.get("https://open.spotify.com/oembed").query(&[("url", page.as_str())]).send().await?.error_for_status()?.json().await?;
     answer["thumbnail_url"].as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("oEmbed ohne Cover"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn big_covers_get_small() {
+        let big = image::RgbImage::from_pixel(1200, 900, image::Rgb([200, 100, 50]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(big).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let (small, ext) = shrink(png.get_ref()).unwrap();
+        assert_eq!(ext, "jpg");
+        let back = image::load_from_memory(&small).unwrap();
+        assert_eq!((back.width(), back.height()), (400, 300));
+        // mit Durchsichtigem bleibt es PNG, kleine Bilder bleiben so groß
+        let logo = image::RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 0]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(logo).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let (small, ext) = shrink(png.get_ref()).unwrap();
+        assert_eq!(ext, "png");
+        assert_eq!(image::load_from_memory(&small).unwrap().width(), 64);
+        assert!(shrink(b"<svg/>").is_none());
+    }
 }

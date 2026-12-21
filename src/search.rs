@@ -4,9 +4,9 @@
 //! Ein Treffer hat schon die Form eines Eintrags der Medienliste (Titel, Bild, Quelle), die Seite muss nur
 //! noch Kategorie und Künstler wählen lassen.
 //!
-//! Nur Kinderinhalte, wie in der MuPiBox: Podcasts aus Apples Rubriken für Kinder (ohne „Eltern“ und „Tiere“,
-//! ohne „explicit“), Radiosender mit einem Kinder-Stichwort bei radio-browser.info. Die ARD-Suche bleibt offen
-//! (dort gibt es kein verlässliches Merkmal).
+//! „Für Kinder“ (Vorgabe, wie in der MuPiBox): Podcasts nur aus Apples Rubriken für Kinder (ohne „Eltern“ und
+//! „Tiere“, ohne „explicit“), Radiosender nur mit einem Kinder-Stichwort bei radio-browser.info. Die ARD-Suche
+//! bleibt offen (dort gibt es kein verlässliches Merkmal). Dazu Vorschläge für Kinder, ohne Suchbegriff.
 
 use std::time::Duration;
 
@@ -30,6 +30,8 @@ pub enum Kind {
     Podcast,
     Ard,
     Radio,
+    /// eigene Suche mit den Zugangsdaten der Eltern (spotify_search.rs)
+    Spotify,
 }
 
 /// Ein Treffer: so, wie er in die Medienliste käme
@@ -39,10 +41,13 @@ pub struct Hit {
     /// Zweite Zeile: Autor, Sender, Land
     pub sub: String,
     pub cover: String,
+    /// Vorgeschlagene Rubrik (leer: die, die gerade in der Bibliothek offen ist)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub category: String,
     pub source: serde_json::Value,
 }
 
-fn clean(text: &str, max: usize) -> String {
+pub fn clean(text: &str, max: usize) -> String {
     text.trim().chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
@@ -77,16 +82,17 @@ struct AppleHit {
 
 impl AppleHit {
     fn for_kids(&self) -> bool {
+        // (die Liste der Charts kennt keine Rubriken: dort gelten alle als für Kinder)
         let has = |list: &[&str]| self.genre_ids.iter().any(|g| list.contains(&g.as_str()));
         has(&APPLE_KIDS) && !has(&APPLE_NOT_KIDS) && self.collection_explicitness.as_deref() != Some("explicit")
     }
 }
 
-pub fn parse_apple(body: &[u8]) -> anyhow::Result<Vec<Hit>> {
+pub fn parse_apple(body: &[u8], kids: bool) -> anyhow::Result<Vec<Hit>> {
     let answer: AppleAnswer = serde_json::from_slice(body)?;
     let mut out: Vec<Hit> = Vec::new();
     for h in answer.results {
-        if !h.for_kids() {
+        if kids && !h.for_kids() {
             continue;
         }
         let (Some(feed), Some(title)) = (h.feed_url, h.collection_name) else { continue };
@@ -95,23 +101,79 @@ pub fn parse_apple(body: &[u8]) -> anyhow::Result<Vec<Hit>> {
             continue;
         }
         let cover = h.artwork_url600.or(h.artwork_url100).unwrap_or_default();
-        out.push(Hit { title, sub: clean(&h.artist_name.unwrap_or_default(), 120), cover: https_or_empty(&cover), source: json!({ "kind": "podcast", "feed": feed }) });
+        out.push(Hit { title, sub: clean(&h.artist_name.unwrap_or_default(), 120), cover: https_or_empty(&cover), category: String::new(), source: json!({ "kind": "podcast", "feed": feed }) });
     }
     out.truncate(MAX_HITS);
     Ok(out)
 }
 
-async fn podcasts(http: &reqwest::Client, term: &str) -> anyhow::Result<Vec<Hit>> {
+async fn podcasts(http: &reqwest::Client, term: &str, kids: bool) -> anyhow::Result<Vec<Hit>> {
+    let limit = if kids { "100" } else { "25" };
     let body = http
         .get("https://itunes.apple.com/search")
-        .query(&[("media", "podcast"), ("entity", "podcast"), ("term", term), ("country", "DE"), ("limit", "100")])
+        .query(&[("media", "podcast"), ("entity", "podcast"), ("term", term), ("country", "DE"), ("limit", limit)])
         .timeout(Duration::from_secs(10))
         .send()
         .await?
         .error_for_status()?
         .bytes()
         .await?;
-    parse_apple(&body)
+    parse_apple(&body, kids)
+}
+
+/// Nummern der Podcasts aus Apples Charts (`…/rss/toppodcasts/…/json`)
+pub fn parse_chart_ids(body: &[u8]) -> anyhow::Result<Vec<String>> {
+    let v: serde_json::Value = serde_json::from_slice(body)?;
+    let entries = match &v["feed"]["entry"] {
+        serde_json::Value::Array(a) => a.clone(),
+        e @ serde_json::Value::Object(_) => vec![e.clone()],
+        _ => Vec::new(),
+    };
+    Ok(entries
+        .iter()
+        .filter_map(|e| e["id"]["attributes"]["im:id"].as_str())
+        .filter(|id| !id.is_empty() && id.len() <= 15 && id.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_string)
+        .collect())
+}
+
+async fn get_bytes(http: &reqwest::Client, url: &str) -> anyhow::Result<Vec<u8>> {
+    Ok(http.get(url).timeout(Duration::from_secs(10)).send().await?.error_for_status()?.bytes().await?.to_vec())
+}
+
+/// Vorschläge: die beliebtesten deutschen Podcasts der Rubriken „Geschichten für Kinder“ und „Bildung für Kinder“
+/// bei Apple, dazu Kindersendungen der ARD Audiothek (wie die MuPiBox)
+async fn podcast_suggestions(http: &reqwest::Client) -> anyhow::Result<Vec<Hit>> {
+    let mut ids: Vec<String> = Vec::new();
+    for genre in ["1520", "1519"] {
+        match get_bytes(http, &format!("https://itunes.apple.com/de/rss/toppodcasts/limit=25/genre={genre}/json")).await.and_then(|b| parse_chart_ids(&b)) {
+            Ok(list) => ids.extend(list.into_iter().filter(|id| !ids.contains(id)).collect::<Vec<_>>()),
+            Err(e) => log::info!("Podcast-Charts ({genre}): {e:#}"),
+        }
+    }
+    let mut out = Vec::new();
+    if !ids.is_empty() {
+        ids.truncate(40);
+        let body = http
+            .get("https://itunes.apple.com/lookup")
+            .query(&[("id", ids.join(",").as_str()), ("entity", "podcast"), ("country", "DE")])
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        out = parse_apple(&body, true)?;
+    }
+    if let Ok(ard_hits) = ard(http, "Kinder").await {
+        for h in ard_hits.into_iter().take(10) {
+            if !out.iter().any(|o| o.title.eq_ignore_ascii_case(&h.title)) {
+                out.push(h);
+            }
+        }
+    }
+    anyhow::ensure!(!out.is_empty(), "keine Vorschläge");
+    Ok(out)
 }
 
 // ---------- ARD Audiothek ----------
@@ -174,6 +236,7 @@ pub fn parse_ard(body: &[u8]) -> anyhow::Result<Vec<Hit>> {
             title: clean(&title, 200),
             sub: clean(&format!("{station} · {} Folgen", s.number_of_elements.unwrap_or(0)), 120).trim_start_matches(" · ").to_string(),
             cover: https_or_empty(&cover),
+            category: String::new(),
             source: json!({ "kind": "ard", "show": id }),
         });
     }
@@ -208,6 +271,7 @@ struct Station {
     lastcheckok: Option<u8>,
     /// Stichworte, mit Komma getrennt
     tags: Option<String>,
+    clickcount: Option<i64>,
 }
 
 impl Station {
@@ -216,12 +280,14 @@ impl Station {
     }
 }
 
-pub fn parse_radio(body: &[u8]) -> anyhow::Result<Vec<Hit>> {
-    let stations: Vec<Station> = serde_json::from_slice(body)?;
+pub fn parse_radio(body: &[u8], kids: bool) -> anyhow::Result<Vec<Hit>> {
+    let mut stations: Vec<Station> = serde_json::from_slice(body)?;
+    // (die beliebtesten zuerst, auch wenn die Antworten mehrerer Anfragen zusammenkommen)
+    stations.sort_by_key(|s| std::cmp::Reverse(s.clickcount.unwrap_or(0)));
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for s in stations {
-        if !s.for_kids() {
+        if kids && !s.for_kids() {
             continue;
         }
         let (Some(name), Some(url)) = (s.name, s.url_resolved) else { continue };
@@ -238,6 +304,7 @@ pub fn parse_radio(body: &[u8]) -> anyhow::Result<Vec<Hit>> {
             title: name,
             sub: clean(&format!("{} · {}", s.countrycode.unwrap_or_default(), codec.to_uppercase()), 60).trim_start_matches(" · ").to_string(),
             cover: https_or_empty(&s.favicon.unwrap_or_default()),
+            category: String::new(),
             source: json!({ "kind": "radio", "stream": url }),
         });
     }
@@ -245,47 +312,97 @@ pub fn parse_radio(body: &[u8]) -> anyhow::Result<Vec<Hit>> {
     Ok(out)
 }
 
-async fn radio(http: &reqwest::Client, term: &str) -> anyhow::Result<Vec<Hit>> {
+/// Eine Anfrage an radio-browser.info (rohe Antwort; fällt ein Server aus, der nächste)
+async fn radio_query(http: &reqwest::Client, params: &[(&str, &str)]) -> anyhow::Result<Vec<u8>> {
     let mut last = anyhow::anyhow!("radio-browser nicht erreichbar");
     for server in RADIO_SERVERS {
+        let mut query: Vec<(&str, &str)> = vec![("language", "german"), ("hidebroken", "true"), ("order", "clickcount"), ("reverse", "true")];
+        query.extend_from_slice(params);
         let answer = async {
-            let body = http
-                .get(format!("{server}/json/stations/search"))
-                .query(&[
-                    ("name", term),
-                    ("language", "german"),
-                    ("hidebroken", "true"),
-                    ("order", "clickcount"),
-                    ("reverse", "true"),
-                    ("limit", "200"),
-                ])
-                .timeout(Duration::from_secs(8))
-                .send()
-                .await?
-                .error_for_status()?
-                .bytes()
-                .await?;
-            parse_radio(&body)
+            anyhow::Ok(
+                http.get(format!("{server}/json/stations/search"))
+                    .query(&query)
+                    .timeout(Duration::from_secs(8))
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .bytes()
+                    .await?
+                    .to_vec(),
+            )
         }
         .await;
         match answer {
-            Ok(hits) => return Ok(hits),
+            Ok(body) => return Ok(body),
             Err(e) => last = e,
         }
     }
     Err(last)
 }
 
-/// Suchen (2–100 Zeichen)
-pub async fn search(http: &reqwest::Client, kind: Kind, term: &str) -> Result<Vec<Hit>, String> {
+async fn radio(http: &reqwest::Client, term: &str, kids: bool) -> anyhow::Result<Vec<Hit>> {
+    let body = radio_query(http, &[("name", term), ("limit", if kids { "200" } else { "60" })]).await?;
+    parse_radio(&body, kids)
+}
+
+/// Vorschläge: die beliebtesten deutschsprachigen Sender mit den Stichworten „kids“, „children“ oder „kinder“
+async fn radio_suggestions(http: &reqwest::Client) -> anyhow::Result<Vec<Hit>> {
+    let mut all: Vec<serde_json::Value> = Vec::new();
+    let mut last = None;
+    for tag in ["kids", "children", "kinder"] {
+        match radio_query(http, &[("tag", tag), ("limit", "40")]).await.and_then(|b| Ok(serde_json::from_slice::<Vec<serde_json::Value>>(&b)?)) {
+            Ok(list) => all.extend(list),
+            Err(e) => last = Some(e),
+        }
+    }
+    if all.is_empty()
+        && let Some(e) = last
+    {
+        return Err(e);
+    }
+    parse_radio(&serde_json::to_vec(&all)?, true)
+}
+
+/// Vorschläge für Kinder (Podcasts und ARD zusammen, oder Radio), sechs Stunden zwischengespeichert
+pub async fn suggestions(http: &reqwest::Client, kind: Kind) -> Result<Vec<Hit>, String> {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static CACHE: Mutex<Vec<(Kind, Instant, Vec<Hit>)>> = Mutex::new(Vec::new());
+    let kind = if kind == Kind::Ard { Kind::Podcast } else { kind };
+    if let Some((_, _, hits)) = CACHE.lock().expect("cache").iter().find(|(k, at, _)| *k == kind && at.elapsed() < Duration::from_secs(6 * 3600)) {
+        return Ok(hits.clone());
+    }
+    let found = match kind {
+        Kind::Spotify => return Err("Für Spotify gibt es keine Vorschläge.".into()),
+        Kind::Radio => radio_suggestions(http).await,
+        _ => podcast_suggestions(http).await,
+    };
+    match found {
+        Ok(hits) => {
+            let mut cache = CACHE.lock().expect("cache");
+            cache.retain(|(k, _, _)| *k != kind);
+            cache.push((kind, Instant::now(), hits.clone()));
+            Ok(hits)
+        }
+        Err(e) => {
+            log::warn!("Vorschläge ({kind:?}): {e:#}");
+            Err("Die Vorschläge gehen gerade nicht. Ist die Box mit dem Internet verbunden?".into())
+        }
+    }
+}
+
+/// Suchen (2–100 Zeichen); `kids`: nur Inhalte für Kinder
+pub async fn search(http: &reqwest::Client, kind: Kind, term: &str, kids: bool) -> Result<Vec<Hit>, String> {
     let term = clean(term, 100);
     if term.chars().count() < 2 {
         return Err("Bitte mindestens zwei Buchstaben eingeben.".into());
     }
     let found = match kind {
-        Kind::Podcast => podcasts(http, &term).await,
+        Kind::Podcast => podcasts(http, &term, kids).await,
         Kind::Ard => ard(http, &term).await,
-        Kind::Radio => radio(http, &term).await,
+        Kind::Radio => radio(http, &term, kids).await,
+        // (braucht die Zugangsdaten: web.rs fragt spotify_search direkt)
+        Kind::Spotify => return Err("Die Spotify-Suche ist noch nicht eingerichtet.".into()),
     };
     found.map_err(|e| {
         log::warn!("Suche ({kind:?}): {e:#}");
@@ -308,11 +425,21 @@ mod tests {
             {"collectionName":"Nachrichten","feedUrl":"https://example.org/news.xml","genreIds":["1489","26"]},
             {"collectionName":"Elternrunde","feedUrl":"https://example.org/eltern.xml","genreIds":["1305","1521"]},
             {"collectionName":"Grob","feedUrl":"https://example.org/grob.xml","genreIds":["1520"],"collectionExplicitness":"explicit"}]}"#;
-        let hits = parse_apple(body).unwrap();
+        assert_eq!(parse_apple(body, false).unwrap().len(), 5, "„Alles“: ohne Filter");
+        let hits = parse_apple(body, true).unwrap();
         assert_eq!(hits.len(), 2, "nur Kinder-Rubriken, ohne Eltern und explicit");
         assert_eq!(hits[0].title, "Lumi erzählt");
         assert_eq!(hits[0].source, json!({ "kind": "podcast", "feed": "https://example.org/lumi.xml" }));
         assert_eq!(hits[1].cover, "", "Bilder nur über https");
+    }
+
+    #[test]
+    fn chart_ids() {
+        let body = br#"{"feed":{"entry":[{"id":{"attributes":{"im:id":"123"}}},{"id":{"attributes":{"im:id":"../x"}}},{"id":{"attributes":{"im:id":"456"}}}]}}"#;
+        assert_eq!(parse_chart_ids(body).unwrap(), vec!["123", "456"]);
+        // (nur ein Eintrag: Apple schickt dann kein Feld, sondern ein Objekt)
+        let one = br#"{"feed":{"entry":{"id":{"attributes":{"im:id":"789"}}}}}"#;
+        assert_eq!(parse_chart_ids(one).unwrap(), vec!["789"]);
     }
 
     #[test]
@@ -338,7 +465,8 @@ mod tests {
             {"name":"Video","url_resolved":"https://example.org/v","codec":"H264","hls":0,"lastcheckok":1,"tags":"kids"},
             {"name":"Erwachsenenwelle","url_resolved":"https://example.org/pop.mp3","codec":"MP3","hls":0,"lastcheckok":1,"tags":"pop,news"},
             {"name":"Kinderlos FM","url_resolved":"https://example.org/kl.mp3","codec":"MP3","hls":0,"lastcheckok":1,"tags":"kinderlos"}]"#;
-        let hits = parse_radio(body).unwrap();
+        assert_eq!(parse_radio(body, false).unwrap().len(), 3, "„Alles“: ohne Stichwort-Filter");
+        let hits = parse_radio(body, true).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].sub, "DE · MP3");
         assert_eq!(hits[0].source, json!({ "kind": "radio", "stream": "https://example.org/kinder.mp3" }));

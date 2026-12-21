@@ -71,7 +71,8 @@ enum Internal {
     Settings(SettingsMsg),
     ShowLoaded { item: String, result: Result<Show, String> },
     CoverUrl { item: String, url: String },
-    Cover(String, Option<PathBuf>),
+    /// Fertig geladene Cover (alle, die gerade zusammen ankamen: einmal neu zeichnen statt für jedes)
+    Covers(Vec<(String, Option<PathBuf>)>),
     /// Einrichtung: gibt es eine neuere Version? (None: nicht herauszufinden)
     Update(Option<bool>),
     /// Der Update-Dienst ist fertig, ohne dass die Box neu gestartet hat (true: mit Fehler)
@@ -262,7 +263,13 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
                 other => app.on_internal(other),
             },
             Some(r) = remote_rx.recv() => app.on_remote(r).await,
-            Some((url, path)) = cover_rx.recv() => app.on_internal(Internal::Cover(url, path)),
+            Some(first) = cover_rx.recv() => {
+                let mut done = vec![first];
+                while let Ok(more) = cover_rx.try_recv() {
+                    done.push(more);
+                }
+                app.on_internal(Internal::Covers(done));
+            }
             _ = tick.tick() => app.on_tick().await,
         }
     }
@@ -1343,8 +1350,12 @@ impl App {
                 self.item_covers.insert(item, url);
                 self.push_home(false);
             }
-            Internal::Cover(url, path) => {
-                if self.covers.finished(url, path) {
+            Internal::Covers(done) => {
+                let mut new = false;
+                for (url, path) in done {
+                    new |= self.covers.finished(url, path);
+                }
+                if new {
                     self.push_home(false);
                     self.push_now();
                     match self.screen {
