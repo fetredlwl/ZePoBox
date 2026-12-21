@@ -335,6 +335,12 @@ if [ "${ABBILD}" = 1 ]; then
 	echo
 	echo "Fertig fürs Abbild."
 	exit 0
+elif [ "${NEUSTART:-0}" = 1 ] && [ "${UPDATE}" = 1 ]; then
+	# Update über die Eltern-Seite oder das Display: Niemand tippt dort „sudo reboot“. Die Box startet selbst
+	# neu, damit die neuen Boot-Einstellungen (Display, Konsole) gelten und das neue Programm läuft
+	echo
+	echo "Fertig. Die Boot-Einstellungen haben sich geändert: Die Box startet neu."
+	systemctl --no-block reboot
 elif [ "${NEUSTART:-0}" = 1 ]; then
 	echo
 	echo "Fertig. Die Boot-Einstellungen haben sich geändert: bitte neu starten (sudo reboot)."
