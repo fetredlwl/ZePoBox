@@ -118,6 +118,8 @@ pub struct App {
     /// Zuletzt etwas gespielt (für Ausschalten ohne Wiedergabe)
     last_playing: Instant,
     display_on: bool,
+    /// Helligkeit, die gerade gesetzt ist (Prozent)
+    brightness: u8,
     last_save: Instant,
     shutting_down: bool,
     net: Net,
@@ -228,6 +230,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
         last_touch: Instant::now(),
         last_playing: Instant::now(),
         display_on: true,
+        brightness: 100,
         last_save: Instant::now(),
         shutting_down: false,
         net,
@@ -300,7 +303,8 @@ fn category_icon(category: &str) -> i32 {
 impl App {
     async fn start(&mut self) {
         system::set_volume(self.volume, self.config.simulate).await;
-        system::set_backlight(true, self.config.simulate);
+        self.brightness = self.brightness_now();
+        system::set_backlight(true, self.brightness, self.config.simulate);
         self.ui.send(UiMsg::Volume(self.volume));
         self.ui.send(UiMsg::BoxName(self.config.device_name.clone()));
         self.ui.send(UiMsg::Theme(crate::themes::find(&self.config.theme).id));
@@ -324,13 +328,13 @@ impl App {
     // ---------- Startseite ----------
 
     fn build_home(&mut self) {
-        let categories = self.media.categories();
+        let categories = self.categories();
         self.category = self.category.min(categories.len().saturating_sub(1));
         self.home = categories.get(self.category).map(|c| self.media.artists(c)).unwrap_or_default();
     }
 
     fn push_categories(&self) {
-        let icons = self.media.categories().iter().map(|c| category_icon(c)).collect();
+        let icons = self.categories().iter().map(|c| category_icon(c)).collect();
         self.ui.send(UiMsg::Categories { icons, active: self.category });
     }
 
@@ -562,7 +566,7 @@ impl App {
         match cmd {
             Command::Wake => {}
             Command::Category(i) => {
-                if i < self.media.categories().len() && i != self.category {
+                if i < self.categories().len() && i != self.category {
                     self.category = i;
                     self.build_home();
                     self.push_categories();
@@ -1437,14 +1441,38 @@ impl App {
             return;
         }
         self.display_on = on;
-        system::set_backlight(on, self.config.simulate);
+        self.brightness = self.brightness_now();
+        system::set_backlight(on, self.brightness, self.config.simulate);
         self.ui.send(UiMsg::DisplayOff(!on));
+    }
+
+    /// Helligkeit jetzt (abends dunkler nach der Uhr der Box)
+    fn brightness_now(&self) -> u8 {
+        use chrono::Timelike;
+        self.config.display.brightness_at(chrono::Local::now().hour() as u8)
+    }
+
+    /// Neue Helligkeit (Eltern-Seite oder Abend): gleich setzen, wenn das Display an ist
+    fn update_brightness(&mut self) {
+        let now = self.brightness_now();
+        if self.display_on && now != self.brightness {
+            self.brightness = now;
+            system::set_backlight(true, now, self.config.simulate);
+        }
+    }
+
+    /// Rubriken, die das Display zeigt (ohne die ausgeblendeten; sind alle leer, alle)
+    fn categories(&self) -> Vec<&'static str> {
+        let all = self.media.categories();
+        let shown: Vec<&'static str> = all.iter().copied().filter(|c| !self.config.display.hidden.iter().any(|h| h == c)).collect();
+        if shown.is_empty() { all } else { shown }
     }
 
     async fn on_tick(&mut self) {
         if self.shutting_down {
             return;
         }
+        self.update_brightness();
         if self.speaking_until.is_some_and(|t| Instant::now() >= t) {
             self.speaking_until = None;
             self.ui.send(UiMsg::Speaking(String::new()));

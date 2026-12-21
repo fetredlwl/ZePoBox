@@ -597,3 +597,4 @@ a.btn { text-decoration: none; color: inherit; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 details.help { margin: 10px 0; }
 details.help summary { cursor: pointer; font-weight: 700; color: var(--mp-primary); }
+textarea.input.say { height: 96px; font-family: inherit; font-size: inherit; }

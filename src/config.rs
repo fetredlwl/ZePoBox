@@ -31,6 +31,54 @@ pub struct Config {
     pub theme: String,
     /// Diagnose: Fehlerberichte senden (siehe docs/diagnose-konzept.md)
     pub diagnose: DiagnoseConfig,
+    /// Helligkeit und Bedienung am Display (Eltern-Seite › Display & Bedienung)
+    pub display: DisplayConfig,
+}
+
+/// Helligkeit, abends dunkler, Rubriken ausblenden (wie „Display & Bedienung“ im Fork)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DisplayConfig {
+    /// Helligkeit in Prozent (10–100)
+    pub brightness: u8,
+    /// Abends dunkler: von `night_from` bis `night_to` Uhr mit `night_brightness` Prozent
+    pub night_dim: bool,
+    pub night_from: u8,
+    pub night_to: u8,
+    pub night_brightness: u8,
+    /// Rubriken, die das Display nicht zeigt (`audiobook`, `music`, `other`)
+    pub hidden: Vec<String>,
+}
+
+impl Default for DisplayConfig {
+    fn default() -> Self {
+        DisplayConfig { brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40, hidden: Vec::new() }
+    }
+}
+
+impl DisplayConfig {
+    pub fn clamped(mut self) -> DisplayConfig {
+        self.brightness = self.brightness.clamp(10, 100);
+        self.night_brightness = self.night_brightness.clamp(10, 100);
+        self.night_from = self.night_from.min(23);
+        self.night_to = self.night_to.min(23);
+        self.hidden.retain(|c| crate::media::CATEGORIES.contains(&c.as_str()));
+        self.hidden.sort();
+        self.hidden.dedup();
+        // (alle drei ausgeblendet hieße: leeres Display)
+        if self.hidden.len() >= crate::media::CATEGORIES.len() {
+            self.hidden.clear();
+        }
+        self
+    }
+
+    /// Helligkeit jetzt (Stunde 0–23 nach der Uhr der Box)
+    pub fn brightness_at(&self, hour: u8) -> u8 {
+        let night = self.night_dim
+            && self.night_from != self.night_to
+            && if self.night_from < self.night_to { (self.night_from..self.night_to).contains(&hour) } else { hour >= self.night_from || hour < self.night_to };
+        if night { self.night_brightness.min(self.brightness) } else { self.brightness }
+    }
 }
 
 /// Fehlerberichte (anonym, verschlüsselt). Ab Werk an; beim Einrichten gefragt, jederzeit abschaltbar.
@@ -73,6 +121,8 @@ pub struct ParentSettings {
     /// Fehlerberichte senden
     pub diagnose_senden: bool,
     pub diagnose_gefragt: bool,
+    /// Helligkeit und Bedienung am Display
+    pub display: DisplayConfig,
 }
 
 impl Default for ParentSettings {
@@ -91,6 +141,7 @@ impl ParentSettings {
             display_off_minutes: c.timers.display_off_minutes,
             diagnose_senden: c.diagnose.senden,
             diagnose_gefragt: c.diagnose.gefragt,
+            display: c.display.clone(),
         }
     }
 
@@ -103,6 +154,7 @@ impl ParentSettings {
         if !crate::themes::exists(&self.theme) {
             self.theme = crate::themes::DEFAULT.into();
         }
+        self.display = self.display.clamped();
         self
     }
 }
@@ -197,6 +249,7 @@ impl Default for Config {
             web: WebConfig::default(),
             theme: crate::themes::DEFAULT.into(),
             diagnose: DiagnoseConfig::default(),
+            display: DisplayConfig::default(),
         }
     }
 }
@@ -267,6 +320,7 @@ impl Config {
                 self.timers.display_off_minutes = p.display_off_minutes;
                 self.theme = p.theme;
                 self.diagnose = DiagnoseConfig { senden: p.diagnose_senden, gefragt: p.diagnose_gefragt };
+                self.display = p.display;
             }
             Err(e) => log::warn!("settings.json unlesbar: {e}"),
         }
@@ -337,6 +391,24 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_brightness_and_evening() {
+        let d = DisplayConfig { brightness: 80, night_dim: true, night_from: 19, night_to: 7, night_brightness: 30, hidden: vec![] };
+        assert_eq!(d.brightness_at(12), 80);
+        assert_eq!(d.brightness_at(19), 30);
+        assert_eq!(d.brightness_at(2), 30);
+        assert_eq!(d.brightness_at(7), 80);
+        // tagsüber ein Fenster (13–15 Uhr), nie heller als die normale Helligkeit
+        let day = DisplayConfig { night_from: 13, night_to: 15, night_brightness: 90, ..d.clone() };
+        assert_eq!((day.brightness_at(14), day.brightness_at(15)), (80, 80));
+        assert_eq!(DisplayConfig { night_dim: false, ..d.clone() }.brightness_at(22), 80);
+        // Grenzen; nie alle Rubriken ausblenden
+        let c = DisplayConfig { brightness: 0, night_brightness: 200, night_from: 30, hidden: vec!["music".into(), "evil".into(), "music".into()], ..d.clone() }.clamped();
+        assert_eq!((c.brightness, c.night_brightness, c.night_from, c.hidden.clone()), (10, 100, 23, vec!["music".to_string()]));
+        let all = DisplayConfig { hidden: vec!["audiobook".into(), "music".into(), "other".into()], ..d }.clamped();
+        assert!(all.hidden.is_empty());
+    }
 
     #[test]
     fn partial_file_keeps_defaults() {

@@ -79,6 +79,7 @@ const PAGES = {
   inhalte: { parent: 'bibliothek', title: 'Inhalte auf die Box bringen', icon: 'bulb', sub: 'Ideen und Anleitung', render: pageContent },
   einrichten: { parent: 'start', title: 'Box einrichten', icon: 'check', render: pageSetup },
   aussehen: { parent: 'einstellungen', title: 'Aussehen', icon: 'pal', sub: 'Farben am Display', render: pageTheme },
+  display: { parent: 'einstellungen', title: 'Display & Bedienung', icon: 'display', sub: 'Helligkeit, abends dunkler, Rubriken', render: pageDisplay },
   lautstaerke: { parent: 'einstellungen', title: 'Lautstärke', icon: 'vol', sub: 'Jetzt, Maximum (Hörschutz), beim Start', render: pageVolume },
   bluetooth: { parent: 'einstellungen', title: 'Bluetooth', icon: 'bt', sub: 'Kopfhörer koppeln', render: pageBt },
   autoaus: { parent: 'einstellungen', title: 'Automatisch ausschalten', icon: 'moon', sub: 'Ohne Wiedergabe, Display', render: pageAutoOff },
@@ -93,7 +94,7 @@ const PAGES = {
   homeassistant: { parent: 'einstellungen', title: 'Home Assistant', icon: 'home2', sub: 'Anzeigen und steuern in Home Assistant', render: pageHa },
 }
 const GROUPS = [
-  ['Display', ['aussehen']],
+  ['Display', ['aussehen', 'display']],
   ['Audio', ['lautstaerke', 'bluetooth']],
   ['Strom', ['autoaus', 'neustart']],
   ['Netzwerk', ['wlan']],
@@ -475,6 +476,7 @@ async function refreshStart() {
     ${spotifyWarn && !s.setup ? `<button class="notice-body notice" data-go="spotify">${icon('music', 20)}<span><b>Spotify: ${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</b><small>Hier tippen, um Spotify einzurichten.</small></span></button>` : ''}
     ${nowCard(s)}
     ${sleepCard(s)}
+    ${quickCard(s)}
     <div class="tiles">
       ${ptTiles(s.playtime)}
       <div class="tile-card" id="tile-wlan"><span class="tile-head">${icon('wifi', 16)}WLAN</span><span class="tile-val">${esc(s.ssid || 'nicht verbunden')}</span><small class="help">${esc(s.ip)}</small></div>
@@ -489,6 +491,53 @@ async function refreshStart() {
   renderChrome('start')
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
   wireNow(main)
+  wireQuick(main)
+}
+
+// Sofort-Aktionen wie auf der Startseite des Forks: +15 min, Ruhe sofort (bzw. beenden), Durchsage
+function quickCard(s) {
+  const p = s.playtime || {}
+  const now = Date.now() / 1000
+  const quiet = p.block_until > now
+  return card(
+    'Sofort-Aktionen',
+    `<div class="btns"><button class="btn" id="q-bonus">${icon('time', 18)}+15 min</button>
+      <button class="btn" id="q-quiet" data-on="${quiet ? 1 : 0}">${icon('moon', 18)}${quiet ? 'Ruhe beenden' : 'Ruhe sofort'}</button>
+      <button class="btn" id="q-say">${icon('text', 18)}Durchsage</button></div>`,
+  )
+}
+
+function wireQuick(main) {
+  const act = async (action, minutes, okText) => {
+    const r = await api('/api/playtime/action', { method: 'POST', body: { action, minutes } })
+    toast(r.ok ? okText : errText(r), r.ok ? 'ok' : 'info')
+    main.dataset.html = ''
+    refreshStart()
+  }
+  const bonus = $('#q-bonus', main)
+  if (bonus) bonus.onclick = () => act('bonus', 15, '15 Minuten mehr für heute')
+  const quiet = $('#q-quiet', main)
+  if (quiet)
+    quiet.onclick = () =>
+      quiet.dataset.on === '1'
+        ? act('clear', 0, 'Ruhe beendet')
+        : confirmSheet('Ruhe sofort', 'Die Box hält jetzt an und nimmt eine Stunde lang nichts Neues an (Pause, Stopp und Lautstärke gehen weiter).', 'Ruhe sofort', () => act('quiet', 60, 'Ruhe für eine Stunde'), false)
+  const say = $('#q-say', main)
+  if (say)
+    say.onclick = () =>
+      openSheet(
+        `<h2>Durchsage</h2><p class="help tight">Die Box sagt den Text laut (z. B. „Abendessen ist fertig!“).</p>
+        <div class="field"><label for="say-text">Text</label><textarea class="input say" id="say-text" maxlength="300" rows="3"></textarea></div>
+        <div class="btns"><button class="btn primary" id="say-go">Sagen</button></div>`,
+        (sheet, close) => {
+          $('#say-go', sheet).onclick = async () => {
+            const r = await api('/api/announce', { method: 'POST', body: { text: $('#say-text', sheet).value } })
+            if (!r.ok) return toast(errText(r), 'info')
+            close()
+            toast('Die Box sagt es gleich')
+          }
+        },
+      )
 }
 
 async function pageStart() {
@@ -1747,6 +1796,44 @@ async function pageAutoOff(main) {
     <small class="help">Den Schlaftimer stellst du unter „Spielzeit“ oder auf der Startseite.</small>`)
   wireSlider(main, 'idle', (i) => never(IDLE[i]), (i) => saveSettings({ idle_off_minutes: IDLE[i] }))
   wireSlider(main, 'disp', (i) => never(DISPLAY[i]), (i) => saveSettings({ display_off_minutes: DISPLAY[i] }))
+}
+
+// Display & Bedienung (wie im Fork): Helligkeit, abends dunkler, Rubriken ausblenden
+async function pageDisplay(main) {
+  const st = await loadSettings()
+  const d = { brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40, hidden: [], ...st.display }
+  const hours = (sel) => Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === sel ? 'selected' : ''}>${h} Uhr</option>`).join('')
+  const save = async (change) => {
+    const saved = await saveSettings({ display: { ...d, ...change } })
+    if (saved) Object.assign(d, saved.display)
+    return saved
+  }
+  main.innerHTML =
+    card('Helligkeit', `${slider('bright', 'Helligkeit', d.brightness, 10, 100, 5)}
+      <small class="help">Ab Werk 100 %. Weniger kann bei manchen Displays (z. B. Waveshare) flackern.</small>`) +
+    card('Abends dunkler', `<div class="row"><span class="lbl"><b>Abends dunkler</b><small>Nach der Uhr der Box</small></span><label class="switch"><input type="checkbox" id="night-on" ${d.night_dim ? 'checked' : ''} aria-label="Abends dunkler"><span></span></label></div>
+      <div class="field"><label for="night-from">Ab</label><select class="input" id="night-from">${hours(d.night_from)}</select></div>
+      <div class="field"><label for="night-to">Bis</label><select class="input" id="night-to">${hours(d.night_to)}</select></div>
+      ${slider('nightBright', 'Helligkeit am Abend', d.night_brightness, 10, 100, 5)}`) +
+    card('Rubriken am Display', `${CATS.map(([id, name]) => `<div class="row"><span class="lbl"><b>${name}</b><small>${d.hidden.includes(id) ? 'ausgeblendet' : 'wird gezeigt'}</small></span><label class="switch"><input type="checkbox" data-cat="${id}" ${d.hidden.includes(id) ? '' : 'checked'} aria-label="${name} zeigen"><span></span></label></div>`).join('')}
+      <small class="help">Ausgeblendete Rubriken sieht das Kind nicht mehr; die Einträge bleiben in der Bibliothek. Eine Rubrik bleibt immer.</small>`)
+  const pct = (v) => `${v} %`
+  wireSlider(main, 'bright', pct, (v) => save({ brightness: v }))
+  wireSlider(main, 'nightBright', pct, (v) => save({ night_brightness: v }))
+  $('#night-on').onchange = (e) => save({ night_dim: e.target.checked })
+  $('#night-from').onchange = (e) => save({ night_from: Number(e.target.value) })
+  $('#night-to').onchange = (e) => save({ night_to: Number(e.target.value) })
+  const boxes = $$('[data-cat]', main)
+  for (const el of boxes)
+    el.onchange = async () => {
+      const hidden = boxes.filter((x) => !x.checked).map((x) => x.dataset.cat)
+      if (hidden.length >= CATS.length) {
+        el.checked = true
+        return toast('Eine Rubrik muss bleiben.', 'info')
+      }
+      await save({ hidden })
+      el.closest('.row').querySelector('small').textContent = el.checked ? 'wird gezeigt' : 'ausgeblendet'
+    }
 }
 
 // Aussehen: das Theme des Displays (wie „Theme“ in der App des Forks); wirkt sofort

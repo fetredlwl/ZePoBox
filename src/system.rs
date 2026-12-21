@@ -99,24 +99,30 @@ pub async fn reboot(config: &PowerConfig) {
     }
 }
 
-/// Display-Licht an oder aus. Gibt es keine Steuerung (oder fehlt das Recht), bleibt nur der schwarze Schirm.
-pub fn set_backlight(on: bool, simulated: bool) {
+/// Wert für `brightness` bei `percent` Prozent von `max` (nie 0, solange das Licht an sein soll)
+pub fn brightness_value(max: u32, percent: u8) -> u32 {
+    (max * u32::from(percent.min(100))).div_ceil(100).clamp(1, max.max(1))
+}
+
+/// Display-Licht an (mit `percent` Prozent Helligkeit) oder aus. Gibt es keine Steuerung (oder fehlt das Recht),
+/// bleibt nur der schwarze Schirm.
+pub fn set_backlight(on: bool, percent: u8, simulated: bool) {
     if simulated {
-        log::info!("Display-Licht {}", if on { "an" } else { "aus" });
+        log::info!("Display-Licht {}", if on { format!("an ({percent} %)") } else { "aus".into() });
         return;
     }
     let Ok(dir) = std::fs::read_dir("/sys/class/backlight") else { return };
     for entry in dir.flatten() {
         let path: PathBuf = entry.path();
-        let max = std::fs::read_to_string(path.join("max_brightness")).unwrap_or_else(|_| "255".into());
-        let max = max.trim();
+        let max: u32 = std::fs::read_to_string(path.join("max_brightness")).ok().and_then(|m| m.trim().parse().ok()).unwrap_or(255);
         if on {
-            // Immer volle Helligkeit (wie die MuPiBox mit 100 %): Nach dem Einschalten steht das Licht oft
-            // gedimmt, und gedimmt flackert die Beleuchtung des Waveshare-Displays sichtbar
+            // Wie die MuPiBox (ab Werk 100 %): Nach dem Einschalten steht das Licht oft gedimmt, und gedimmt
+            // flackert die Beleuchtung mancher Displays (Waveshare) sichtbar. Darum immer ausdrücklich setzen.
+            let want = brightness_value(max, percent).to_string();
             let before = std::fs::read_to_string(path.join("brightness")).unwrap_or_default();
-            if before.trim() != max {
-                log::info!("Display-Licht: Helligkeit {} von {max}, stelle auf {max} ({})", before.trim(), path.display());
-                if let Err(e) = std::fs::write(path.join("brightness"), max) {
+            if before.trim() != want {
+                log::info!("Display-Licht: Helligkeit {} von {max}, stelle auf {want} ({percent} %, {})", before.trim(), path.display());
+                if let Err(e) = std::fs::write(path.join("brightness"), &want) {
                     log::warn!("Display-Licht: Helligkeit nicht gesetzt ({}): {e}", path.display());
                 }
             }
@@ -179,6 +185,15 @@ pub async fn watch_power_button(config: PowerConfig, on_hold: impl Fn() + Send +
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brightness_values() {
+        assert_eq!(brightness_value(255, 100), 255);
+        assert_eq!(brightness_value(255, 40), 102);
+        assert_eq!(brightness_value(31, 10), 4);
+        assert_eq!(brightness_value(1, 10), 1);
+        assert_eq!(brightness_value(0, 50), 1);
+    }
 
     #[test]
     fn spoken_text_is_never_an_option() {

@@ -599,6 +599,32 @@ async fn get_theme_background(State(web): Ctx, headers: HeaderMap, Path(id): Pat
     }
 }
 
+#[derive(Deserialize)]
+struct AnnounceBody {
+    text: String,
+}
+
+/// Durchsage (Startseite › Sofort-Aktionen): die Box sagt einen Text laut, wie die Ansage von Home Assistant
+async fn announce(State(web): Ctx, headers: HeaderMap, Json(b): Json<AnnounceBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let text = crate::ha::clean_text(&b.text, 1000, false);
+    if text.is_empty() {
+        return bad("Bitte einen Text eingeben.");
+    }
+    if text.chars().count() > 300 {
+        return bad("Höchstens 300 Zeichen.");
+    }
+    if crate::system::speaking() {
+        return fail(StatusCode::CONFLICT, "Die Box spricht gerade. Gleich noch einmal versuchen.");
+    }
+    log::info!("Eltern-Seite: Durchsage ({} Zeichen)", text.chars().count());
+    let simulated = web.config.simulate;
+    tokio::spawn(async move { crate::system::say(&text, simulated).await });
+    ok()
+}
+
 // ---------- Spotify ----------
 
 /// Soloist-Schlüssel: 8–512 sichtbare Zeichen ohne Leerzeichen (Leerzeichen und Umbrüche vom Kopieren fallen weg)
@@ -1099,7 +1125,9 @@ async fn get_backup(State(web): Ctx, headers: HeaderMap) -> Response {
     config.apply_parent_settings();
     let state = BoxState::load(&web.config.state_file());
     let playtime = crate::playtime::Rules::load(&web.config.playtime_file());
-    let body = json!({ "format": "zepobox-backup-1", "media": media, "settings": ParentSettings::from_config(&config), "state": state, "playtime": playtime });
+    // (Smart-Sync und Künstler-Abos ja, Zugangsdaten nie)
+    let sync = crate::spotify_sync::SyncSettings::load(&web.config.spotify.sync_file);
+    let body = json!({ "format": "zepobox-backup-1", "media": media, "settings": ParentSettings::from_config(&config), "state": state, "playtime": playtime, "spotifySync": sync });
     let name = format!("zepobox-backup-{}.json", chrono_day());
     (
         [
@@ -1140,6 +1168,8 @@ struct Backup {
     state: Option<BoxState>,
     #[serde(default)]
     playtime: Option<crate::playtime::Rules>,
+    #[serde(default, rename = "spotifySync")]
+    spotify_sync: Option<crate::spotify_sync::SyncSettings>,
 }
 
 async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> Response {
@@ -1161,6 +1191,12 @@ async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> 
     let settings = serde_json::to_vec_pretty(&b.settings.clamped()).unwrap_or_default();
     if let Err(e) = state::write_atomic(&web.config.media_file(), &media).and_then(|_| state::write_atomic(&web.config.parent_settings_file(), &settings)) {
         return internal(e);
+    }
+    if let Some(sync) = b.spotify_sync {
+        if let Err(e) = sync.clamped().save(&web.config.spotify.sync_file) {
+            return internal(e);
+        }
+        crate::spotify_sync::trigger();
     }
     let _ = web.remote.send(match b.state {
         Some(st) => Remote::RestoreState(Box::new(st)),
@@ -1538,6 +1574,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/playtime", get(get_playtime).put(put_playtime))
         .route("/api/history", get(get_history))
         .route("/api/playtime/action", post(playtime_action))
+        .route("/api/announce", post(announce))
         .route("/api/spotify", get(get_spotify))
         .route("/api/spotify/key", post(set_spotify_key))
         .route("/api/spotify/search", post(set_spotify_search))
