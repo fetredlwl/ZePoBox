@@ -1,0 +1,131 @@
+# Testkonzept ZePoBox
+
+Stand: 22.12.2026. Ziel: Jede Änderung wird automatisch so weit geprüft, dass nichts unbemerkt kaputtgeht –
+weder am Display noch auf der Eltern-Seite, weder bei der Sicherheit noch beim Datenschutz. Was sich nur auf
+einer echten Box prüfen lässt, steht in einer festen Liste (Ebene 7).
+
+## Grundsätze
+
+1. **Automatisch vor Hand.** Was ein Programm prüfen kann, prüft es bei jedem Push (GitHub Actions). Schlägt eine
+   Prüfung fehl, entsteht keine neue Version „dev“ und kein SD-Karten-Abbild.
+2. **Nur erfundene Daten.** Tests benutzen `fixtures/media.json` (erfundene Einträge), erfundene Schlüssel
+   (`0123456789abcdef…`) und Konten („Familie Beispiel“). Nie echte Zugangsdaten, nie echte Dokumente.
+   Der Simulationsmodus sendet nie Fehlerberichte (auch nicht „Problem jetzt melden“).
+3. **Jede Schnittstelle hat einen Schutztest.** Neue Adressen der Eltern-Seite: ohne Anmeldung 401, ohne
+   CSRF-Token 403, schlechte Eingaben 400, Geheimnisse kommen nie zurück und nie ins Backup.
+4. **Neue Seiten prüfen sich selbst mit.** Der Browser-Test liest die Seitenliste aus `web/app.js`; eine neue
+   Seite wird ohne Änderung am Test geöffnet und auf Fehler geprüft.
+5. **Ein Fehler wird zuerst ein Test.** Wird ein Fehler gefunden (auf der Box, im Diagnose-Bericht), kommt zuerst
+   ein Test dazu, der ihn zeigt, dann die Korrektur.
+
+## Ebenen
+
+| Ebene | Was | Wo | Wann |
+|---|---|---|---|
+| 1 Statisch | Clippy mit `-D warnings`, `node --check` für die Skripte der Eltern-Seite und den Browser-Test, `bash -n` für alle Shell-Skripte | GitHub Actions, am PC | jeder Push |
+| 2 Einheiten | `cargo test`: Regeln, Grenzen, Umwandlungen (siehe unten) | GitHub Actions (aarch64), am PC | jeder Push |
+| 3 Schnittstellen | `cargo test`: die ganze Eltern-Seite von außen (axum ohne Netz), Home Assistant über echtes TLS | GitHub Actions, am PC | jeder Push |
+| 4 Display | `zepobox --screenshots`: alle Seiten in 800×480 und 1024×600 als Bilder (Artefakt „display-bilder“, 3 Tage) | GitHub Actions | jeder Push |
+| 5 Eltern-Seite im Browser | `tests/e2e/eltern.mjs` (Playwright, Chromium) gegen eine Box ohne Display | GitHub Actions | jeder Push |
+| 6 Paket und Abbild | Paket bauen, SD-Karten-Abbild bauen (Raspberry Pi OS Lite + ZePoBox) | GitHub Actions (nur `main`) | jeder Push auf `main` |
+| 7 Echte Box | Checkliste unten | Testbox (Pi 3B+, Waveshare 4,3″, MupiHAT) | vor dem Weitergeben einer Version, nach Änderungen an Hardware-Teilen |
+
+### Ebene 2: Einheiten (Auswahl, was abgedeckt ist)
+
+| Bereich | Tests prüfen |
+|---|---|
+| Medienliste, Import | Kategorien, Künstler-Gruppen, Übernahme einer MuPiBox-`data.json` (doppelt, kaputt, fremde Arten) |
+| Spielzeit | Tageslimit, Ruhezeiten auch über Mitternacht, Nachlauf, Bonus, Ruhe sofort, Zähler über Neustart |
+| Suche | Apple/radio-browser/ARD/Spotify-Antworten, Kinderfilter, Vorschläge, kaputte Antworten |
+| Spotify-Konto | nur Heimnetz-Adressen im Rücksprung, `state` gilt einmal und 15 Minuten, Adresse einfügen |
+| Smart-Sync | Rubrik aus dem Namen, Alben/Podcasts aus Playlists, Künstler-Abo von–bis, Löschen der Eltern bleibt gelöscht, unvollständiger Abgleich löscht nichts, Höchstzahl |
+| Display-Einstellungen | Helligkeit, abends dunkler (auch über Mitternacht), Grenzen, nie alle Rubriken ausgeblendet |
+| Netz | eingebautes WLAN nur aus, solange ein USB-Stick steckt |
+| Diagnose | Format jeder Zeile, keine Namen/Inhalte, Verschlüsselung, Auswertung |
+| Konfiguration | Teil-Dateien behalten Vorgaben, eigener Datenordner nimmt die Spotify-Dateien mit, Anzeige-Schalter nur erlaubte Schlüssel |
+| Cover | große Bilder werden klein gerechnet |
+
+### Ebene 3: Schnittstellen der Eltern-Seite
+
+Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus) und spricht sie über HTTP an.
+
+- **Anmeldung:** Seite ohne Anmeldung gesperrt; Einmal-Link und 6-stelliger Code gelten einmal; falsche Codes
+  bremsen; Abmelden beendet die Sitzung; Cookie `HttpOnly; SameSite=Strict`.
+- **Änderungen:** nur mit CSRF-Token; unbekannte Befehle 400; zu große Anfragen 413; fremder Host 421.
+- **Medienliste:** schlechte Links (`file://`, Steuerzeichen, fremde Herkunft) abgewiesen; Speichern auf altem
+  Stand 409 (damit der Spotify-Abgleich nichts überschreibt).
+- **Geheimnisse:** Soloist-Schlüssel, Client Secret, dauerhafter Spotify-Zugang kommen nie in eine Antwort und nie
+  ins Backup; Dateien 0600.
+- **Spotify:** Verbinden nur mit Zugangsdaten und Heimnetz-Adresse; Abbruch, fehlender Code, fremder `state`
+  abgewiesen; neue Client ID trennt das Konto; Smart-Sync-Einstellungen begrenzt; Künstler-Abos geprüft.
+- **Spielzeit, Verlauf, Einstellungen, Themes, Backup/Einspielen, Home Assistant:** je eigene Tests.
+
+### Ebene 5: Eltern-Seite im Browser
+
+`tests/e2e/eltern.mjs` startet nichts selbst, sondern prüft eine laufende Box (`zepobox --ohne-display`):
+
+1. ohne Anmeldung nur die Anmeldeseite;
+2. Anmelden mit dem Einmal-Link, neue Box landet in der Einrichtung;
+3. **jede Seite** aus `PAGES` öffnen: zeigt Inhalt, keine Fehlermeldung, kein JavaScript-Fehler, keine Antwort 5xx;
+4. Abläufe: Eintrag umbenennen und zurück (Speichern mit Stand), Helligkeit speichern, +15 min, Durchsage,
+   Spotify-Einrichtung sichtbar;
+5. Schutz: ohne CSRF 403, zu groß abgewiesen, ohne Anmeldung 401, fremder Host 421;
+6. Abmelden, danach gilt die Sitzung nicht mehr.
+
+### Ebene 7: Checkliste auf der echten Box
+
+Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als Beleg:
+
+| Bereich | Prüfen |
+|---|---|
+| Start | Startbild, Startseite in unter 30 s, kein `UiHaengt` im Bericht |
+| Display | kein Flackern bei 100 %, Helligkeit 40 % und zurück, abends dunkler zur eingestellten Stunde, Display aus/an durch Berühren |
+| Bedienung | Reiter, Bühne wischen, Albumliste, Player (Pause, Titel, spulen, lauter/leiser bis zum Maximum), Weiterhören nach Neustart |
+| Ton | Lautsprecher, Bluetooth-Kopfhörer koppeln, Hörschutz mit Kopfhörer |
+| WLAN | Netz wählen mit Passwort, WPS-Taste, eingebautes WLAN aus mit USB-Stick, Adresse auf dem Display |
+| Spotify | Schlüssel einfügen → grün, Album spielen, Suche einrichten, Konto verbinden (Rücksprung über die Webspace-Seite), Smart-Sync mit einer Playlist „ZePoBox Test“, Künstler-Abo mit von–bis |
+| Podcasts, ARD, Radio | je ein Eintrag spielt, Folgenliste, Fortschritt |
+| Spielzeit | Limit 1 Minute → Sperrbildschirm, +15 min hebt auf, Ruhezeit |
+| Eltern-Seite | QR-Code, 6-stelliger Code, Durchsage, Backup herunterladen und einspielen |
+| Update | Update auf der Eltern-Seite, Box startet bei geänderten Boot-Einstellungen selbst neu |
+| Strom | Ausschalten am MupiHAT-Taster, automatisch aus ohne Wiedergabe |
+| Home Assistant | koppeln, steuern, Ansage, Kamera zeigt nie Codes |
+| Diagnose | Zustand-Seite grün, „Problem jetzt melden“ kommt an (nur auf der echten Box) |
+
+## Am PC ausführen
+
+```powershell
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo run -- --screenshots screenshots
+```
+
+Browser-Test (braucht Node.js; Playwright wird nur im Ordner `tests/e2e` installiert):
+
+```powershell
+cd tests/e2e; npm install --no-save playwright@1.66.1; cd ../..
+cargo build
+# eigene Test-Box: config.toml mit simulate = true, eigenem data_dir und [web] port = 8099 (siehe build.yml)
+.\target\debug\zepobox.exe --ohne-display C:\pfad\zur\test-config.toml
+# in einem zweiten Fenster, innerhalb von 60 Sekunden (so lange gilt der Einmal-Link aus dem Protokoll):
+$env:BASE = "http://localhost:8099"; $env:LOGIN = "#login=…"; $env:BROWSER = "msedge"; node tests/e2e/eltern.mjs
+```
+
+## Was die Automatik nicht kann (bewusst)
+
+- **Echte Spotify-Konten** (Soloist, Web API mit Anmeldung): dafür bräuchte GitHub echte Zugangsdaten. Die Antworten
+  von Spotify werden mit erfundenen Beispielen geprüft; der echte Weg steht in der Checkliste.
+- **Hardware** (Touch, Hintergrundbeleuchtung, MupiHAT, WLAN-Stick, Bluetooth): nur auf der Box.
+- **Aussehen im Detail:** Die Display-Bilder werden gebaut, aber nicht Pixel für Pixel verglichen; sie dienen dem
+  Vergleich mit dem Handbuch des Forks von Hand.
+
+## GitHub Actions: Kosten und Grenzen
+
+Das Repository ist öffentlich: Die Standard-Rechner von GitHub (auch `ubuntu-24.04-arm`) sind dafür kostenlos und
+ohne Minutenbegrenzung. Grenzen, auf die geachtet wird:
+
+- **Speicher für Artefakte: 500 MB** (frei). Darum heben die Läufe ihre Artefakte nur 1–3 Tage auf; Paket und
+  Abbild liegen in der Vorabversion „dev“ (Dateien bis 2 GiB, Gesamtgröße und Download unbegrenzt).
+- **Laufzeit:** höchstens 6 Stunden je Job; ein Lauf braucht etwa 15–25 Minuten.
+- **Gleichzeitig:** neue Pushes brechen den laufenden Lauf ab (`concurrency`), Änderungen nur an Texten
+  (`docs/`, `*.md`) bauen nicht.

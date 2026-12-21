@@ -5,6 +5,7 @@
 //!
 //! Aufruf: `zepobox [config.toml]` (Vorgabe auf der Box: /etc/zepobox/config.toml)
 //! Display-Prüfung: `zepobox --screenshots ORDNER`
+//! Ohne Display (Browser-Test der Eltern-Seite): `zepobox --ohne-display [config.toml]`
 //! Kacheln aus einer MuPiBox übernehmen: `zepobox --import-mupibox data.json [media.json]`
 //! Diagnose am PC: `zepobox --diagnose-schluessel DATEI`, `zepobox --diagnose-auswerten ORDNER [--schluessel DATEI]`
 
@@ -16,6 +17,7 @@ mod covers;
 mod diagnose;
 mod episodes;
 mod ha;
+mod headless;
 mod history;
 mod import;
 mod media;
@@ -69,7 +71,8 @@ fn main() -> anyhow::Result<()> {
         return diagnose::auswerten::auswerten(&args);
     }
 
-    let config_path = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| {
+    let headless = std::env::args().nth(1).as_deref() == Some("--ohne-display");
+    let config_path = std::env::args().nth(if headless { 2 } else { 1 }).map(PathBuf::from).unwrap_or_else(|| {
         if cfg!(target_os = "linux") { PathBuf::from("/etc/zepobox/config.toml") } else { PathBuf::from("dev-data/config.toml") }
     });
     let config = config::Config::load(&config_path)?;
@@ -79,6 +82,9 @@ fn main() -> anyhow::Result<()> {
     // Diagnose: ab hier zeichnet die Box auf, wo es hakt (ohne Namen und Inhalte)
     diagnose::init(&config);
 
+    if headless {
+        headless::install()?;
+    }
     let window = AppWindow::new()?;
     let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
     ui::bind(&window, command_tx.clone());

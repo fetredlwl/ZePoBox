@@ -45,6 +45,17 @@ jobs:
       - name: Clippy
         run: cargo clippy --release --all-targets -- -D warnings
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Skripte prüfen (Eltern-Seite, Browser-Test, Shell)
+        run: |
+          node --check web/app.js
+          node --check web/icons.js
+          node --check tests/e2e/eltern.mjs
+          for f in packaging/*.sh; do bash -n "$f"; done
+
       - name: Tests
         # (schlägt ein Test fehl, steht er als Hinweis in der Zusammenfassung – lesbar auch ohne Anmeldung)
         run: |
@@ -60,6 +71,25 @@ jobs:
 
       - name: Display-Prüfung (Bilder aller Seiten)
         run: ./target/release/zepobox --screenshots screenshots
+
+      - name: Eltern-Seite im Browser prüfen (Box ohne Display, erfundene Daten)
+        # (Testkonzept Ebene 4: jede Seite, die wichtigsten Abläufe, Schutz der Schnittstellen)
+        run: |
+          set -euo pipefail
+          (cd tests/e2e && npm install --no-audit --no-fund --no-save playwright@1.66.1 && npx playwright install --with-deps chromium)
+          E="$RUNNER_TEMP/e2e"
+          mkdir -p "$E/daten"
+          cp fixtures/media.json "$E/media.json"
+          printf 'simulate = true\ndata_dir = "%s/daten"\ncache_dir = "%s/cache"\nruntime_dir = "%s/run"\nmedia_file = "%s/media.json"\n[spotify]\nauto_update = false\n[power]\nkind = "simulated"\n[web]\nport = 8099\n' "$E" "$E" "$E" "$E" > "$E/config.toml"
+          ./target/release/zepobox --ohne-display "$E/config.toml" > "$E/box.log" 2>&1 &
+          BOX=$!
+          for i in $(seq 30); do
+            if grep -q '#login=' "$E/box.log" && curl -sf -o /dev/null http://localhost:8099/; then break; fi
+            sleep 1
+          done
+          LOGIN=$(grep -o '#login=[0-9a-f]\{64\}' "$E/box.log" | head -1)
+          LOGIN="$LOGIN" BASE=http://localhost:8099 node tests/e2e/eltern.mjs || { tail -n 40 "$E/box.log"; kill $BOX; exit 1; }
+          kill $BOX
 
       # (Artefakte nur kurz aufheben: GitHub erlaubt für alle zusammen wenig Speicher, und gebraucht werden
       # sie nur in diesem Lauf bzw. zum Anschauen der Display-Bilder)

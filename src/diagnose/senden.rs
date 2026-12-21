@@ -186,6 +186,10 @@ fn testbericht_text() -> String {
 
 /// Die aktuelle Einstellung der Eltern (settings.json kann sich jederzeit ändern)
 fn erlaubt(config: &Config) -> bool {
+    // (am PC und im automatischen Test nie: sonst kämen erfundene Berichte beim Empfang an)
+    if config.simulate {
+        return false;
+    }
     let mut c = config.clone();
     c.apply_parent_settings();
     c.diagnose.senden

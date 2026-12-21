@@ -1,0 +1,165 @@
+// Browser-Test der Eltern-Seite (Teil des Testkonzepts, docs/testkonzept.md, Ebene 4).
+//
+// Läuft gegen eine Box ohne Display im Simulationsmodus (`zepobox --ohne-display config.toml`), in GitHub Actions
+// bei jedem Build und am PC mit `tests/e2e/lauf.ps1`. Nur erfundene Daten (fixtures/media.json).
+//
+// Umgebung: BASE (z. B. http://localhost:8099), LOGIN (der Teil „#login=…“ aus dem Protokoll der Box),
+// BROWSER (leer: Chromium von Playwright; „msedge“ oder „chrome“: der installierte Browser).
+//
+// Prüft: Anmeldung, jede Seite lädt ohne Fehler, die wichtigsten Abläufe, Schutz der Schnittstellen.
+
+import { readFileSync } from 'node:fs'
+import { chromium } from 'playwright'
+
+const BASE = process.env.BASE || 'http://localhost:8099'
+const LOGIN = process.env.LOGIN || ''
+const fehler = []
+const ok = []
+
+function pruefe(bedingung, text) {
+  if (bedingung) ok.push(text)
+  else fehler.push(text)
+}
+
+// Alle Seiten aus app.js (PAGES): jede neue Seite wird so von selbst mitgeprüft
+const appJs = readFileSync(process.env.APP_JS || new URL('../../web/app.js', import.meta.url), 'utf8')
+const block = appJs.slice(appJs.indexOf('const PAGES = {'), appJs.indexOf('\n}\n', appJs.indexOf('const PAGES = {')))
+const seiten = [...block.matchAll(/^ {2}([a-z]+): \{/gm)].map((m) => m[1])
+pruefe(seiten.length >= 20, `Seiten gefunden: ${seiten.length}`)
+
+const browser = await chromium.launch(process.env.BROWSER ? { channel: process.env.BROWSER } : {})
+const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'de-DE' })
+const page = await context.newPage()
+page.on('pageerror', (e) => fehler.push(`JavaScript-Fehler: ${e.message}`))
+page.on('console', (m) => {
+  // (abgewiesene Anfragen 4xx gehören zu den Prüfungen; alles andere ist ein Fehler)
+  if (m.type() === 'error' && !/status of 4\d\d/.test(m.text())) fehler.push(`Konsole: ${m.text()}`)
+})
+page.on('response', (r) => {
+  if (r.status() >= 500 && !r.url().includes('/api/diagnose/senden')) fehler.push(`Antwort ${r.status()}: ${new URL(r.url()).pathname}`)
+})
+
+const text = async (sel = '#content') => (await page.locator(sel).innerText({ timeout: 5000 }).catch(() => '')) || ''
+const warte = (ms) => page.waitForTimeout(ms)
+const toasts = async () => (await page.locator('.toast').allInnerTexts()).join(' | ')
+
+try {
+  // --- 1. Ohne Anmeldung: nur die Anmeldeseite
+  await page.goto(`${BASE}/`)
+  await warte(800)
+  pruefe((await text()).includes('Code'), 'ohne Anmeldung: Anmeldeseite')
+
+  // --- 2. Anmelden mit dem Einmal-Link (wie der QR-Code am Display)
+  pruefe(/^#login=[0-9a-f]{64}$/.test(LOGIN), 'Einmal-Link aus dem Protokoll')
+  await page.goto(`${BASE}/${LOGIN}`)
+  await page.waitForSelector('#tabbar .tab', { timeout: 10000 })
+  await warte(900)
+  // (eine neue Box führt nach dem Anmelden in die Einrichtung)
+  pruefe(page.url().endsWith('#/einrichten') && (await text()).includes('Spotify verbinden'), 'neue Box: Einrichtung nach dem Anmelden')
+  await page.evaluate(() => (location.hash = '#/start'))
+  await warte(1200)
+  pruefe((await text()).includes('Sofort-Aktionen'), 'Startseite mit Sofort-Aktionen')
+  pruefe(!page.url().includes('login='), 'der Einmal-Link ist aus der Adresse genommen')
+
+  // --- 3. Jede Seite lädt, zeigt etwas und meldet keinen Fehler
+  for (const id of seiten) {
+    if (id === 'einrichten') continue // (führt nach der Einrichtung zur Startseite)
+    const vorher = fehler.length
+    await page.evaluate((s) => (location.hash = `#/${s}`), id)
+    await warte(900)
+    const t = await text()
+    pruefe(t.trim().length > 20, `Seite ${id}: zeigt Inhalt`)
+    pruefe(!/Das hat nicht geklappt|nicht erreichbar|Bitte anmelden/.test(t), `Seite ${id}: keine Fehlermeldung`)
+    if (fehler.length > vorher) fehler.push(`(auf Seite ${id})`)
+  }
+
+  // --- 4. Abläufe
+  // Bibliothek: die erfundenen Beispiele sind da; ein Eintrag lässt sich umbenennen und zurückbenennen
+  await page.evaluate(() => (location.hash = '#/bibliothek'))
+  await warte(900)
+  const kacheln = page.locator('#content [data-item]')
+  pruefe((await kacheln.count()) > 0, 'Bibliothek: Einträge sichtbar')
+  const umbenennen = async (neu) => {
+    await page.locator('#content [data-item]').first().click()
+    const alt = await page.inputValue('#f-title')
+    await page.fill('#f-title', neu ?? `${alt} (Test)`)
+    await page.click('#i-save')
+    await warte(900)
+    return alt
+  }
+  const alterName = await umbenennen()
+  const gespeichert = await page.evaluate(async () => (await (await fetch('/api/media')).json()).items.map((i) => i.title))
+  pruefe(gespeichert.includes(`${alterName} (Test)`), 'Bibliothek: Eintrag umbenannt und gespeichert')
+  await umbenennen(alterName)
+  const zurueck = await page.evaluate(async () => (await (await fetch('/api/media')).json()).items.map((i) => i.title))
+  pruefe(zurueck.includes(alterName) && !zurueck.includes(`${alterName} (Test)`), 'Bibliothek: Name zurück')
+
+  // Display & Bedienung: Helligkeit speichern und zurückstellen
+  await page.evaluate(() => (location.hash = '#/display'))
+  await warte(900)
+  const setzeHelligkeit = async (v) => {
+    await page.evaluate((wert) => {
+      const el = document.querySelector('[data-key="bright"]')
+      el.value = wert
+      el.dispatchEvent(new Event('input'))
+      el.dispatchEvent(new Event('change'))
+    }, v)
+    await warte(900)
+    return page.evaluate(async () => (await (await fetch('/api/settings')).json()).display.brightness)
+  }
+  pruefe((await setzeHelligkeit(50)) === 50, 'Display: Helligkeit 50 % gespeichert')
+  pruefe((await setzeHelligkeit(100)) === 100, 'Display: Helligkeit zurück auf 100 %')
+
+  // Startseite: +15 min und Durchsage
+  await page.evaluate(() => (location.hash = '#/start'))
+  await warte(1200)
+  await page.click('#q-bonus')
+  await warte(800)
+  pruefe((await toasts()).includes('15 Minuten'), 'Start: +15 min')
+  await page.click('#q-say')
+  await page.fill('#say-text', 'Abendessen ist fertig')
+  await page.click('#say-go')
+  await warte(800)
+  pruefe((await toasts()).includes('sagt es gleich'), 'Start: Durchsage')
+
+  // Spotify: ohne Zugangsdaten zeigt die Seite die Einrichtung der Suche
+  await page.evaluate(() => (location.hash = '#/spotify'))
+  await warte(1200)
+  pruefe((await page.locator('#sp-id').count()) === 1 || (await text()).includes('Schlüssel'), 'Spotify: Einrichtung sichtbar')
+
+  // --- 5. Schutz der Schnittstellen (aus der angemeldeten Seite heraus)
+  const schutz = await page.evaluate(async () => {
+    const ohneCsrf = await fetch('/api/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"action":"stop"}' })
+    const zuGross = await fetch('/api/media/resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ link: 'x'.repeat(3_000_000) }) })
+    return { ohneCsrf: ohneCsrf.status, zuGross: zuGross.status }
+  })
+  pruefe(schutz.ohneCsrf === 403, `Ändern ohne CSRF-Token abgewiesen (${schutz.ohneCsrf})`)
+  pruefe(schutz.zuGross === 413 || schutz.zuGross === 403, `zu große Anfrage abgewiesen (${schutz.zuGross})`)
+  // (eigener Zusammenhang: ohne die Anmeldung dieses Browsers)
+  const fremd = await browser.newContext()
+  const ohne = await fremd.request.get(`${BASE}/api/media`)
+  pruefe(ohne.status() === 401, `Medienliste ohne Anmeldung: ${ohne.status()}`)
+  const host = await fremd.request.get(`${BASE}/`, { headers: { Host: 'boese.example.com' } })
+  pruefe(host.status() === 421, `fremder Name der Box (DNS-Rebinding): ${host.status()}`)
+  await fremd.close()
+
+  // --- 6. Abmelden
+  await page.click('#logout-btn')
+  await page.locator('#sheet button', { hasText: 'Abmelden' }).click()
+  await warte(900)
+  pruefe((await text()).includes('Code'), 'abgemeldet: wieder die Anmeldeseite')
+  const danach = await page.evaluate(async () => (await fetch('/api/state')).status)
+  pruefe(danach === 401, 'nach dem Abmelden gilt die Sitzung nicht mehr')
+} catch (e) {
+  fehler.push(`Abbruch: ${e.message}`)
+} finally {
+  await browser.close()
+}
+
+console.log(`Eltern-Seite: ${ok.length} Prüfungen bestanden, ${fehler.length} Fehler`)
+for (const f of fehler) console.log(`  FEHLER  ${f}`)
+if (fehler.length) {
+  // (als Hinweis in der Zusammenfassung von GitHub Actions)
+  if (process.env.GITHUB_ACTIONS) console.log(`::error title=Eltern-Seite::${fehler.join(' / ').slice(0, 900)}`)
+  process.exit(1)
+}

@@ -3,3 +3,4 @@
 .env
 /dev-data
 /screenshots
+/tests/e2e/node_modules

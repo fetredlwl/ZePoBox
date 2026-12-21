@@ -299,9 +299,31 @@ impl Config {
         if config.timers.sleep_choices.is_empty() {
             config.timers.sleep_choices = TimerConfig::default().sleep_choices;
         }
+        config.rebase_spotify_files();
         config.apply_parent_settings();
         config.apply_box_name();
         Ok(config)
+    }
+
+    /// Anderer Datenordner in der config.toml: die Spotify-Dateien, die nicht eigens angegeben sind, liegen dann auch dort
+    fn rebase_spotify_files(&mut self) {
+        let default = Config::default();
+        if self.data_dir == default.data_dir {
+            return;
+        }
+        let rebase = |path: &mut PathBuf, standard: &Path| {
+            if path.as_path() == standard
+                && let Ok(rest) = standard.strip_prefix(&default.data_dir)
+            {
+                *path = self.data_dir.join(rest);
+            }
+        };
+        let s = &mut self.spotify;
+        rebase(&mut s.api_key_file, &default.spotify.api_key_file);
+        rebase(&mut s.soloist_path, &default.spotify.soloist_path);
+        rebase(&mut s.search_file, &default.spotify.search_file);
+        rebase(&mut s.konto_file, &default.spotify.konto_file);
+        rebase(&mut s.sync_file, &default.spotify.sync_file);
     }
 
     pub fn parent_settings_file(&self) -> PathBuf {
@@ -391,6 +413,20 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_data_dir_moves_spotify_files() {
+        let dir = std::env::temp_dir().join(format!("zepobox-config-rebase-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        let data = dir.join("daten");
+        std::fs::write(&file, format!("data_dir = {:?}\n[spotify]\napi_key_file = \"/eigen/soloist.key\"\n", data.display().to_string())).unwrap();
+        let c = Config::load(&file).unwrap();
+        assert_eq!(c.spotify.search_file, data.join("spotify-suche.json"));
+        assert_eq!(c.spotify.konto_file, data.join("spotify-konto.json"));
+        assert_eq!(c.spotify.api_key_file, PathBuf::from("/eigen/soloist.key"), "eigens angegeben: bleibt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn display_brightness_and_evening() {

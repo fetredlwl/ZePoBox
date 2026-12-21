@@ -546,6 +546,10 @@ async fn post_diagnose_senden(State(web): Ctx, headers: HeaderMap, Json(v): Json
     let Ok(bereich) = serde_json::from_value::<crate::diagnose::ereignis::Bereich>(v["bereich"].clone()) else {
         return bad("Bitte auswählen, wo es hakt.");
     };
+    // (am PC und im automatischen Test nie senden: der Empfang bekäme erfundene Berichte)
+    if web.config.simulate {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "Am PC (Simulation) sendet die Box keine Berichte.");
+    }
     match crate::diagnose::problem_melden(bereich).await {
         Ok(()) => ok(),
         Err(text) => fail(StatusCode::SERVICE_UNAVAILABLE, text),
