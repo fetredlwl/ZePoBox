@@ -1,0 +1,63 @@
+//! Themes des Displays wie im Fork: Sonnenhof (ab Werk), die Farb-Themes der MuPiBox im km-Aufbau und die
+//! Weltkugel (mit eigenem Hintergrundbild, das Foto des Forks darf nicht weitergegeben werden).
+//! Die Farben stammen aus `themes/<id>.css` des Forks; `themes_data.rs` wird daraus erzeugt.
+
+include!("themes_data.rs");
+
+/// Ab Werk
+pub const DEFAULT: &str = "sonnenhof";
+
+/// Das Theme mit dieser Kennung (unbekannt: das ab Werk)
+pub fn find(id: &str) -> &'static Theme {
+    THEMES.iter().find(|t| t.id == id).unwrap_or(&THEMES[0])
+}
+
+pub fn exists(id: &str) -> bool {
+    THEMES.iter().any(|t| t.id == id)
+}
+
+/// Hintergrundbild (nur Sonnenhof und Weltkugel; die Farb-Themes haben ihre Grundfarbe)
+pub fn background(id: &str) -> Option<&'static [u8]> {
+    match id {
+        "sonnenhof" => Some(include_bytes!("../ui/assets/sonnenhof/background.svg")),
+        "earth" => Some(include_bytes!("../ui/assets/themes/earth/background.svg")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_is_sound() {
+        assert_eq!(THEMES[0].id, DEFAULT);
+        assert_eq!(find("gibt-es-nicht").id, DEFAULT);
+        let mut ids: Vec<&str> = THEMES.iter().map(|t| t.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), THEMES.len(), "Kennungen doppelt");
+        for t in THEMES {
+            assert!(!t.label.is_empty() && !t.cover.is_empty() && !t.mascot.is_empty(), "{}", t.id);
+            // die Schrift ist auf ihrem Grund zu lesen: Namensleiste, Knöpfe, Sperrbildschirm
+            let c = &t.colors;
+            for (fg, bg, what) in [(c.ink, c.cream, "Namensleiste"), (c.on_btn, c.btn, "Knopf"), (c.on_bg, c.lock_bg, "Sperrbildschirm")] {
+                assert!(contrast(fg, bg) >= 3.0, "{}: {what} {:.1}", t.id, contrast(fg, bg));
+            }
+        }
+        assert!(background("earth").is_some() && background("red").is_none());
+    }
+
+    /// Kontrast nach WCAG (deckende Farben)
+    fn contrast(a: u32, b: u32) -> f64 {
+        let lum = |c: u32| {
+            let ch = |s: u32| {
+                let v = f64::from((c >> s) & 0xFF) / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+}

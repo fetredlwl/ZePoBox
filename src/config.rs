@@ -27,6 +27,8 @@ pub struct Config {
     pub spotify: SpotifyConfig,
     pub power: PowerConfig,
     pub web: WebConfig,
+    /// Theme des Displays (Kennung aus src/themes.rs)
+    pub theme: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +48,7 @@ impl Default for WebConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ParentSettings {
+    pub theme: String,
     pub volume_start: u8,
     pub volume_max: u8,
     pub idle_off_minutes: u32,
@@ -61,6 +64,7 @@ impl Default for ParentSettings {
 impl ParentSettings {
     pub fn from_config(c: &Config) -> ParentSettings {
         ParentSettings {
+            theme: c.theme.clone(),
             volume_start: c.volume.start,
             volume_max: c.volume.max,
             idle_off_minutes: c.timers.idle_off_minutes,
@@ -74,6 +78,9 @@ impl ParentSettings {
         self.volume_start = self.volume_start.min(self.volume_max);
         self.idle_off_minutes = self.idle_off_minutes.min(240);
         self.display_off_minutes = self.display_off_minutes.min(120);
+        if !crate::themes::exists(&self.theme) {
+            self.theme = crate::themes::DEFAULT.into();
+        }
         self
     }
 }
@@ -157,6 +164,7 @@ impl Default for Config {
             timers: TimerConfig::default(),
             power: PowerConfig::default(),
             web: WebConfig::default(),
+            theme: crate::themes::DEFAULT.into(),
         }
     }
 }
@@ -225,6 +233,7 @@ impl Config {
                 self.volume.max = p.volume_max;
                 self.timers.idle_off_minutes = p.idle_off_minutes;
                 self.timers.display_off_minutes = p.display_off_minutes;
+                self.theme = p.theme;
             }
             Err(e) => log::warn!("settings.json unlesbar: {e}"),
         }
@@ -302,11 +311,13 @@ mod tests {
 
     #[test]
     fn parent_settings_are_clamped() {
-        let p = ParentSettings { volume_start: 90, volume_max: 200, idle_off_minutes: 9999, display_off_minutes: 5 }.clamped();
+        let p = ParentSettings { theme: "red".into(), volume_start: 90, volume_max: 200, idle_off_minutes: 9999, display_off_minutes: 5 }.clamped();
+        assert_eq!(p.theme, "red");
         assert_eq!(p.volume_max, 100);
         assert_eq!(p.volume_start, 90);
         assert_eq!(p.idle_off_minutes, 240);
-        let p = ParentSettings { volume_start: 90, volume_max: 50, idle_off_minutes: 0, display_off_minutes: 0 }.clamped();
+        let p = ParentSettings { theme: "../../etc/passwd".into(), volume_start: 90, volume_max: 50, idle_off_minutes: 0, display_off_minutes: 0 }.clamped();
         assert_eq!(p.volume_start, 50);
+        assert_eq!(p.theme, "sonnenhof", "unbekanntes Theme: das ab Werk");
     }
 }

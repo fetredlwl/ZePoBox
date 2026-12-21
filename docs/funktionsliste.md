@@ -32,7 +32,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Sortieren durch langes Drücken (R18) | 🧩 | im Fork ein Schalter, ab Werk aus; ZePoBox sortiert wie der Fork ab Werk (A–Z) |
 | Spielzeit: Sperrbildschirm, Restzeit-Chip | ✅ | wie im Fork (km-Theme): schlafendes Maskottchen, Sanduhr bzw. „Zzz“, Uhrzeit links oben (mit „Uhrzeit nicht abgeglichen“), WLAN-Zeichen hält zu den Einstellungen; Restzeit oben rechts ab 10 min farbig |
 | Suche am Display (Spotify, Podcasts, ARD, Radio, Wünsche, Playlists) | 🧩 | Stufe 3; Spotify-Suche braucht die Web API mit Anmeldung |
-| Themes (67 im Fork) | 🧩 | zuerst Sonnenhof; weitere km-Themes sind nur Farben + Hintergrund → Stufe 3 |
+| Themes | ✅ | 19 Themes: Sonnenhof (ab Werk), die 17 Farb-Themes der MuPiBox im km-Aufbau (Blau, Schokolade, Kino, Signalgelb, Dunkel, Dunkelrot, Tiefblau, Grün, Hell, Mint, Orange, Rosa, Lila, Rot, Vintage, Holz, Weihnachten; ohne Hintergrundbild, mit Leiste oben und Fläche hinter den Player-Knöpfen wie im Fork) und die Weltkugel mit eigenem Hintergrundbild (das Foto im Fork darf nicht weitergegeben werden). Bild-Themes mit Figuren (Dinoland, Weltraum …) und Themes mit geschützten Figuren (Spider-Man, Pikachu …) bewusst nicht |
 | Display aus, Ausschalten ohne Wiedergabe, Schlaftimer | ✅ | Schlaftimer wie im Fork aus Eltern-Seite/HA |
 | Akku-Anzeige | ➖ | neue Box hat keinen Akku |
 
@@ -40,6 +40,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 
 | Seite (Fork) | ZePoBox | Bemerkung |
 |---|---|---|
+| Einstellungen › Aussehen (Theme wählen) | ✅ | Kacheln mit Vorschau; ein Tipp stellt das Display sofort um |
 | Anmeldung mit Passwort | ✅ | einfacher: QR-Code vom Display meldet an (kein Standard-Passwort); Passwort freiwillig für den PC |
 | Start (Läuft gerade, Sofort-Aktionen) | ✅ | Pause, Stopp, Titel, Lautstärke, Schlaftimer, Status-Kacheln |
 | Hören › Hör-Verlauf | ✅ | wie im Fork: Heute, letzte 7 Tage, meistgehört, Top-Titel; zählt nur echte Wiedergabe, 30 Tage, bleibt auf der Box |
@@ -110,5 +111,5 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 ## Noch offen (eigene Stufen)
 
 1. Wunschliste mit Freigabe über Home Assistant.
-2. Suche am Display und Spotify-Suche (brauchen die Spotify Web API mit Anmeldung), weitere Themes,
-   Sortieren (R18; im Fork ab Werk aus).
+2. Suche am Display und Spotify-Suche (brauchen die Spotify Web API mit Anmeldung), Sortieren (R18; im Fork
+   ab Werk aus).

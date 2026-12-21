@@ -292,6 +292,7 @@ impl App {
         system::set_backlight(true, self.config.simulate);
         self.ui.send(UiMsg::Volume(self.volume));
         self.ui.send(UiMsg::BoxName(self.config.device_name.clone()));
+        self.ui.send(UiMsg::Theme(crate::themes::find(&self.config.theme).id));
         self.build_home();
         self.push_categories();
         self.push_home(true);
@@ -950,6 +951,7 @@ impl App {
     /// Neue Medienliste oder Einstellungen von der Eltern-Seite
     async fn reload(&mut self) {
         self.config.apply_parent_settings();
+        self.ui.send(UiMsg::Theme(crate::themes::find(&self.config.theme).id));
         self.apply_volume().await;
         match MediaList::load(&self.config.media_file()) {
             Ok(media) => self.media = media,

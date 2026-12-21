@@ -467,6 +467,37 @@ async fn put_settings(State(web): Ctx, headers: HeaderMap, Json(s): Json<ParentS
     Json(s).into_response()
 }
 
+/// Die Themes des Displays für die Auswahl (Farben für die Vorschau)
+async fn get_themes(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let hex = |c: u32| format!("#{:06X}", c & 0xFF_FFFF);
+    let list: Vec<Value> = crate::themes::THEMES
+        .iter()
+        .map(|t| {
+            let c = &t.colors;
+            json!({
+                "id": t.id, "label": t.label, "light": t.light, "picture": crate::themes::background(t.id).is_some(),
+                "bg": hex(c.night), "band": hex(if t.legacy { c.band } else { c.night_2 }), "onBand": hex(c.on_band),
+                "card": hex(c.cream), "ink": hex(c.ink), "accent": hex(c.apricot), "btn": hex(c.btn),
+            })
+        })
+        .collect();
+    Json(list).into_response()
+}
+
+/// Hintergrundbild eines Themes für die Vorschau (nur die eingebauten Bilder)
+async fn get_theme_background(State(web): Ctx, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    match crate::themes::background(&id) {
+        Some(svg) => ([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "private, max-age=86400")], svg).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 // ---------- Spotify ----------
 
 /// Soloist-Schlüssel: 8–512 sichtbare Zeichen ohne Leerzeichen (Leerzeichen und Umbrüche vom Kopieren fallen weg)
@@ -1156,6 +1187,8 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/setup/done", post(setup_done))
         .route("/api/media/search", post(search_media))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/themes", get(get_themes))
+        .route("/api/themes/{id}/background", get(get_theme_background))
         .route("/api/playtime", get(get_playtime).put(put_playtime))
         .route("/api/history", get(get_history))
         .route("/api/playtime/action", post(playtime_action))
@@ -1414,6 +1447,21 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let s: ParentSettings = serde_json::from_str(&body).unwrap();
         assert!(s.volume_max >= 10 && s.volume_start <= s.volume_max && s.idle_off_minutes <= 240);
+
+        // Themes: Liste nur angemeldet; nur bekannte Themes werden gespeichert; Bilder nur die eingebauten
+        assert_eq!(send(&b, req("GET", "/api/themes", None, None, None)).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send(&b, req("GET", "/api/themes/earth/background", None, None, None)).await.0, StatusCode::UNAUTHORIZED);
+        let (status, _, list) = send(&b, req("GET", "/api/themes", Some(&session), None, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(list.contains("\"Weltkugel\"") && !list.contains("spiderman"));
+        let (status, headers, _) = send(&b, req("GET", "/api/themes/earth/background", Some(&session), None, None)).await;
+        assert_eq!((status, headers[header::CONTENT_TYPE].to_str().unwrap()), (StatusCode::OK, "image/svg+xml"));
+        assert_eq!(send(&b, req("GET", "/api/themes/..%2Fauth.json/background", Some(&session), None, None)).await.0, StatusCode::NOT_FOUND);
+        for (theme, kept) in [("earth", "earth"), ("../auth", "sonnenhof")] {
+            let body = format!(r#"{{"theme":"{theme}","volume_start":30,"volume_max":70,"idle_off_minutes":0,"display_off_minutes":0}}"#);
+            let (_, _, body) = send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(&body))).await;
+            assert_eq!(serde_json::from_str::<ParentSettings>(&body).unwrap().theme, kept);
+        }
 
         // Spotify-Schlüssel: nur für die Box lesbar, nie zurückgegeben
         assert_eq!(send(&b, req("POST", "/api/spotify/key", Some(&session), Some(&csrf), Some(r#"{"key":" beispiel-schluessel-123 \n"}"#))).await.0, StatusCode::OK);

@@ -40,10 +40,11 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
             ui.set_ha_msg_visible(false);
             apply_now(&ui, UiMsg::Ha(View::Hidden));
             apply_now(&ui, UiMsg::Playtime(LockView::default()));
+            apply_now(&ui, UiMsg::Theme(crate::themes::DEFAULT));
             for msg in base().into_iter().chain(msgs) {
                 apply_now(&ui, msg);
             }
-            ui.set_track_list_open(name == "titelliste");
+            ui.set_track_list_open(name.ends_with("titelliste"));
             // (Fenster über den Seiten: nur in ihrer Szene)
             ui.set_power_dialog(name == "ausschalten");
             ui.set_confirm_kind(if name == "wlan-loeschen" { 1 } else { 0 });
@@ -204,7 +205,7 @@ fn setup_scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
     ]
 }
 
-fn scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
+fn scenes() -> Vec<(String, Vec<UiMsg>)> {
     let albums = stage(&[("Lumi 1: Der Mondgarten", 1), ("Lumi 2: Sternschnuppen", 1), ("Lumi 3: Die Nachtwolke", 1)], false);
     let mut episodes = stage(
         &[
@@ -218,7 +219,7 @@ fn scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
     episodes[1].done = true;
     let mut resume = albums.clone();
     resume[0].progress = 0.3;
-    vec![
+    let mut list: Vec<(String, Vec<UiMsg>)> = vec![
         ("start", vec![]),
         ("start-musik", vec![UiMsg::Categories { icons: vec![0, 1, 2], active: 1 }, UiMsg::Home { items: stage(&[("Morgenlied", 3), ("Regentanz", 4), ("Sonnenstrahl", 5)], true), reset: true }]),
         ("start-laeuft", vec![UiMsg::Now(now("spotify"))]),
@@ -298,5 +299,18 @@ fn scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
     ]
     .into_iter()
     .chain(setup_scenes())
-    .collect()
+    .map(|(name, msgs)| (name.to_string(), msgs))
+    .collect();
+    // die anderen Themes: Startseite und Player, bei einigen auch Titelliste und Sperrbildschirm
+    for t in &crate::themes::THEMES[1..] {
+        let id = t.id;
+        list.push((format!("design-{id}-start"), vec![UiMsg::Theme(id), UiMsg::Now(now("spotify"))]));
+        list.push((format!("design-{id}-player"), vec![UiMsg::Theme(id), UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]));
+        if ["earth", "red", "dark", "light", "danger"].contains(&id) {
+            list.push((format!("design-{id}-titelliste"), vec![UiMsg::Theme(id), UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]));
+            let lock = LockView { locked: true, heading: "Heute war genug Musik".into(), sub: "Morgen geht's weiter".into(), clock: "18:42".into(), ..LockView::default() };
+            list.push((format!("design-{id}-sperre"), vec![UiMsg::Theme(id), UiMsg::Playtime(lock)]));
+        }
+    }
+    list
 }

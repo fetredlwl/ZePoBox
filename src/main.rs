@@ -29,6 +29,7 @@ mod sim;
 mod soloist;
 mod state;
 mod system;
+mod themes;
 mod ui;
 mod web;
 mod wps;

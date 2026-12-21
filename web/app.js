@@ -78,6 +78,7 @@ const PAGES = {
   spotify: { parent: 'bibliothek', title: 'Spotify einrichten', icon: 'music', render: pageSpotify },
   inhalte: { parent: 'bibliothek', title: 'Inhalte auf die Box bringen', icon: 'bulb', sub: 'Ideen und Anleitung', render: pageContent },
   einrichten: { parent: 'start', title: 'Box einrichten', icon: 'check', render: pageSetup },
+  aussehen: { parent: 'einstellungen', title: 'Aussehen', icon: 'pal', sub: 'Farben am Display', render: pageTheme },
   lautstaerke: { parent: 'einstellungen', title: 'Lautstärke', icon: 'vol', sub: 'Jetzt, Maximum (Hörschutz), beim Start', render: pageVolume },
   bluetooth: { parent: 'einstellungen', title: 'Bluetooth', icon: 'bt', sub: 'Kopfhörer koppeln', render: pageBt },
   autoaus: { parent: 'einstellungen', title: 'Automatisch ausschalten', icon: 'moon', sub: 'Ohne Wiedergabe, Display', render: pageAutoOff },
@@ -91,6 +92,7 @@ const PAGES = {
   homeassistant: { parent: 'einstellungen', title: 'Home Assistant', icon: 'home2', sub: 'Anzeigen und steuern in Home Assistant', render: pageHa },
 }
 const GROUPS = [
+  ['Display', ['aussehen']],
   ['Audio', ['lautstaerke', 'bluetooth']],
   ['Strom', ['autoaus', 'neustart']],
   ['Netzwerk', ['wlan']],
@@ -1422,6 +1424,37 @@ async function pageAutoOff(main) {
     <small class="help">Den Schlaftimer stellst du unter „Spielzeit“ oder auf der Startseite.</small>`)
   wireSlider(main, 'idle', (i) => never(IDLE[i]), (i) => saveSettings({ idle_off_minutes: IDLE[i] }))
   wireSlider(main, 'disp', (i) => never(DISPLAY[i]), (i) => saveSettings({ display_off_minutes: DISPLAY[i] }))
+}
+
+// Aussehen: das Theme des Displays (wie „Theme“ in der App des Forks); wirkt sofort
+async function pageTheme(main) {
+  const [st, r] = await Promise.all([loadSettings(), api('/api/themes')])
+  if (!r.ok) throw new Error(errText(r))
+  const themes = r.body
+  const draw = (current) => {
+    main.innerHTML = card(
+      '',
+      `<p class="help tight">So sieht die Box aus. Ein Tipp stellt das Display sofort um.</p>
+      <div class="themes">${themes
+        .map(
+          (t, i) => `<button class="theme-tile" data-i="${i}" aria-pressed="${t.id === current}">
+            <span class="tp">${t.picture ? `<img src="/api/themes/${encodeURIComponent(t.id)}/background" alt="" loading="lazy">` : ''}<span class="tp-band"></span><span class="tp-cover"></span><span class="tp-name">Lumi</span></span>
+            <span class="tl"><b>${esc(t.label)}</b>${t.picture ? '<small>mit Bild</small>' : ''}</span>${t.id === current ? `<span class="tick">${icon('check', 16)}</span>` : ''}</button>`,
+        )
+        .join('')}</div>`,
+    )
+    // (die Farben über das CSSOM: die Sicherheitsregeln der Seite verbieten style-Attribute)
+    for (const el of $$('.theme-tile', main)) {
+      const t = themes[Number(el.dataset.i)]
+      for (const [k, v] of Object.entries({ bg: t.bg, band: t.band, card: t.card, ink: t.ink, accent: t.accent, btn: t.btn })) el.style.setProperty(`--t-${k}`, v)
+      el.onclick = async () => {
+        if (el.getAttribute('aria-pressed') === 'true') return
+        const saved = await saveSettings({ theme: t.id })
+        if (saved) draw(saved.theme)
+      }
+    }
+  }
+  draw(st.theme)
 }
 
 async function pagePower(main) {

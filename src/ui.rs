@@ -11,7 +11,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::{AppWindow, BtRow, Key, KeyRow, NetRow, StageItem, TrackRow};
+use crate::{AppWindow, BtRow, Key, KeyRow, NetRow, StageItem, T, TrackRow};
 
 /// Was die Oberfläche dem Kern meldet
 #[derive(Debug, Clone)]
@@ -207,6 +207,8 @@ pub struct LoginLink {
 
 #[derive(Debug, Clone)]
 pub enum UiMsg {
+    /// Theme des Displays (Kennung aus src/themes.rs)
+    Theme(&'static str),
     /// Gezeigte Reiter (0 Hörspiele, 1 Musik, 2 Sonstiges) und der gewählte
     Categories { icons: Vec<i32>, active: usize },
     /// Bühne der Startseite; `reset`: wieder beim ersten Cover anfangen
@@ -433,6 +435,49 @@ fn stage(items: Vec<StageData>) -> ModelRc<StageItem> {
     )
 }
 
+/// Farben und Bilder eines Themes setzen
+fn apply_theme(w: &AppWindow, id: &str) {
+    let theme = crate::themes::find(id);
+    let c = &theme.colors;
+    let t = w.global::<T>();
+    let col = slint::Color::from_argb_encoded;
+    t.set_night(col(c.night));
+    t.set_night_2(col(c.night_2));
+    t.set_night_3(col(c.night_3));
+    t.set_night_4(col(c.night_4));
+    t.set_shadow(col(c.shadow));
+    t.set_cream(col(c.cream));
+    t.set_ring(col(c.ring));
+    t.set_ink(col(c.ink));
+    t.set_lavender(col(c.lavender));
+    t.set_apricot(col(c.apricot));
+    t.set_apricot_shadow(col(c.apricot_shadow));
+    t.set_moon(col(c.moon));
+    t.set_rose(col(c.rose));
+    t.set_on_bg(col(c.on_bg));
+    t.set_overlay(col(c.overlay));
+    t.set_band(col(c.band));
+    t.set_on_band(col(c.on_band));
+    t.set_on_band_2(col(c.on_band_2));
+    t.set_btn(col(c.btn));
+    t.set_on_btn(col(c.on_btn));
+    t.set_tab_idle(col(c.tab_idle));
+    t.set_on_pill(col(c.on_pill));
+    t.set_range_track(col(c.range_track));
+    t.set_row(col(c.row));
+    t.set_on_row(col(c.on_row));
+    t.set_sheet(col(c.sheet));
+    t.set_seek(col(c.seek));
+    t.set_on_seek(col(c.on_seek));
+    t.set_lock_bg(col(c.lock_bg));
+    t.set_lock_shade(col(c.lock_shade));
+    t.set_legacy(theme.legacy);
+    let svg = |data: &[u8]| Image::load_from_svg_data(data).unwrap_or_default();
+    t.set_background(crate::themes::background(theme.id).map(svg).unwrap_or_default());
+    t.set_cover_placeholder(svg(theme.cover));
+    t.set_mascot_sleeping(svg(theme.mascot));
+}
+
 /// Zeigt eine Meldung an (nur im Oberflächen-Thread)
 pub fn apply_now(w: &AppWindow, msg: UiMsg) {
     match msg {
@@ -605,6 +650,7 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_setup_name(name.into());
             w.set_form_focus(2);
         }
+        UiMsg::Theme(id) => apply_theme(w, id),
         UiMsg::Playtime(v) => {
             w.set_lock_visible(v.locked);
             w.set_lock_quiet(v.quiet);

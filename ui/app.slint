@@ -19,36 +19,51 @@ export struct TrackRow {
     current: bool,
 }
 
-// Theme „Sonnenhof“ (themes/sonnenhof.css, --km-*)
-global T {
-    out property <color> night: #BFE3E6;
-    out property <color> night-2: #FFFFFF;
-    out property <color> night-3: #2F7F8C;
-    out property <color> night-4: #256B76;
-    out property <color> shadow: #93C3C8;
-    out property <color> cream: #FFFFFF;
-    out property <color> ring: #FFFFFF;
-    out property <color> ink: #3B2F2A;
-    out property <color> lavender: #2F5E66;
-    out property <color> apricot: #F28C6B;
-    out property <color> apricot-shadow: #C4613F;
-    out property <color> moon: #FFD66B;
-    out property <color> on-band: #3B2F2A;
-    out property <color> on-band-2: #2F5E66;
-    out property <color> btn: #2F7F8C;
-    out property <color> on-btn: #FFFFFF;
-    out property <color> tab-idle: #3B2F2A;
-    out property <color> on-pill: #3B2F2A;
+// Farben und Bilder des Themes (--km-* aus themes/<id>.css des Forks). Ab Werk „Sonnenhof“; die Box setzt sie
+// beim Start und beim Wechsel in der Eltern-Seite (src/themes.rs).
+export global T {
+    in-out property <color> night: #BFE3E6;
+    in-out property <color> night-2: #FFFFFF;
+    in-out property <color> night-3: #2F7F8C;
+    in-out property <color> night-4: #256B76;
+    in-out property <color> shadow: #93C3C8;
+    in-out property <color> cream: #FFFFFF;
+    in-out property <color> ring: #FFFFFF;
+    in-out property <color> ink: #3B2F2A;
+    in-out property <color> lavender: #2F5E66;
+    in-out property <color> apricot: #F28C6B;
+    in-out property <color> apricot-shadow: #C4613F;
+    in-out property <color> moon: #FFD66B;
+    in-out property <color> on-band: #3B2F2A;
+    in-out property <color> on-band-2: #2F5E66;
+    in-out property <color> btn: #2F7F8C;
+    in-out property <color> on-btn: #FFFFFF;
+    in-out property <color> tab-idle: #3B2F2A;
+    in-out property <color> on-pill: #3B2F2A;
     // helles Theme: Zeitleiste grau (km-round2.scss, .km-light)
-    out property <color> range-track: #00000024;
+    in-out property <color> range-track: #00000024;
     // Zeilen der Titelliste (hell auf dem weißen Blatt)
-    out property <color> row: #EAF3F8;
-    out property <image> background: @image-url("assets/sonnenhof/background.svg");
-    out property <image> cover-placeholder: @image-url("assets/sonnenhof/cover-platzhalter.svg");
+    in-out property <color> row: #EAF3F8;
+    in-out property <image> background: @image-url("assets/sonnenhof/background.svg");
+    in-out property <image> cover-placeholder: @image-url("assets/sonnenhof/cover-platzhalter.svg");
+    // Schrift direkt auf dem Hintergrund (--km-on-bg)
+    in-out property <color> on-bg: #3B2F2A;
+    // altes Theme der Box im km-Aufbau: Leiste unter der Kopfzeile, Fläche hinter den Player-Knöpfen (km-round2.scss §7)
+    in-out property <bool> legacy: false;
+    in-out property <color> band: #FFFFFF;
+    // Titelliste: Blatt, Schrift der Zeilen
+    in-out property <color> sheet: #FFFFFF;
+    in-out property <color> on-row: #3B2F2A;
+    // spulen (alte Themes: in der Knopffarbe)
+    in-out property <color> seek: #FFFFFF;
+    in-out property <color> on-seek: #3B2F2A;
+    // Sperrbildschirm: Grund unter dem Bild, Schleier darüber (Weltkugel)
+    in-out property <color> lock-bg: #F6EBD9;
+    in-out property <color> lock-shade: transparent;
     // Sperrbildschirm der Spielzeit (sonnenhof.css: .playtime-blocked-overlay, Maskottchen schlafend)
-    out property <color> overlay: #F6EBD9;
-    out property <color> rose: #E85A5A;
-    out property <image> mascot-sleeping: @image-url("assets/sonnenhof/maskottchen.svg");
+    in-out property <color> overlay: #F6EBD9;
+    in-out property <color> rose: #E85A5A;
+    in-out property <image> mascot-sleeping: @image-url("assets/sonnenhof/maskottchen.svg");
 }
 
 // Bildzeichen der MuPiBox (24 × 24, wie in den Vorlagen des Forks)
@@ -147,6 +162,7 @@ component RoundHeaderButton inherits PressButton {
     width: 64px;
     height: 64px;
     fill: T.btn;
+    shadow: T.legacy ? 0px : 4px;
     pressed-scale: 0.9;
     Glyph {
         d: root.icon;
@@ -586,7 +602,7 @@ component TrackLine inherits PressButton {
             text: root.name;
             font-size: 19px;
             font-weight: root.current ? 700 : 500;
-            color: T.ink;
+            color: root.current ? T.ink : T.on-row;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
@@ -1275,6 +1291,19 @@ export component AppWindow inherits Window {
         source: T.background;
         image-fit: ImageFit.cover;
     }
+    // alte Themes: die Leiste unter der Kopfzeile auf jeder Seite (km-round2.scss: body.km.km-legacy .km-bar)
+    if T.legacy && root.screen < 4: Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 72px;
+        background: T.band;
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: #ffffff24;
+        }
+    }
 
     // ---------- Startseite ----------
     if root.screen == 0: Rectangle {
@@ -1507,6 +1536,17 @@ export component AppWindow inherits Window {
                     root.settings();
                 }
             }
+        }
+        // alte Themes: Fläche hinter den Knöpfen (km-round2.scss: .kp-panel)
+        if T.legacy: Rectangle {
+            x: 368px;
+            y: 72px + 40px;
+            width: parent.width - 368px - 14px;
+            height: parent.height - 72px - 40px - 12px;
+            border-radius: 28px;
+            background: T.band;
+            border-width: 1px;
+            border-color: #ffffff29;
         }
         // Cover 324 bei x 30 / y 112, Radius 28
         Rectangle {
@@ -1780,14 +1820,14 @@ export component AppWindow inherits Window {
                 PressButton {
                     width: 72px;
                     height: 60px;
-                    fill: T.night-2;
+                    fill: T.seek;
                     shadow: 0px;
                     clicked => {
                         root.seek-by(-30);
                     }
                     Glyph {
                         d: Icons.rewind;
-                        ink: T.on-pill;
+                        ink: T.on-seek;
                         size: 26px;
                         solid: true;
                         x: (parent.width - self.width) / 2;
@@ -1797,14 +1837,14 @@ export component AppWindow inherits Window {
                 PressButton {
                     width: 72px;
                     height: 60px;
-                    fill: T.night-2;
+                    fill: T.seek;
                     shadow: 0px;
                     clicked => {
                         root.seek-by(30);
                     }
                     Glyph {
                         d: Icons.forward;
-                        ink: T.on-pill;
+                        ink: T.on-seek;
                         size: 26px;
                         solid: true;
                         x: (parent.width - self.width) / 2;
@@ -1831,7 +1871,7 @@ export component AppWindow inherits Window {
                 }
                 Rectangle {
                     border-radius: 24px;
-                    background: T.night-2;
+                    background: T.sheet;
                 }
                 Rectangle {
                     x: 20px;
@@ -1885,7 +1925,7 @@ export component AppWindow inherits Window {
                     text: "Titel " + (root.track-index + 1) + " von " + root.tracks.length;
                     font-size: 15px;
                     font-weight: 600;
-                    color: T.on-band-2;
+                    color: T.legacy ? T.on-bg : T.on-band-2;
                 }
                 // die Zeilen: mit Pfeilen blättern (keine Scrollseite)
                 rows := Rectangle {
@@ -1986,12 +2026,15 @@ export component AppWindow inherits Window {
     // ---------- Spielzeit: Sperrbildschirm (playtime-blocked-overlay, km-Themes) ----------
     // Links oben die Uhrzeit, rechts oben das WLAN-Zeichen (lange drücken: Einstellungen, die Sperre bleibt).
     if root.lock-visible && root.screen < 4: Rectangle {
-        background: T.overlay;
+        background: T.lock-bg;
         Image {
             width: 100%;
             height: 100%;
             source: T.background;
             image-fit: ImageFit.cover;
+        }
+        Rectangle {
+            background: T.lock-shade;
         }
         // (fängt jede Berührung ab)
         TouchArea { }
@@ -2006,7 +2049,7 @@ export component AppWindow inherits Window {
                 text: root.lock-clock;
                 font-size: 34px;
                 font-weight: 700;
-                color: T.on-band;
+                color: T.on-bg;
             }
             if root.lock-clock-hint: HorizontalLayout {
                 spacing: 6px;
@@ -2014,14 +2057,14 @@ export component AppWindow inherits Window {
                 Glyph {
                     d: Icons.wifi;
                     size: 18px;
-                    ink: T.on-band;
+                    ink: T.on-bg;
                     opacity: 0.8;
                 }
                 Text {
                     text: "Uhrzeit nicht abgeglichen";
                     font-size: 15px;
                     font-weight: 600;
-                    color: T.on-band;
+                    color: T.on-bg;
                     opacity: 0.8;
                 }
             }
@@ -2056,7 +2099,7 @@ export component AppWindow inherits Window {
                     height: 72px;
                     border-radius: 24px;
                     border-width: 5px;
-                    border-color: T.overlay;
+                    border-color: T.lock-bg;
                     background: T.night-3;
                     if root.lock-quiet: Text {
                         text: "Zzz";
@@ -2084,7 +2127,7 @@ export component AppWindow inherits Window {
                     text: root.lock-heading;
                     font-size: 44px;
                     font-weight: 600;
-                    color: T.on-band;
+                    color: T.on-bg;
                     wrap: word-wrap;
                     overflow: elide;
                     max-height: 100px;

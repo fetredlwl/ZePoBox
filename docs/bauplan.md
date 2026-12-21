@@ -187,7 +187,7 @@ Grundlage: Handbuch und Code unseres Forks. Vorschlag, was übernommen wird:
 | **Wunschliste** | Wünsche mit Freigabe über Home Assistant | 3 |
 | **Entdecken** | Empfehlungen in der Suche | 3 |
 | **Playlists** | Kind legt Playlists an (Spotify-Recht `playlist-modify-private`) | 3 |
-| **Themes** | Themes inkl. km-Themes (Namensleiste, runde Cover) | 3 |
+| **Themes** | Sonnenhof, die Farb-Themes der MuPiBox im km-Aufbau, Weltkugel (eigenes Bild) – **fertig 21.12.2026** | 3 |
 | **Bluetooth-Kopfhörer** | Pflicht (20.12.2026). Koppeln, Ausgang umschalten, Hörschutz gilt auch für Kopfhörer (siehe 2.2) | 2 |
 | **Hör-Verlauf** | Was wurde wann gehört – **fertig 21.12.2026** | 3 |
 | **Sprachausgabe** | Ansagen (Restzeit, Ruhezeit, Schlaftimer), Durchsagen der Eltern; Piper offline | 4, wenn der Zero es schafft (vorher messen) |
@@ -400,7 +400,8 @@ Was genau fertig ist und was fehlt: [funktionsliste.md](funktionsliste.md). Inst
   HA-Erweiterung passt (fertig 21.12.2026: Rust mit rustls/ring und rcgen, Port 8443, Daten in
   `/var/lib/zepobox/ha`). Danach Wunschliste mit HA.
 - Hör-Verlauf und Suche in der Eltern-Seite (Podcasts, ARD, Radio): fertig 21.12.2026.
-- Suche am Display, Vorrat, Entdecken, Playlists, Offline-Folgen, weitere Themes.
+- Themes (Farben, Weltkugel) und Auswahl in der Eltern-Seite: fertig 21.12.2026.
+- Suche am Display, Vorrat, Entdecken, Playlists, Offline-Folgen.
 
 **Stufe 4 – Feinschliff**
 - Handbuch, Hardware-Bauanleitung für die neue Box (Stückliste, Gehäuse).
