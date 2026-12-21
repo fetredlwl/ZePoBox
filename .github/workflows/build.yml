@@ -121,6 +121,8 @@ jobs:
 
       - name: Packen
         run: |
+          # (das Abbild gehört root; ohne eigenen Besitz meldet xz eine Warnung und bricht ab)
+          sudo chown "$(id -u):$(id -g)" zepobox-sd-karte.img
           xz -T0 -6 zepobox-sd-karte.img
           sha256sum zepobox-sd-karte.img.xz > zepobox-sd-karte.img.xz.sha256
           ls -l zepobox-sd-karte.img.xz
