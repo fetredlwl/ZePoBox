@@ -93,6 +93,7 @@ fn main() -> anyhow::Result<()> {
     let shared = remote::Shared::default();
     let (remote_tx, remote_rx) = tokio::sync::mpsc::unbounded_channel();
     let net = net::Net::new(config.simulate);
+    runtime.spawn(net.clone().onboard_guard(config.onboard_wifi_off_file()));
     let bt = bt::Bt::new(config.simulate);
     // Home Assistant (eigener HTTPS-Port, nur wenn die Eltern es einschalten)
     let ha = ha::Ha::new(config.clone(), shared.clone(), remote_tx.clone(), bt.clone(), episodes::http_client(), handle.clone());

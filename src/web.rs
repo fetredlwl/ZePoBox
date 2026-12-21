@@ -663,13 +663,35 @@ async fn get_wifi(State(web): Ctx, headers: HeaderMap) -> Response {
     }
     let status = web.net.status().await;
     let networks = web.net.networks(false).await.unwrap_or_default();
+    let (onboard, stick) = web.net.onboard_info().await;
     Json(json!({
         "ssid": status.ssid, "ip": status.ip, "gateway": status.gateway, "host": status.host,
+        "onboard": onboard, "stick": stick, "onboardOff": web.config.onboard_wifi_off_file().exists(),
         "networks": networks.iter().map(|n| json!({
             "ssid": n.ssid, "signal": n.signal, "secured": n.secured, "current": n.current, "saved": n.saved,
         })).collect::<Vec<_>>(),
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct OnboardBody {
+    off: bool,
+}
+
+/// Eingebautes WLAN aus- oder einschalten (gilt sofort, bleibt über Neustarts)
+async fn set_onboard_wifi(State(web): Ctx, headers: HeaderMap, Json(b): Json<OnboardBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let file = web.config.onboard_wifi_off_file();
+    let result = if b.off { std::fs::write(&file, b"aus\n") } else { std::fs::remove_file(&file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) };
+    if let Err(e) = result {
+        return internal(e);
+    }
+    log::info!("Eingebautes WLAN: {}", if b.off { "aus, solange ein Stick steckt" } else { "an" });
+    web.net.apply_onboard(b.off).await;
+    ok()
 }
 
 #[derive(Deserialize)]
@@ -1316,6 +1338,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/spotify", get(get_spotify))
         .route("/api/spotify/key", post(set_spotify_key))
         .route("/api/spotify/search", post(set_spotify_search))
+        .route("/api/wifi/onboard", post(set_onboard_wifi))
         .route("/api/wifi", get(get_wifi))
         .route("/api/wifi/connect", post(wifi_connect))
         .route("/api/wifi/forget", post(wifi_forget))

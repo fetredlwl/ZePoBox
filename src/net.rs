@@ -144,6 +144,25 @@ pub fn parse_devices(text: &str, usb: impl Fn(&str) -> bool) -> Vec<Device> {
     list
 }
 
+/// Eingebautes WLAN aus (Eltern-Seite › WLAN, wie „Enable/Disable OnBoard Wifi“ der MuPiBox): Welche
+/// Empfänger NetworkManager ab- (false) oder wieder anmelden (true) soll. Anders als die MuPiBox nur, solange
+/// ein USB-Stick steckt: Fehlt er, bleibt das eingebaute WLAN an, sonst wäre die Box ohne Netz.
+pub fn onboard_plan(devices: &[Device], off: bool) -> Vec<(String, bool)> {
+    let stick = devices.iter().any(|d| d.usb && d.state != "unmanaged");
+    devices
+        .iter()
+        .filter(|d| !d.usb)
+        .filter_map(|d| {
+            let unmanaged = d.state == "unmanaged";
+            match (off && stick, unmanaged) {
+                (true, false) => Some((d.name.clone(), false)),
+                (false, true) => Some((d.name.clone(), true)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// Ein Satz für das Display, wenn das Verbinden nicht geklappt hat (aus der Meldung von nmcli)
 pub fn connect_error_text(error: &str, ssid: &str) -> String {
     for own in [NO_DEVICE, BLOCKED] {
@@ -238,6 +257,36 @@ impl Net {
                 Vec::new()
             }
         }
+    }
+
+    /// Eingebautes WLAN ab- oder anmelden (siehe `onboard_plan`)
+    pub async fn apply_onboard(&self, off: bool) {
+        if self.simulated {
+            return;
+        }
+        for (dev, managed) in onboard_plan(&Self::wifi_devices().await, off) {
+            log::info!("Eingebautes WLAN {dev}: {}", if managed { "wieder an" } else { "aus (USB-Stick steckt)" });
+            if let Err(e) = run(&["device", "set", &dev, "managed", if managed { "yes" } else { "no" }], Duration::from_secs(10)).await {
+                log::warn!("Eingebautes WLAN {dev}: {e:#}");
+            }
+        }
+    }
+
+    /// Hält die Einstellung „Eingebautes WLAN aus“ ein, auch wenn der Stick später kommt oder geht
+    pub async fn onboard_guard(self, flag: std::path::PathBuf) {
+        loop {
+            self.apply_onboard(flag.exists()).await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    }
+
+    /// Gibt es einen eingebauten Empfänger und einen USB-Stick? (die Eltern-Seite zeigt den Schalter nur dann)
+    pub async fn onboard_info(&self) -> (bool, bool) {
+        if self.simulated {
+            return (true, true);
+        }
+        let devices = Self::wifi_devices().await;
+        (devices.iter().any(|d| !d.usb), devices.iter().any(|d| d.usb))
     }
 
     /// Der Empfänger, über den die Box gerade ins Netz geht (oder gehen würde)
@@ -433,6 +482,20 @@ impl Net {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onboard_off_only_with_stick() {
+        let dev = |name: &str, state: &str, usb: bool| Device { name: name.into(), state: state.into(), usb };
+        let both = [dev("wlan1", "connected", true), dev("wlan0", "disconnected", false)];
+        assert_eq!(onboard_plan(&both, true), vec![("wlan0".to_string(), false)]);
+        assert!(onboard_plan(&both, false).is_empty());
+        // schon aus: nichts zu tun; Schalter wieder an: anmelden
+        let off = [dev("wlan1", "connected", true), dev("wlan0", "unmanaged", false)];
+        assert!(onboard_plan(&off, true).is_empty());
+        assert_eq!(onboard_plan(&off, false), vec![("wlan0".to_string(), true)]);
+        // Stick gezogen: das eingebaute WLAN kommt zurück, auch wenn der Schalter auf „aus“ steht
+        assert_eq!(onboard_plan(&[dev("wlan0", "unmanaged", false)], true), vec![("wlan0".to_string(), true)]);
+    }
 
     #[test]
     fn terse_lines() {

@@ -1660,8 +1660,23 @@ async function pageWifi(main) {
     ${card('Netze', `<div class="rows">${w.networks.map((n, i) => `<div class="entry"><span class="avatar">${icon('wifi', 18)}</span>
         <span class="lbl"><b>${esc(n.ssid)}${n.secured ? ' 🔒' : ''}</b><small>${esc([n.current ? 'verbunden' : n.saved ? 'gespeichert' : '', n.signal != null ? `Signal ${n.signal} %` : 'nicht in Reichweite'].filter(Boolean).join(' · '))}</small></span>
         ${n.current ? '' : `<button class="btn" data-net="${i}">Verbinden</button>`}${n.saved ? `<button class="icon-btn" data-forget="${i}" aria-label="Vergessen">${icon('close', 18)}</button>` : ''}</div>`).join('')}</div>
-      <div class="btns"><button class="btn" id="w-reload">${icon('search', 18)}Neu suchen</button></div>`)}`
+      <div class="btns"><button class="btn" id="w-reload">${icon('search', 18)}Neu suchen</button></div>`)}
+    ${
+      w.onboard && (w.stick || w.onboardOff)
+        ? card(
+            'Empfänger',
+            `<div class="row"><span class="lbl"><b>Eingebautes WLAN</b><small>Steckt ein WLAN-Stick, reicht der. Aus: Die Box nutzt nur den Stick (wie in der MuPiBox). Ohne Stick bleibt das eingebaute WLAN immer an.</small></span>
+            <label class="switch"><input type="checkbox" id="w-onboard" ${w.onboardOff ? '' : 'checked'} aria-label="Eingebautes WLAN"><span></span></label></div>`,
+          )
+        : ''
+    }`
   $('#w-reload').onclick = () => pageWifi(main)
+  $('#w-onboard')?.addEventListener('change', async (e) => {
+    const r = await api('/api/wifi/onboard', { method: 'POST', body: { off: !e.target.checked } })
+    if (!r.ok) toast(errText(r), 'info')
+    else toast(e.target.checked ? 'Eingebautes WLAN ist an' : 'Eingebautes WLAN ist aus')
+    pageWifi(main)
+  })
   for (const b of $$('[data-net]', main)) {
     const n = w.networks[Number(b.dataset.net)]
     b.onclick = () => {

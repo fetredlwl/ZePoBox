@@ -314,6 +314,11 @@ impl Config {
         self.cache_dir.join("soloist")
     }
 
+    /// Gibt es die Datei, ist das eingebaute WLAN aus, solange ein USB-Stick steckt (net::onboard_plan)
+    pub fn onboard_wifi_off_file(&self) -> PathBuf {
+        self.data_dir.join("wlan-eingebaut-aus")
+    }
+
     pub fn cover_dir(&self) -> PathBuf {
         self.runtime_dir.join("cover")
     }
