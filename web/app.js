@@ -74,6 +74,7 @@ const PAGES = {
   spielzeit: { title: 'Spielzeit', render: pagePlaytime },
   bibliothek: { title: 'Bibliothek', render: pageLibrary },
   einstellungen: { title: 'Einstellungen', render: pageSettings },
+  verlauf: { parent: 'spielzeit', title: 'Hör-Verlauf', icon: 'hist', sub: 'Was wann wie lange lief', render: pageHistory },
   spotify: { parent: 'bibliothek', title: 'Spotify einrichten', icon: 'music', render: pageSpotify },
   lautstaerke: { parent: 'einstellungen', title: 'Lautstärke', icon: 'vol', sub: 'Jetzt, Maximum (Hörschutz), beim Start', render: pageVolume },
   bluetooth: { parent: 'einstellungen', title: 'Bluetooth', icon: 'bt', sub: 'Kopfhörer koppeln', render: pageBt },
@@ -212,6 +213,7 @@ function paint(root = document) {
   for (const r of $$('input[type="range"]', root)) r.style.setProperty('--fill', `${((r.value - r.min) / (r.max - r.min || 1)) * 100}%`)
   for (const i of $$('[data-pct]', root)) i.style.width = `${i.dataset.pct}%`
   for (const i of $$('[data-hpct]', root)) i.style.height = `${i.dataset.hpct}%`
+  for (const i of $$('[data-hfrac]', root)) i.style.height = `calc((100% - 18px) * ${Number(i.dataset.hfrac) || 0})`
 }
 new MutationObserver(() => paint()).observe(document.body, { childList: true, subtree: true })
 
@@ -719,7 +721,7 @@ function drawPlaytime(main) {
       <p class="help">Bonus = +N Minuten zum heutigen Limit. Sperren aufheben = N Minuten freie Wiedergabe. Ruhe sofort = N Minuten Stopp.</p>`,
     )}
     ${sleepCard(s)}
-    ${card('', `<div class="navlist">${navRow('autoaus')}</div>`, 'nav-card')}
+    ${card('', `<div class="navlist">${navRow('autoaus')}${navRow('verlauf')}</div>`, 'nav-card')}
     ${card(
       'Tageslimits',
       `${toggleRow('limit', 'Tageslimits aktiv', l.enabled)}
@@ -820,6 +822,40 @@ async function pagePlaytime(main) {
   every(5000, refreshPlaytime)
 }
 
+/* ---------- Hör-Verlauf (wie im Fork: Heute, letzte 7 Tage, meistgehört) ---------- */
+
+const initials = (t) => {
+  const w = String(t).replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/)
+  return ((w[0]?.[0] ?? '') + (w[1]?.[0] ?? '')).toUpperCase() || '·'
+}
+
+async function pageHistory(main) {
+  const r = await api('/api/history')
+  if (!r.ok) throw new Error(errText(r))
+  const h = r.body
+  const max = Math.max(1, ...h.week.map((d) => d.minutes))
+  const day = (date) => ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][new Date(`${date}T12:00:00`).getDay()]
+  const rows = (list, titles) =>
+    list.length
+      ? `<div class="rows">${list
+          .map(
+            (x) => `<div class="entry"><span class="avatar">${esc(initials(x.name))}</span><span class="lbl"><b>${esc(x.name || 'Ohne Namen')}</b>${titles && x.artist ? `<small>${esc(x.artist)}</small>` : ''}</span><span class="chip">${x.minutes} min · ${x.count}×</span></div>`,
+          )
+          .join('')}</div>`
+      : note('Noch nichts gehört.')
+  main.innerHTML = `
+    ${card('Heute', `<div><div class="big">${h.today_minutes} min</div><small>${h.today_count ? (h.today_top ? `${h.today_count} gestartet · meistgehört: ${esc(h.today_top)}` : `${h.today_count} gestartet`) : 'Heute wurde noch nichts gehört.'}</small></div>`)}
+    ${card(
+      'Letzte 7 Tage',
+      `<div class="chart vals">${h.week
+        .map((d, i) => `<div class="col${i === h.week.length - 1 ? ' today' : ''}"><div class="bar-area"><b>${d.minutes}</b><i data-hfrac="${d.minutes / max}"></i></div><span>${day(d.date)}</span></div>`)
+        .join('')}</div>`,
+    )}
+    ${card('Meistgehört (7 Tage)', rows(h.artists, false))}
+    ${card('Top-Titel (7 Tage)', rows(h.titles, true))}
+    <p class="help">Die Box merkt sich 30 Tage. Gezählt wird nur, was wirklich lief. Die Daten bleiben auf der Box.</p>`
+}
+
 /* ---------- Bibliothek ---------- */
 
 async function loadMedia() {
@@ -911,21 +947,31 @@ function openItemSheet(item, main) {
   })
 }
 
+// Hinzufügen: Link einfügen oder suchen (Podcasts, ARD Audiothek, Radio – wie die Suchen der Bibliothek im Fork)
+const ADD_MODES = [
+  ['link', 'Link'],
+  ['podcast', 'Podcast'],
+  ['ard', 'ARD Audiothek'],
+  ['radio', 'Radio'],
+]
+const ADD_HELP = {
+  link: 'Link einfügen: Spotify (Album, Playlist, Hörbuch), ARD Audiothek (Sendung), Podcast-Feed oder Radio-Stream.',
+  podcast: 'Sucht im Podcast-Verzeichnis von Apple (deutsche Auswahl).',
+  ard: 'Sucht Sendungen in der ARD Audiothek.',
+  radio: 'Sucht Sender bei radio-browser.info (nur geprüfte Sender, die die Box abspielen kann).',
+}
+
 function openAddSheet(main) {
+  let mode = 'link'
+  let hits = []
   openSheet(`<h2>Hinzufügen</h2>
-    <p class="help tight">Link einfügen: Spotify (Album, Playlist, Hörbuch), ARD Audiothek (Sendung), Podcast-Feed oder Radio-Stream.</p>
-    <div class="field"><label for="a-link">Link</label><input class="input" id="a-link" maxlength="2000" placeholder="https://open.spotify.com/album/…" autocomplete="off"></div>
-    <div class="btns"><button class="btn primary" id="a-check">Prüfen</button></div><div id="a-more"></div>`, (s, close) => {
-    $('#a-check', s).onclick = async () => {
-      const btn = $('#a-check', s)
-      btn.disabled = true
-      btn.textContent = 'Prüfe …'
-      const r = await api('/api/media/resolve', { method: 'POST', body: { link: $('#a-link', s).value } })
-      btn.disabled = false
-      btn.textContent = 'Prüfen'
-      if (!r.ok) return toast(errText(r), 'info')
-      const item = { id: newId(), artist: '', title: r.body.title || '', category: r.body.category || app.libCat, cover: r.body.cover || '', source: r.body.source }
-      $('#a-more', s).innerHTML = `${note(`Gefunden: ${esc(KINDS[item.source.kind])}`)}${itemForm(item)}<div class="btns"><button class="btn primary" id="a-save">Hinzufügen</button></div>`
+    <div class="pills" role="tablist" id="a-modes">${ADD_MODES.map(([id, name]) => `<button role="tab" data-mode="${id}" aria-selected="${id === mode}">${name}</button>`).join('')}</div>
+    <p class="help tight" id="a-help"></p>
+    <div class="field"><label for="a-link" id="a-label">Link</label><input class="input" id="a-link" maxlength="2000" autocomplete="off" enterkeyhint="search"></div>
+    <div class="btns"><button class="btn primary" id="a-check">Prüfen</button></div><div id="a-hits" class="hits"></div><div id="a-more"></div>`, (s, close) => {
+    const showForm = (item, chosen) => {
+      $('#a-hits', s).innerHTML = ''
+      $('#a-more', s).innerHTML = `${note(`${chosen ? 'Gewählt' : 'Gefunden'}: ${esc(KINDS[item.source.kind])}`)}${itemForm(item)}<div class="btns"><button class="btn primary" id="a-save">Hinzufügen</button></div>`
       wireSeg(s)
       $('#a-save', s).onclick = async () => {
         const full = readForm(s, item)
@@ -936,6 +982,59 @@ function openAddSheet(main) {
           pageLibrary(main)
         }
       }
+      $('#a-more', s).scrollIntoView({ block: 'nearest' })
+    }
+    const setMode = (m) => {
+      mode = m
+      for (const b of $$('[data-mode]', s)) b.setAttribute('aria-selected', String(b.dataset.mode === m))
+      $('#a-help', s).textContent = ADD_HELP[m]
+      $('#a-label', s).textContent = m === 'link' ? 'Link' : 'Suchbegriff'
+      const input = $('#a-link', s)
+      input.value = ''
+      input.placeholder = m === 'link' ? 'https://open.spotify.com/album/…' : m === 'radio' ? 'z. B. Kinderradio' : 'z. B. Hörspiel'
+      $('#a-check', s).textContent = m === 'link' ? 'Prüfen' : 'Suchen'
+      $('#a-hits', s).innerHTML = ''
+      $('#a-more', s).innerHTML = ''
+    }
+    for (const b of $$('[data-mode]', s)) b.onclick = () => setMode(b.dataset.mode)
+    setMode('link')
+    const run = async () => {
+      const btn = $('#a-check', s)
+      if (btn.disabled) return
+      const label = btn.textContent
+      btn.disabled = true
+      btn.textContent = mode === 'link' ? 'Prüfe …' : 'Suche …'
+      const value = $('#a-link', s).value
+      const r =
+        mode === 'link'
+          ? await api('/api/media/resolve', { method: 'POST', body: { link: value } })
+          : await api('/api/media/search', { method: 'POST', body: { kind: mode, q: value } })
+      btn.disabled = false
+      btn.textContent = label
+      if (!r.ok) return toast(errText(r), 'info')
+      $('#a-more', s).innerHTML = ''
+      if (mode === 'link') {
+        return showForm({ id: newId(), artist: '', title: r.body.title || '', category: r.body.category || app.libCat, cover: r.body.cover || '', source: r.body.source }, false)
+      }
+      hits = r.body.hits || []
+      $('#a-hits', s).innerHTML = hits.length
+        ? hits
+            .map(
+              (h, i) => `<button class="hit" data-hit="${i}"><span class="hit-cover">${icon(mode === 'radio' ? 'wifi' : 'music', 20)}${h.cover ? `<img src="${esc(h.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span>
+                <span class="lbl"><b>${esc(h.title)}</b>${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</span><span class="chev">${icon('plus', 18)}</span></button>`,
+            )
+            .join('')
+        : `<p class="help">Nichts gefunden. Anders schreiben oder kürzer suchen.</p>`
+      for (const el of $$('[data-hit]', s)) {
+        el.onclick = () => {
+          const h = hits[Number(el.dataset.hit)]
+          showForm({ id: newId(), artist: '', title: h.title, category: mode === 'radio' ? 'other' : app.libCat, cover: h.cover || '', source: h.source }, true)
+        }
+      }
+    }
+    $('#a-check', s).onclick = run
+    $('#a-link', s).onkeydown = (e) => {
+      if (e.key === 'Enter') run()
     }
   })
 }

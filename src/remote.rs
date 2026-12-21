@@ -58,6 +58,8 @@ pub enum Remote {
     OutputChanged,
     /// Spielzeit: Sofort-Aktion oder neue Regeln der Eltern (mit Antwort)
     Playtime(PlaytimeCmd, Reply),
+    /// Hör-Verlauf jetzt sichern (die Eltern-Seite will ihn zeigen)
+    SaveHistory(Reply),
 }
 
 /// Was die Eltern an der Spielzeit ändern

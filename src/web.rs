@@ -342,6 +342,23 @@ async fn resolve(State(web): Ctx, headers: HeaderMap, Json(b): Json<ResolveBody>
     }
 }
 
+#[derive(Deserialize)]
+struct SearchBody {
+    kind: crate::search::Kind,
+    q: String,
+}
+
+/// Podcasts, ARD-Sendungen und Radiosender suchen (Bibliothek › Hinzufügen)
+async fn search_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<SearchBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    match crate::search::search(&web.http, b.kind, &b.q).await {
+        Ok(hits) => Json(json!({ "hits": hits })).into_response(),
+        Err(e) => bad(&e),
+    }
+}
+
 /// Spotify-Link oder -Adresse → `spotify:art:id`
 pub fn spotify_uri_from(link: &str) -> Option<String> {
     if valid_spotify_uri(link) {
@@ -385,7 +402,8 @@ async fn resolve_link(web: &Web, link: &str) -> Result<Value, String> {
     }
     if let Some(show) = ard_show_from(link) {
         let found = crate::episodes::load_ard(&web.http, &show, &web.config.cache_dir).await.map_err(|_| "Diese ARD-Sendung lässt sich nicht laden.".to_string())?;
-        return Ok(json!({ "title": found.title, "cover": "", "category": "other", "source": { "kind": "ard", "show": show } }));
+        let cover = if found.image.starts_with("https://") { found.image.clone() } else { String::new() };
+        return Ok(json!({ "title": found.title, "cover": cover, "category": "other", "source": { "kind": "ard", "show": show } }));
     }
     if !is_web_url(link) {
         return Err("Bitte einen Link einfügen (Spotify, ARD Audiothek, Podcast-Feed oder Radio-Stream).".into());
@@ -754,6 +772,22 @@ async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> 
     ok()
 }
 
+// ---------- Hör-Verlauf ----------
+
+async fn get_history(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    // (erst den Stand der letzten Sekunden sichern lassen; antwortet der Kern nicht, eben der letzte gesicherte)
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if web.remote.send(Remote::SaveHistory(tx)).is_ok() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), rx).await;
+    }
+    let history = crate::history::History::load(&web.config.history_file());
+    let week = crate::history::last_week(chrono::Local::now().date_naive());
+    Json(history.report(&week)).into_response()
+}
+
 // ---------- Spielzeit ----------
 
 async fn get_playtime(State(web): Ctx, headers: HeaderMap) -> Response {
@@ -1011,8 +1045,10 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/control", post(control))
         .route("/api/media", get(get_media).put(put_media))
         .route("/api/media/resolve", post(resolve))
+        .route("/api/media/search", post(search_media))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/playtime", get(get_playtime).put(put_playtime))
+        .route("/api/history", get(get_history))
         .route("/api/playtime/action", post(playtime_action))
         .route("/api/spotify", get(get_spotify))
         .route("/api/spotify/key", post(set_spotify_key))
@@ -1326,6 +1362,47 @@ mod tests {
             Some(PlaytimeCmd::Rules(r)) => assert_eq!(r.limit.minutes[3], 1440),
             other => panic!("{other:?}"),
         }
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    #[tokio::test]
+    async fn search_and_history_are_guarded() {
+        let mut b = test_box("search");
+        let link = b.auth.magic_link();
+        let (_, headers, body) = send(&b, req("POST", "/api/login/link", None, None, Some(&format!(r#"{{"token":"{link}"}}"#)))).await;
+        let session = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().trim_start_matches("zepobox=").to_string();
+        let csrf = serde_json::from_str::<Value>(&body).unwrap()["csrf"].as_str().unwrap().to_string();
+        // der Kern sichert den Verlauf auf Zuruf
+        let (_, dummy) = tokio::sync::mpsc::unbounded_channel();
+        let mut rx = std::mem::replace(&mut b.remote, dummy);
+        tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                if let Remote::SaveHistory(reply) = r {
+                    let _ = reply.send(Ok(()));
+                }
+            }
+        });
+
+        // Suche: nur angemeldet und mit CSRF; nur bekannte Arten; mindestens zwei Zeichen (ohne Netz geprüft)
+        let q = r#"{"kind":"radio","q":"Kinderradio"}"#;
+        assert_eq!(send(&b, req("POST", "/api/media/search", None, None, Some(q))).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send(&b, req("POST", "/api/media/search", Some(&session), None, Some(q))).await.0, StatusCode::FORBIDDEN);
+        let (status, _, body) = send(&b, req("POST", "/api/media/search", Some(&session), Some(&csrf), Some(r#"{"kind":"radio","q":" K\u0000 "}"#))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("zwei Buchstaben"));
+        let status = send(&b, req("POST", "/api/media/search", Some(&session), Some(&csrf), Some(r#"{"kind":"file","q":"/etc/passwd"}"#))).await.0;
+        assert!(status.is_client_error(), "{status}");
+
+        // Verlauf: nur angemeldet; die Zahlen kommen aus der Datei der Box
+        assert_eq!(send(&b, req("GET", "/api/history", None, None, None)).await.0, StatusCode::UNAUTHORIZED);
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let saved = json!({ "days": { today: { "lumi1": { "title": "Lumi 1", "artist": "Lumi", "seconds": 180, "count": 2 } } } });
+        std::fs::write(b.dir.join("history.json"), saved.to_string()).unwrap();
+        let (status, _, body) = send(&b, req("GET", "/api/history", Some(&session), None, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let report: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((report["today_minutes"].as_u64(), report["today_count"].as_u64()), (Some(3), Some(2)));
+        assert_eq!(report["week"].as_array().map(Vec::len), Some(7));
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 

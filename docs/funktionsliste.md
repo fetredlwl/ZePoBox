@@ -39,10 +39,10 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 |---|---|---|
 | Anmeldung mit Passwort | ✅ | einfacher: QR-Code vom Display meldet an (kein Standard-Passwort); Passwort freiwillig für den PC |
 | Start (Läuft gerade, Sofort-Aktionen) | ✅ | Pause, Stopp, Titel, Lautstärke, Schlaftimer, Status-Kacheln |
-| Hören › Hör-Verlauf | 🧩 | Stufe 3 |
+| Hören › Hör-Verlauf | ✅ | wie im Fork: Heute, letzte 7 Tage, meistgehört, Top-Titel; zählt nur echte Wiedergabe, 30 Tage, bleibt auf der Box |
 | Bibliothek: Inhalte verwalten (Liste, ändern, löschen, abspielen) | ✅ | Reihenfolge A–Z nach Künstler wie am Display |
 | Bibliothek: Link einfügen (Spotify-Album/-Playlist, Podcast-Feed, ARD-Sendung, Radio) | ✅ | erkennt die Art am Link, holt Name und Cover |
-| Bibliothek: Podcasts suchen, Radiosender suchen | 🧩 | Stufe 3 |
+| Bibliothek: Podcasts suchen, ARD-Sendungen suchen, Radiosender suchen | ✅ | im Blatt „Hinzufügen“ (Reiter Link · Podcast · ARD Audiothek · Radio); Quellen wie im Fork: Apple-Verzeichnis (DE), ARD-Audiothek-Suche, radio-browser.info nur mit geprüften Sendern, die die Box spielt |
 | Bibliothek: Auf Spotify suchen, Sync | 🧩 | Stufe 3 (Web API) |
 | Spotify einrichten (Assistent, Bauplan 3.1a) | ✅ | Schlüssel einfügen, Soloist startet neu, Seite wird grün, sobald gekoppelt |
 | Spielzeit: Schlaftimer, Sofort-Aktionen | ✅ | |
@@ -105,4 +105,5 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 ## Noch offen (eigene Stufen)
 
 1. Wunschliste mit Freigabe über Home Assistant.
-2. Suche (Podcasts, Radio, Spotify), Hör-Verlauf, weitere Themes, Sortieren (R18).
+2. Suche am Display und Spotify-Suche (brauchen die Spotify Web API mit Anmeldung), weitere Themes,
+   Sortieren (R18; im Fork ab Werk aus).

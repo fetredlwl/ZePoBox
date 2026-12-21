@@ -241,6 +241,11 @@ impl Config {
         self.data_dir.join("state.json")
     }
 
+    /// Hör-Verlauf (30 Tage)
+    pub fn history_file(&self) -> PathBuf {
+        self.data_dir.join("history.json")
+    }
+
     /// Spielzeit-Regeln der Eltern (Tageslimits, Ruhezeiten)
     pub fn playtime_file(&self) -> PathBuf {
         self.data_dir.join("playtime.json")

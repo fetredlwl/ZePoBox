@@ -128,6 +128,9 @@ pub struct App {
     pt_fade: Option<(Instant, u8)>,
     /// Zuletzt ans Display geschickt
     lock_view: LockView,
+    /// Hör-Verlauf
+    history: crate::history::History,
+    last_history_save: Instant,
 }
 
 /// Verbindung zur Eltern-Seite
@@ -183,6 +186,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
     }
 
     let playtime = Playtime::load(&config.playtime_file(), &config.playtime_state_file());
+    let history_file = config.history_file();
     let mut app = App {
         covers: Covers::new(config.cover_dir(), http.clone(), cover_tx),
         volume: config.volume.start,
@@ -224,6 +228,8 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
         playtime,
         pt_fade: None,
         lock_view: LockView::default(),
+        history: crate::history::History::load(&history_file),
+        last_history_save: Instant::now(),
     };
     app.start().await;
 
@@ -246,6 +252,12 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
     }
     app.save_progress(true);
     app.save_playtime(true);
+    app.save_history();
+}
+
+/// Heute (Ortszeit) als "JJJJ-MM-TT"
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
 fn fmt_time(ms: u64) -> String {
@@ -761,6 +773,10 @@ impl App {
                 let result = self.playtime_cmd(cmd).await;
                 let _ = reply.send(result);
             }
+            Remote::SaveHistory(reply) => {
+                self.save_history();
+                let _ = reply.send(Ok(()));
+            }
             Remote::OutputChanged => {
                 // kurz warten, bis PipeWire den Ausgang gewechselt hat
                 let (bt, tx) = (self.bt.clone(), self.internal.clone());
@@ -1083,6 +1099,9 @@ impl App {
     }
 
     fn begin(&mut self, current: Current, from: Screen) {
+        if let Some((title, artist)) = self.history_names(&current) {
+            self.history.started(&today(), &current.item, &title, &artist);
+        }
         self.current = Some(current);
         self.now = NowPlaying { status: Status::Loading, ..NowPlaying::default() };
         self.now_at = Instant::now();
@@ -1339,6 +1358,16 @@ impl App {
             self.ui.send(UiMsg::Speaking(String::new()));
         }
         self.playtime_tick().await;
+        // Hör-Verlauf: jede Sekunde, die wirklich spielt
+        if self.now.status == Status::Playing
+            && let Some(c) = self.current.clone()
+            && let Some((title, artist)) = self.history_names(&c)
+        {
+            self.history.second(&today(), &c.item, &title, &artist);
+        }
+        if self.last_history_save.elapsed() >= Duration::from_secs(60) {
+            self.save_history();
+        }
         let playing = matches!(self.now.status, Status::Playing | Status::Loading) && self.current.is_some();
         if self.now.status == Status::Playing {
             self.push_now();
@@ -1395,6 +1424,23 @@ impl App {
             });
         }
         self.publish();
+    }
+
+    // ---------- Hör-Verlauf ----------
+
+    /// Name und Künstler für den Verlauf (Folgen: die Sendung)
+    fn history_names(&self, c: &Current) -> Option<(String, String)> {
+        let item = self.media.item(&c.item)?;
+        Some((item.title.clone(), item.artist.clone()))
+    }
+
+    fn save_history(&mut self) {
+        self.last_history_save = Instant::now();
+        if let Some(data) = self.history.take_changes()
+            && let Err(e) = crate::state::write_atomic(&self.config.history_file(), &data)
+        {
+            log::warn!("Hör-Verlauf nicht gesichert: {e}");
+        }
     }
 
     // ---------- Spielzeit ----------
@@ -1534,6 +1580,7 @@ impl App {
         self.shutting_down = true;
         self.save_progress(true);
         self.save_playtime(true);
+        self.save_history();
         self.mpv.send(MpvCmd::Stop);
         if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
             self.spotify.send(SpotifyCmd::Pause);
