@@ -154,10 +154,11 @@ fn anzeige_einstellungen(text: &str) -> Vec<(&'static str, String)> {
         }
         let Some((k, v)) = zeile.split_once('=') else { continue };
         let (k, v) = (k.trim(), v.trim().trim_matches('"'));
-        if let Some(erlaubt) = ERLAUBT.iter().find(|e| **e == k) {
-            if !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || "-_@.x".contains(c)) {
-                aus.push((*erlaubt, v.to_string()));
-            }
+        if let Some(erlaubt) = ERLAUBT.iter().find(|e| **e == k)
+            && !v.is_empty()
+            && v.chars().all(|c| c.is_ascii_alphanumeric() || "-_@.x".contains(c))
+        {
+            aus.push((*erlaubt, v.to_string()));
         }
     }
     aus
