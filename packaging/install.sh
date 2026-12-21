@@ -72,7 +72,8 @@ apt-get install -y -q --no-install-recommends \
 	pipewire wireplumber pipewire-pulse pipewire-alsa libspa-0.2-bluetooth dbus-user-session \
 	mpv libinput10 libxkbcommon0 libudev1 libssl3t64 libfontconfig1 fonts-dejavu-core avahi-daemon avahi-utils \
 	network-manager bluez rfkill espeak-ng \
-	gpiod polkitd ca-certificates curl tar
+	gpiod polkitd ca-certificates curl tar \
+	libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri
 # Freundlichere Stimme für Ansagen (aus „non-free“; fehlt sie, spricht espeak-ng)
 apt-get install -y -q --no-install-recommends libttspico-utils 2>/dev/null || echo "(pico2wave nicht verfügbar, es spricht espeak-ng)"
 
@@ -224,6 +225,23 @@ else
 	echo "unverändert"
 fi
 rm -f "${NEU}"
+
+# Schalter für die Anzeige (am PC auf der Boot-Partition der Karte zu ändern, ohne SSH); bleibt bei Updates erhalten
+ANZEIGE_DATEI="$(dirname "${BOOT_CONFIG}")/zepobox-anzeige.txt"
+if [ ! -e "${ANZEIGE_DATEI}" ]; then
+	cat > "${ANZEIGE_DATEI}" <<'EOF2'
+# ZePoBox: Einstellungen der Anzeige. Normal bleibt alles mit # davor.
+# Flackert das Display oder laufen Striche durch: vor EINER der Zeilen das # entfernen,
+# speichern, Karte zurück in die Box, Strom an.
+#
+# Ohne Grafikeinheit zeichnen:
+#SLINT_BACKEND=linuxkms-software
+# Ohne Grafikeinheit und über den alten Bildspeicher (/dev/fb0) zeichnen:
+#SLINT_BACKEND_LINUXFB=1
+# Bild um 180 Grad drehen:
+#SLINT_KMS_ROTATION=180
+EOF2
+fi
 
 # ------------------------------------------------------------------------------------------------
 schritt "Dienst"

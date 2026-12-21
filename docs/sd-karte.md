@@ -43,7 +43,7 @@ Die Datei `data.json` liegt danach im aktuellen Ordner und bleibt auf deinem PC.
 ### Weg A: fertiges Abbild
 
 1. Auf <https://github.com/fetredlwl/ZePoBox/releases/tag/dev> unter **Assets** die Datei
-   **`zepobox-sd-karte.img.xz`** herunterladen (etwa 1 GB). Nicht entpacken, der Imager nimmt sie so.
+   **`zepobox-sd-karte.img.xz`** herunterladen (etwa 660 MB). Nicht entpacken, der Imager nimmt sie so.
 2. Raspberry Pi Imager starten.
 3. **Gerät:** Raspberry Pi 3. **Betriebssystem:** ganz unten **„Eigenes Image verwenden“** › die heruntergeladene
    Datei. **Speicher:** die neue SD-Karte.
@@ -215,6 +215,7 @@ Einstellungen › Updates.
 | `ssh: Could not resolve hostname zepobox.local` | 1–2 Minuten warten; sonst im Router nach dem Gerät „zepobox“ schauen und die IP-Adresse statt `zepobox.local` nehmen |
 | Install-Skript bricht beim Laden des Pakets ab | Auf GitHub unter Actions prüfen, ob der Lauf fertig und grün ist; dann das Skript noch einmal starten (es darf mehrmals laufen) |
 | Display bleibt schwarz | Strom kurz abziehen und wieder anstecken (Weg B: `sudo reboot`); hilft das nicht, Weg B nehmen und `journalctl -u zepobox -n 50` ansehen |
+| Display flackert oder Striche laufen durch die Oberfläche (der Starttext davor ist sauber) | Box ausschalten, Karte in den PC stecken. Auf dem Laufwerk „bootfs“ die Datei `zepobox-anzeige.txt` mit dem Editor öffnen, vor `#SLINT_BACKEND=linuxkms-software` das `#` entfernen, speichern, Karte zurück in die Box. Hilft das nicht: die Zeile wieder mit `#` versehen und stattdessen vor `#SLINT_BACKEND_LINUXFB=1` das `#` entfernen |
 | Weg A: Imager bietet „Eigenes Image“ nicht an | Imager aktualisieren (ab Version 2); die Datei muss auf `.img.xz` enden |
 | Weg A: Die Box findet kein WLAN | Router näher stellen oder „WPS-Taste“ probieren; ein Netz mit verstecktem Namen erscheint nicht in der Liste |
 | Home Assistant findet die Box nicht | In Home Assistant die Adresse der Box eintippen (steht auf der Eltern-Seite unter „Bereit unter …“, ohne `https://` und `:8443`) |

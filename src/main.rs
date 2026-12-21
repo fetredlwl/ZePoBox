@@ -43,6 +43,8 @@ slint::include_modules!();
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).format_timestamp_secs().init();
     log::info!("ZePoBox {}", env!("CARGO_PKG_VERSION"));
+    #[cfg(target_os = "linux")]
+    anzeige_schalter(std::path::Path::new("/boot/firmware/zepobox-anzeige.txt"));
     if std::env::args().nth(1).as_deref() == Some("--screenshots") {
         let dir = std::env::args().nth(2).unwrap_or_else(|| "screenshots".into());
         return shots::run(std::path::Path::new(&dir));
@@ -125,4 +127,52 @@ fn main() -> anyhow::Result<()> {
     diagnose::beenden(diagnose::ereignis::Grund::System);
     runtime.shutdown_timeout(std::time::Duration::from_secs(3));
     Ok(())
+}
+
+/// Schalter für die Anzeige, ohne SSH: eine Textdatei auf der Boot-Partition der SD-Karte (am PC lesbar),
+/// zum Beispiel `SLINT_BACKEND=linuxkms-software`, wenn das Zeichnen über die Grafikeinheit nicht klappt.
+/// Erlaubt sind nur die Einstellungen der Anzeige, alles andere wird übergangen.
+#[cfg(target_os = "linux")]
+fn anzeige_schalter(pfad: &std::path::Path) {
+    let Ok(text) = std::fs::read_to_string(pfad) else { return };
+    for (schluessel, wert) in anzeige_einstellungen(&text) {
+        log::info!("Anzeige: {schluessel}={wert} (aus {})", pfad.display());
+        // SAFETY: ganz am Anfang von main, bevor ein weiterer Thread läuft
+        unsafe { std::env::set_var(schluessel, wert) };
+    }
+}
+
+/// Liest `SCHLÜSSEL=WERT`-Zeilen (Windows-Zeilenenden, BOM und `#`-Kommentare sind erlaubt).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn anzeige_einstellungen(text: &str) -> Vec<(&'static str, String)> {
+    const ERLAUBT: [&str; 5] = ["SLINT_BACKEND", "SLINT_BACKEND_LINUXFB", "SLINT_DRM_MODE", "SLINT_DRM_OUTPUT", "SLINT_KMS_ROTATION"];
+    let mut aus = Vec::new();
+    for zeile in text.trim_start_matches('\u{feff}').lines() {
+        let zeile = zeile.trim();
+        if zeile.is_empty() || zeile.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = zeile.split_once('=') else { continue };
+        let (k, v) = (k.trim(), v.trim().trim_matches('"'));
+        if let Some(erlaubt) = ERLAUBT.iter().find(|e| **e == k) {
+            if !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || "-_@.x".contains(c)) {
+                aus.push((*erlaubt, v.to_string()));
+            }
+        }
+    }
+    aus
+}
+
+#[cfg(test)]
+mod anzeige_tests {
+    use super::anzeige_einstellungen;
+
+    #[test]
+    fn liest_nur_erlaubte_einstellungen() {
+        let text = "\u{feff}# Kommentar\r\nSLINT_BACKEND = linuxkms-software\r\nPATH=/tmp\r\nSLINT_KMS_ROTATION=\"180\"\r\nSLINT_DRM_MODE=800x480;rm\r\n";
+        assert_eq!(
+            anzeige_einstellungen(text),
+            vec![("SLINT_BACKEND", "linuxkms-software".to_string()), ("SLINT_KMS_ROTATION", "180".to_string())]
+        );
+    }
 }

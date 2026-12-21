@@ -35,12 +35,14 @@ toml = "1.2.3"
 # WPS: mit wpa_supplicant über D-Bus sprechen
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
-# Auf der Box (Linux): Slint zeichnet direkt auf das Display (KMS), Touch Ã¼ber libinput, ohne Desktop und ohne Browser.
+# Auf der Box (Linux): Slint zeichnet direkt auf das Display (KMS), Touch über libinput, ohne Desktop und ohne Browser.
+# Gezeichnet wird mit der Grafikeinheit (FemtoVG/OpenGL ES); klappt das nicht, ohne sie (Software).
 [target.'cfg(target_os = "linux")'.dependencies]
 slint = { version = "1.19.1", default-features = false, features = [
     "std",
     "compat-1-2",
     "backend-linuxkms-libinput",
+    "renderer-femtovg",
     "renderer-software",
     "software-renderer-systemfonts",
     "image-default-formats",
