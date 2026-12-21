@@ -9,7 +9,7 @@ Du brauchst:
 - einen PC mit SD-Kartenleser und dem [Raspberry Pi Imager](https://www.raspberrypi.com/software/),
 - das WLAN-Passwort,
 - das Spotify-Konto der Box (mit Premium) und ein Handy im selben WLAN,
-- etwa 30 Minuten, in denen niemand mit der Box hören möchte.
+- etwa 30–45 Minuten, in denen niemand mit der Box hören möchte.
 
 > **Vorher prüfen:** Auf GitHub unter **Actions** muss der letzte Lauf grün sein. Erst dann gibt es das fertige Paket,
 > das die Installation lädt: <https://github.com/fetredlwl/ZePoBox/releases/tag/dev>
@@ -78,32 +78,49 @@ Das Skript lädt Pakete und die ZePoBox (5–15 Minuten). Am Ende steht entweder
 - **„… bitte neu starten (sudo reboot)“** – beim ersten Mal üblich, weil es Display und MupiHAT einschaltet.
   Dann `sudo reboot` eingeben.
 
-Danach zeigt das Display die ZePoBox-Startseite.
+Danach zeigt das Display den **Einrichtungsassistenten** („Hallo! Ich bin deine neue ZePoBox.“). Ab hier geht alles
+am Display und am Handy, die SSH-Verbindung kannst du schließen.
 
-## 5. Einrichtungsassistent, Eltern-Seite und Spotify
+## 5. Einrichtungsassistent
 
-Eine neue Box zeigt am Display den **Einrichtungsassistenten**: Willkommen, WLAN (schon verbunden, wenn das WLAN im
-Imager eingetragen war; sonst von Hand wählen oder **„WPS-Taste“** antippen und am Router die WPS-Taste drücken),
-Name der Box, Update, dann **„Spotify und Hörspiele“** mit einem QR-Code für das Handy: Spotify und die ersten
-Hörspiele richtet man am Handy ein. (Eine Box, die schon vorher lief,
-zeigt ihn nicht.)
+Eine frisch installierte Box führt am Display Schritt für Schritt durch die Einrichtung. Die Punkte oben zeigen, wo
+du gerade bist; der Stand bleibt auch über einen Neustart erhalten.
 
-1. Den QR-Code mit dem Handy scannen (ohne QR-Scanner: die Adresse darunter im Browser öffnen und den Code
-   eingeben). Das Handy ist jetzt angemeldet (180 Tage) und landet in „Box einrichten“.
-   Der QR-Code erneuert sich am Display von selbst, bis ein Handy ihn benutzt hat.
-2. Auf dem Handy **„Spotify verbinden“** antippen und den drei Schritten folgen:
-   Schlüssel bei Spotify holen (mit dem Konto **der Box** anmelden), einfügen, dann in der Spotify-App das Gerät
-   **„ZePoBox“** (bzw. den gewählten Namen) wählen und kurz etwas abspielen. Die Seite wird grün, sobald es geklappt hat.
-3. **„Hörspiele und Musik auf die Box“**: Anleitung je Quelle mit „Link einfügen“; dort lassen sich auch die Kacheln
-   der MuPiBox übernehmen (die `data.json` aus Schritt 1 auswählen).
-4. Freiwillig: ein Passwort setzen, dann geht die Eltern-Seite auch am PC: `http://zepobox.local`.
-5. **„Einrichtung abschließen“**: das Display zeigt „Fertig!“ und, wie man später wieder auf die Eltern-Seite kommt.
+**Am Display:**
 
-Den Namen der Box ändert man später auf der Eltern-Seite unter **Einstellungen › Über die Box** (die Box startet dafür
-kurz neu).
+1. **Willkommen:** „Los geht's“ antippen.
+2. **WLAN:** ist schon verbunden (aus dem Imager) – „Weiter“. Ohne WLAN: „WLAN wählen“ (Liste und
+   Bildschirmtastatur) oder **„WPS-Taste“** antippen und innerhalb von 2 Minuten die WPS-Taste am Router drücken.
+3. **Name:** so heißt die Box in der Spotify-App, am Display und auf der Eltern-Seite (Vorgabe „ZePoBox“). Bei einem
+   neuen Namen startet die Box einmal kurz neu („Bis gleich!“) und macht dann weiter.
+4. **Update:** sucht eine neuere Version. Gibt es eine, zeigt das Display **„… bekommt ein Update – bitte nicht
+   ausschalten“**; nach 5–15 Minuten startet die Box von selbst neu und macht beim nächsten Schritt weiter. Direkt
+   nach der Installation ist sie meist schon aktuell.
+5. **Spotify und Hörspiele:** ein QR-Code fürs Handy. Spotify und die ersten Hörspiele richtest du **am Handy** ein,
+   das Display zeigt rechts, was schon klappt (WLAN, Spotify, Hörspiele).
 
-Später öffnet sich die Eltern-Seite am Display so: **3 Sekunden lang auf das WLAN-Zeichen** oben rechts drücken ›
-**Eltern-WebApp** › QR-Code scannen.
+**Am Handy** (im selben WLAN wie die Box, kein Gast-WLAN):
+
+1. Den QR-Code mit der Handy-Kamera scannen. **Ohne QR-Scanner:** die Adresse unter dem QR-Code im Browser öffnen
+   und den **6-stelligen Code** eingeben (gilt 3 Minuten und nur einmal). Das geht genauso am PC – praktisch, wenn die
+   `data.json` der MuPiBox dort liegt. Das Gerät bleibt 180 Tage angemeldet und landet in „Box einrichten“.
+2. **„Spotify verbinden“** und den drei Schritten folgen: Schlüssel bei Spotify holen (mit dem Konto **der Box**
+   anmelden), einfügen, dann in der Spotify-App das Gerät mit dem Namen der Box wählen und kurz etwas abspielen.
+   Die Seite wird grün, sobald es geklappt hat.
+3. **„Inhalte auf die Box bringen“**: Spotify per Link aus der Spotify-App („Teilen › Link kopieren“); ARD Audiothek,
+   Podcasts und Radio über **„Suchen“** und Treffer antippen. Dort lassen sich auch die Kacheln der MuPiBox
+   übernehmen (die `data.json` aus Schritt 1 auswählen) – nicht nötig, wenn du beim Installieren schon
+   `--import ~/data.json` angegeben hast.
+4. Freiwillig: ein Passwort setzen. Dann geht die Anmeldung auch ohne Display, z. B. am PC: `http://zepobox.local`.
+5. **„Einrichtung abschließen“**: das Display zeigt „Fertig! … ist bereit.“ und, wie man später wieder auf die
+   Eltern-Seite kommt. „Los geht's“ führt zur Startseite mit den Covern.
+
+Am Display geht es mit **„Später“** auch ohne Handy weiter. Die Startseite der Eltern-Seite weist dann darauf hin,
+was noch fehlt (Spotify einrichten, noch keine Hörspiele auf der Box).
+
+**Später** öffnet sich die Eltern-Seite am Display so: **3 Sekunden lang auf das WLAN-Zeichen** oben rechts drücken ›
+**Eltern-WebApp** › QR-Code scannen (oder Adresse und Code abtippen). Den Namen der Box ändert man auf der
+Eltern-Seite unter **Einstellungen › Über die Box** (die Box startet dafür kurz neu).
 
 ## 6. Was du testen kannst
 
@@ -120,9 +137,12 @@ Später öffnet sich die Eltern-Seite am Display so: **3 Sekunden lang auf das W
 | Hörschutz | Eltern-Seite › Einstellungen › Lautstärke › Maximum |
 | Bluetooth-Kopfhörer | Display: Einstellungen › Bluetooth › Suchen › Koppeln; im Player oben rechts zwischen Lautsprecher und Kopfhörer wechseln |
 | WLAN | Display: Einstellungen › Netzwerk (Bildschirmtastatur) oder Eltern-Seite › WLAN |
-| Inhalte hinzufügen | Eltern-Seite › Bibliothek › Hinzufügen › Link aus der Spotify-App („Teilen › Link kopieren“), ARD Audiothek, Podcast-Feed oder Radio-Stream |
+| WPS | Display: Einstellungen › Netzwerk › „WPS“, dann innerhalb von 2 Minuten die WPS-Taste am Router drücken; die Box verbindet sich und merkt sich das Netz. „Abbrechen“ beendet das Warten |
+| Inhalte hinzufügen | Eltern-Seite › Bibliothek › Hinzufügen › Link aus der Spotify-App („Teilen › Link kopieren“) oder Reiter Podcast / ARD Audiothek / Radio zum Suchen |
+| Anmelden ohne QR-Scanner | Display: WLAN-Zeichen 3 s › Eltern-WebApp; am PC die angezeigte Adresse öffnen und den Code eingeben. Ein falscher Code wird abgewiesen, nach mehreren falschen Versuchen muss man kurz warten |
+| Name der Box | Eltern-Seite › Einstellungen › Über die Box › Name; die Box startet kurz neu („Bis gleich! … startet neu“) und heißt danach in der Spotify-App, am Display und auf der Eltern-Seite so |
 | Backup | Eltern-Seite › Einstellungen › Backup |
-| Update | Eltern-Seite › Einstellungen › Updates |
+| Update | Eltern-Seite › Einstellungen › Updates; ist eine neue Version da: „Jetzt aktualisieren“, das Display zeigt „… bekommt ein Update – bitte nicht ausschalten“, danach startet die Box neu |
 | Home Assistant | siehe unten |
 
 ### Home Assistant koppeln
@@ -168,4 +188,8 @@ Einstellungen › Updates.
 | Kein Ton | `wpctl status` zeigt die Ausgänge; mit MupiHAT muss beim Installieren `--mupihat` dabei gewesen sein |
 | Bluetooth-Kopfhörer koppeln, aber kein Ton | Kopfhörer aus- und wieder einschalten; im Player oben rechts auf das Kopfhörer-Feld tippen |
 | Eltern-Seite geht nicht auf | Handy im selben WLAN (kein Gast-WLAN)? Adresse steht in den Display-Einstellungen oben in der Titelzeile |
+| Code wird nicht angenommen | Er gilt 3 Minuten und nur einmal; am Display steht immer der aktuelle (Eltern-WebApp neu öffnen). Nach mehreren falschen Versuchen kurz warten |
+| WPS: „Kein Router hat sich gemeldet“ | WPS am Router einschalten (Fritz!Box: WLAN › Sicherheit › WPS-Schnellverbindung); reine WPA3-Netze gehen mit WPS nicht – dann „WLAN wählen“ |
+| Kein Einrichtungsassistent nach der Installation | Er erscheint nur auf einer neuen Box. Lief die Karte schon einmal (Anmeldung, Spotify-Schlüssel oder Weiterhören vorhanden), geht es direkt zur Startseite – alles Weitere dann über die Eltern-Seite |
+| Update-Bild verschwindet mit „Update hat nicht geklappt“ | Die Box läuft mit der bisherigen Version weiter; Internet prüfen und später unter Einstellungen › Updates noch einmal versuchen. Protokoll: `journalctl -u zepobox-update -n 50` |
 | Spotify: Box taucht in der App nicht auf | Handy im selben WLAN, kein VPN, mit dem Konto der Box angemeldet; Eltern-Seite › Bibliothek › Spotify einrichten zeigt den Stand |
