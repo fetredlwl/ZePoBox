@@ -112,6 +112,10 @@ Später öffnet sich die Eltern-Seite am Display so: **3 Sekunden lang auf das W
 | Hörspiel, Podcast, Radio | Cover antippen; im Player Pause, leiser/lauter, Titel vor/zurück, spulen |
 | Weiterhören | Hörspiel stoppen, später wieder antippen: es geht an derselben Stelle weiter |
 | Schlaftimer | Eltern-Seite › Start › z. B. „15 min“; die Box wird am Ende leiser und geht aus |
+| Tageslimit | Eltern-Seite › Spielzeit › Tageslimits aktiv, heutigen Tag antippen, z. B. 2 min; nach 2 Minuten Hören spielt der Titel zu Ende, dann zeigt das Display „Heute war genug Musik“. „+ Bonus-Zeit“ gibt wieder frei |
+| Suchen und hinzufügen | Eltern-Seite › Bibliothek › Hinzufügen › Reiter „Radio“, z. B. „Kinderradio“ suchen, Treffer antippen, „Hinzufügen“; am Display unter „Sonstiges“ antippen |
+| Hör-Verlauf | Etwas über eine Minute hören, dann Eltern-Seite › Spielzeit › Hör-Verlauf: „Heute“ zeigt die Minuten, der Balken für heute ist orange |
+| Ruhezeit | Eltern-Seite › Spielzeit › „+ Zeitfenster“ mit Bezeichnung, z. B. „Gute Nacht“, ab der nächsten Viertelstunde; oder „Ruhe sofort“ (wird über 20 s leiser). Zum Entsperren: „Ruhe beenden“ oder Zeitfenster löschen |
 | Automatisch aus | Eltern-Seite › Einstellungen › Automatisch ausschalten |
 | Hörschutz | Eltern-Seite › Einstellungen › Lautstärke › Maximum |
 | Bluetooth-Kopfhörer | Display: Einstellungen › Bluetooth › Suchen › Koppeln; im Player oben rechts zwischen Lautsprecher und Kopfhörer wechseln |

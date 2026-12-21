@@ -251,6 +251,24 @@ pub enum UiMsg {
     Setup(SetupData),
     /// Einrichtung: Feld für den Namen (mit Tastatur) vorbelegen
     SetupName(String),
+    /// Spielzeit: Sperrbildschirm und Restzeit
+    Playtime(LockView),
+}
+
+/// Was die Spielzeit am Display zeigt (wie die MuPiBox: Sperrbildschirm, Restzeit oben rechts)
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LockView {
+    pub locked: bool,
+    /// Ruhezeit oder „Ruhe sofort“ (Zzz statt Sanduhr)
+    pub quiet: bool,
+    pub heading: String,
+    pub sub: String,
+    /// Uhrzeit links oben ("19:42")
+    pub clock: String,
+    /// Die Uhr kam noch nicht aus dem Netz
+    pub clock_hint: bool,
+    /// Restzeit in Minuten (None: kein Hinweis)
+    pub chip: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -586,6 +604,19 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_keyboard(keyboard(0));
             w.set_setup_name(name.into());
             w.set_form_focus(2);
+        }
+        UiMsg::Playtime(v) => {
+            w.set_lock_visible(v.locked);
+            w.set_lock_quiet(v.quiet);
+            w.set_lock_heading(v.heading.into());
+            w.set_lock_sub(v.sub.into());
+            w.set_lock_clock(v.clock.into());
+            w.set_lock_clock_hint(v.clock_hint);
+            w.set_chip_visible(v.chip.is_some());
+            let m = v.chip.unwrap_or(0);
+            w.set_chip_minutes(m as i32);
+            // (Stufen wie im Fork: ab 10 Minuten Akzent, unter 5 rot)
+            w.set_chip_level(if m < 5 { 2 } else if m <= 10 { 1 } else { 0 });
         }
     }
 }

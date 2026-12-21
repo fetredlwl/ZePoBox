@@ -26,7 +26,7 @@ use crate::bt::{self, Bt};
 use crate::config::{Config, ParentSettings};
 use crate::media::{CATEGORIES, MediaItem, MediaList, Source};
 use crate::net::{self, Net};
-use crate::remote::{Remote, Shared};
+use crate::remote::{PlaytimeCmd, Remote, Shared};
 use crate::state::{self, State as BoxState};
 
 const COOKIE: &str = "zepobox";
@@ -362,6 +362,23 @@ async fn resolve(State(web): Ctx, headers: HeaderMap, Json(b): Json<ResolveBody>
     }
 }
 
+#[derive(Deserialize)]
+struct SearchBody {
+    kind: crate::search::Kind,
+    q: String,
+}
+
+/// Podcasts, ARD-Sendungen und Radiosender suchen (Bibliothek › Hinzufügen)
+async fn search_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<SearchBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    match crate::search::search(&web.http, b.kind, &b.q).await {
+        Ok(hits) => Json(json!({ "hits": hits })).into_response(),
+        Err(e) => bad(&e),
+    }
+}
+
 /// Spotify-Link oder -Adresse → `spotify:art:id`
 pub fn spotify_uri_from(link: &str) -> Option<String> {
     if valid_spotify_uri(link) {
@@ -405,7 +422,8 @@ async fn resolve_link(web: &Web, link: &str) -> Result<Value, String> {
     }
     if let Some(show) = ard_show_from(link) {
         let found = crate::episodes::load_ard(&web.http, &show, &web.config.cache_dir).await.map_err(|_| "Diese ARD-Sendung lässt sich nicht laden.".to_string())?;
-        return Ok(json!({ "title": found.title, "cover": "", "category": "other", "source": { "kind": "ard", "show": show } }));
+        let cover = if found.image.starts_with("https://") { found.image.clone() } else { String::new() };
+        return Ok(json!({ "title": found.title, "cover": cover, "category": "other", "source": { "kind": "ard", "show": show } }));
     }
     if !is_web_url(link) {
         return Err("Bitte einen Link einfügen (Spotify, ARD Audiothek, Podcast-Feed oder Radio-Stream).".into());
@@ -704,7 +722,8 @@ async fn get_backup(State(web): Ctx, headers: HeaderMap) -> Response {
     let mut config = web.config.clone();
     config.apply_parent_settings();
     let state = BoxState::load(&web.config.state_file());
-    let body = json!({ "format": "zepobox-backup-1", "media": media, "settings": ParentSettings::from_config(&config), "state": state });
+    let playtime = crate::playtime::Rules::load(&web.config.playtime_file());
+    let body = json!({ "format": "zepobox-backup-1", "media": media, "settings": ParentSettings::from_config(&config), "state": state, "playtime": playtime });
     let name = format!("zepobox-backup-{}.json", chrono_day());
     (
         [
@@ -743,6 +762,8 @@ struct Backup {
     settings: ParentSettings,
     #[serde(default)]
     state: Option<BoxState>,
+    #[serde(default)]
+    playtime: Option<crate::playtime::Rules>,
 }
 
 async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> Response {
@@ -755,6 +776,10 @@ async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> 
     if let Err(e) = check_media(&b.media, web.config.simulate) {
         return bad(&e);
     }
+    let playtime = match b.playtime.map(crate::playtime::Rules::checked).transpose() {
+        Ok(p) => p,
+        Err(e) => return bad(&e),
+    };
     let _lock = web.media_lock.lock().await;
     let media = serde_json::to_vec_pretty(&b.media).unwrap_or_default();
     let settings = serde_json::to_vec_pretty(&b.settings.clamped()).unwrap_or_default();
@@ -765,6 +790,10 @@ async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> 
         Some(st) => Remote::RestoreState(Box::new(st)),
         None => Remote::Reload,
     });
+    if let Some(rules) = playtime {
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let _ = web.remote.send(Remote::Playtime(PlaytimeCmd::Rules(Box::new(rules)), tx));
+    }
     ok()
 }
 
@@ -846,6 +875,84 @@ async fn import_mupibox(State(web): Ctx, headers: HeaderMap, Json(b): Json<Impor
     }
     let skipped: Vec<Value> = skipped.into_iter().map(|(what, n)| json!({ "what": what, "count": n })).collect();
     Json(json!({ "added": added, "known": known, "skipped": skipped })).into_response()
+}
+
+// ---------- Hör-Verlauf ----------
+
+async fn get_history(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    // (erst den Stand der letzten Sekunden sichern lassen; antwortet der Kern nicht, eben der letzte gesicherte)
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if web.remote.send(Remote::SaveHistory(tx)).is_ok() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), rx).await;
+    }
+    let history = crate::history::History::load(&web.config.history_file());
+    let week = crate::history::last_week(chrono::Local::now().date_naive());
+    Json(history.report(&week)).into_response()
+}
+
+// ---------- Spielzeit ----------
+
+async fn get_playtime(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let rules = crate::playtime::Rules::load(&web.config.playtime_file());
+    let status = web.shared.read().map(|s| s.playtime.clone()).unwrap_or_default();
+    Json(json!({ "rules": rules, "status": status })).into_response()
+}
+
+/// Ein Befehl an den Kern, mit Antwort
+async fn playtime_send(web: &Web, cmd: PlaytimeCmd) -> Response {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if web.remote.send(Remote::Playtime(cmd, tx)).is_err() {
+        return internal("Kern antwortet nicht");
+    }
+    match tokio::time::timeout(Duration::from_secs(5), rx).await {
+        Ok(Ok(Ok(()))) => {
+            // (der neue Stand, wie ihn der Kern gerade abgelegt hat)
+            let status = web.shared.read().map(|s| s.playtime.clone()).unwrap_or_default();
+            Json(json!({ "ok": true, "status": status })).into_response()
+        }
+        Ok(Ok(Err(e))) => internal(e),
+        _ => internal("Kern antwortet nicht"),
+    }
+}
+
+async fn put_playtime(State(web): Ctx, headers: HeaderMap, Json(rules): Json<crate::playtime::Rules>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    match rules.checked() {
+        Ok(rules) => playtime_send(&web, PlaytimeCmd::Rules(Box::new(rules))).await,
+        Err(e) => bad(&e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PlaytimeAction {
+    action: String,
+    #[serde(default)]
+    minutes: u32,
+}
+
+async fn playtime_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<PlaytimeAction>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    if b.action != "clear" && !(1..=1440).contains(&b.minutes) {
+        return bad("Minuten von 1 bis 1440");
+    }
+    let cmd = match b.action.as_str() {
+        "bonus" => PlaytimeCmd::Bonus(b.minutes),
+        "allow" => PlaytimeCmd::Allow(b.minutes),
+        "quiet" => PlaytimeCmd::Quiet(b.minutes),
+        "clear" => PlaytimeCmd::Clear,
+        _ => return bad("Unbekannter Befehl"),
+    };
+    playtime_send(&web, cmd).await
 }
 
 // ---------- Seite ----------
@@ -1047,7 +1154,11 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/media/import-mupibox", post(import_mupibox))
         .route("/api/setup", get(get_setup))
         .route("/api/setup/done", post(setup_done))
+        .route("/api/media/search", post(search_media))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/playtime", get(get_playtime).put(put_playtime))
+        .route("/api/history", get(get_history))
+        .route("/api/playtime/action", post(playtime_action))
         .route("/api/spotify", get(get_spotify))
         .route("/api/spotify/key", post(set_spotify_key))
         .route("/api/wifi", get(get_wifi))
@@ -1315,6 +1426,101 @@ mod tests {
         // Abmelden: die Sitzung gilt nicht mehr
         assert_eq!(send(&b, req("POST", "/api/logout", Some(&session), Some(&csrf), None)).await.0, StatusCode::OK);
         assert_eq!(send(&b, req("GET", "/api/state", Some(&session), None, None)).await.0, StatusCode::UNAUTHORIZED);
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    #[tokio::test]
+    async fn playtime_rules_and_actions() {
+        let mut b = test_box("playtime");
+        let link = b.auth.magic_link();
+        let (_, headers, body) = send(&b, req("POST", "/api/login/link", None, None, Some(&format!(r#"{{"token":"{link}"}}"#)))).await;
+        let session = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().trim_start_matches("zepobox=").to_string();
+        let csrf: Value = serde_json::from_str(&body).unwrap();
+        let csrf = csrf["csrf"].as_str().unwrap().to_string();
+        // der Kern antwortet (hier: ein Ersatz, der alles bestätigt und merkt, was kam)
+        let (_, dummy) = tokio::sync::mpsc::unbounded_channel();
+        let mut rx = std::mem::replace(&mut b.remote, dummy);
+        let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                if let Remote::Playtime(cmd, reply) = r {
+                    let _ = seen_tx.send(cmd);
+                    let _ = reply.send(Ok(()));
+                }
+            }
+        });
+
+        // ohne Anmeldung nichts, ohne CSRF keine Änderung
+        assert_eq!(send(&b, req("GET", "/api/playtime", None, None, None)).await.0, StatusCode::UNAUTHORIZED);
+        let quiet = r#"{"action":"quiet","minutes":30}"#;
+        assert_eq!(send(&b, req("POST", "/api/playtime/action", Some(&session), None, Some(quiet))).await.0, StatusCode::FORBIDDEN);
+        let (status, _, body) = send(&b, req("GET", "/api/playtime", Some(&session), None, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("\"rules\"") && body.contains("\"status\""));
+
+        // Sofort-Aktionen: nur bekannte, Minuten 1–1440
+        assert_eq!(send(&b, req("POST", "/api/playtime/action", Some(&session), Some(&csrf), Some(quiet))).await.0, StatusCode::OK);
+        assert_eq!(seen.recv().await, Some(PlaytimeCmd::Quiet(30)));
+        for bad in [r#"{"action":"quiet","minutes":0}"#, r#"{"action":"bonus","minutes":1441}"#, r#"{"action":"format","minutes":5}"#] {
+            assert_eq!(send(&b, req("POST", "/api/playtime/action", Some(&session), Some(&csrf), Some(bad))).await.0, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        assert_eq!(send(&b, req("POST", "/api/playtime/action", Some(&session), Some(&csrf), Some(r#"{"action":"clear"}"#))).await.0, StatusCode::OK);
+        assert_eq!(seen.recv().await, Some(PlaytimeCmd::Clear));
+
+        // Regeln: ungültige Zeitfenster abgelehnt, Werte begrenzt
+        let mut rules = crate::playtime::Rules::default();
+        rules.quiet.schedule[0] = vec![crate::playtime::Window { from: "19:30".into(), to: "19:30".into(), label: String::new() }];
+        let text = serde_json::to_string(&rules).unwrap();
+        assert_eq!(send(&b, req("PUT", "/api/playtime", Some(&session), Some(&csrf), Some(&text))).await.0, StatusCode::BAD_REQUEST);
+        rules.quiet.schedule[0][0].to = "07:00".into();
+        rules.limit.minutes[3] = 5000;
+        let text = serde_json::to_string(&rules).unwrap();
+        assert_eq!(send(&b, req("PUT", "/api/playtime", Some(&session), Some(&csrf), Some(&text))).await.0, StatusCode::OK);
+        match seen.recv().await {
+            Some(PlaytimeCmd::Rules(r)) => assert_eq!(r.limit.minutes[3], 1440),
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    #[tokio::test]
+    async fn search_and_history_are_guarded() {
+        let mut b = test_box("search");
+        let link = b.auth.magic_link();
+        let (_, headers, body) = send(&b, req("POST", "/api/login/link", None, None, Some(&format!(r#"{{"token":"{link}"}}"#)))).await;
+        let session = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().trim_start_matches("zepobox=").to_string();
+        let csrf = serde_json::from_str::<Value>(&body).unwrap()["csrf"].as_str().unwrap().to_string();
+        // der Kern sichert den Verlauf auf Zuruf
+        let (_, dummy) = tokio::sync::mpsc::unbounded_channel();
+        let mut rx = std::mem::replace(&mut b.remote, dummy);
+        tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                if let Remote::SaveHistory(reply) = r {
+                    let _ = reply.send(Ok(()));
+                }
+            }
+        });
+
+        // Suche: nur angemeldet und mit CSRF; nur bekannte Arten; mindestens zwei Zeichen (ohne Netz geprüft)
+        let q = r#"{"kind":"radio","q":"Kinderradio"}"#;
+        assert_eq!(send(&b, req("POST", "/api/media/search", None, None, Some(q))).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send(&b, req("POST", "/api/media/search", Some(&session), None, Some(q))).await.0, StatusCode::FORBIDDEN);
+        let (status, _, body) = send(&b, req("POST", "/api/media/search", Some(&session), Some(&csrf), Some(r#"{"kind":"radio","q":" K\u0000 "}"#))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("zwei Buchstaben"));
+        let status = send(&b, req("POST", "/api/media/search", Some(&session), Some(&csrf), Some(r#"{"kind":"file","q":"/etc/passwd"}"#))).await.0;
+        assert!(status.is_client_error(), "{status}");
+
+        // Verlauf: nur angemeldet; die Zahlen kommen aus der Datei der Box
+        assert_eq!(send(&b, req("GET", "/api/history", None, None, None)).await.0, StatusCode::UNAUTHORIZED);
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let saved = json!({ "days": { today: { "lumi1": { "title": "Lumi 1", "artist": "Lumi", "seconds": 180, "count": 2 } } } });
+        std::fs::write(b.dir.join("history.json"), saved.to_string()).unwrap();
+        let (status, _, body) = send(&b, req("GET", "/api/history", Some(&session), None, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        let report: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((report["today_minutes"].as_u64(), report["today_count"].as_u64()), (Some(3), Some(2)));
+        assert_eq!(report["week"].as_array().map(Vec::len), Some(7));
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 

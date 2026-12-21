@@ -30,7 +30,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Name der Box: einmal vergeben, überall genutzt (Spotify, Display bei Update/Neustart/Ausschalten, Eltern-Seite, Home Assistant) | ✅ | wie im Fork; änderbar unter Einstellungen › Über die Box; Startbild beim Hochfahren kommt mit dem SD-Karten-Image |
 | Einrichtungsassistent einer neuen Box: Willkommen, WLAN, Name, Update, Handy (QR-Code), Fertig | ✅ | neu (gibt es im Fork nicht): keine Installationsdatei, kein SSH; Stand bleibt über Neustarts erhalten |
 | Sortieren durch langes Drücken (R18) | 🧩 | im Fork ein Schalter, ab Werk aus; ZePoBox sortiert wie der Fork ab Werk (A–Z) |
-| Spielzeit: Sperrbildschirm, Restzeit-Chip | 🧩 | Stufe 2 (mit Eltern-Seite) |
+| Spielzeit: Sperrbildschirm, Restzeit-Chip | ✅ | wie im Fork (km-Theme): schlafendes Maskottchen, Sanduhr bzw. „Zzz“, Uhrzeit links oben (mit „Uhrzeit nicht abgeglichen“), WLAN-Zeichen hält zu den Einstellungen; Restzeit oben rechts ab 10 min farbig |
 | Suche am Display (Spotify, Podcasts, ARD, Radio, Wünsche, Playlists) | 🧩 | Stufe 3; Spotify-Suche braucht die Web API mit Anmeldung |
 | Themes (67 im Fork) | 🧩 | zuerst Sonnenhof; weitere km-Themes sind nur Farben + Hintergrund → Stufe 3 |
 | Display aus, Ausschalten ohne Wiedergabe, Schlaftimer | ✅ | Schlaftimer wie im Fork aus Eltern-Seite/HA |
@@ -42,16 +42,16 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 |---|---|---|
 | Anmeldung mit Passwort | ✅ | einfacher: QR-Code vom Display meldet an (kein Standard-Passwort); Passwort freiwillig für den PC |
 | Start (Läuft gerade, Sofort-Aktionen) | ✅ | Pause, Stopp, Titel, Lautstärke, Schlaftimer, Status-Kacheln |
-| Hören › Hör-Verlauf | 🧩 | Stufe 3 |
+| Hören › Hör-Verlauf | ✅ | wie im Fork: Heute, letzte 7 Tage, meistgehört, Top-Titel; zählt nur echte Wiedergabe, 30 Tage, bleibt auf der Box |
 | Bibliothek: Inhalte verwalten (Liste, ändern, löschen, abspielen) | ✅ | Reihenfolge A–Z nach Künstler wie am Display |
 | Bibliothek: Link einfügen (Spotify-Album/-Playlist, Podcast-Feed, ARD-Sendung, Radio) | ✅ | erkennt die Art am Link, holt Name und Cover |
-| Bibliothek: Podcasts suchen, Radiosender suchen | 🧩 | Stufe 3 |
+| Bibliothek: Podcasts suchen, ARD-Sendungen suchen, Radiosender suchen | ✅ | im Blatt „Hinzufügen“ (Reiter Link · Podcast · ARD Audiothek · Radio); Quellen wie im Fork: Apple-Verzeichnis (DE), ARD-Audiothek-Suche, radio-browser.info nur mit geprüften Sendern, die die Box spielt |
 | Bibliothek: Auf Spotify suchen, Sync | 🧩 | Stufe 3 (Web API) |
 | Spotify einrichten (Assistent, Bauplan 3.1a) | ✅ | Schlüssel einfügen, Soloist startet neu, Seite wird grün, sobald gekoppelt |
 | Einrichtung fortsetzen (nach dem QR-Code einer neuen Box) | ✅ | neu: Liste Spotify, Inhalte, Passwort; „Einrichtung abschließen“ schaltet das Display auf die Startseite |
 | Bibliothek › Ideen: Inhalte auf die Box bringen | ✅ | neu: Anleitung je Quelle (Spotify, ARD Audiothek, Podcast, Radio) mit „Link einfügen“; Kacheln einer MuPiBox übernehmen (`data.json` hochladen) |
 | Spielzeit: Schlaftimer, Sofort-Aktionen | ✅ | |
-| Spielzeit: Tageslimits, Ruhezeiten | 🧩 | Stufe 2b |
+| Spielzeit: Tageslimits, Ruhezeiten | ✅ | wie im Fork: Minuten je Wochentag (0 = gesperrt), Tageswechsel-Stunde, Nachlauf (sofort / Titel / Album, höchstens 5 min–3 h; Podcasts dürfen die Folge beenden, Radio stoppt sofort), Ausblenden über 20 s; Zeitfenster mit Bezeichnung, auch über Mitternacht; „Ruhe sofort“, „Sperren aufheben“, „+ Bonus-Zeit“; Zähler übersteht einen Neustart |
 | Einstellungen › Lautstärke (Start, Höchst) | ✅ | Hörschutz |
 | Einstellungen › Automatisch ausschalten, Display aus | ✅ | |
 | Einstellungen › Bluetooth, WLAN | ✅ | dieselben Funktionen wie am Display |
@@ -103,11 +103,12 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 | Dienst | `NoNewPrivileges`, System nur lesbar (`ProtectSystem=strict`), schreiben nur in die eigenen Ordner; Port 80 ohne root |
 | Home Assistant | aus, bis die Eltern es einschalten; nur Heimnetz, nur HTTPS (TLS 1.2/1.3, eigene CA der Box); Koppeln nur 60 s nach „Koppeln erlauben“ und mit dem Code vom Display, nach 5 falschen Codes Schluss; Rechte „Nachrichten“ und „Ausschalten“ nur nach „Alles erlauben“ am Display; Token zufällig, gespeichert nur als SHA-256 (0600); unbekannte Rechte werden nicht vergeben |
 | Ansagen | ein Text, der mit „-“ beginnt, wird nie zur Option von pico2wave/espeak-ng |
+| Spielzeit | gesperrt nimmt die Box nichts Neues an – auch nicht über die Eltern-Seite oder Home Assistant (Antwort 409); Pause, Stopp und Lautstärke gehen immer; Regeln werden auf der Box geprüft (Uhrzeiten, Grenzen, Bezeichnung ohne Steuerzeichen, höchstens 80 Zeichen) |
 | Tests | `cargo test`: u. a. die ganze Eltern-Seite von außen (ohne Anmeldung, falsche Adresse, ohne CSRF-Token, zu große Anfragen, schlechte Links) |
 | Bekannt | WLAN-Passwort und Soloist-Schlüssel stehen beim Start von `nmcli`/Soloist kurz in der Prozessliste (nur für Benutzer der Box sichtbar) |
 
 ## Noch offen (eigene Stufen)
 
-1. Spielzeit: Tageslimits, Ruhezeiten, Sperrbildschirm.
-2. Wunschliste mit Freigabe über Home Assistant.
-3. Suche (Podcasts, Radio, Spotify), Hör-Verlauf, weitere Themes, Sortieren (R18).
+1. Wunschliste mit Freigabe über Home Assistant.
+2. Suche am Display und Spotify-Suche (brauchen die Spotify Web API mit Anmeldung), weitere Themes,
+   Sortieren (R18; im Fork ab Werk aus).

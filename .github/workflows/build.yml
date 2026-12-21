@@ -41,7 +41,14 @@ jobs:
         run: cargo clippy --release --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test --release
+        # (schlägt ein Test fehl, steht er als Hinweis in der Zusammenfassung – lesbar auch ohne Anmeldung)
+        run: |
+          set -o pipefail
+          if ! cargo test --release 2>&1 | tee test.log; then
+            msg=$(grep -A12 -E '^---- ' test.log | head -80 | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
+            echo "::error title=Tests fehlgeschlagen::${msg:-siehe Protokoll}"
+            exit 1
+          fi
 
       - name: Bauen
         run: cargo build --release

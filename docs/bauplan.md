@@ -189,9 +189,9 @@ Grundlage: Handbuch und Code unseres Forks. Vorschlag, was übernommen wird:
 | **Playlists** | Kind legt Playlists an (Spotify-Recht `playlist-modify-private`) | 3 |
 | **Themes** | Themes inkl. km-Themes (Namensleiste, runde Cover) | 3 |
 | **Bluetooth-Kopfhörer** | Pflicht (20.12.2026). Koppeln, Ausgang umschalten, Hörschutz gilt auch für Kopfhörer (siehe 2.2) | 2 |
-| **Hör-Verlauf** | Was wurde wann gehört | 3 |
+| **Hör-Verlauf** | Was wurde wann gehört – **fertig 21.12.2026** | 3 |
 | **Sprachausgabe** | Ansagen (Restzeit, Ruhezeit, Schlaftimer), Durchsagen der Eltern; Piper offline | 4, wenn der Zero es schafft (vorher messen) |
-| **Radio-Suche** | Sender suchen und hinzufügen | 3 |
+| **Radio-Suche** | Sender suchen und hinzufügen (dazu Podcast- und ARD-Suche in der Eltern-Seite) – **fertig 21.12.2026** | 3 |
 | ~~Lokale Medien, NAS, TIDAL~~ | | entfällt |
 | ~~Übersetzungen~~ | | entfällt (nur Deutsch) |
 | ~~Telegram, MQTT, WLED~~ | | entfällt |
@@ -379,13 +379,14 @@ Was genau fertig ist und was fehlt: [funktionsliste.md](funktionsliste.md). Inst
   Test-Box über den MupiHAT).
 - Spotify über Soloist, Podcasts, ARD Sounds, Radio.
 
-**Stufe 2 – Rund um die Box** ✅ bis auf Spielzeit-Regeln
+**Stufe 2 – Rund um die Box** ✅
 - Display-Einstellungen wie im Fork: Netzwerk (WLAN mit Bildschirmtastatur), Bluetooth, Neustart/Ausschalten,
   Eltern-WebApp (QR-Code mit Einmal-Anmeldung); „Hören mit“ Lautsprecher/Kopfhörer im Player.
 - Eltern-Seite im Aussehen der MuPiBox-App: Start, Spielzeit (Schlaftimer), Bibliothek (Link einfügen, ändern,
   löschen, abspielen), Spotify-Assistent, Lautstärke/Hörschutz, Bluetooth, WLAN, automatisch ausschalten,
   Passwort, Backup, Updates, Über die Box, Protokolle.
-- Offen: Tageslimits, Ruhezeiten, Sperrbildschirm.
+- Spielzeit wie im Fork (fertig 21.12.2026): Tageslimits, Ruhezeiten, Sofort-Aktionen, Sperrbildschirm und
+  Restzeit am Display.
 
 ### Updates
 - Das Paket liegt als Vorab-Release „dev“ auf GitHub (öffentliches Repository, Laden ohne Anmeldung).
@@ -398,7 +399,8 @@ Was genau fertig ist und was fehlt: [funktionsliste.md](funktionsliste.md). Inst
 - **Home Assistant** mit derselben Schnittstelle wie der Fork (`/api/ha/v1`, HTTPS, Kopplung), damit die
   HA-Erweiterung passt (fertig 21.12.2026: Rust mit rustls/ring und rcgen, Port 8443, Daten in
   `/var/lib/zepobox/ha`). Danach Wunschliste mit HA.
-- Suche am Display, Vorrat, Entdecken, Playlists, Hör-Verlauf, Offline-Folgen, weitere Themes.
+- Hör-Verlauf und Suche in der Eltern-Seite (Podcasts, ARD, Radio): fertig 21.12.2026.
+- Suche am Display, Vorrat, Entdecken, Playlists, Offline-Folgen, weitere Themes.
 
 **Stufe 4 – Feinschliff**
 - Handbuch, Hardware-Bauanleitung für die neue Box (Stückliste, Gehäuse).
