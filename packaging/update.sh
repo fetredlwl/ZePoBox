@@ -17,7 +17,8 @@ trap 'rm -rf "${ARBEIT}"' EXIT
 echo "Lade ${PAKET_URL}"
 curl -fL --retry 3 --max-time 600 -o "${ARBEIT}/paket.tar.gz" "${PAKET_URL}"
 mkdir "${ARBEIT}/inhalt"
-tar -xzf "${ARBEIT}/paket.tar.gz" -C "${ARBEIT}/inhalt" install.sh VERSION
+# (ganzes Paket auspacken: die Namen darin beginnen mit „./“)
+tar -xzf "${ARBEIT}/paket.tar.gz" -C "${ARBEIT}/inhalt"
 
 NEU=$(tr -dc '0-9a-f' < "${ARBEIT}/inhalt/VERSION" | head -c 40)
 ALT=$(tr -dc '0-9a-f' < /opt/zepobox/VERSION 2>/dev/null | head -c 40 || true)

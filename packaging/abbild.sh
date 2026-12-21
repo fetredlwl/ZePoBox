@@ -85,7 +85,9 @@ hinweis "Pakete: $(chroot "${WURZEL}" dpkg-query -W -f='${Package} ${Version}, '
 # ------------------------------------------------------------------------------------------------
 schritt "ZePoBox installieren"
 cp "${PAKET}" "${WURZEL}/tmp/zepobox-aarch64.tar.gz"
-tar -xzf "${PAKET}" -C "${WURZEL}/tmp" install.sh
+mkdir "${ARBEIT}/paket"
+tar -xzf "${PAKET}" -C "${ARBEIT}/paket"
+cp "${ARBEIT}/paket/install.sh" "${WURZEL}/tmp/install.sh"
 chroot "${WURZEL}" bash /tmp/install.sh --abbild --display ws-43 --mupihat --paket /tmp/zepobox-aarch64.tar.gz
 rm -f "${WURZEL}/tmp/install.sh" "${WURZEL}/tmp/zepobox-aarch64.tar.gz"
 
