@@ -138,7 +138,7 @@ pub fn parse_chart_ids(body: &[u8]) -> anyhow::Result<Vec<String>> {
 }
 
 async fn get_bytes(http: &reqwest::Client, url: &str) -> anyhow::Result<Vec<u8>> {
-    Ok(http.get(url).timeout(Duration::from_secs(10)).send().await?.error_for_status()?.bytes().await?.to_vec())
+    crate::episodes::read_limited(http.get(url).timeout(Duration::from_secs(10)).send().await?.error_for_status()?, 8 * 1024 * 1024).await
 }
 
 /// Vorschläge: die beliebtesten deutschen Podcasts der Rubriken „Geschichten für Kinder“ und „Bildung für Kinder“

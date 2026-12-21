@@ -45,6 +45,19 @@ jobs:
       - name: Clippy
         run: cargo clippy --release --all-targets -- -D warnings
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Bekannte Sicherheitslücken in den Bibliotheken (RustSec)
+        # (meldet, bricht aber den Build nicht ab: eine neue Meldung soll nicht alle Updates aufhalten)
+        continue-on-error: true
+        run: |
+          if ! cargo audit; then
+            echo "::warning title=Sicherheitslücke in einer Bibliothek::cargo audit hat etwas gefunden, siehe Protokoll"
+            exit 1
+          fi
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22

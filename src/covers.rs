@@ -63,23 +63,14 @@ impl Covers {
 
 async fn fetch(http: &reqwest::Client, dir: &Path, url: &str) -> anyhow::Result<PathBuf> {
     let response = http.get(url).send().await?.error_for_status()?;
-    let ext = match response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) {
-        Some(t) if t.contains("png") => "png",
-        Some(t) if t.contains("webp") => "webp",
-        _ => "jpg",
-    };
-    let bytes = response.bytes().await?;
-    anyhow::ensure!(bytes.len() < 8 * 1024 * 1024, "Cover zu groß");
+    let bytes = crate::episodes::read_limited(response, 8 * 1024 * 1024).await?;
     // (verkleinern braucht Rechenzeit: nebenher und immer nur eins zugleich, damit für die Oberfläche
     // genug vom Pi übrig bleibt, auch wenn eine Liste mit fünfzig Folgenbildern auf einmal lädt)
     static ONE_AT_A_TIME: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let _turn = ONE_AT_A_TIME.acquire().await?;
-    let (bytes, ext) = tokio::task::spawn_blocking(move || match shrink(&bytes) {
-        Some(small) => small,
-        // nicht lesbar (z. B. SVG): so lassen, die Oberfläche versucht es selbst
-        None => (bytes.to_vec(), ext),
-    })
-    .await?;
+    // (nicht lesbar oder zu groß ausgepackt: kein Cover, der Platzhalter bleibt – nie das Original an die
+    // Oberfläche, die es sonst selbst ganz auspacken würde)
+    let (bytes, ext) = tokio::task::spawn_blocking(move || shrink(&bytes)).await?.ok_or_else(|| anyhow::anyhow!("Cover nicht lesbar"))?;
     tokio::fs::create_dir_all(dir).await?;
     let path = dir.join(format!("{:016x}.{ext}", crate::episodes::fnv1a(url)));
     tokio::fs::write(&path, &bytes).await?;
@@ -92,7 +83,14 @@ pub const MAX_SIDE: u32 = 400;
 /// Verkleinert ein Bild auf höchstens `MAX_SIDE` Pixel: JPEG, oder PNG, wenn es durchsichtige Stellen hat.
 /// None: kein Bild, das sich lesen lässt
 pub fn shrink(bytes: &[u8]) -> Option<(Vec<u8>, &'static str)> {
-    let img = image::load_from_memory(bytes).ok()?;
+    // Grenzen gegen „Bildbomben“ (kleine Datei, riesige Abmessungen): höchstens 8000 Pixel je Seite, 128 MB
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8000);
+    limits.max_image_height = Some(8000);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
     let img = if img.width() > MAX_SIDE || img.height() > MAX_SIDE { img.thumbnail(MAX_SIDE, MAX_SIDE) } else { img };
     let mut out = std::io::Cursor::new(Vec::new());
     if img.color().has_alpha() {
@@ -137,5 +135,10 @@ mod tests {
         assert_eq!(ext, "png");
         assert_eq!(image::load_from_memory(&small).unwrap().width(), 64);
         assert!(shrink(b"<svg/>").is_none());
+        // Bildbombe: kleine Datei, riesige Abmessungen – wird nicht ausgepackt
+        let wide = image::GrayImage::from_pixel(9000, 1, image::Luma([0]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageLuma8(wide).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        assert!(png.get_ref().len() < 10_000 && shrink(png.get_ref()).is_none());
     }
 }

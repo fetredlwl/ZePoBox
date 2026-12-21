@@ -41,12 +41,27 @@ pub fn http_client() -> reqwest::Client {
         .expect("HTTP-Client")
 }
 
+/// Antwort lesen, aber höchstens `max` Bytes: Eine fremde Adresse (Podcast-Feed, Folgenbild) könnte sonst
+/// beliebig viel schicken, bis dem Pi der Speicher ausgeht
+pub async fn read_limited(mut res: reqwest::Response, max: usize) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(res.content_length().is_none_or(|n| n <= max as u64), "Antwort zu groß");
+    let mut out = Vec::new();
+    while let Some(chunk) = res.chunk().await? {
+        anyhow::ensure!(out.len() + chunk.len() <= max, "Antwort zu groß");
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// Größte Folgenliste, die die Box liest (große Feeds mit Hunderten Folgen haben einige MB)
+const MAX_FEED: usize = 32 * 1024 * 1024;
+
 /// Holt die Folgen; geht das nicht, die zuletzt geholte Liste aus dem Zwischenspeicher
 pub async fn load_podcast(client: &reqwest::Client, feed: &str, cache_dir: &Path) -> anyhow::Result<Show> {
     let cache = cache_file(cache_dir, "feed", feed);
     let fresh = async {
         let bytes = if feed.starts_with("http://") || feed.starts_with("https://") {
-            client.get(feed).send().await?.error_for_status()?.bytes().await?.to_vec()
+            read_limited(client.get(feed).send().await?.error_for_status()?, MAX_FEED).await?
         } else {
             tokio::fs::read(feed).await?
         };
@@ -104,7 +119,8 @@ pub fn parse_rss(bytes: &[u8]) -> anyhow::Result<Show> {
     for item in channel.items() {
         let Some(enclosure) = item.enclosure() else { continue };
         let url = enclosure.url().trim().to_string();
-        if url.is_empty() {
+        // (nur Internet-Adressen: ein fremder Feed darf mpv keine Datei der Box und kein Sonderprotokoll geben)
+        if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() > 4000 || url.chars().any(char::is_control) {
             continue;
         }
         let itunes = item.itunes_ext();
@@ -272,6 +288,17 @@ mod tests {
         assert_eq!(show.episodes[0].date, "05.12.2026");
         assert_eq!(show.episodes[0].duration, 25 * 60 + 30);
         assert_eq!(show.episodes[1].duration, 3723);
+    }
+
+    #[test]
+    fn feed_cannot_point_at_files_of_the_box() {
+        let feed = br#"<?xml version="1.0"?><rss version="2.0"><channel><title>Fremd</title>
+          <item><title>Datei</title><enclosure url="file:///var/lib/zepobox/soloist.key" type="audio/mpeg"/></item>
+          <item><title>Sonder</title><enclosure url="lavfi://sine" type="audio/mpeg"/></item>
+          <item><title>Gut</title><enclosure url="https://example.org/a.mp3" type="audio/mpeg"/></item>
+        </channel></rss>"#;
+        let show = parse_rss(feed).unwrap();
+        assert_eq!(show.episodes.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Gut"]);
     }
 
     #[test]

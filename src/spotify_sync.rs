@@ -207,7 +207,8 @@ fn uri_of(item: &MediaItem) -> Option<&str> {
 }
 
 fn item_id(uri: &str) -> String {
-    let id: String = uri.rsplit(':').next().unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).take(60).collect();
+    // (Nummern der Liste haben höchstens 64 Zeichen; mit „sp-“ und Anhängseln bei Gleichheit bleibt Platz)
+    let id: String = uri.rsplit(':').next().unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).take(40).collect();
     format!("sp-{id}")
 }
 
@@ -242,8 +243,10 @@ pub fn apply(list: &mut MediaList, wanted: &[Wanted], keep: &HashSet<String>, se
             continue;
         }
         let mut id = item_id(&w.uri);
+        let mut n = 1;
         while ids.contains(&id) {
-            id.push('x');
+            id = format!("{}-{n}", item_id(&w.uri));
+            n += 1;
         }
         ids.insert(id.clone());
         present.insert(w.uri.clone());
