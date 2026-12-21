@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Zurück zur ZePoBox</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 34rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #222; }
+  h1 { font-size: 1.3rem; }
+  textarea { width: 100%; height: 7rem; font-family: monospace; font-size: .85rem; }
+  button { font-size: 1rem; padding: .6rem 1rem; border-radius: .6rem; border: 1px solid #888; background: #f4f4f4; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<!--
+  Rücksprung nach „Zustimmen“ bei Spotify (Konto der ZePoBox verbinden). Diese Seite speichert nichts und
+  lädt nichts nach: Sie liest die Antwort von Spotify aus der Adresse und schickt den Browser zurück zur
+  Eltern-Seite der Box. Deren Adresse steht im „state“ (nur Adressen im Heimnetz werden angenommen).
+  Der Code allein nützt niemandem: einlösen kann ihn nur die Box (mit dem Client Secret).
+-->
+<h1 id="title">Zurück zur ZePoBox …</h1>
+<div id="manual" class="hidden">
+  <p id="why"></p>
+  <p>So geht es weiter: Die Eltern-Seite der Box öffnen (über den QR-Code am Display), dort
+     <b>Spotify › Smart-Sync › „Nicht von selbst zurückgekommen?“</b> antippen und diesen Text einfügen:</p>
+  <textarea id="text" readonly></textarea>
+  <p><button id="copy" type="button">Text kopieren</button> <span id="copied"></span></p>
+</div>
+<script>
+(function () {
+  var query = location.search.replace(/^\?/, '');
+  var params = new URLSearchParams(query);
+  var state = params.get('state') || '';
+  // gleiche Prüfung wie in der Box (spotify_konto.rs, host_ok)
+  function hostOk(host) {
+    var m = /^([A-Za-z0-9.-]{1,63})(?::(\d{1,5}))?$/.exec(host);
+    if (!m || m[1].charAt(0) === '-' || (m[2] && Number(m[2]) > 65535)) return false;
+    var name = m[1].toLowerCase();
+    var ip = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(name);
+    if (ip) {
+      var a = Number(ip[1]), b = Number(ip[2]);
+      if ([ip[1], ip[2], ip[3], ip[4]].some(function (x) { return Number(x) > 255; })) return false;
+      return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+    }
+    return name === 'localhost' || /\.local$/.test(name) || name.indexOf('.') < 0;
+  }
+  var m = /^zb1-[0-9a-f]{32}~(.+)$/.exec(state);
+  var host = m ? m[1] : '';
+  function manual(why) {
+    document.getElementById('title').textContent = 'Fast geschafft';
+    document.getElementById('why').textContent = why;
+    document.getElementById('text').value = location.href;
+    document.getElementById('manual').className = '';
+    document.getElementById('copy').onclick = function () {
+      var t = document.getElementById('text');
+      t.select();
+      try {
+        navigator.clipboard.writeText(t.value).then(function () { document.getElementById('copied').textContent = 'Kopiert'; });
+      } catch (e) {
+        document.execCommand('copy');
+        document.getElementById('copied').textContent = 'Kopiert';
+      }
+    };
+  }
+  if (params.get('error')) {
+    document.getElementById('title').textContent = 'Nicht verbunden';
+    document.getElementById('manual').className = '';
+    document.getElementById('why').textContent = 'Bei Spotify wurde nicht zugestimmt. Auf der Eltern-Seite der Box einfach noch einmal „Mit Spotify verbinden“ antippen.';
+    document.getElementById('text').parentNode.removeChild(document.getElementById('text'));
+    document.getElementById('copy').parentNode.removeChild(document.getElementById('copy'));
+    return;
+  }
+  if (!params.get('code') || !host || !hostOk(host) || query.length > 4000) {
+    manual('Die Adresse der Box war nicht dabei.');
+    return;
+  }
+  location.replace('http://' + host + '/#spotify-back?' + query);
+  // (kommt der Browser nicht hin, z. B. weil das Handy nicht im WLAN der Box ist)
+  setTimeout(function () { manual('Die Box war nicht erreichbar. Ist das Handy im selben WLAN wie die Box?'); }, 4000);
+})();
+</script>
+</body>
+</html>

@@ -35,7 +35,7 @@ pub fn load(path: &Path) -> Option<Keys> {
 /// Zugang, eine Stunde gültig; gemerkt je Client ID
 static TOKEN: Mutex<Option<(String, String, Instant)>> = Mutex::new(None);
 
-async fn token(http: &reqwest::Client, keys: &Keys) -> Result<String, String> {
+pub async fn token(http: &reqwest::Client, keys: &Keys) -> Result<String, String> {
     if let Some((id, token, until)) = TOKEN.lock().expect("token").as_ref()
         && *id == keys.client_id
         && Instant::now() < *until
@@ -94,6 +94,10 @@ pub async fn search(http: &reqwest::Client, keys: &Keys, term: &str) -> Result<V
         }
     }
     Err("Die Spotify-Suche hat nicht geklappt.".into())
+}
+
+pub fn forget_token() {
+    *TOKEN.lock().expect("token") = None;
 }
 
 /// Prüfen, ob Client ID und Secret gehen (einmal anmelden und kurz suchen)

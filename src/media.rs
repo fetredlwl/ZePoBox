@@ -34,6 +34,9 @@ pub struct MediaItem {
     #[serde(default)]
     pub cover: String,
     pub source: Source,
+    /// Von wem der Eintrag stammt: leer = von Hand, `spotify` = Smart-Sync oder Künstler-Abo (spotify_sync.rs)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sync: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

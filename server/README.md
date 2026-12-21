@@ -75,6 +75,24 @@ Jede Zeile wird dabei streng geprüft: Was nicht genau dem Format entspricht, wi
 Diese Datei `bericht.md` kann für die automatische Verbesserung der Software weitergegeben werden. Sie enthält
 nur Fehler-Nummern, Abläufe und Häufigkeiten.
 
+## Rücksprung für Spotify (`spotify.html`)
+
+Zum Verbinden des Spotify-Kontos (Smart-Sync) verlangt Spotify eine https-Adresse, zu der es nach dem
+„Zustimmen“ zurückspringt. Die Eltern-Seite der Box läuft aber ohne https im Heimnetz. Darum liegt auf dem
+Webspace zusätzlich `spotify.html`: eine Seite ohne Speicher und ohne Nachladen. Sie liest die Antwort aus der
+Adresse und leitet den Browser sofort zur Box weiter (deren Adresse steht im `state`; nur Heimnetz-Adressen).
+Geht das nicht, zeigt sie den Text zum Kopieren.
+
+```
+/zepobox-diagnose/web/spotify.html
+/zepobox-diagnose/web/.htaccess        (neue Fassung: erlaubt auch spotify.html)
+```
+
+Prüfen: `https://diagnose.deine-domain.de/spotify.html` zeigt „Fast geschafft – Die Adresse der Box war nicht dabei.“
+
+Datenschutz: Der Code in der Adresse nützt ohne das Client Secret (nur in der Box) niemandem. Die Protokolle
+des Webservers (Abschnitt 5) sollten trotzdem aus sein, weil die Adresse den Code enthält.
+
 ## Was `empfang.php` tut
 
 | | |

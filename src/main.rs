@@ -29,7 +29,9 @@ mod setup;
 mod shots;
 mod sim;
 mod soloist;
+mod spotify_konto;
 mod spotify_search;
+mod spotify_sync;
 mod state;
 mod system;
 mod themes;
@@ -109,6 +111,7 @@ fn main() -> anyhow::Result<()> {
         media_lock: tokio::sync::Mutex::new(()),
         ha: ha.clone(),
     });
+    runtime.spawn(spotify_sync::run(web_state.clone()));
     runtime.spawn(web::serve(web_state, config.web.port));
     runtime.spawn(diagnose::laufen(config.clone(), shared.clone()));
     #[cfg(unix)]

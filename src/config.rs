@@ -142,6 +142,10 @@ pub struct SpotifyConfig {
     pub auto_update: bool,
     /// Client ID und Secret für die Spotify-Suche (spotify_search.rs)
     pub search_file: PathBuf,
+    /// Verbundenes Spotify-Konto (dauerhafter Zugang, spotify_konto.rs; nie im Backup)
+    pub konto_file: PathBuf,
+    /// Smart-Sync und Künstler-Abos (spotify_sync.rs)
+    pub sync_file: PathBuf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -182,6 +186,8 @@ impl Default for Config {
                 soloist_path: data_dir.join("soloist").join(if linux { "soloist" } else { "soloist.exe" }),
                 auto_update: linux,
                 search_file: data_dir.join("spotify-suche.json"),
+                konto_file: data_dir.join("spotify-konto.json"),
+                sync_file: data_dir.join("spotify-sync.json"),
             },
             data_dir,
             cache_dir,

@@ -595,3 +595,5 @@ a.btn { text-decoration: none; color: inherit; }
 .sp-copy small { display: block; color: var(--mp-muted); margin-bottom: 2px; }
 .sp-copy .btn { justify-content: flex-start; text-align: left; overflow-wrap: anywhere; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+details.help { margin: 10px 0; }
+details.help summary { cursor: pointer; font-weight: 700; color: var(--mp-primary); }

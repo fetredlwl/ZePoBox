@@ -332,6 +332,11 @@ async function loggedIn(body) {
 }
 
 async function boot() {
+  const back = /^#spotify-back\?(.{1,4000})$/.exec(location.hash)
+  if (back) {
+    sessionStorage.setItem('spBack', back[1])
+    history.replaceState(null, '', '#/spotify')
+  }
   const m = /^#login=([0-9a-f]{64})$/.exec(location.hash)
   if (m) {
     // (den Link sofort aus der Adresse nehmen: er gilt nur einmal)
@@ -893,12 +898,19 @@ async function loadMedia() {
 const sortKey = (t) => (t || '').toLowerCase().replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u').replace(/ß/g, 'ss')
 
 async function saveMedia(items, okText) {
-  const r = await api('/api/media', { method: 'PUT', body: { items } })
+  const r = await api('/api/media', { method: 'PUT', body: { items, version: app.media.version } })
   if (!r.ok) {
     toast(errText(r), 'info')
+    // (inzwischen hat der Spotify-Abgleich gespeichert: neu laden, damit nichts verloren geht)
+    if (r.status === 409) {
+      closeSheet()
+      await loadMedia().catch(() => {})
+      route()
+    }
     return false
   }
   app.media.items = items
+  app.media.version = r.body?.version
   toast(okText)
   return true
 }
@@ -1034,7 +1046,16 @@ function openAddSheet(main, kind = '', after = null) {
       for (const el of $$('[data-hit]', s)) {
         el.onclick = () => {
           const h = hits[Number(el.dataset.hit)]
-          showForm({ id: newId(), artist: '', title: h.title, category: h.category || (mode === 'radio' ? 'other' : app.libCat), cover: h.cover || '', source: h.source }, true)
+          const item = { id: newId(), artist: '', title: h.title, category: h.category || (mode === 'radio' ? 'other' : app.libCat), cover: h.cover || '', source: h.source }
+          const artist = /^spotify:artist:([A-Za-z0-9]{1,64})$/.exec(h.source?.uri || '')
+          if (!artist) return showForm(item, true)
+          // Künstler: abonnieren (neue Folgen kommen von selbst) oder eine einzelne Kachel
+          $('#a-hits', s).innerHTML = ''
+          $('#a-more', s).innerHTML = `<h3 class="hits-title">${esc(h.title)}</h3>
+            <p class="help">Abonnieren: Jedes Album kommt als eigene Kachel auf die Box, neue Folgen von selbst dazu. Wahlweise nur bestimmte Folgen.</p>
+            <div class="btns"><button class="btn primary" id="a-abo">Abonnieren</button><button class="btn" id="a-one">Als eine Kachel</button></div>`
+          $('#a-abo', s).onclick = () => openAboSheet({ id: artist[1], name: h.title }, after || (() => pageLibrary(main)))
+          $('#a-one', s).onclick = () => showForm(item, true)
         }
       }
     }
@@ -1125,10 +1146,12 @@ function openAddSheet(main, kind = '', after = null) {
 /* ---------- Spotify-Suche einrichten: eigene App im Spotify-Entwicklerbereich (wie die MuPiBox) ---------- */
 
 const SP_CREATE = 'https://developer.spotify.com/dashboard/create'
+// Rücksprung nach dem Verbinden des Kontos (Smart-Sync): eine kleine Seite, die sofort zur Box zurückleitet
+const SP_REDIRECT = 'https://diagnose.zepobox.de/spotify.html'
 const SP_APP = [
   ['App name', 'ZePoBox Suche'],
   ['App description', 'Suche für meine ZePoBox'],
-  ['Redirect URIs', 'http://127.0.0.1:8000/callback'],
+  ['Redirect URIs', SP_REDIRECT],
 ]
 
 function spotifySearchSetup(el, done) {
@@ -1137,7 +1160,7 @@ function spotifySearchSetup(el, done) {
         <div class="btns"><a class="btn" href="${SP_CREATE}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a></div></li>
       <li>Im Formular „Create app“ diese drei Felder ausfüllen. Antippen kopiert den Text:
         <div class="sp-copy">${SP_APP.map(([label, text]) => `<div><small>${esc(label)}</small><button class="btn" data-copy="${esc(text)}">${icon('copy', 16)}<span class="mono">${esc(text)}</span></button></div>`).join('')}</div>
-        Nach der Adresse bei „Redirect URIs“ auf „Add“ tippen. Sie ist nur ein Platzhalter, den Spotify verlangt – https braucht die Box für die Suche nicht.</li>
+        Nach der Adresse bei „Redirect URIs“ auf „Add“ tippen. Über sie kommst du später zur Box zurück, wenn du das Spotify-Konto für Smart-Sync verbindest.</li>
       <li>Fragt Spotify nach der Schnittstelle („Which API/SDKs…“): <b>Web API</b> ankreuzen. Den Bedingungen zustimmen und „Save“ tippen.</li>
       <li>Auf der Seite der neuen App steht die <b>Client ID</b>: kopieren und unten einfügen. Dann „View client secret“ antippen und das <b>Client Secret</b> genauso.</li>
     </ol>
@@ -1163,6 +1186,15 @@ function spotifySearchSetup(el, done) {
 
 async function pageSpotify(main) {
   let shownReady = false
+  // Zurück von Spotify (Konto verbinden)?
+  const back = sessionStorage.getItem('spBack')
+  if (back) {
+    sessionStorage.removeItem('spBack')
+    main.innerHTML = card('', `<p class="help">Spotify-Konto wird verbunden …</p>`)
+    const r = await api('/api/spotify/konto/finish', { method: 'POST', body: { back } })
+    if (r.ok) toast(r.body.name ? `Mit Spotify verbunden: ${r.body.name}` : 'Mit Spotify verbunden')
+    else toast(errText(r), 'info')
+  }
   const draw = async (keepInput = false) => {
     if (currentId() !== 'spotify') return
     const r = await api('/api/spotify')
@@ -1170,8 +1202,12 @@ async function pageSpotify(main) {
     const sp = r.body
     if (keepInput && document.activeElement?.id === 'key') return
     if (sp.state === 'ready') {
-      // (schon gezeigt: nicht neu zeichnen, sonst wäre Getipptes weg)
-      if (keepInput && shownReady) return
+      // (schon gezeigt: nicht neu zeichnen, sonst wäre Getipptes weg – nur den Stand des Abgleichs)
+      if (keepInput && shownReady) {
+        const st = $('#sync-status')
+        if (st) st.textContent = syncStatusText(sp)
+        return
+      }
       shownReady = true
       main.innerHTML =
         card('', `<div class="now-empty"><div class="mupi-circle">${icon('check', 40)}</div><b>Spotify ist eingerichtet</b>
@@ -1181,8 +1217,9 @@ async function pageSpotify(main) {
           'Suchen',
           sp.search
             ? `<p class="help">Die Suche ist eingerichtet: Bibliothek › Hinzufügen › Spotify.</p><div class="btns"><button class="btn" id="sp-new">Neue Zugangsdaten</button><button class="btn" id="sp-off">Suche ausschalten</button></div><div id="sp-setup"></div>`
-            : `<p class="help">Der Player spielt nur ab. Zum Suchen wie in der MuPiBox braucht die Box einmal eine eigene „App“ bei Spotify (kostet nichts, etwa drei Minuten).</p><div id="sp-setup"></div>`,
-        )
+            : `<p class="help">Der Player spielt nur ab. Zum Suchen wie in der MuPiBox braucht die Box einmal eine eigene „App“ bei Spotify (kostet nichts, etwa drei Minuten). Damit gehen dann auch Smart-Sync und Künstler-Abos.</p><div id="sp-setup"></div>`,
+        ) +
+        (sp.search ? spotifySyncHtml(sp) + spotifyAbosHtml(sp) : '')
       $('#newkey').onclick = () => {
         shownReady = false
         drawSteps(sp, true)
@@ -1195,12 +1232,14 @@ async function pageSpotify(main) {
       if (!sp.search) spotifySearchSetup($('#sp-setup'), again)
       if ($('#sp-new')) $('#sp-new').onclick = () => spotifySearchSetup($('#sp-setup'), again)
       if ($('#sp-off'))
-        $('#sp-off').onclick = async () => {
-          const r = await api('/api/spotify/search', { method: 'POST', body: { clientId: '', clientSecret: '' } })
-          if (!r.ok) return toast(errText(r), 'info')
-          toast('Spotify-Suche ausgeschaltet')
-          again()
-        }
+        $('#sp-off').onclick = () =>
+          confirmSheet('Suche ausschalten', 'Ohne Client ID und Secret gehen auch Smart-Sync und die Künstler-Abos nicht mehr. Die Kacheln auf der Box bleiben.', 'Ausschalten', async () => {
+            const r = await api('/api/spotify/search', { method: 'POST', body: { clientId: '', clientSecret: '' } })
+            if (!r.ok) return toast(errText(r), 'info')
+            toast('Spotify-Suche ausgeschaltet')
+            again()
+          })
+      if (sp.search) wireSpotifySync(main, sp, again)
       return
     }
     shownReady = false
@@ -1236,6 +1275,147 @@ async function pageSpotify(main) {
   }
   await draw()
   every(3000, () => draw(true))
+}
+
+/* ---------- Smart-Sync und Künstler-Abos (wie im Fork) ---------- */
+
+const SYNC_INTERVALS = [5, 15, 30, 60, 120, 240]
+const catName = (c) => (CATS.find((x) => x[0] === c) || CATS[0])[1]
+
+function syncStatusText(sp) {
+  const st = sp.status || {}
+  if (st.running) return 'Gleicht gerade ab …'
+  const when = st.last ? new Date(st.last * 1000).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : ''
+  if (st.text) return `${st.text}${when ? ` · ${when}` : ''}`
+  return sp.sync.items ? `${sp.sync.items} Einträge von Spotify` : 'Noch nicht abgeglichen.'
+}
+
+function spotifySyncHtml(sp) {
+  const s = sp.sync
+  if (!sp.konto)
+    return card(
+      'Smart-Sync',
+      `<p class="help">Playlists in deinem Spotify-Konto, deren Name mit <b>„${esc(s.prefix)}“</b> beginnt (z. B. „${esc(s.prefix)} Hörspiele“), landen von selbst auf der Box – jedes Album darin als eigene Kachel. Neue Alben in der Playlist kommen dazu, entfernte gehen. Dafür verbindest du das Spotify-Konto einmal mit der Box.</p>
+      <ol class="help steps">
+        <li>Auf der Spotify-Seite deine App öffnen (z. B. „ZePoBox Suche“), „Settings“ › „Edit“. Bei „Redirect URIs“ diese Adresse eintragen, „Add“ und ganz unten „Save“ tippen. Steht sie schon dort: weiter mit Schritt 2.
+          <div class="sp-copy"><div><button class="btn" data-copy="${esc(sp.redirect)}">${icon('copy', 16)}<span class="mono">${esc(sp.redirect)}</span></button></div></div>
+          <div class="btns"><a class="btn" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a></div></li>
+        <li>„Mit Spotify verbinden“ antippen, mit dem Konto anmelden, dessen Playlists auf die Box sollen, und „Zustimmen“ tippen. Danach kommst du von selbst hierher zurück.
+          <div class="btns"><button class="btn primary" id="sp-connect">Mit Spotify verbinden</button></div></li>
+      </ol>
+      <details class="help"><summary>Nicht von selbst zurückgekommen?</summary>
+        <p>Die ganze Adresse aus der Adresszeile des Browsers kopieren (sie enthält „code=“) und hier einfügen:</p>
+        <div class="field"><input class="input mono" id="sp-back" autocomplete="off" spellcheck="false" placeholder="Adresse einfügen"></div>
+        <div class="btns"><button class="btn" id="sp-back-go">Übernehmen</button></div></details>`,
+    )
+  const lists = sp.status?.playlists || []
+  return card(
+    'Smart-Sync',
+    `<div class="row"><span class="lbl"><b>Verbunden${sp.konto.name ? ` als ${esc(sp.konto.name)}` : ''}</b><small id="sync-status">${esc(syncStatusText(sp))}</small></span></div>
+    ${sp.konto.premium ? '' : note('Dieses Konto hat kein Premium. Abgleichen geht trotzdem, abspielen kann die Box nur mit Premium.', true)}
+    ${lists.length ? `<p class="help tight">Gefundene Playlists:</p>${lists.map(([name, cat, n]) => `<div class="row"><span class="lbl"><b>${esc(name)}</b><small>${esc(catName(cat))} · ${n} ${n === 1 ? 'Eintrag' : 'Einträge'}</small></span></div>`).join('')}` : ''}
+    <div class="row"><span class="lbl"><b>Playlists abgleichen</b><small>Aus: Es kommt nichts mehr dazu, vorhandene Kacheln bleiben.</small></span><label class="switch"><input type="checkbox" id="sync-on" ${s.enabled ? 'checked' : ''} aria-label="Playlists abgleichen"><span></span></label></div>
+    <div class="field"><label for="sync-prefix">Playlist-Präfix</label><input class="input" id="sync-prefix" maxlength="40" value="${esc(s.prefix)}" autocomplete="off"></div>
+    <div class="field"><label for="sync-int">Abgleichen alle</label><select class="input" id="sync-int">${SYNC_INTERVALS.map((m) => `<option value="${m}" ${m === s.interval ? 'selected' : ''}>${m < 60 ? `${m} Minuten` : m === 60 ? '1 Stunde' : `${m / 60} Stunden`}</option>`).join('')}</select></div>
+    <p class="help">Rubrik: Steht im Namen der Playlist „Hörspiel“ oder „Hörbuch“, kommen die Alben zu den Hörspielen, bei „Podcast“ oder „Radio“ zu Sonstiges, sonst zur Musik.</p>
+    <div class="btns"><button class="btn primary" id="sync-save">Speichern</button><button class="btn" id="sync-now">Jetzt abgleichen</button><button class="btn" id="sp-disconnect">Konto trennen</button></div>
+    ${s.hidden ? `<p class="help">${s.hidden} gelöschte ${s.hidden === 1 ? 'Eintrag kommt' : 'Einträge kommen'} beim Abgleich nicht wieder. <button class="btn" id="sync-unhide">Zurückholen</button></p>` : ''}`,
+  )
+}
+
+function spotifyAbosHtml(sp) {
+  const abos = sp.sync.abos || []
+  return card(
+    'Künstler-Abos',
+    (abos.length
+      ? abos
+          .map(
+            (a, i) => `<div class="row"><span class="lbl"><b>${esc(a.name || 'Künstler')}</b><small>${esc(catName(a.category))} · Folge ${a.from}${a.to ? `–${a.to}` : ' bis zur neuesten'}</small></span>
+            <button class="btn" data-abo-edit="${i}">Ändern</button><button class="btn" data-abo-del="${i}">Entfernen</button></div>`,
+          )
+          .join('')
+      : '') +
+      `<p class="help">${abos.length ? 'Neue Folgen kommen von selbst auf die Box. ' : 'Bei einer Hörspielreihe kommen so neue Folgen von selbst auf die Box. '}Abonnieren: Bibliothek › Hinzufügen › Spotify, den Künstler suchen und antippen. Geht auch ohne verbundenes Konto.</p>`,
+  )
+}
+
+function wireSpotifySync(main, sp, again) {
+  for (const b of $$('[data-copy]', main)) b.onclick = () => copyText(b.dataset.copy, b)
+  const action = async (body, okText) => {
+    const r = await api('/api/spotify/sync/action', { method: 'POST', body })
+    if (!r.ok) return toast(errText(r), 'info')
+    toast(okText)
+    again()
+  }
+  $('#sp-connect')?.addEventListener('click', async () => {
+    const r = await api('/api/spotify/konto/start', { method: 'POST', body: { host: location.host } })
+    if (!r.ok) return toast(errText(r), 'info')
+    location.href = r.body.url
+  })
+  $('#sp-back-go')?.addEventListener('click', async () => {
+    const r = await api('/api/spotify/konto/finish', { method: 'POST', body: { back: $('#sp-back').value } })
+    if (!r.ok) return toast(errText(r), 'info')
+    toast('Mit Spotify verbunden')
+    again()
+  })
+  $('#sync-save')?.addEventListener('click', async () => {
+    const body = { enabled: $('#sync-on').checked, prefix: $('#sync-prefix').value, interval: Number($('#sync-int').value) }
+    const r = await api('/api/spotify/sync', { method: 'POST', body })
+    if (!r.ok) return toast(errText(r), 'info')
+    toast('Gespeichert – gleiche ab')
+    again()
+  })
+  $('#sync-now')?.addEventListener('click', () => action({ action: 'now' }, 'Abgleich gestartet'))
+  $('#sync-unhide')?.addEventListener('click', () => action({ action: 'unhide' }, 'Kommen beim nächsten Abgleich wieder'))
+  $('#sp-disconnect')?.addEventListener('click', () =>
+    confirmSheet('Konto trennen', 'Die Box liest die Playlists dann nicht mehr. Die Kacheln, die schon auf der Box sind, bleiben.', 'Trennen', async () => {
+      const r = await api('/api/spotify/konto/end', { method: 'POST' })
+      if (!r.ok) return toast(errText(r), 'info')
+      toast('Konto getrennt')
+      again()
+    }),
+  )
+  const abos = sp.sync.abos || []
+  for (const b of $$('[data-abo-edit]', main)) b.onclick = () => openAboSheet(abos[Number(b.dataset.aboEdit)], again)
+  for (const b of $$('[data-abo-del]', main))
+    b.onclick = () => {
+      const a = abos[Number(b.dataset.aboDel)]
+      confirmSheet('Abo entfernen', `„${a.name}“ nicht mehr abonnieren? Seine Folgen gehen beim nächsten Abgleich von der Box.`, 'Entfernen', () => action({ action: 'unabo', abo: a }, 'Abo entfernt'))
+    }
+}
+
+// Künstler abonnieren oder das Abo ändern: Rubrik und Folge von–bis
+async function openAboSheet(abo, after) {
+  const a = { from: 1, to: 0, category: 'audiobook', ...abo }
+  openSheet(`<h2>${esc(a.name || 'Künstler')} abonnieren</h2>
+    <p class="help tight">Alle Alben des Künstlers kommen auf die Box, neue von selbst dazu. Gezählt wird ab der ältesten Veröffentlichung.</p>
+    <div class="field"><label>Rubrik</label><div class="seg" id="f-cat">${CATS.map(([id, name]) => `<button type="button" data-v="${id}" aria-pressed="${id === a.category}">${name}</button>`).join('')}</div></div>
+    <div id="abo-range"><p class="help">Folgen werden geladen …</p></div>
+    <div class="btns"><button class="btn primary" id="abo-save">${abo.from ? 'Speichern' : 'Abonnieren'}</button></div>`, async (s, close) => {
+    wireSeg(s)
+    const r = await api('/api/spotify/artist', { method: 'POST', body: { id: a.id } })
+    const albums = r.ok ? r.body.albums || [] : []
+    const opts = (sel, last) =>
+      (last ? `<option value="0" ${sel === 0 ? 'selected' : ''}>bis zur neuesten</option>` : '') +
+      albums.map(([n, title]) => `<option value="${n}" ${n === sel ? 'selected' : ''}>${n} · ${esc(title)}</option>`).join('')
+    $('#abo-range', s).innerHTML = albums.length
+      ? `<div class="field"><label for="abo-from">Ab Folge</label><select class="input" id="abo-from">${opts(a.from, false)}</select></div>
+         <div class="field"><label for="abo-to">Bis Folge</label><select class="input" id="abo-to">${opts(a.to, true)}</select></div>
+         <p class="help">${albums.length} Alben bei Spotify.</p>`
+      : `${r.ok ? '' : note(esc(errText(r)), true)}<div class="field"><label for="abo-from">Ab Folge (Nummer)</label><input class="input" id="abo-from" type="number" min="1" value="${a.from}"></div>
+         <div class="field"><label for="abo-to">Bis Folge (0 = bis zur neuesten)</label><input class="input" id="abo-to" type="number" min="0" value="${a.to}"></div>`
+    $('#abo-save', s).onclick = async () => {
+      const body = {
+        action: 'abo',
+        abo: { id: a.id, name: a.name || '', category: $('#f-cat [aria-pressed="true"]', s)?.dataset.v || 'audiobook', from: Number($('#abo-from', s).value) || 1, to: Number($('#abo-to', s).value) || 0 },
+      }
+      const res = await api('/api/spotify/sync/action', { method: 'POST', body })
+      if (!res.ok) return toast(errText(res), 'info')
+      close()
+      toast('Abonniert – die Folgen kommen gleich auf die Box')
+      after?.()
+    }
+  })
 }
 
 /* ---------- Einrichtung einer neuen Box (nach dem QR-Code am Display) ---------- */

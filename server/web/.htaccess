@@ -1,5 +1,11 @@
-# ZePoBox Diagnose-Empfang: nur empfang.php (und die Einmal-Prüfung) sind erreichbar, sonst nichts.
+# ZePoBox Diagnose-Empfang: nur empfang.php (und die Einmal-Prüfung) sind erreichbar, dazu die Rücksprung-Seite
+# für Spotify (spotify.html, speichert nichts). Sonst nichts.
 Options -Indexes
-<FilesMatch "^(?!(empfang|pruefen)\.php$)">
+<FilesMatch "^(?!((empfang|pruefen)\.php|spotify\.html)$)">
     Require all denied
 </FilesMatch>
+<Files "spotify.html">
+    Header set Referrer-Policy "no-referrer"
+    Header set Cache-Control "no-store"
+    Header set X-Content-Type-Options "nosniff"
+</Files>

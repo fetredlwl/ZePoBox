@@ -102,6 +102,7 @@ pub fn convert(data: &str) -> anyhow::Result<(MediaList, BTreeMap<&'static str, 
             category: category.to_string(),
             cover,
             source,
+            sync: String::new(),
         });
     }
     Ok((MediaList { items }, skipped))

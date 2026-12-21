@@ -286,6 +286,9 @@ pub fn check_item(item: &MediaItem, allow_local: bool) -> Result<(), String> {
     if !CATEGORIES.contains(&item.category.as_str()) {
         return Err("Unbekannte Kategorie".into());
     }
+    if !item.sync.is_empty() && item.sync != crate::spotify_sync::MARK {
+        return Err("Unbekannte Herkunft".into());
+    }
     let local = |p: &str| allow_local && is_local_example(p);
     if !item.cover.is_empty() && !is_web_url(&item.cover) && !local(&item.cover) {
         return Err("Das Cover muss eine Internet-Adresse sein (https://…).".into());
@@ -316,33 +319,54 @@ pub fn check_media(list: &MediaList, allow_local: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Stand der Medienliste: ändert sich mit jedem Speichern (auch durch den Spotify-Abgleich)
+fn media_version(path: &std::path::Path) -> String {
+    let text = std::fs::read(path).unwrap_or_default();
+    format!("{:016x}", crate::episodes::fnv1a(&String::from_utf8_lossy(&text)))
+}
+
 async fn get_media(State(web): Ctx, headers: HeaderMap) -> Response {
     if let Err(r) = guard(&web, &headers, false) {
         return r;
     }
-    match MediaList::load(&web.config.media_file()) {
-        Ok(list) => Json(list).into_response(),
+    let path = web.config.media_file();
+    match MediaList::load(&path) {
+        Ok(list) => Json(json!({ "items": list.items, "version": media_version(&path) })).into_response(),
         Err(e) => internal(e),
     }
 }
 
-async fn put_media(State(web): Ctx, headers: HeaderMap, Json(list): Json<MediaList>) -> Response {
+#[derive(Deserialize)]
+struct PutMediaBody {
+    #[serde(default)]
+    items: Vec<MediaItem>,
+    /// Stand, auf dem die Änderung beruht: passt er nicht mehr, hat inzwischen jemand anderes gespeichert
+    #[serde(default)]
+    version: Option<String>,
+}
+
+async fn put_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<PutMediaBody>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
+    let list = MediaList { items: b.items };
     if let Err(e) = check_media(&list, web.config.simulate) {
         return bad(&e);
     }
     let _lock = web.media_lock.lock().await;
+    let path = web.config.media_file();
+    if b.version.is_some_and(|v| v != media_version(&path)) {
+        return fail(StatusCode::CONFLICT, "Die Bibliothek hat sich gerade geändert (Spotify-Abgleich). Bitte noch einmal versuchen.");
+    }
     let text = match serde_json::to_vec_pretty(&list) {
         Ok(t) => t,
         Err(e) => return internal(e),
     };
-    if let Err(e) = state::write_atomic(&web.config.media_file(), &text) {
+    if let Err(e) = state::write_atomic(&path, &text) {
         return internal(e);
     }
     let _ = web.remote.send(Remote::Reload);
-    ok()
+    Json(json!({ "ok": true, "version": media_version(&path) })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -590,7 +614,179 @@ async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
     let s = web.shared.read().map(|s| s.clone()).unwrap_or_default();
     let has_key = std::fs::read_to_string(&web.config.spotify.api_key_file).is_ok_and(|k| !k.trim().is_empty());
     let search = crate::spotify_search::load(&web.config.spotify.search_file).is_some();
-    Json(json!({ "state": s.spotify, "detail": s.spotify_detail, "hasKey": has_key, "search": search, "deviceName": s.box_name })).into_response()
+    let konto = crate::spotify_konto::load(&web.config.spotify.konto_file).map(|k| json!({ "name": k.name, "premium": k.premium, "since": k.verbunden }));
+    let sync = crate::spotify_sync::SyncSettings::load(&web.config.spotify.sync_file).clamped();
+    let synced = MediaList::load(&web.config.media_file()).map(|l| l.items.iter().filter(|i| i.sync == crate::spotify_sync::MARK).count()).unwrap_or_default();
+    Json(json!({
+        "state": s.spotify, "detail": s.spotify_detail, "hasKey": has_key, "search": search, "deviceName": s.box_name,
+        "konto": konto, "redirect": crate::spotify_konto::REDIRECT,
+        "sync": { "enabled": sync.enabled, "prefix": sync.prefix, "interval": sync.interval, "abos": sync.abos, "hidden": sync.hidden.len(), "items": synced },
+        "status": crate::spotify_sync::status(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct KontoStartBody {
+    /// Adresse der Eltern-Seite, wie sie der Browser zeigt (`location.host`)
+    host: String,
+}
+
+/// Spotify-Konto verbinden, Schritt 1: Adresse der Spotify-Seite „Zustimmen“
+async fn spotify_konto_start(State(web): Ctx, headers: HeaderMap, Json(b): Json<KontoStartBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let Some(keys) = crate::spotify_search::load(&web.config.spotify.search_file) else {
+        return bad("Zuerst Client ID und Client Secret eintragen (Karte „Suchen“).");
+    };
+    match crate::spotify_konto::start(&keys, b.host.trim()) {
+        Ok(url) => Json(json!({ "url": url })).into_response(),
+        Err(e) => bad(&e),
+    }
+}
+
+#[derive(Deserialize)]
+struct KontoFinishBody {
+    /// Alles nach dem „?“ der Rücksprung-Adresse oder die ganze Adresse
+    back: String,
+}
+
+/// Spotify-Konto verbinden, Schritt 2: Rückkehr von Spotify
+async fn spotify_konto_finish(State(web): Ctx, headers: HeaderMap, Json(b): Json<KontoFinishBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    if b.back.len() > 4096 {
+        return bad("Die Adresse ist zu lang.");
+    }
+    if b.back.contains("error=access_denied") {
+        return bad("Bei Spotify wurde „Abbrechen“ gewählt. Das Konto ist nicht verbunden.");
+    }
+    let Some((code, state)) = crate::spotify_konto::parse_return(&b.back) else {
+        return bad("In der Adresse fehlt die Antwort von Spotify. Bitte die ganze Adresse kopieren.");
+    };
+    let Some(keys) = crate::spotify_search::load(&web.config.spotify.search_file) else {
+        return bad("Zuerst Client ID und Client Secret eintragen (Karte „Suchen“).");
+    };
+    let konto = match crate::spotify_konto::finish(&web.http, &keys, &code, &state).await {
+        Ok(k) => k,
+        Err(e) => return bad(&e),
+    };
+    let data = serde_json::to_vec_pretty(&konto).unwrap_or_default();
+    if let Err(e) = state::write_private(&web.config.spotify.konto_file, &data) {
+        return internal(e);
+    }
+    log::info!("Spotify-Konto verbunden");
+    crate::spotify_sync::trigger();
+    Json(json!({ "ok": true, "name": konto.name, "premium": konto.premium })).into_response()
+}
+
+/// Spotify-Konto trennen (Smart-Sync hört auf; die abgeglichenen Einträge gehen beim nächsten Abgleich)
+async fn spotify_konto_end(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    forget_konto(&web);
+    crate::spotify_sync::trigger();
+    ok()
+}
+
+fn forget_konto(web: &Web) {
+    if std::fs::remove_file(&web.config.spotify.konto_file).is_ok() {
+        log::info!("Spotify-Konto getrennt");
+    }
+    crate::spotify_konto::forget_token();
+}
+
+#[derive(Deserialize)]
+struct SyncBody {
+    enabled: bool,
+    prefix: String,
+    interval: u32,
+}
+
+/// Smart-Sync einstellen
+async fn set_spotify_sync(State(web): Ctx, headers: HeaderMap, Json(b): Json<SyncBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    if b.prefix.trim().chars().count() < 2 {
+        return bad("Das Präfix braucht mindestens zwei Zeichen.");
+    }
+    let file = &web.config.spotify.sync_file;
+    let mut s = crate::spotify_sync::SyncSettings::load(file);
+    s.enabled = b.enabled;
+    s.prefix = b.prefix;
+    s.interval = b.interval;
+    if let Err(e) = s.clamped().save(file) {
+        return internal(e);
+    }
+    crate::spotify_sync::trigger();
+    ok()
+}
+
+#[derive(Deserialize)]
+struct SyncActionBody {
+    action: String,
+    #[serde(default)]
+    abo: Option<crate::spotify_sync::Abo>,
+}
+
+#[derive(Deserialize)]
+struct ArtistBody {
+    id: String,
+}
+
+/// Alben eines Künstlers mit Nummer (Künstler-Abo: Folge von–bis wählen)
+async fn spotify_artist(State(web): Ctx, headers: HeaderMap, Json(b): Json<ArtistBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let Some(keys) = crate::spotify_search::load(&web.config.spotify.search_file) else {
+        return bad("Zuerst Client ID und Client Secret eintragen (Karte „Suchen“).");
+    };
+    match crate::spotify_sync::artist_albums(&web.http, &keys, &b.id).await {
+        Ok(list) => Json(json!({ "albums": list })).into_response(),
+        Err(e) => bad(&e),
+    }
+}
+
+/// Jetzt abgleichen, Künstler abonnieren/abbestellen, Ausgeblendete zurückholen
+async fn spotify_sync_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<SyncActionBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let file = &web.config.spotify.sync_file;
+    let mut s = crate::spotify_sync::SyncSettings::load(file);
+    match (b.action.as_str(), b.abo) {
+        ("now", _) => {}
+        ("unhide", _) => s.hidden.clear(),
+        ("abo", Some(abo)) => {
+            if !crate::spotify_sync::valid_spotify_id(&abo.id) {
+                return bad("Unbekannter Künstler");
+            }
+            if crate::spotify_search::load(&web.config.spotify.search_file).is_none() {
+                return bad("Zuerst Client ID und Client Secret eintragen (Karte „Suchen“).");
+            }
+            if abo.to > 0 && abo.to < abo.from {
+                return bad("„Bis“ muss größer sein als „von“.");
+            }
+            let count = s.abos.len();
+            match s.abos.iter_mut().find(|a| a.id == abo.id) {
+                Some(a) => *a = abo,
+                None if count >= 50 => return bad("Höchstens 50 Künstler-Abos"),
+                None => s.abos.push(abo),
+            }
+        }
+        ("unabo", Some(abo)) => s.abos.retain(|a| a.id != abo.id),
+        _ => return bad("Unbekannte Aktion"),
+    }
+    if let Err(e) = s.clamped().save(file) {
+        return internal(e);
+    }
+    crate::spotify_sync::trigger();
+    ok()
 }
 
 #[derive(Deserialize)]
@@ -609,6 +805,9 @@ async fn set_spotify_search(State(web): Ctx, headers: HeaderMap, Json(b): Json<S
     let file = &web.config.spotify.search_file;
     if b.client_id.trim().is_empty() && b.client_secret.trim().is_empty() {
         let _ = std::fs::remove_file(file);
+        // (der Zugang des Kontos gehört zu diesen Zugangsdaten)
+        forget_konto(&web);
+        crate::spotify_sync::trigger();
         log::info!("Spotify-Suche ausgeschaltet");
         return ok();
     }
@@ -627,10 +826,14 @@ async fn set_spotify_search(State(web): Ctx, headers: HeaderMap, Json(b): Json<S
     {
         return bad(&e);
     }
+    if crate::spotify_search::load(file).is_some_and(|old| old.client_id != keys.client_id) {
+        forget_konto(&web);
+    }
     let data = serde_json::to_vec_pretty(&keys).unwrap_or_default();
     if let Err(e) = state::write_private(file, &data) {
         return internal(e);
     }
+    crate::spotify_search::forget_token();
     log::info!("Spotify-Suche eingerichtet");
     ok()
 }
@@ -1338,6 +1541,12 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/spotify", get(get_spotify))
         .route("/api/spotify/key", post(set_spotify_key))
         .route("/api/spotify/search", post(set_spotify_search))
+        .route("/api/spotify/konto/start", post(spotify_konto_start))
+        .route("/api/spotify/konto/finish", post(spotify_konto_finish))
+        .route("/api/spotify/konto/end", post(spotify_konto_end))
+        .route("/api/spotify/sync", post(set_spotify_sync))
+        .route("/api/spotify/sync/action", post(spotify_sync_action))
+        .route("/api/spotify/artist", post(spotify_artist))
         .route("/api/wifi/onboard", post(set_onboard_wifi))
         .route("/api/wifi", get(get_wifi))
         .route("/api/wifi/connect", post(wifi_connect))
@@ -1384,7 +1593,7 @@ mod tests {
     use super::*;
 
     fn item(source: Source) -> MediaItem {
-        MediaItem { id: "a1".into(), artist: String::new(), title: "Titel".into(), category: "audiobook".into(), cover: String::new(), source }
+        MediaItem { id: "a1".into(), artist: String::new(), title: "Titel".into(), category: "audiobook".into(), cover: String::new(), source, sync: String::new() }
     }
 
     #[test]
@@ -1483,6 +1692,8 @@ mod tests {
         let mut config = Config { simulate: true, data_dir: dir.clone(), cache_dir: dir.join("cache"), runtime_dir: dir.join("run"), media_file: None, ..Config::default() };
         config.spotify.api_key_file = dir.join("soloist.key");
         config.spotify.search_file = dir.join("spotify-suche.json");
+        config.spotify.konto_file = dir.join("spotify-konto.json");
+        config.spotify.sync_file = dir.join("spotify-sync.json");
         std::fs::write(dir.join("media.json"), r#"{"items":[]}"#).unwrap();
         let auth = Auth::load(Some(dir.join("auth.json")));
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1640,6 +1851,84 @@ mod tests {
         // Abmelden: die Sitzung gilt nicht mehr
         assert_eq!(send(&b, req("POST", "/api/logout", Some(&session), Some(&csrf), None)).await.0, StatusCode::OK);
         assert_eq!(send(&b, req("GET", "/api/state", Some(&session), None, None)).await.0, StatusCode::UNAUTHORIZED);
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Anmelden wie mit dem QR-Code: (Sitzung, CSRF-Token)
+    async fn login(b: &Box_) -> (String, String) {
+        let link = b.auth.magic_link();
+        let (_, headers, body) = send(b, req("POST", "/api/login/link", None, None, Some(&format!(r#"{{"token":"{link}"}}"#)))).await;
+        let session = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().trim_start_matches("zepobox=").to_string();
+        let csrf = serde_json::from_str::<Value>(&body).unwrap()["csrf"].as_str().unwrap().to_string();
+        (session, csrf)
+    }
+
+    #[tokio::test]
+    async fn spotify_konto_sync_and_abos() {
+        let b = test_box("spotify-sync");
+        let (session, csrf) = login(&b).await;
+        let post = |path: &'static str, body: String| req("POST", path, Some(&session), Some(&csrf), Some(&body));
+        // Ohne Zugangsdaten der Suche geht nichts
+        let (status, _, body) = send(&b, post("/api/spotify/konto/start", r#"{"host":"192.168.178.42"}"#.into())).await;
+        assert!(status == StatusCode::BAD_REQUEST && body.contains("Client ID"));
+        let keys = r#"{"clientId":"0123456789abcdef0123456789abcdef","clientSecret":"fedcba9876543210fedcba9876543210"}"#;
+        assert_eq!(send(&b, post("/api/spotify/search", keys.into())).await.0, StatusCode::OK);
+        // Verbinden beginnen: nur über eine Adresse im Heimnetz
+        assert_eq!(send(&b, post("/api/spotify/konto/start", r#"{"host":"boese.example.com"}"#.into())).await.0, StatusCode::BAD_REQUEST);
+        let (status, _, body) = send(&b, post("/api/spotify/konto/start", r#"{"host":"192.168.178.42"}"#.into())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("https://accounts.spotify.com/authorize?") && body.contains("playlist-read-private") && !body.contains("fedcba98"));
+        // Rückkehr: abgebrochen, ohne Code, mit fremdem state
+        for back in ["error=access_denied&state=x", "state=x", "code=abc&state=zb1-erfunden~192.168.178.42"] {
+            let (status, _, _) = send(&b, post("/api/spotify/konto/finish", format!(r#"{{"back":"{back}"}}"#))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{back}");
+        }
+        assert!(!b.dir.join("spotify-konto.json").exists());
+        // Verbundenes Konto: der dauerhafte Zugang wird nie gezeigt und kommt nie ins Backup
+        let konto = crate::spotify_konto::Konto { refresh_token: "geheimer-zugang-123".into(), name: "Familie".into(), premium: true, scopes: String::new(), verbunden: 1 };
+        std::fs::write(b.dir.join("spotify-konto.json"), serde_json::to_vec(&konto).unwrap()).unwrap();
+        let (_, _, info) = send(&b, req("GET", "/api/spotify", Some(&session), None, None)).await;
+        assert!(info.contains("\"name\":\"Familie\"") && !info.contains("geheimer-zugang"));
+        let (_, _, backup) = send(&b, req("GET", "/api/backup", Some(&session), None, None)).await;
+        assert!(!backup.contains("geheimer-zugang"));
+        assert_eq!(send(&b, post("/api/spotify/konto/end", String::new())).await.0, StatusCode::OK);
+        assert!(!b.dir.join("spotify-konto.json").exists());
+        // Neue Client ID: das Konto gehört zur alten, es wird getrennt
+        std::fs::write(b.dir.join("spotify-konto.json"), serde_json::to_vec(&konto).unwrap()).unwrap();
+        let other = r#"{"clientId":"1123456789abcdef0123456789abcdef","clientSecret":"fedcba9876543210fedcba9876543210"}"#;
+        assert_eq!(send(&b, post("/api/spotify/search", other.into())).await.0, StatusCode::OK);
+        assert!(!b.dir.join("spotify-konto.json").exists());
+
+        // Smart-Sync einstellen: Präfix mindestens zwei Zeichen, Abstand begrenzt
+        assert_eq!(send(&b, post("/api/spotify/sync", r#"{"enabled":true,"prefix":"x","interval":15}"#.into())).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post("/api/spotify/sync", r#"{"enabled":false,"prefix":"Box ","interval":1}"#.into())).await.0, StatusCode::OK);
+        let s = crate::spotify_sync::SyncSettings::load(&b.dir.join("spotify-sync.json"));
+        assert_eq!((s.enabled, s.prefix.as_str(), s.interval), (false, "Box", 5));
+        // Künstler-Abos
+        let abo = |id: &str, from: u32, to: u32| format!(r#"{{"action":"abo","abo":{{"id":"{id}","name":"Reihe","category":"audiobook","from":{from},"to":{to}}}}}"#);
+        assert_eq!(send(&b, post("/api/spotify/sync/action", abo("../x", 1, 0))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post("/api/spotify/sync/action", abo("art1", 5, 2))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post("/api/spotify/sync/action", abo("art1", 2, 9))).await.0, StatusCode::OK);
+        assert_eq!(send(&b, post("/api/spotify/sync/action", abo("art1", 3, 0))).await.0, StatusCode::OK);
+        let s = crate::spotify_sync::SyncSettings::load(&b.dir.join("spotify-sync.json"));
+        assert_eq!(s.abos.len(), 1);
+        assert_eq!((s.abos[0].from, s.abos[0].to), (3, 0));
+        assert_eq!(send(&b, post("/api/spotify/sync/action", r#"{"action":"unabo","abo":{"id":"art1"}}"#.into())).await.0, StatusCode::OK);
+        assert!(crate::spotify_sync::SyncSettings::load(&b.dir.join("spotify-sync.json")).abos.is_empty());
+        assert_eq!(send(&b, post("/api/spotify/sync/action", r#"{"action":"rm"}"#.into())).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post("/api/spotify/artist", r#"{"id":"../../me"}"#.into())).await.0, StatusCode::BAD_REQUEST);
+
+        // Medienliste: Speichern auf altem Stand wird abgewiesen (inzwischen hat der Abgleich gespeichert)
+        let (_, _, media) = send(&b, req("GET", "/api/media", Some(&session), None, None)).await;
+        let version = serde_json::from_str::<Value>(&media).unwrap()["version"].as_str().unwrap().to_string();
+        let item = r#"{"id":"sp-a","title":"Folge","category":"audiobook","source":{"kind":"spotify","uri":"spotify:album:abc"},"sync":"spotify"}"#;
+        let put = |items: &str, version: &str| req("PUT", "/api/media", Some(&session), Some(&csrf), Some(&format!(r#"{{"items":[{items}],"version":"{version}"}}"#)));
+        assert_eq!(send(&b, put(item, "0000000000000000")).await.0, StatusCode::CONFLICT);
+        assert_eq!(send(&b, put(&item.replace("\"sync\":\"spotify\"", "\"sync\":\"boese\""), &version)).await.0, StatusCode::BAD_REQUEST);
+        let (status, _, body) = send(&b, put(item, &version)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(serde_json::from_str::<Value>(&body).unwrap()["version"].as_str().unwrap(), version);
+        assert!(std::fs::read_to_string(b.dir.join("media.json")).unwrap().contains("\"sync\": \"spotify\""));
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 
