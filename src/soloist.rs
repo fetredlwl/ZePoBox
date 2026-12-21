@@ -13,12 +13,17 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::diagnose::{self, ereignis::Ereignis as D};
 use crate::player::{EngineEvent, EngineKind, Events, NowPlaying, SpotifyCmd, SpotifyState, Status, now_ms};
 
 /// Exit-Code von Soloist, wenn der Build abgelaufen ist
-const EXIT_EXPIRED: i32 = 10;
+pub(crate) const EXIT_EXPIRED: i32 = 10;
 /// Nach so vielen Tagen holt die Box beim Start einen frischen Build
 const REFRESH_AFTER_DAYS: u64 = 30;
+/// Ohne Antwort von Soloist auf „play“: nach so langer Zeit einmal wiederholen, dann neu starten
+const ANTWORT_MAX_MS: u64 = 10_000;
+/// Nach einem Neustart wegen „keine Antwort“ den Wunsch nur so lange noch nachholen
+const NACHHOLEN_MAX: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -64,30 +69,39 @@ fn error(events: &Events, text: impl Into<String>) {
 async fn supervise(settings: Settings, events: Events, http: reqwest::Client, mut rx: UnboundedReceiver<SpotifyCmd>) {
     let mut backoff = Duration::from_secs(2);
     let mut refreshed = false;
+    let mut ohne_schluessel = false;
+    // Nach einem Neustart wegen „keine Antwort“: den Abspiel-Wunsch nachholen
+    let mut nachholen: Option<(SpotifyCmd, std::time::Instant)> = None;
     loop {
         // Schlüssel
         let key = match std::fs::read_to_string(&settings.key_file) {
             Ok(k) if !k.trim().is_empty() => k.trim().to_string(),
             _ => {
                 state(&events, SpotifyState::NoKey);
-                if wait_or_drain(&mut rx, &events, Duration::from_secs(10), "Spotify ist noch nicht eingerichtet").await {
+                if !std::mem::replace(&mut ohne_schluessel, true) {
+                    diagnose::ereignis(D::SoloistKeinSchluessel);
+                }
+                if wait_or_drain(&mut rx, &events, Duration::from_secs(10), "Spotify ist noch nicht eingerichtet", &mut nachholen).await {
                     return;
                 }
                 continue;
             }
         };
+        ohne_schluessel = false;
 
         // Programm
         state(&events, SpotifyState::Starting);
         let stale = !refreshed && settings.auto_update && older_than_days(&settings.binary, REFRESH_AFTER_DAYS);
         if settings.auto_update && (!settings.binary.exists() || stale) {
             refreshed = true;
-            match download(&http, &settings.binary).await {
+            let geladen = download(&http, &settings.binary).await;
+            diagnose::ereignis(D::SoloistLaden { ergebnis: laden_ergebnis(&geladen) });
+            match geladen {
                 Ok(()) => log::info!("Soloist geladen nach {}", settings.binary.display()),
                 Err(e) if settings.binary.exists() => log::warn!("Soloist nicht erneuert ({e:#}), nehme den alten"),
                 Err(e) => {
                     state(&events, SpotifyState::Broken(format!("Soloist nicht geladen: {e:#}")));
-                    if wait_or_drain(&mut rx, &events, backoff, "Spotify startet noch").await {
+                    if wait_or_drain(&mut rx, &events, backoff, "Spotify startet noch", &mut nachholen).await {
                         return;
                     }
                     backoff = (backoff * 2).min(Duration::from_secs(300));
@@ -97,15 +111,17 @@ async fn supervise(settings: Settings, events: Events, http: reqwest::Client, mu
         }
         if !settings.binary.exists() {
             state(&events, SpotifyState::Broken(format!("{} fehlt", settings.binary.display())));
-            if wait_or_drain(&mut rx, &events, Duration::from_secs(30), "Spotify ist nicht da").await {
+            if wait_or_drain(&mut rx, &events, Duration::from_secs(30), "Spotify ist nicht da", &mut nachholen).await {
                 return;
             }
             continue;
         }
 
         // Starten und verbinden
-        match run_once(&settings, &key, &events, &mut rx).await {
+        let wunsch = nachholen.take().filter(|(_, at)| at.elapsed() < NACHHOLEN_MAX).map(|(c, _)| c);
+        match run_once(&settings, &key, &events, &mut rx, wunsch, &mut nachholen).await {
             Ok(Some(EXIT_EXPIRED)) => {
+                diagnose::ereignis(D::SoloistAbgelaufen);
                 log::warn!("Soloist-Build abgelaufen, hole einen neuen");
                 let _ = std::fs::remove_file(&settings.binary);
                 backoff = Duration::from_secs(2);
@@ -120,28 +136,55 @@ async fn supervise(settings: Settings, events: Events, http: reqwest::Client, mu
         if rx.is_closed() {
             return;
         }
-        if wait_or_drain(&mut rx, &events, backoff, "Spotify startet neu").await {
+        let warten = if nachholen.is_some() { Duration::from_secs(1) } else { backoff };
+        if wait_or_drain(&mut rx, &events, warten, "Spotify startet neu", &mut nachholen).await {
             return;
         }
         backoff = (backoff * 2).min(Duration::from_secs(120));
     }
 }
 
-/// Wartet; Befehle in der Zeit werden mit einer Meldung beantwortet. true = Box beendet sich
-async fn wait_or_drain(rx: &mut UnboundedReceiver<SpotifyCmd>, events: &Events, wait: Duration, why: &str) -> bool {
+/// Wartet; Befehle in der Zeit werden mit einer Meldung beantwortet. true = Box beendet sich.
+/// Jeder Befehl in der Zeit (z. B. Pause, weil jetzt Radio läuft) verwirft einen nachzuholenden Wunsch.
+async fn wait_or_drain(rx: &mut UnboundedReceiver<SpotifyCmd>, events: &Events, wait: Duration, why: &str, nachholen: &mut Option<(SpotifyCmd, std::time::Instant)>) -> bool {
     let sleep = tokio::time::sleep(wait);
     tokio::pin!(sleep);
     loop {
         tokio::select! {
             _ = &mut sleep => return false,
-            cmd = rx.recv() => match cmd {
-                None => return true,
-                Some(SpotifyCmd::Play { .. }) => error(events, why),
-                Some(SpotifyCmd::Restart) => return false,
-                Some(_) => {}
-            },
+            cmd = rx.recv() => {
+                *nachholen = None;
+                match cmd {
+                    None => return true,
+                    Some(SpotifyCmd::Play { .. }) => error(events, why),
+                    Some(SpotifyCmd::Restart) => return false,
+                    Some(_) => {}
+                }
+            }
         }
     }
+}
+
+/// Wie das Laden von Soloist ausging (für die Diagnose)
+fn laden_ergebnis(r: &anyhow::Result<()>) -> crate::diagnose::ereignis::Laden {
+    use crate::diagnose::ereignis::Laden;
+    match r {
+        Ok(()) => Laden::Ok,
+        Err(e) if e.downcast_ref::<reqwest::Error>().is_some() => Laden::Netz,
+        Err(e) if e.to_string().contains("kein Soloist-Build") => Laden::Architektur,
+        Err(e) if e.to_string().contains("tar") || e.to_string().contains("Archiv") => Laden::Archiv,
+        Err(_) => Laden::Datei,
+    }
+}
+
+/// Soloist ist beendet: Code, Signal und Laufzeit für die Diagnose
+fn beendet(status: std::process::ExitStatus, start: std::time::Instant) -> Option<i32> {
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    let signal = None;
+    diagnose::ereignis(D::SoloistEnde { code: status.code(), signal, laufzeit_s: start.elapsed().as_secs() });
+    status.code()
 }
 
 fn older_than_days(path: &Path, days: u64) -> bool {
@@ -203,6 +246,8 @@ async fn run_once(
     key: &str,
     events: &Events,
     rx: &mut UnboundedReceiver<SpotifyCmd>,
+    wunsch: Option<SpotifyCmd>,
+    nachholen: &mut Option<(SpotifyCmd, std::time::Instant)>,
 ) -> anyhow::Result<Option<i32>> {
     std::fs::create_dir_all(&settings.data_dir)?;
     std::fs::create_dir_all(&settings.cache_dir)?;
@@ -229,13 +274,15 @@ async fn run_once(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    let start = std::time::Instant::now();
+    diagnose::ereignis(D::SoloistStart);
     forward_output(&mut child);
 
     // Auf die Adresse der Schnittstelle warten
     let mut url = None;
     for _ in 0..100 {
         if let Some(status) = child.try_wait()? {
-            return Ok(status.code());
+            return Ok(beendet(status, start));
         }
         if let (Ok(addr), Ok(port)) = (std::fs::read_to_string(&addr_file), std::fs::read_to_string(&port_file)) {
             let (addr, port) = (addr.trim(), port.trim());
@@ -248,29 +295,33 @@ async fn run_once(
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     let Some(url) = url else {
+        diagnose::ereignis(D::SoloistKeineWsAdresse);
         let _ = child.kill().await;
         anyhow::bail!("Soloist meldet keine WebSocket-Adresse");
     };
+    diagnose::ereignis(D::SoloistWsAdresse { ms: start.elapsed().as_millis() as u64 });
     log::info!("Soloist läuft, verbinde mit {url}");
 
     let mut session = Session::new(events.clone());
+    session.nachholen = wunsch;
     loop {
         let (ws, _) = match tokio_tungstenite::connect_async(url.as_str()).await {
             Ok(ok) => ok,
             Err(e) => {
                 log::warn!("Soloist-Verbindung: {e}");
                 tokio::select! {
-                    status = child.wait() => return Ok(status?.code()),
+                    status = child.wait() => return Ok(beendet(status?, start)),
                     _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
                 }
             }
         };
+        diagnose::ereignis(D::SoloistWsVerbunden);
         let (mut sink, mut stream) = ws.split();
         loop {
             tokio::select! {
                 status = child.wait() => {
                     state(events, SpotifyState::Starting);
-                    return Ok(status?.code());
+                    return Ok(beendet(status?, start));
                 }
                 msg = stream.next() => match msg {
                     Some(Ok(Message::Text(text))) => {
@@ -278,14 +329,20 @@ async fn run_once(
                             sink.send(Message::text(out.to_string())).await?;
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Close(_))) => { diagnose::ereignis(D::SoloistWsGetrennt { wie: crate::diagnose::ereignis::WsEnde::Close }); break; }
+                    None => { diagnose::ereignis(D::SoloistWsGetrennt { wie: crate::diagnose::ereignis::WsEnde::Ende }); break; }
                     Some(Ok(_)) => {}
-                    Some(Err(e)) => { log::warn!("Soloist-Verbindung: {e}"); break; }
+                    Some(Err(e)) => {
+                        log::warn!("Soloist-Verbindung: {e}");
+                        diagnose::ereignis(D::SoloistWsGetrennt { wie: crate::diagnose::ereignis::WsEnde::Fehler });
+                        break;
+                    }
                 },
                 cmd = rx.recv() => match cmd {
                     None => { let _ = child.kill().await; return Ok(Some(0)); }
                     Some(SpotifyCmd::Restart) => {
                         log::info!("Soloist startet neu (neuer Schlüssel)");
+                        diagnose::ereignis(D::SoloistNeustart { grund: crate::diagnose::ereignis::Neustart::NeuerSchluessel });
                         let _ = child.kill().await;
                         state(events, SpotifyState::Starting);
                         return Ok(Some(0));
@@ -296,9 +353,18 @@ async fn run_once(
                         }
                     }
                 },
-                _ = tokio::time::sleep(Duration::from_secs(1)), if session.resume.is_some() => {
+                _ = tokio::time::sleep(Duration::from_secs(1)), if session.needs_tick() => {
                     for out in session.on_tick() {
                         sink.send(Message::text(out.to_string())).await?;
+                    }
+                    if let Some(cmd) = session.neustart.take() {
+                        // Soloist antwortet nicht mehr: neu starten und den Wunsch danach nachholen
+                        log::warn!("Soloist antwortet nicht, starte neu");
+                        diagnose::ereignis(D::SoloistNeustart { grund: crate::diagnose::ereignis::Neustart::KeineAntwort });
+                        *nachholen = Some((cmd, std::time::Instant::now()));
+                        let _ = child.kill().await;
+                        state(events, SpotifyState::Starting);
+                        return Ok(Some(0));
                     }
                 }
             }
@@ -314,6 +380,7 @@ fn forward_output(child: &mut Child) {
             let mut lines = BufReader::new(out).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 log::debug!("soloist: {line}");
+                diagnose::meldung(crate::diagnose::ereignis::Herkunft::Soloist, &line);
             }
         });
     }
@@ -322,6 +389,7 @@ fn forward_output(child: &mut Child) {
             let mut lines = BufReader::new(err).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 log::info!("soloist: {line}");
+                diagnose::meldung(crate::diagnose::ereignis::Herkunft::Soloist, &line);
             }
         });
     }
@@ -349,6 +417,12 @@ struct Session {
     queue_requested: bool,
     /// Was zuletzt gestartet wurde (Album / Playlist), für „Titel n“
     context_uri: Option<String>,
+    /// „play“ gesendet, Antwort steht aus: (seit, Befehl, Versuch)
+    warte: Option<(u64, SpotifyCmd, u8)>,
+    /// Soloist antwortet nicht: neu starten, danach diesen Befehl nachholen
+    neustart: Option<SpotifyCmd>,
+    /// Nach dem Anmelden nachholen (aus einem Neustart wegen „keine Antwort“)
+    nachholen: Option<SpotifyCmd>,
 }
 
 fn cmd(name: &str) -> Value {
@@ -372,6 +446,20 @@ impl Session {
             resume: None,
             queue_requested: false,
             context_uri: None,
+            warte: None,
+            neustart: None,
+            nachholen: None,
+        }
+    }
+
+    fn needs_tick(&self) -> bool {
+        self.resume.is_some() || self.warte.is_some()
+    }
+
+    /// Soloist hat geantwortet: nicht mehr warten
+    fn antwort(&mut self) {
+        if self.warte.take().is_some() {
+            diagnose::signal(crate::diagnose::regeln::Signal::SpotifyAntwort);
         }
     }
 
@@ -385,6 +473,7 @@ impl Session {
         }
         match command {
             SpotifyCmd::Play { uri, track, position_ms } => {
+                self.warte = Some((now_ms(), SpotifyCmd::Play { uri: uri.clone(), track, position_ms }, 0));
                 let mut out = vec![
                     cmd_with("set_shuffle", "enabled", json!(false)),
                     cmd_with("set_repeat_track", "enabled", json!(false)),
@@ -430,15 +519,33 @@ impl Session {
 
     /// Weiterhören, das hängt (kein Titelwechsel kam): Lautstärke zurück, so wie es ist weiterspielen
     fn on_tick(&mut self) -> Vec<Value> {
-        match &self.resume {
+        let mut out = match &self.resume {
             Some(r) if now_ms().saturating_sub(r.started_ms) > 15_000 => {
                 log::warn!("Weiterhören bei Spotify hing, spiele ab der aktuellen Stelle");
+                diagnose::ereignis(D::SoloistWeiterhoerenHing);
                 let restore = r.restore_volume;
                 self.resume = None;
                 vec![cmd_with("set_volume", "volume", json!(restore))]
             }
             _ => vec![],
+        };
+        // Selbstheilung: „play“ ohne Antwort → einmal wiederholen, dann Soloist neu starten
+        if let Some((seit, befehl, versuch)) = self.warte.take() {
+            if now_ms().saturating_sub(seit) < ANTWORT_MAX_MS {
+                self.warte = Some((seit, befehl, versuch));
+            } else if versuch == 0 {
+                log::warn!("Spotify antwortet nicht auf „play“, versuche es noch einmal");
+                diagnose::ereignis(D::SoloistKeineAntwort { versuch: 1 });
+                if let SpotifyCmd::Play { uri, .. } = &befehl {
+                    out.push(cmd_with("play", "uri", json!(uri)));
+                }
+                self.warte = Some((now_ms(), befehl, 1));
+            } else {
+                diagnose::ereignis(D::SoloistKeineAntwort { versuch: 2 });
+                self.neustart = Some(befehl);
+            }
         }
+        out
     }
 
     fn on_message(&mut self, text: &str) -> Vec<Value> {
@@ -450,14 +557,23 @@ impl Session {
         let mut out = Vec::new();
         match kind {
             "auth_state" => {
+                let vorher = self.logged_in;
                 self.logged_in = v["logged_in"].as_bool().unwrap_or(false);
+                if vorher != self.logged_in || !self.logged_in {
+                    diagnose::ereignis(D::SoloistAnmeldung { angemeldet: self.logged_in });
+                }
                 let s = if self.logged_in { SpotifyState::Ready } else { SpotifyState::NotPaired };
                 let _ = self.events.send(EngineEvent::Spotify(s));
                 if self.logged_in {
                     out.push(cmd("get_state"));
+                    if let Some(wunsch) = self.nachholen.take() {
+                        log::info!("Spotify: Wunsch nach dem Neustart nachgeholt");
+                        out.extend(self.on_command(wunsch));
+                    }
                 }
             }
             "playback_state" => {
+                self.antwort();
                 if let Some(item) = v.get("item").filter(|i| !i.is_null()) {
                     self.set_item(item);
                 }
@@ -471,6 +587,7 @@ impl Session {
                 self.emit();
             }
             "track_changed" => {
+                self.antwort();
                 if let Some(item) = v.get("item").filter(|i| !i.is_null()) {
                     self.set_item(item);
                 }
@@ -482,6 +599,7 @@ impl Session {
                 self.emit();
             }
             "playback_changed" => {
+                self.antwort();
                 self.now.status = status_of(v["status"].as_str());
                 self.emit();
             }
@@ -499,6 +617,7 @@ impl Session {
             "device_changed" => {
                 if v["is_active"].as_bool() == Some(false) && self.now.status == Status::Playing {
                     // Jemand hat Spotify auf ein anderes Gerät geholt
+                    diagnose::ereignis(D::SoloistAnderesGeraet);
                     self.now.status = Status::Paused;
                     self.emit();
                 }
@@ -538,6 +657,9 @@ impl Session {
             "error" => {
                 let message = v["message"].as_str().unwrap_or("Fehler").to_string();
                 log::warn!("Soloist meldet: {message}");
+                diagnose::meldung(crate::diagnose::ereignis::Herkunft::SoloistWs, &message);
+                // (Soloist hat geantwortet, wenn auch mit einem Fehler: nicht nachfassen)
+                self.warte = None;
                 if message.contains("authentic") {
                     self.logged_in = false;
                     let _ = self.events.send(EngineEvent::Spotify(SpotifyState::NotPaired));
@@ -698,6 +820,43 @@ mod tests {
         assert_eq!(now.track_index, Some(2));
         assert_eq!(now.status, Status::Playing);
         assert_eq!(s.volume, 80);
+    }
+
+    #[test]
+    fn ohne_antwort_erst_wiederholen_dann_neu_starten() {
+        let (mut s, _rx) = session();
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0 });
+        assert!(s.needs_tick());
+        assert!(s.on_tick().is_empty(), "noch keine 10 s");
+        // 10 s ohne Antwort
+        s.warte.as_mut().unwrap().0 -= ANTWORT_MAX_MS;
+        let out = s.on_tick();
+        assert_eq!(names(&out), ["play"]);
+        assert_eq!(out[0]["uri"], "spotify:album:beispiel");
+        assert!(s.neustart.is_none());
+        s.warte.as_mut().unwrap().0 -= ANTWORT_MAX_MS;
+        s.on_tick();
+        assert!(matches!(s.neustart, Some(SpotifyCmd::Play { .. })));
+        assert!(!s.needs_tick());
+    }
+
+    #[test]
+    fn antwort_beendet_das_warten() {
+        let (mut s, _rx) = session();
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0 });
+        s.on_message(r#"{"type":"playback_changed","status":"playing"}"#);
+        assert!(!s.needs_tick());
+    }
+
+    #[test]
+    fn wunsch_nach_neustart_wird_nachgeholt() {
+        let (tx, _rx) = unbounded_channel();
+        let mut s = Session::new(tx);
+        s.nachholen = Some(SpotifyCmd::Play { uri: "spotify:playlist:beispiel".into(), track: 0, position_ms: 0 });
+        let out = s.on_message(r#"{"type":"auth_state","logged_in":true}"#);
+        assert_eq!(names(&out).first().unwrap(), "get_state");
+        assert_eq!(names(&out).last().unwrap(), "play");
+        assert!(s.nachholen.is_none());
     }
 
     #[test]

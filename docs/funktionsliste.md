@@ -61,6 +61,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Einstellungen › Backup (herunterladen, einspielen) | ✅ | Medienliste, Einstellungen, Weiterhören (ohne Passwort und Schlüssel) |
 | Einstellungen › Updates | ✅ | eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten |
 | Einstellungen › Neu starten & Ausschalten, Über die Box, Protokolle | ✅ | |
+| Einstellungen › Zustand & Fehlerberichte (Diagnose) | ✅ | neu (nicht im Fork): Ampel je Bereich, Befunde der letzten 7 Tage mit Tipp, Diagnose-Datei herunterladen; anonyme, verschlüsselte Fehlerberichte (Vorgabe an, bei der Einrichtung einmal gefragt, abschaltbar). Konzept: `docs/diagnose-konzept.md` |
 | Theme, Ansicht, Startbilder, Displaytexte | 🧩 | Stufe 3 |
 | Soundkarte, Drehregler, MuPiHAT, Lüfter, LAN, Freigaben, HTTPS, Chromium, Experten, Sprache | ➖ | gibt es auf der neuen Box nicht oder nicht nötig |
 | Telegram, MQTT, WLED, TIDAL, NAS, Upload eigener Dateien | ➖ | entschieden 20.12.2026 |

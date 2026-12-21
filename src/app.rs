@@ -27,6 +27,7 @@ use crate::covers::{self, Covers};
 use crate::episodes::{self, Episode, Show};
 use crate::media::{Artist, MediaItem, MediaList, Source};
 use crate::mpv::{self, MpvHandle};
+use crate::diagnose::{self, ereignis::Grund};
 use crate::player::{EngineEvent, EngineKind, MpvCmd, NowPlaying, SpotifyCmd, SpotifyState, Status};
 use crate::soloist::{self, SpotifyHandle};
 use crate::state::{Resume, State};
@@ -139,6 +140,8 @@ pub struct App {
     /// Hör-Verlauf
     history: crate::history::History,
     last_history_save: Instant,
+    /// Diagnose: zuletzt angetippter Eintrag, seit, wie oft (dreimal kurz hintereinander = „es passiert nichts“)
+    diag_tipp: Option<(String, Instant, u32)>,
 }
 
 /// Verbindung zur Eltern-Seite
@@ -240,6 +243,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
         lock_view: LockView::default(),
         history: crate::history::History::load(&history_file),
         last_history_save: Instant::now(),
+        diag_tipp: None,
     };
     app.start().await;
 
@@ -540,6 +544,7 @@ impl App {
         if self.shutting_down {
             return;
         }
+        diagnose::bedient(Grund::Display);
         self.last_touch = Instant::now();
         if !self.display_on {
             // Die erste Berührung weckt nur das Display
@@ -737,6 +742,10 @@ impl App {
         if self.shutting_down {
             return;
         }
+        diagnose::bedient(match r {
+            Remote::Control(..) | Remote::HaView(_) | Remote::HaMessage { .. } => Grund::HomeAssistant,
+            _ => Grund::ElternSeite,
+        });
         match r {
             Remote::Play(id) => {
                 if self.media.item(&id).is_some_and(|i| !i.source.has_episodes()) {
@@ -772,7 +781,10 @@ impl App {
             }
             Remote::SetupDone => self.setup_done_remote(),
             Remote::Rename(name) => self.rename(name).await,
-            Remote::Updating => self.update_started(),
+            Remote::Updating => {
+                diagnose::ereignis(diagnose::ereignis::Ereignis::UpdateGestartet);
+                self.update_started()
+            }
             Remote::RestartSpotify => self.spotify.send(SpotifyCmd::Restart),
             Remote::RestoreState(state) => {
                 // (der Kern schreibt state.json selbst, sonst überschriebe er das Backup beim nächsten Sichern)
@@ -965,6 +977,7 @@ impl App {
             self.go(Screen::Home);
         }
         self.prefetch_covers();
+        self.publish();
     }
 
     /// Zustand für die Eltern-Seite ablegen
@@ -1039,6 +1052,7 @@ impl App {
             setup: self.wizard.step_name(),
             items: self.media.items.len(),
             playtime: self.playtime.status(&chrono::Local::now()),
+            diagnose_gefragt: self.config.diagnose.gefragt,
         };
         if let Ok(mut s) = self.shared.write() {
             *s = snapshot;
@@ -1065,6 +1079,7 @@ impl App {
     /// Spielt einen Eintrag (Album, Playlist, Sender). `resume`: an der gemerkten Stelle weiter
     fn play_item(&mut self, id: &str, resume: bool, from: Screen) {
         let Some(item) = self.media.item(id).cloned() else { return };
+        self.diag_tippen(&item.id);
         if self.playtime_refuses() {
             return;
         }
@@ -1098,6 +1113,7 @@ impl App {
     }
 
     fn play_episode(&mut self, item_id: &str, episode: Episode, show_title: String, from: Screen) {
+        self.diag_tippen(item_id);
         if self.playtime_refuses() {
             return;
         }
@@ -1125,6 +1141,26 @@ impl App {
         );
     }
 
+    /// Diagnose: die Art des Eintrags (nie der Inhalt)
+    fn diag_quelle(&self, item: &str) -> Option<diagnose::ereignis::Quelle> {
+        self.media.item(item).map(|i| diagnose::quelle_von(&i.source))
+    }
+
+    /// Diagnose: dieselbe Kachel dreimal in 20 s
+    fn diag_tippen(&mut self, item: &str) {
+        let n = match &self.diag_tipp {
+            Some((id, seit, n)) if id == item && seit.elapsed() < Duration::from_secs(20) => n + 1,
+            _ => 1,
+        };
+        let seit = if n == 1 { Instant::now() } else { self.diag_tipp.as_ref().map(|t| t.1).unwrap_or_else(Instant::now) };
+        self.diag_tipp = Some((item.to_string(), seit, n));
+        if n == 3
+            && let Some(quelle) = self.diag_quelle(item)
+        {
+            diagnose::ereignis(diagnose::ereignis::Ereignis::MehrfachGetippt { quelle });
+        }
+    }
+
     fn pause_spotify_if_current(&mut self) {
         if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
             self.spotify.send(SpotifyCmd::Pause);
@@ -1132,6 +1168,9 @@ impl App {
     }
 
     fn begin(&mut self, current: Current, from: Screen) {
+        if let Some(quelle) = self.diag_quelle(&current.item) {
+            diagnose::ereignis(diagnose::ereignis::Ereignis::WiedergabeAngefordert { quelle });
+        }
         if let Some((title, artist)) = self.history_names(&current) {
             self.history.started(&today(), &current.item, &title, &artist);
         }
@@ -1195,6 +1234,7 @@ impl App {
         match ev {
             EngineEvent::Spotify(s) => {
                 log::info!("Spotify: {s:?}");
+                diagnose::spotify_zustand(&s);
                 self.spotify_state = s;
                 self.publish();
             }
@@ -1203,6 +1243,10 @@ impl App {
                     let was_playing = self.now.status == Status::Playing;
                     let track_changed = self.now.track_index != now.track_index;
                     let next_track = self.now.track_index.is_some() && now.track_index.is_some() && track_changed;
+                    if was_playing != (now.status == Status::Playing) {
+                        let quelle = self.current.as_ref().and_then(|c| self.diag_quelle(&c.item));
+                        diagnose::wiedergabe_status(now.status == Status::Playing, quelle);
+                    }
                     self.now = now;
                     self.now_at = Instant::now();
                     if was_playing && self.now.status != Status::Playing || track_changed {
@@ -1220,6 +1264,7 @@ impl App {
             }
             EngineEvent::Ended(kind) => {
                 if let Some(c) = self.current.clone().filter(|c| c.engine == kind) {
+                    diagnose::bedient(Grund::Ende);
                     self.playtime.track_ended(true);
                     // Zu Ende gehört: beim nächsten Mal von vorn
                     self.state.resume.remove(&c.item);
@@ -1233,6 +1278,8 @@ impl App {
             }
             EngineEvent::Error(kind, text) => {
                 log::warn!("{kind:?}: {text}");
+                let quelle = self.current.as_ref().filter(|c| c.engine == kind).and_then(|c| self.diag_quelle(&c.item));
+                diagnose::wiedergabe_fehler(kind, quelle, &text);
                 if self.current.as_ref().is_some_and(|c| c.engine == kind) && matches!(self.now.status, Status::Loading | Status::Idle) {
                     let what = if kind == EngineKind::Spotify { "Spotify" } else { "Das" };
                     self.popup(&format!("{what} lässt sich gerade nicht abspielen."));
@@ -1513,6 +1560,7 @@ impl App {
             let still = self.current.is_some() && self.now.status == Status::Playing;
             if t >= 1.0 || !still {
                 self.pt_fade = None;
+                diagnose::bedient(Grund::Spielzeit);
                 self.stop_remote();
                 let (v, sim) = (from, self.config.simulate);
                 tokio::spawn(async move {
@@ -1530,6 +1578,7 @@ impl App {
 
     /// Die Spielzeit stoppt: ausblenden, außer sofort (der nächste Titel hatte schon begonnen) oder es spielt nichts
     async fn playtime_stop(&mut self, at_once: bool) {
+        diagnose::bedient(Grund::Spielzeit);
         let playing = self.current.is_some() && matches!(self.now.status, Status::Playing | Status::Loading);
         if at_once || !playing {
             if let Some((_, from)) = self.pt_fade.take() {
@@ -1619,6 +1668,10 @@ impl App {
         }
         log::warn!("Ausschalten ({why})");
         self.shutting_down = true;
+        diagnose::bedient(if why == "Schlaftimer" { Grund::Schlaftimer } else { Grund::Ausschalten });
+        if self.config.power.kind != PowerKind::Simulated {
+            diagnose::beenden(if reboot { Grund::Neustart } else { Grund::Ausschalten });
+        }
         self.save_progress(true);
         self.save_playtime(true);
         self.save_history();

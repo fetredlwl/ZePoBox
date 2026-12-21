@@ -43,7 +43,13 @@ mod real {
     use tokio::process::Command;
     use tokio::sync::mpsc::UnboundedReceiver;
 
+    use crate::diagnose::{self, ereignis::Ereignis as D};
     use crate::player::{EngineEvent, EngineKind, Events, MpvCmd, NowPlaying, Status};
+
+    /// mpv ist beendet: Code und Signal für die Diagnose
+    fn beendet(status: std::process::ExitStatus) {
+        diagnose::ereignis(D::MpvEnde { code: status.code(), signal: std::os::unix::process::ExitStatusExt::signal(&status) });
+    }
 
     const POS_REQUEST: u64 = 100;
 
@@ -73,10 +79,12 @@ mod real {
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
+        diagnose::ereignis(D::MpvStart);
 
         let mut stream = None;
         for _ in 0..50 {
             if let Some(status) = child.try_wait()? {
+                beendet(status);
                 anyhow::bail!("mpv endete gleich ({status})");
             }
             if let Ok(s) = UnixStream::connect(socket).await {
@@ -89,12 +97,16 @@ mod real {
         let (read, mut write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
         log::info!("mpv bereit");
+        diagnose::ereignis(D::MpvBereit);
+        // Puffert gerade (seit)
+        let mut puffert: Option<std::time::Instant> = None;
 
         let mut out: Vec<Value> = vec![
             json!({"command": ["observe_property", 1, "pause"]}),
             json!({"command": ["observe_property", 2, "idle-active"]}),
             json!({"command": ["observe_property", 3, "duration"]}),
             json!({"command": ["observe_property", 4, "media-title"]}),
+            json!({"command": ["observe_property", 5, "paused-for-cache"]}),
         ];
         let mut now = NowPlaying::default();
         let mut live = false;
@@ -109,7 +121,11 @@ mod real {
             }
             let before = now.clone();
             tokio::select! {
-                status = child.wait() => anyhow::bail!("mpv beendet ({})", status?),
+                status = child.wait() => {
+                    let status = status?;
+                    beendet(status);
+                    anyhow::bail!("mpv beendet ({status})")
+                }
                 line = lines.next_line() => {
                     let Some(line) = line? else { anyhow::bail!("mpv-Socket zu") };
                     let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
@@ -126,6 +142,14 @@ mod real {
                                     }
                                 }
                                 Some("idle-active") if v["data"].as_bool() == Some(true) => now.status = Status::Idle,
+                                Some("paused-for-cache") => match (v["data"].as_bool() == Some(true), puffert) {
+                                    (true, None) => puffert = Some(std::time::Instant::now()),
+                                    (false, Some(seit)) => {
+                                        puffert = None;
+                                        diagnose::ereignis(D::StreamPuffert { ms: seit.elapsed().as_millis() as u64 });
+                                    }
+                                    _ => {}
+                                },
                                 Some("duration") if !live => {
                                     now.duration_ms = v["data"].as_f64().map(|d| (d * 1000.0) as u64).unwrap_or(0);
                                 }

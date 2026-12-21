@@ -1,0 +1,547 @@
+//! Diagnose: Die Box schreibt mit, wo es hakt – ohne Namen, ohne Hörinhalte, ohne Uhrzeit.
+//! Konzept und Regeln: docs/diagnose-konzept.md
+//!
+//! - **Flugschreiber:** Ereignisse aus festen Listen (`ereignis.rs`), Zeit = ms seit Programmstart
+//! - **Zustand:** alle 10 s gemessen (Netz, Speicher, Strom, Ton), in Stufen
+//! - **Befunde:** Regeln erkennen Fehlerbilder und vermuten die Ursache (`regeln.rs`)
+//! - **Ablage:** eine Datei je Tag, 7 Tage (`datei.rs`); Eltern-Seite zeigt und lädt sie herunter
+//! - **Senden:** verschlüsselt an die feste Empfangsstelle, wenn die Eltern es erlauben (`senden.rs`)
+//!
+//! Alle Aufrufe gehen über freie Funktionen (`ereignis`, `signal`, …). Vor `init` (Tests, Screenshots) tun sie
+//! nichts.
+
+pub mod anzeige;
+pub mod auswerten;
+pub mod datei;
+pub mod ereignis;
+pub mod muster;
+pub mod regeln;
+pub mod senden;
+pub mod zustand;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::config::Config;
+use crate::player::{EngineKind, SpotifyState};
+use crate::remote::Shared;
+use datei::Ablage;
+use ereignis::{
+    Ausgang, Befund, BefundZeile, DateiArt, Ereignis, Grund, Herkunft, Inhalt, Kopf, Muster, Quelle, SpotifyZ, Vorher, Zaehler, Zeile, Zustand,
+};
+use regeln::{Beobachter, Ergebnis, Signal};
+
+static D: OnceLock<Diagnose> = OnceLock::new();
+
+/// So oft wird geschrieben (Befunde sofort)
+const SCHREIBEN: Duration = Duration::from_secs(60);
+/// Zustand höchstens so oft als eigene Zeile (außer bei wichtigen Änderungen)
+const ZUSTAND_ZEILE: Duration = Duration::from_secs(300);
+/// Gleiche Meldung von Soloist/mpv innerhalb dieser Zeit: nur zählen
+const MELDUNG_WIEDERHOLT_MS: u64 = 60_000;
+/// Wenig freier Arbeitsspeicher
+const SPEICHER_KNAPP_MB: u32 = 50;
+
+pub struct Diagnose {
+    start: Instant,
+    lauf: u32,
+    ablage: Ablage,
+    inner: Mutex<Inner>,
+}
+
+struct Inner {
+    kopf: Kopf,
+    beob: Beobachter,
+    zustand: Zustand,
+    zustand_geschrieben: Option<(Zustand, Instant)>,
+    puffer: Vec<Zeile>,
+    sofort: bool,
+    zaehler: Zaehler,
+    letzter_befund: HashMap<Befund, u64>,
+    meldungen: HashMap<(Herkunft, Muster, Option<String>), u64>,
+    soloist_seit: Option<u64>,
+    /// Letzte Messwerte für Flanken (Unterspannung, Drosselung, Speicher, OOM)
+    vorher: Option<zustand::Messung>,
+}
+
+/// Beim Programmstart: Ablage öffnen, Lauf zählen, Absturz-Haken setzen
+pub fn init(config: &Config) {
+    let ablage = Ablage::new(config.data_dir.join("diagnose"));
+    let mut stand = ablage.stand();
+    let vorher = if stand.lauf == 0 {
+        Vorher::Erst
+    } else if ablage.marke().exists() {
+        Vorher::Unsauber
+    } else {
+        Vorher::Sauber
+    };
+    stand.lauf += 1;
+    ablage.stand_speichern(&stand);
+    let _ = std::fs::write(ablage.marke(), b"");
+    let (display, mupihat) = zustand::hardware();
+    let kopf = Kopf {
+        v: ereignis::FORMAT,
+        version: ereignis::kopf_version(&crate::web::installed_version()),
+        board: zustand::board(),
+        display,
+        mupihat,
+        soloist_alter_tage: zustand::alter_tage(&config.spotify.soloist_path),
+    };
+    let d = Diagnose {
+        start: Instant::now(),
+        lauf: stand.lauf,
+        ablage,
+        inner: Mutex::new(Inner {
+            kopf: kopf.clone(),
+            beob: Beobachter::default(),
+            zustand: Zustand::default(),
+            zustand_geschrieben: None,
+            puffer: vec![Zeile { lauf: stand.lauf, t: 0, inhalt: Inhalt::Kopf(kopf) }],
+            sofort: false,
+            zaehler: Zaehler::default(),
+            letzter_befund: HashMap::new(),
+            meldungen: HashMap::new(),
+            soloist_seit: None,
+            vorher: None,
+        }),
+    };
+    if D.set(d).is_err() {
+        return;
+    }
+    waechter();
+    ereignis(Ereignis::AppStart { vorher });
+    // (der Tag von heute: beim ersten Schreiben)
+    schreiben();
+    let alt = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(loc) = info.location() {
+            panik(loc.file(), loc.line());
+        }
+        alt(info);
+    }));
+}
+
+/// Letzter Herzschlag der Oberfläche (ms seit Start; 0 = noch keiner)
+static HERZ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// So lange ohne Herzschlag gilt die Oberfläche als hängend
+const UI_HAENGT_MS: u64 = 3_000;
+
+/// Aus dem Slint-Timer: Die Oberfläche lebt
+pub fn herzschlag() {
+    if let Some(d) = D.get() {
+        HERZ.store(d.t().max(1), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Eigener Faden (nicht tokio, nicht Slint): misst, wie lange die Oberfläche hing, und meldet es danach
+fn waechter() {
+    let _ = std::thread::Builder::new().name("diagnose-ui".into()).spawn(|| {
+        let mut haengt_seit: Option<u64> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let Some(d) = D.get() else { continue };
+            let letzt = HERZ.load(std::sync::atomic::Ordering::Relaxed);
+            if letzt == 0 {
+                continue;
+            }
+            let jetzt = d.t();
+            match haengt_seit {
+                None if jetzt.saturating_sub(letzt) > UI_HAENGT_MS => haengt_seit = Some(letzt),
+                Some(seit) if letzt > seit => {
+                    haengt_seit = None;
+                    ereignis(Ereignis::UiHaengt { ms: letzt - seit });
+                }
+                _ => {}
+            }
+        }
+    });
+}
+
+/// Im Hintergrund: Regeln (jede Sekunde), Messen (alle 10 s), Schreiben (jede Minute), Senden
+pub async fn laufen(config: Config, shared: Shared) {
+    let Some(d) = D.get() else { return };
+    tokio::spawn(senden::schleife(config.clone(), d.ablage.dir.clone()));
+    let mut takt = tokio::time::interval(Duration::from_secs(1));
+    let mut n: u64 = 0;
+    let mut letztes_schreiben = Instant::now();
+    let mut internet: Option<bool> = None;
+    loop {
+        takt.tick().await;
+        n += 1;
+        d.mit(|i, t| {
+            let z = i.zustand.clone();
+            let r = i.beob.tick(t, &z);
+            d.ergebnis(i, t, r);
+        });
+        if n % 10 == 1 {
+            if n % 60 == 1 || internet == Some(false) {
+                internet = Some(zustand::internet().await);
+            }
+            let m = zustand::messen().await;
+            let snap = shared.read().map(|s| (s.ip.clone(), s.headphones.clone())).unwrap_or_default();
+            d.mit(|i, t| d.messung(i, t, m, !snap.0.is_empty(), !snap.1.is_empty(), internet));
+        }
+        let sofort = d.mit(|i, _| i.sofort).unwrap_or(false);
+        if sofort || letztes_schreiben.elapsed() >= SCHREIBEN {
+            letztes_schreiben = Instant::now();
+            schreiben();
+        }
+    }
+}
+
+impl Diagnose {
+    fn t(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+
+    fn mit<R>(&self, f: impl FnOnce(&mut Inner, u64) -> R) -> Option<R> {
+        let t = self.t();
+        // (nach einer Panik mitten im Aufzeichnen weiter benutzen)
+        let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Some(f(&mut i, t))
+    }
+
+    fn zeile(&self, t: u64, inhalt: Inhalt) -> Zeile {
+        Zeile { lauf: self.lauf, t, inhalt }
+    }
+
+    /// Ereignis aufnehmen und an die Regeln geben
+    fn aufnehmen(&self, i: &mut Inner, t: u64, e: Ereignis) {
+        match &e {
+            Ereignis::SoloistStart => i.soloist_seit = Some(t),
+            Ereignis::SoloistEnde { .. } => i.soloist_seit = None,
+            _ => {}
+        }
+        let z = i.zustand.clone();
+        let r = i.beob.ereignis(t, &e, &z);
+        i.puffer.push(self.zeile(t, Inhalt::Ereignis(e)));
+        self.ergebnis(i, t, r);
+    }
+
+    fn ergebnis(&self, i: &mut Inner, t: u64, r: Ergebnis) {
+        for e in r.ereignisse {
+            self.aufnehmen(i, t, e);
+        }
+        for b in r.befunde {
+            if i.letzter_befund.get(&b.b).is_some_and(|t0| t.saturating_sub(*t0) < regeln::WIEDERHOLT_MS) {
+                i.zaehler.wiederholt += 1;
+                continue;
+            }
+            i.letzter_befund.insert(b.b, t);
+            log::warn!("Diagnose: {:?} (vermutlich {:?})", b.b, b.ursache);
+            let zeile = BefundZeile { b: b.b, ursache: b.ursache, sicher: b.sicher, quelle: b.quelle, vorher_ab_t: b.vorher_ab_t, zustand: i.zustand.clone() };
+            i.puffer.push(self.zeile(t, Inhalt::Befund(zeile)));
+            i.sofort = true;
+        }
+    }
+
+    /// Neue Messung: Zustand bilden, Flanken als Ereignisse
+    fn messung(&self, i: &mut Inner, t: u64, m: zustand::Messung, wlan: bool, bluetooth: bool, internet: Option<bool>) {
+        let alt = i.zustand.clone();
+        let mut z = alt.clone();
+        z.netz.wlan = wlan;
+        z.netz.signal = if wlan { m.signal } else { None };
+        z.netz.internet = internet;
+        z.system.temp_c = m.temp_c;
+        z.system.ram_frei_mb = m.ram_frei_mb;
+        z.system.last10 = m.last10;
+        z.system.unterspannung = m.strom.map(|s| s.0);
+        z.system.unterspannung_seit_start = m.strom.map(|s| s.1);
+        z.system.gedrosselt = m.strom.map(|s| s.2);
+        z.ton.ausgang = if bluetooth { Ausgang::Bluetooth } else { Ausgang::Lautsprecher };
+        z.ton.laeuft = if bluetooth { None } else { m.ton_laeuft };
+        z.spotify.zustand = i.beob.spotify();
+        z.spotify.laeuft_seit_s = i.soloist_seit.map(|s0| {
+            let s = t.saturating_sub(s0) / 1000;
+            [3600, 600, 60, 0].into_iter().find(|g| s >= *g).unwrap_or(0)
+        });
+        z.wiedergabe = i.beob.wiedergabe();
+
+        let erst = i.vorher.is_none();
+        let v = i.vorher.take().unwrap_or_default();
+        let mut neu = Vec::new();
+        if !erst && alt.netz.wlan != wlan {
+            neu.push(if wlan { Ereignis::WlanDa { signal: z.netz.signal } } else { Ereignis::WlanWeg });
+        }
+        if alt.netz.internet.is_some() && alt.netz.internet != internet {
+            neu.push(if internet == Some(true) { Ereignis::InternetDa } else { Ereignis::InternetWeg });
+        }
+        if m.strom.is_some_and(|s| s.0) && !v.strom.is_some_and(|s| s.0) {
+            neu.push(Ereignis::Unterspannung);
+        }
+        if m.strom.is_some_and(|s| s.2) && !v.strom.is_some_and(|s| s.2) {
+            neu.push(Ereignis::Drosselung);
+        }
+        if let Some(frei) = m.ram_frei_mb
+            && frei <= SPEICHER_KNAPP_MB
+            && !v.ram_frei_mb.is_some_and(|f| f <= SPEICHER_KNAPP_MB)
+        {
+            neu.push(Ereignis::SpeicherKnapp { frei_mb: frei });
+        }
+        if let (Some(jetzt), Some(vor)) = (m.oom_kills, v.oom_kills)
+            && jetzt > vor
+        {
+            neu.push(Ereignis::OomKill { anzahl: jetzt - vor });
+        }
+        if !erst && alt.ton.ausgang != z.ton.ausgang {
+            neu.push(Ereignis::Ausgang { ausgang: z.ton.ausgang });
+        }
+        i.vorher = Some(m);
+        i.zustand = z.clone();
+        i.beob.gemessen = true;
+        for e in neu {
+            self.aufnehmen(i, t, e);
+        }
+        // Zustand als Zeile: bei wichtigen Änderungen sofort, sonst höchstens alle 5 Minuten
+        let wichtig = i.zustand_geschrieben.as_ref().is_none_or(|(w, _)| {
+            w.netz.wlan != z.netz.wlan || w.netz.internet != z.netz.internet || w.system.unterspannung != z.system.unterspannung || w.ton.ausgang != z.ton.ausgang || w.spotify.zustand != z.spotify.zustand
+        });
+        let faellig = i.zustand_geschrieben.as_ref().is_none_or(|(w, at)| *w != z && at.elapsed() >= ZUSTAND_ZEILE);
+        if wichtig || faellig {
+            i.puffer.push(self.zeile(t, Inhalt::Zustand(z.clone())));
+            i.zustand_geschrieben = Some((z, Instant::now()));
+        }
+    }
+}
+
+/// Puffer in die Datei von heute schreiben (beim Tageswechsel vorher weiterschalten)
+pub fn schreiben() {
+    let Some(d) = D.get() else { return };
+    let heute = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let mut i = d.inner.lock().unwrap_or_else(|e| e.into_inner());
+    let t = d.t();
+    if d.ablage.neuer_tag(&heute) {
+        // Der alte Tag ist zu: Zähler dazu, dann (falls erlaubt) zum Senden
+        let z = std::mem::take(&mut i.zaehler);
+        let _ = d.ablage.anhaengen_an(1, &[d.zeile(t, Inhalt::Zaehler(z))]);
+        senden::einreihen(&d.ablage, 1);
+        let kopf = i.kopf.clone();
+        i.puffer.insert(0, d.zeile(t, Inhalt::Kopf(kopf)));
+    }
+    let zeilen = std::mem::take(&mut i.puffer);
+    i.sofort = false;
+    match d.ablage.anhaengen(&zeilen) {
+        Ok(v) => i.zaehler.verworfen += v,
+        Err(e) => log::debug!("Diagnose schreiben: {e}"),
+    }
+}
+
+/// Ein Ereignis aufzeichnen
+pub fn ereignis(e: Ereignis) {
+    if let Some(d) = D.get() {
+        d.mit(|i, t| d.aufnehmen(i, t, e));
+    }
+}
+
+/// Eine Beobachtung für die Regeln (kommt nicht in die Datei)
+pub fn signal(s: Signal) {
+    if let Some(d) = D.get() {
+        d.mit(|i, t| {
+            let z = i.zustand.clone();
+            let r = i.beob.signal(t, s, &z);
+            d.ergebnis(i, t, r);
+        });
+    }
+}
+
+/// Wer oder was hat bedient (vermeidet falsche „unerwartet gestoppt“)
+pub fn bedient(g: Grund) {
+    signal(Signal::Bedient(g));
+}
+
+pub fn wiedergabe_status(laeuft: bool, quelle: Option<Quelle>) {
+    signal(Signal::Status { laeuft, quelle });
+}
+
+pub fn spotify_zustand(s: &SpotifyState) {
+    let z = match s {
+        SpotifyState::Off => SpotifyZ::Aus,
+        SpotifyState::NoKey => SpotifyZ::KeinSchluessel,
+        SpotifyState::Starting => SpotifyZ::Startet,
+        SpotifyState::NotPaired => SpotifyZ::NichtGekoppelt,
+        SpotifyState::Ready => SpotifyZ::Bereit,
+        SpotifyState::Broken(_) => SpotifyZ::Defekt,
+    };
+    signal(Signal::SpotifyZustand(z));
+}
+
+/// Meldung von Soloist oder mpv (freier Text): als Muster oder Abdruck, nie im Wortlaut
+pub fn meldung(von: Herkunft, text: &str) {
+    if von == Herkunft::Soloist && !muster::wichtig(text) {
+        return;
+    }
+    let m = muster::erkennen(text);
+    let abdruck = (m == Muster::Unbekannt).then(|| muster::abdruck(text)).filter(|a| !a.is_empty());
+    let Some(d) = D.get() else { return };
+    d.mit(|i, t| {
+        let key = (von, m, abdruck.clone());
+        if i.meldungen.get(&key).is_some_and(|t0| t.saturating_sub(*t0) < MELDUNG_WIEDERHOLT_MS) {
+            i.zaehler.meldungen_wiederholt += 1;
+            return;
+        }
+        i.meldungen.insert(key, t);
+        d.aufnehmen(i, t, Ereignis::Meldung { von, muster: m, abdruck });
+    });
+}
+
+/// Ein Abspieler meldet einen Fehler (Text nur zum Einordnen)
+pub fn wiedergabe_fehler(kind: EngineKind, quelle: Option<Quelle>, text: &str) {
+    let von = if kind == EngineKind::Spotify { Herkunft::SoloistWs } else { Herkunft::Mpv };
+    let m = muster::erkennen(text);
+    if m == Muster::Unbekannt {
+        meldung(von, text);
+    }
+    if let Some(quelle) = quelle {
+        ereignis(Ereignis::WiedergabeFehler { quelle, muster: m });
+    }
+}
+
+/// Eine Datei der Box ließ sich nicht schreiben
+pub fn sd_fehler(path: &Path) {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let datei = match name.as_str() {
+        "state.json" => DateiArt::Zustand,
+        "settings.json" | "name.txt" | "setup.json" => DateiArt::Einstellungen,
+        "media.json" => DateiArt::Medienliste,
+        "history.json" => DateiArt::Verlauf,
+        "playtime.json" | "playtime-state.json" => DateiArt::Spielzeit,
+        "auth.json" => DateiArt::Anmeldung,
+        _ => DateiArt::Sonstige,
+    };
+    ereignis(Ereignis::SdFehler { datei });
+}
+
+/// Sauber beenden (Ausschalten, Neustart, neuer Name, Update): kein „unsauber“ beim nächsten Start
+pub fn beenden(grund: Grund) {
+    let Some(d) = D.get() else { return };
+    ereignis(Ereignis::AppEnde { grund });
+    {
+        let mut i = d.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let z = std::mem::take(&mut i.zaehler);
+        if z != Zaehler::default() {
+            let t = d.t();
+            i.puffer.push(d.zeile(t, Inhalt::Zaehler(z)));
+        }
+    }
+    schreiben();
+    let _ = std::fs::remove_file(d.ablage.marke());
+}
+
+/// Panik (aus dem Haken): sofort und ohne auf andere zu warten auf die Karte
+fn panik(file: &str, line: u32) {
+    let Some(d) = D.get() else { return };
+    let e = Ereignis::Panik { datei: ereignis::panik_datei(file), zeile: line };
+    match d.inner.try_lock() {
+        Ok(mut i) => {
+            let t = d.t();
+            d.aufnehmen(&mut i, t, e);
+            i.sofort = true;
+            drop(i);
+            schreiben();
+        }
+        Err(_) => {
+            let _ = d.ablage.anhaengen(&[d.zeile(d.t(), Inhalt::Ereignis(e))]);
+        }
+    }
+}
+
+/// Für die Eltern-Seite
+pub fn uebersicht(config: &Config) -> serde_json::Value {
+    let Some(d) = D.get() else { return anzeige::uebersicht(None, &[], config, None) };
+    schreiben();
+    let zustand = d.mit(|i, _| i.zustand.clone()).unwrap_or_default();
+    let tage: Vec<String> = (0..datei::TAGE).map(|n| d.ablage.lesen(n)).collect();
+    anzeige::uebersicht(Some(&zustand), &tage, config, senden::zuletzt(&d.ablage.dir))
+}
+
+/// Alle Tage als eine Datei (Herunterladen auf der Eltern-Seite)
+pub fn datei_text() -> String {
+    let Some(d) = D.get() else { return String::new() };
+    schreiben();
+    d.ablage.alles()
+}
+
+/// Eltern haben „Fehlerberichte senden“ geändert (aus: vorgemerkte Berichte sofort löschen)
+pub fn senden_einstellen(an: bool) {
+    match (an, D.get()) {
+        (true, _) => senden::einschalten(),
+        (false, Some(d)) => senden::ausschalten(&d.ablage.dir),
+        (false, None) => {}
+    }
+}
+
+/// Die Art eines Eintrags der Medienliste (nur die Art, nicht der Inhalt)
+pub fn quelle_von(source: &crate::media::Source) -> Quelle {
+    match source {
+        crate::media::Source::Spotify { uri } => {
+            if uri.starts_with("spotify:album:") {
+                Quelle::SpotifyAlbum
+            } else if uri.starts_with("spotify:playlist:") {
+                Quelle::SpotifyPlaylist
+            } else if uri.starts_with("spotify:track:") {
+                Quelle::SpotifyTitel
+            } else {
+                Quelle::SpotifySonstiges
+            }
+        }
+        crate::media::Source::Podcast { .. } => Quelle::Podcast,
+        crate::media::Source::Ard { .. } => Quelle::Ard,
+        crate::media::Source::Radio { .. } => Quelle::Radio,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lockvögel: erfundene Namen, Titel, WLAN, Adressen und Kennungen gehen durch alle Text-Eingänge der Diagnose.
+    /// Nichts davon darf in der Diagnose-Datei (= das, was gesendet würde) wieder auftauchen.
+    #[test]
+    fn lockvoegel_kommen_nie_in_die_datei() {
+        let dir = std::env::temp_dir().join(format!("zepobox-diag-lockvogel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = Config { data_dir: dir.clone(), ..Config::default() };
+        init(&config);
+
+        let lockvoegel = [
+            "Wolkenschloss",                                     // Name der Box
+            "Ottilie",                                           // Name eines Kindes
+            "Gartenhaus-Funk",                                   // WLAN-Name
+            "Zauberwald",                                        // Hörspiel-Titel
+            "kinderwelt",                                        // Teil einer Podcast-Adresse
+            "podcast.beispiel.org",                              // Server
+            "4aawyAB9vmqN3uQ7FjRGTy",                            // Spotify-Kennung
+            "192.168.178.57",                                    // IP-Adresse
+            "ottilie@beispiel.de",                               // E-Mail
+            "/home/ottilie",                                     // Pfad mit Name
+        ];
+        meldung(Herkunft::Soloist, "ERROR playback failed for Zauberwald by Ottilie on Wolkenschloss");
+        meldung(Herkunft::Soloist, "WARN could not connect to spotify:album:4aawyAB9vmqN3uQ7FjRGTy from 192.168.178.57");
+        meldung(Herkunft::SoloistWs, "Error: user ottilie@beispiel.de not allowed on Gartenhaus-Funk");
+        meldung(Herkunft::Mpv, "Failed to open https://podcast.beispiel.org/kinderwelt/feed.xml (Zauberwald)");
+        wiedergabe_fehler(EngineKind::Mpv, Some(Quelle::Podcast), "spielt nicht: https://podcast.beispiel.org/kinderwelt/folge-1.mp3");
+        wiedergabe_fehler(EngineKind::Spotify, Some(Quelle::SpotifyAlbum), "Ottilie hat Wolkenschloss gesperrt");
+        sd_fehler(Path::new("/home/ottilie/Wolkenschloss/state.json"));
+        sd_fehler(Path::new("/home/ottilie/Zauberwald.json"));
+        spotify_zustand(&SpotifyState::Broken("Soloist nicht geladen: Wolkenschloss".into()));
+        ereignis(Ereignis::WiedergabeAngefordert { quelle: Quelle::Podcast });
+        wiedergabe_status(true, Some(Quelle::Podcast));
+        wiedergabe_status(false, Some(Quelle::Podcast));
+        beenden(Grund::System);
+
+        let text = datei_text();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(text.contains("\"MELDUNG\""), "die Meldungen müssen ankommen (sonst prüft der Test nichts)");
+        assert!(text.contains("SD_FEHLER"));
+        let klein = text.to_lowercase();
+        for l in lockvoegel {
+            assert!(!klein.contains(&l.to_lowercase()), "Lockvogel {l:?} steht in der Diagnose-Datei:\n{text}");
+        }
+        // Jede Zeile hält die strenge Prüfung der Auswertung aus
+        for zeile in text.lines().filter(|z| !z.is_empty()) {
+            assert!(auswerten::pruefen(zeile).is_some(), "Zeile nicht im Format: {zeile}");
+        }
+    }
+}

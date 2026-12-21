@@ -80,7 +80,15 @@ pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     write_with_mode(path, data, 0o600)
 }
 
-fn write_with_mode(path: &Path, data: &[u8], _mode: u32) -> std::io::Result<()> {
+fn write_with_mode(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+    let r = write_inner(path, data, mode);
+    if r.is_err() {
+        crate::diagnose::sd_fehler(path);
+    }
+    r
+}
+
+fn write_inner(path: &Path, data: &[u8], _mode: u32) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

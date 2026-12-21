@@ -29,6 +29,23 @@ pub struct Config {
     pub web: WebConfig,
     /// Theme des Displays (Kennung aus src/themes.rs)
     pub theme: String,
+    /// Diagnose: Fehlerberichte senden (siehe docs/diagnose-konzept.md)
+    pub diagnose: DiagnoseConfig,
+}
+
+/// Fehlerberichte (anonym, verschlüsselt). Ab Werk an; beim Einrichten gefragt, jederzeit abschaltbar.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DiagnoseConfig {
+    pub senden: bool,
+    /// Die Eltern wurden schon gefragt (Einrichtung oder Hinweis auf der Eltern-Seite)
+    pub gefragt: bool,
+}
+
+impl Default for DiagnoseConfig {
+    fn default() -> Self {
+        DiagnoseConfig { senden: true, gefragt: false }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +70,9 @@ pub struct ParentSettings {
     pub volume_max: u8,
     pub idle_off_minutes: u32,
     pub display_off_minutes: u32,
+    /// Fehlerberichte senden
+    pub diagnose_senden: bool,
+    pub diagnose_gefragt: bool,
 }
 
 impl Default for ParentSettings {
@@ -69,6 +89,8 @@ impl ParentSettings {
             volume_max: c.volume.max,
             idle_off_minutes: c.timers.idle_off_minutes,
             display_off_minutes: c.timers.display_off_minutes,
+            diagnose_senden: c.diagnose.senden,
+            diagnose_gefragt: c.diagnose.gefragt,
         }
     }
 
@@ -165,6 +187,7 @@ impl Default for Config {
             power: PowerConfig::default(),
             web: WebConfig::default(),
             theme: crate::themes::DEFAULT.into(),
+            diagnose: DiagnoseConfig::default(),
         }
     }
 }
@@ -234,6 +257,7 @@ impl Config {
                 self.timers.idle_off_minutes = p.idle_off_minutes;
                 self.timers.display_off_minutes = p.display_off_minutes;
                 self.theme = p.theme;
+                self.diagnose = DiagnoseConfig { senden: p.diagnose_senden, gefragt: p.diagnose_gefragt };
             }
             Err(e) => log::warn!("settings.json unlesbar: {e}"),
         }
@@ -311,12 +335,12 @@ mod tests {
 
     #[test]
     fn parent_settings_are_clamped() {
-        let p = ParentSettings { theme: "red".into(), volume_start: 90, volume_max: 200, idle_off_minutes: 9999, display_off_minutes: 5 }.clamped();
+        let p = ParentSettings { theme: "red".into(), volume_start: 90, volume_max: 200, idle_off_minutes: 9999, display_off_minutes: 5, ..ParentSettings::default() }.clamped();
         assert_eq!(p.theme, "red");
         assert_eq!(p.volume_max, 100);
         assert_eq!(p.volume_start, 90);
         assert_eq!(p.idle_off_minutes, 240);
-        let p = ParentSettings { theme: "../../etc/passwd".into(), volume_start: 90, volume_max: 50, idle_off_minutes: 0, display_off_minutes: 0 }.clamped();
+        let p = ParentSettings { theme: "../../etc/passwd".into(), volume_start: 90, volume_max: 50, idle_off_minutes: 0, display_off_minutes: 0, ..ParentSettings::default() }.clamped();
         assert_eq!(p.volume_start, 50);
         assert_eq!(p.theme, "sonnenhof", "unbekanntes Theme: das ab Werk");
     }

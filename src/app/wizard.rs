@@ -371,6 +371,7 @@ impl App {
         self.save_progress(true);
         tokio::time::sleep(Duration::from_secs(1)).await;
         log::info!("Neustart für den neuen Namen");
+        crate::diagnose::beenden(crate::diagnose::ereignis::Grund::Neustart);
         std::process::exit(0);
     }
 }

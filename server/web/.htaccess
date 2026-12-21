@@ -1,0 +1,5 @@
+# ZePoBox Diagnose-Empfang: nur empfang.php (und die Einmal-Prüfung) sind erreichbar, sonst nichts.
+Options -Indexes
+<FilesMatch "^(?!(empfang|pruefen)\.php$)">
+    Require all denied
+</FilesMatch>

@@ -575,3 +575,15 @@ a.btn { text-decoration: none; color: inherit; }
 .theme-tile .tl { display: flex; flex-direction: column; padding: 0 4px; }
 .theme-tile .tl small { color: var(--mp-muted); font-size: 12px; }
 .theme-tile .tick { position: absolute; top: 12px; right: 12px; width: 24px; height: 24px; border-radius: 12px; background: var(--mp-primary); color: var(--mp-on-primary); display: grid; place-items: center; }
+
+/* Zustand & Fehlerberichte */
+.diag-dot { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+.diag-dot.gruen { background: var(--mp-success); }
+.diag-dot.gelb { background: var(--mp-warn); }
+.diag-dot.rot { background: var(--mp-danger); }
+.diag-dot.grau { background: var(--mp-muted); opacity: .5; }
+.row .lbl small, .diag-item small { display: block; color: var(--mp-muted); font-size: 14px; }
+.diag-day { font-size: 14px; color: var(--mp-muted); margin: 14px 0 6px; text-transform: uppercase; letter-spacing: .04em; }
+.diag-day:first-child { margin-top: 0; }
+.diag-item { padding: 8px 0; }
+.diag-item + .diag-item { border-top: 1px solid var(--mp-border); }

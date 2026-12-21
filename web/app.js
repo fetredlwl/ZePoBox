@@ -89,6 +89,7 @@ const PAGES = {
   updates: { parent: 'einstellungen', title: 'Updates', icon: 'sync', sub: 'Neue Version holen', render: pageUpdates },
   backup: { parent: 'einstellungen', title: 'Backup', icon: 'save', sub: 'Sichern und zurückholen', render: pageBackup },
   protokolle: { parent: 'einstellungen', title: 'Protokolle', icon: 'doc', sub: 'Was die Box zuletzt gemeldet hat', render: pageLogs },
+  zustand: { parent: 'einstellungen', title: 'Zustand & Fehlerberichte', icon: 'pulse', sub: 'Wo es hakt, anonyme Berichte', render: pageDiagnose },
   homeassistant: { parent: 'einstellungen', title: 'Home Assistant', icon: 'home2', sub: 'Anzeigen und steuern in Home Assistant', render: pageHa },
 }
 const GROUPS = [
@@ -98,7 +99,7 @@ const GROUPS = [
   ['Netzwerk', ['wlan']],
   ['Dienste', ['homeassistant']],
   ['Sicherheit', ['passwort']],
-  ['System', ['ueber', 'updates', 'backup', 'protokolle']],
+  ['System', ['zustand', 'ueber', 'updates', 'backup', 'protokolle']],
 ]
 
 const currentId = () => {
@@ -465,6 +466,7 @@ async function refreshStart() {
   const html = `
     ${s.setup ? `<button class="notice-body notice" data-go="einrichten">${icon('check', 20)}<span><b>Einrichtung fortsetzen</b><small>Noch ein paar Schritte, dann ist die Box bereit.</small></span></button>` : ''}
     ${!s.setup && !s.items ? `<button class="notice-body notice" data-go="inhalte">${icon('bulb', 20)}<span><b>Noch keine Hörspiele auf der Box</b><small>Hier tippen: so kommen Hörspiele, Musik und Radio drauf.</small></span></button>` : ''}
+    ${!s.setup && !s.diagnose_gefragt ? `<button class="notice-body notice" data-go="zustand">${icon('pulse', 20)}<span><b>Neu: anonyme Fehlerberichte</b><small>Hier tippen: ansehen, was gesendet wird, und ja oder nein sagen.</small></span></button>` : ''}
     ${spotifyWarn && !s.setup ? `<button class="notice-body notice" data-go="spotify">${icon('music', 20)}<span><b>Spotify: ${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</b><small>Hier tippen, um Spotify einzurichten.</small></span></button>` : ''}
     ${nowCard(s)}
     ${sleepCard(s)}
@@ -1120,6 +1122,7 @@ async function pageSpotify(main) {
 
 async function pageSetup(main) {
   let shown = ''
+  let st = await loadSettings()
   // (nur neu zeichnen, wenn sich etwas geändert hat: sonst ginge ein Tipp ins Leere)
   const show = (html) => {
     if (html === shown) return false
@@ -1156,6 +1159,16 @@ async function pageSetup(main) {
         btn: s.items > 0 ? 'Mehr hinzufügen' : 'Los geht\'s',
       },
       {
+        done: st.diagnose_gefragt,
+        title: 'Anonyme Fehlerberichte',
+        text: st.diagnose_gefragt
+          ? (st.diagnose_senden ? 'Ja: Die Box sendet anonyme Fehlerberichte. Jederzeit abschaltbar unter Einstellungen › Zustand & Fehlerberichte.' : 'Nein: Die Box sendet keine Fehlerberichte. Ändern unter Einstellungen › Zustand & Fehlerberichte.')
+          : `${DIAG_KURZ} Darf die Box solche Berichte senden?`,
+        go: 'zustand',
+        btn: 'Ansehen',
+        ask: !st.diagnose_gefragt,
+      },
+      {
         done: app.hasPassword,
         title: 'Passwort für den PC (freiwillig)',
         text: app.hasPassword ? 'Gesetzt. Die Eltern-Seite geht auch am PC.' : 'Dieses Handy bleibt 180 Tage angemeldet. Mit Passwort geht die Eltern-Seite auch am PC.',
@@ -1172,13 +1185,23 @@ async function pageSetup(main) {
             '',
             `<div class="setup-step${x.done ? ' done' : ''}"><span class="setup-mark">${x.done ? icon('check', 18) : i + 1}</span>
               <span class="lbl"><b>${x.title}</b><small>${x.text}</small></span></div>
-            <div class="btns"><button class="btn${i === next ? ' primary' : ''}" data-go="${x.go}">${x.btn}</button></div>`,
+            <div class="btns">${
+              x.ask
+                ? `<button class="btn primary" data-diag="1">Ja, senden</button><button class="btn" data-diag="0">Nein</button><button class="btn" data-go="${x.go}">Was wird gesendet?</button>`
+                : `<button class="btn${i === next ? ' primary' : ''}" data-go="${x.go}">${x.btn}</button>`
+            }</div>`,
           ),
         )
         .join('')}
       ${card('', `<p class="help">Fertig? Dann zeigt das Display die Startseite.</p><div class="btns"><button class="btn${next < 0 ? ' primary' : ''}" id="finish">Einrichtung abschließen</button></div>`)}`
     if (!show(html)) return
     for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+    for (const el of $$('[data-diag]', main))
+      el.onclick = async () => {
+        const r = await saveSettings({ diagnose_senden: el.dataset.diag === '1', diagnose_gefragt: true })
+        if (r) st = r
+        draw()
+      }
     $('#finish').onclick = async () => {
       const r = await api('/api/setup/done', { method: 'POST' })
       if (!r.ok) return toast(errText(r), 'info')
@@ -1647,6 +1670,65 @@ async function pageBackup(main) {
       toast(r.ok ? 'Backup eingespielt' : errText(r), r.ok ? 'ok' : 'info')
     })
   }
+}
+
+/* ---------- Zustand & Fehlerberichte (Diagnose) ---------- */
+
+const DIAG_KURZ = 'Wenn etwas hakt (z. B. Spotify hört auf), merkt sich die Box, was davor passiert ist – nur als Fehler-Nummern und Messwerte, ohne Namen, ohne Hörinhalte, ohne Uhrzeit. Einmal am Tag kann sie das verschlüsselt an die Entwickler der ZePoBox senden, damit die Box besser wird.'
+const DIAG_DETAIL = `
+  <h2>Was wird gesendet?</h2>
+  <p class="help">Einmal am Tag die Diagnose-Datei des Vortags, verschlüsselt. Lesen kann sie nur, wer den privaten Schlüssel der Entwickler hat.</p>
+  <p class="help"><b>Enthalten:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“), die Abläufe davor in Millisekunden seit dem Start, gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung), die Art des Gespielten (z. B. „Spotify-Album“, „Podcast“), Programmversion und Gerätetyp.</p>
+  <p class="help"><b>Nie enthalten:</b> Titel, Sender, Podcasts, Kacheln, Suchbegriffe, Namen (auch nicht der Box), WLAN-Name, Adressen, Uhrzeiten, Datum, Spielzeit-Regeln, Lautstärke, Protokolle. Es gibt keine Kennung der Box und keine Seriennummer.</p>
+  <p class="help">Die Box nimmt über diesen Weg nichts an – keine Befehle, keinen Fernzugang. Ausschalten löscht noch nicht gesendete Berichte sofort.</p>
+  <p class="help">Die Datei kannst du jederzeit selbst herunterladen und ansehen: genau so (unverschlüsselt) wird sie gesendet.</p>`
+const AMPEL = ['gruen', 'gelb', 'rot', 'grau']
+const tagText = (n) => (n === 0 ? 'Heute' : n === 1 ? 'Gestern' : `Vor ${n} Tagen`)
+
+async function pageDiagnose(main) {
+  const r = await api('/api/diagnose')
+  if (!r.ok) throw new Error(errText(r))
+  const d = r.body
+  const ampel = d.ampel
+    .map(
+      (a) => `<div class="row"><span class="diag-dot ${AMPEL.includes(a.stufe) ? a.stufe : 'grau'}" aria-hidden="true"></span>
+        <span class="lbl"><b>${esc(a.bereich)}</b><small>${esc(a.text)}</small></span></div>`,
+    )
+    .join('')
+  const tage = [...new Set(d.befunde.map((b) => b.tag))]
+  const befunde = tage.length
+    ? tage
+        .map(
+          (t) => `<h3 class="diag-day">${tagText(t)}</h3>${d.befunde
+            .filter((b) => b.tag === t)
+            .map(
+              (b) => `<div class="diag-item"><b>${esc(b.titel)}${b.anzahl > 1 ? ` <span class="help">(${b.anzahl}×)</span>` : ''}</b>
+                <small>${esc(b.hilfe)}</small><small>${b.unklar ? 'Ursache noch unbekannt.' : `Vermutlich: ${esc(b.ursache)}`}</small></div>`,
+            )
+            .join('')}`,
+        )
+        .join('')
+    : '<p class="help">In den letzten 7 Tagen lief alles rund.</p>'
+  const status = !d.empfang
+    ? note('Die Empfangsstelle für Berichte ist noch nicht eingerichtet: Es wird nichts gesendet. Die Datei kannst du trotzdem herunterladen.', true)
+    : d.senden
+      ? note(d.zuletzt ? `Zuletzt gesendet: ${esc(d.zuletzt)}.` : 'Noch kein Bericht gesendet (der erste geht am Tag nach dem Einschalten).')
+      : note('Ausgeschaltet: Die Box sendet nichts.')
+  main.innerHTML = `
+    ${card('Zustand der Box', ampel || '<p class="help">Noch keine Messung. Gleich nochmal ansehen.</p>')}
+    ${card('Was zuletzt gehakt hat', `${befunde}<small class="help">Die Box merkt sich 7 Tage. Bei Problemen hilft die Diagnose-Datei bei der Fehlersuche – sie enthält nichts Persönliches.</small>`)}
+    ${card('Anonyme Fehlerberichte', `<p class="help">${DIAG_KURZ}</p>
+      ${d.gefragt ? `${toggleRow('senden', 'Fehlerberichte senden', d.senden)}${status}` : `<div class="btns"><button class="btn primary" data-diag="1">Ja, senden</button><button class="btn" data-diag="0">Nein</button></div>`}
+      <div class="btns"><button class="btn" id="diag-info">${icon('info', 18)}Was wird gesendet?</button>
+      <a class="btn" href="/api/diagnose/datei" download>${icon('download', 18)}Diagnose-Datei herunterladen</a></div>`)}`
+  const setzen = async (on) => {
+    const res = await saveSettings({ diagnose_senden: on, diagnose_gefragt: true })
+    if (res && app.snap) app.snap.diagnose_gefragt = true
+    pageDiagnose(main)
+  }
+  $('[data-toggle="senden"]', main)?.addEventListener('change', (e) => setzen(e.target.checked))
+  for (const b of $$('[data-diag]', main)) b.onclick = () => setzen(b.dataset.diag === '1')
+  $('#diag-info').onclick = () => openSheet(`${DIAG_DETAIL}<div class="btns"><button class="btn primary" id="diag-ok">Verstanden</button></div>`, (sheet, close) => ($('#diag-ok', sheet).onclick = close))
 }
 
 async function pageLogs(main) {

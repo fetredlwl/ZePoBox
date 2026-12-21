@@ -463,8 +463,36 @@ async fn put_settings(State(web): Ctx, headers: HeaderMap, Json(s): Json<ParentS
     if let Err(e) = state::write_atomic(&web.config.parent_settings_file(), &text) {
         return internal(e);
     }
+    crate::diagnose::senden_einstellen(s.diagnose_senden);
     let _ = web.remote.send(Remote::Reload);
     Json(s).into_response()
+}
+
+/// Diagnose: Ampel, Befunde der letzten 7 Tage, Einstellung „Fehlerberichte senden“
+async fn get_diagnose(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let mut config = web.config.clone();
+    config.apply_parent_settings();
+    let v = tokio::task::spawn_blocking(move || crate::diagnose::uebersicht(&config)).await.unwrap_or_default();
+    Json(v).into_response()
+}
+
+/// Diagnose-Datei (7 Tage) zum Herunterladen: genau das, was auch gesendet würde (unverschlüsselt)
+async fn get_diagnose_datei(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let text = tokio::task::spawn_blocking(crate::diagnose::datei_text).await.unwrap_or_default();
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"zepobox-diagnose.jsonl\""),
+        ],
+        text,
+    )
+        .into_response()
 }
 
 /// Die Themes des Displays für die Auswahl (Farben für die Vorschau)
@@ -1202,6 +1230,8 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/name", post(set_name))
         .route("/api/update", get(get_update).post(start_update))
         .route("/api/logs", get(get_logs))
+        .route("/api/diagnose", get(get_diagnose))
+        .route("/api/diagnose/datei", get(get_diagnose_datei))
         .route("/api/backup", get(get_backup))
         .route("/api/restore", post(restore))
         .route("/api/ha", get(get_ha))

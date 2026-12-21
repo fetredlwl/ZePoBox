@@ -6,12 +6,14 @@
 //! Aufruf: `zepobox [config.toml]` (Vorgabe auf der Box: /etc/zepobox/config.toml)
 //! Display-Prüfung: `zepobox --screenshots ORDNER`
 //! Kacheln aus einer MuPiBox übernehmen: `zepobox --import-mupibox data.json [media.json]`
+//! Diagnose am PC: `zepobox --diagnose-schluessel DATEI`, `zepobox --diagnose-auswerten ORDNER [--schluessel DATEI]`
 
 mod app;
 mod auth;
 mod bt;
 mod config;
 mod covers;
+mod diagnose;
 mod episodes;
 mod ha;
 mod history;
@@ -50,6 +52,17 @@ fn main() -> anyhow::Result<()> {
         let output = std::env::args().nth(3).map(PathBuf::from);
         return import::run(std::path::Path::new(&input), output.as_deref());
     }
+    if std::env::args().nth(1).as_deref() == Some("--diagnose-schluessel") {
+        let pfad = std::env::args().nth(2).unwrap_or_else(|| "diagnose-schluessel.age".into());
+        return diagnose::auswerten::schluessel_erzeugen(std::path::Path::new(&pfad));
+    }
+    if std::env::args().nth(1).as_deref() == Some("--diagnose-testbericht") {
+        return diagnose::senden::testbericht();
+    }
+    if std::env::args().nth(1).as_deref() == Some("--diagnose-auswerten") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        return diagnose::auswerten::auswerten(&args);
+    }
 
     let config_path = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| {
         if cfg!(target_os = "linux") { PathBuf::from("/etc/zepobox/config.toml") } else { PathBuf::from("dev-data/config.toml") }
@@ -58,6 +71,8 @@ fn main() -> anyhow::Result<()> {
     for dir in [&config.data_dir, &config.cache_dir, &config.runtime_dir] {
         std::fs::create_dir_all(dir).map_err(|e| anyhow::anyhow!("{}: {e}", dir.display()))?;
     }
+    // Diagnose: ab hier zeichnet die Box auf, wo es hakt (ohne Namen und Inhalte)
+    diagnose::init(&config);
 
     let window = AppWindow::new()?;
     let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -91,9 +106,23 @@ fn main() -> anyhow::Result<()> {
         ha: ha.clone(),
     });
     runtime.spawn(web::serve(web_state, config.web.port));
+    runtime.spawn(diagnose::laufen(config.clone(), shared.clone()));
+    #[cfg(unix)]
+    runtime.spawn(async {
+        // systemd beendet den Dienst (Ausschalten, Update, Neustart): sauber vermerken
+        if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            term.recv().await;
+            diagnose::beenden(diagnose::ereignis::Grund::System);
+            std::process::exit(0);
+        }
+    });
     let links = app::Links { auth, shared, remote: remote_rx, net, bt, ha };
     runtime.spawn(app::run(config, handle, command_rx, command_tx, links));
+    // Diagnose: Herzschlag der Oberfläche (hängt sie, merkt es der Wächter)
+    let herz = slint::Timer::default();
+    herz.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), diagnose::herzschlag);
     window.run()?;
+    diagnose::beenden(diagnose::ereignis::Grund::System);
     runtime.shutdown_timeout(std::time::Duration::from_secs(3));
     Ok(())
 }

@@ -1,0 +1,421 @@
+//! Am PC: Schlüssel erzeugen und Diagnose-Dateien auswerten.
+//!
+//! ```text
+//! zepobox --diagnose-schluessel diagnose-schluessel.age
+//! zepobox --diagnose-auswerten ORDNER [--schluessel diagnose-schluessel.age] [--ausgabe bericht.md]
+//! ```
+//!
+//! Der private Schlüssel wird mit einem Passwort verschlüsselt gespeichert (age/scrypt) und bleibt auf dem PC.
+//! Jede Zeile einer Diagnose-Datei wird gegen das feste Format geprüft; was nicht passt, wird verworfen.
+
+use anyhow::Context;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use age::secrecy::{ExposeSecret, SecretString};
+use serde_json::Value;
+
+use super::ereignis::{Befund, Ereignis, Inhalt, Kopf, Sicher, SignalStufe, Ursache, Zeile, Zustand, kopf_version, panik_datei};
+use super::muster;
+
+/// Neues Schlüsselpaar: privater Schlüssel mit Passwort in `pfad`, öffentlicher auf den Bildschirm
+pub fn schluessel_erzeugen(pfad: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(!pfad.exists(), "{} gibt es schon – nicht überschreiben", pfad.display());
+    // (Ordner anlegen, bevor nach dem Passwort gefragt wird)
+    if let Some(ordner) = pfad.parent().filter(|o| !o.as_os_str().is_empty()) {
+        std::fs::create_dir_all(ordner).with_context(|| format!("Ordner {} anlegen", ordner.display()))?;
+    }
+    println!("Neuer Schlüssel für die Diagnose.\nDas Passwort schützt den privaten Schlüssel. Ohne Passwort sind die Berichte nicht lesbar.");
+    let pw = rpassword::prompt_password("Passwort (mind. 12 Zeichen): ")?;
+    anyhow::ensure!(pw.chars().count() >= 12, "Das Passwort ist zu kurz");
+    let pw2 = rpassword::prompt_password("Passwort wiederholen: ")?;
+    anyhow::ensure!(pw == pw2, "Die Passwörter sind verschieden");
+    let privat = age::pq::Identity::generate();
+    let empfaenger = age::scrypt::Recipient::new(SecretString::from(pw));
+    let geheim = age::encrypt(&empfaenger, privat.to_string().expose_secret().as_bytes()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    std::fs::write(pfad, geheim).with_context(|| format!("{} schreiben", pfad.display()))?;
+    println!("\nGespeichert: {}", pfad.display());
+    println!("Bitte eine Sicherung offline ablegen (z. B. USB-Stick). Nie ins Repository, nie auf den Webspace.\n");
+    println!("Öffentlicher Schlüssel (kommt in src/diagnose/senden.rs, darf jeder sehen):\n\n{}\n", privat.to_public());
+    Ok(())
+}
+
+fn privat_laden(pfad: &Path) -> anyhow::Result<age::pq::Identity> {
+    let geheim = std::fs::read(pfad).map_err(|e| anyhow::anyhow!("{}: {e}", pfad.display()))?;
+    let pw = rpassword::prompt_password("Passwort des Schlüssels: ")?;
+    let id = age::scrypt::Identity::new(SecretString::from(pw));
+    let klar = age::decrypt(&id, &geheim).map_err(|_| anyhow::anyhow!("Passwort falsch oder Datei beschädigt"))?;
+    let text = String::from_utf8(klar)?;
+    text.trim().parse().map_err(|e| anyhow::anyhow!("Schlüssel: {e}"))
+}
+
+/// Eine Zeile prüfen: muss genau dem Format entsprechen (keine fremden Felder, Texte nur wie erlaubt)
+pub fn pruefen(zeile: &str) -> Option<Zeile> {
+    let roh: Value = serde_json::from_str(zeile).ok()?;
+    let z: Zeile = serde_json::from_value(roh.clone()).ok()?;
+    if serde_json::to_value(&z).ok()? != roh {
+        return None;
+    }
+    let ok = match &z.inhalt {
+        Inhalt::Kopf(k) => kopf_version(&k.version) == k.version,
+        Inhalt::Ereignis(Ereignis::Panik { datei, .. }) => panik_datei(datei) == *datei,
+        Inhalt::Ereignis(Ereignis::Meldung { abdruck: Some(a), .. }) => muster::abdruck_ok(a),
+        _ => true,
+    };
+    ok.then_some(z)
+}
+
+/// Ein Bericht (eine Datei) nach Prüfung
+struct Bericht {
+    name: String,
+    zeilen: Vec<Zeile>,
+    verworfen: usize,
+}
+
+pub fn auswerten(args: &[String]) -> anyhow::Result<()> {
+    let mut ordner = None;
+    let mut schluessel = None;
+    let mut ausgabe = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--schluessel" => schluessel = it.next().map(PathBuf::from),
+            "--ausgabe" => ausgabe = it.next().map(PathBuf::from),
+            _ => ordner = Some(PathBuf::from(a)),
+        }
+    }
+    let ordner = ordner.ok_or_else(|| anyhow::anyhow!("Aufruf: zepobox --diagnose-auswerten ORDNER [--schluessel DATEI] [--ausgabe bericht.md]"))?;
+    let mut dateien: Vec<PathBuf> = if ordner.is_dir() {
+        std::fs::read_dir(&ordner)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "age" || e == "jsonl")).collect()
+    } else {
+        vec![ordner.clone()]
+    };
+    dateien.sort();
+    anyhow::ensure!(!dateien.is_empty(), "Keine Berichte (*.age, *.jsonl) in {}", ordner.display());
+    let privat = if dateien.iter().any(|p| p.extension().is_some_and(|e| e == "age")) {
+        let s = schluessel.ok_or_else(|| anyhow::anyhow!("Verschlüsselte Berichte: bitte --schluessel DATEI angeben"))?;
+        Some(privat_laden(&s)?)
+    } else {
+        None
+    };
+    let mut berichte = Vec::new();
+    let mut unlesbar = 0;
+    for p in &dateien {
+        let roh = std::fs::read(p)?;
+        let text = match (&privat, p.extension().is_some_and(|e| e == "age")) {
+            (Some(id), true) => match age::decrypt(id, &roh) {
+                Ok(k) => String::from_utf8_lossy(&k).into_owned(),
+                Err(_) => {
+                    unlesbar += 1;
+                    continue;
+                }
+            },
+            _ => String::from_utf8_lossy(&roh).into_owned(),
+        };
+        let mut zeilen = Vec::new();
+        let mut verworfen = 0;
+        for l in text.lines().filter(|l| !l.trim().is_empty()) {
+            match pruefen(l) {
+                Some(z) => zeilen.push(z),
+                None => verworfen += 1,
+            }
+        }
+        berichte.push(Bericht { name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), zeilen, verworfen });
+    }
+    let text = bericht(&berichte, unlesbar);
+    let ziel = ausgabe.unwrap_or_else(|| if ordner.is_dir() { ordner.join("bericht.md") } else { PathBuf::from("bericht.md") });
+    std::fs::write(&ziel, &text)?;
+    let befunde: usize = berichte.iter().map(|b| b.zeilen.iter().filter(|z| matches!(z.inhalt, Inhalt::Befund(_))).count()).sum();
+    println!("{} Berichte, {} Befunde. Auswertung: {}", berichte.len(), befunde, ziel.display());
+    Ok(())
+}
+
+/// Ein Ereignis kurz: Name und Felder („SOLOIST_ENDE signal=9 laufzeit_s=42“)
+fn kurz(e: &Ereignis) -> String {
+    let v = serde_json::to_value(e).unwrap_or(Value::Null);
+    let mut s = v["e"].as_str().unwrap_or("?").to_string();
+    if let Some(o) = v.as_object() {
+        for (k, w) in o.iter().filter(|(k, _)| *k != "e") {
+            let w = match w {
+                Value::String(x) => x.clone(),
+                other => other.to_string(),
+            };
+            let _ = write!(s, " {k}={w}");
+        }
+    }
+    s
+}
+
+fn prozent(teil: usize, ganz: usize) -> String {
+    (teil * 100).checked_div(ganz).map_or_else(|| "–".into(), |p| format!("{p} %"))
+}
+
+fn name<T: serde::Serialize>(x: &T) -> String {
+    serde_json::to_value(x).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "?".into())
+}
+
+fn median(mut v: Vec<u64>) -> String {
+    if v.is_empty() {
+        return "–".into();
+    }
+    v.sort_unstable();
+    format!("{} ms (n={}, 90 %: {} ms)", v[v.len() / 2], v.len(), v[(v.len() * 9 / 10).min(v.len() - 1)])
+}
+
+/// Merkmale eines Zustands, die oft mit Problemen zusammenhängen
+fn merkmale(z: &Zustand) -> Vec<&'static str> {
+    let mut m = Vec::new();
+    if z.netz.signal == Some(SignalStufe::Schwach) {
+        m.push("WLAN schwach");
+    }
+    if !z.netz.wlan {
+        m.push("kein WLAN");
+    }
+    if z.netz.internet == Some(false) {
+        m.push("kein Internet");
+    }
+    if z.system.unterspannung == Some(true) || z.system.unterspannung_seit_start == Some(true) {
+        m.push("Unterspannung");
+    }
+    if z.system.ram_frei_mb.is_some_and(|r| r <= 50) {
+        m.push("Speicher knapp");
+    }
+    if z.system.temp_c.is_some_and(|t| t >= 70) {
+        m.push("warm (≥ 70 °C)");
+    }
+    m
+}
+
+fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
+    let mut o = String::new();
+    let zeilen: usize = berichte.iter().map(|b| b.zeilen.len()).sum();
+    let verworfen: usize = berichte.iter().map(|b| b.verworfen).sum();
+    let _ = writeln!(o, "# ZePoBox – Auswertung der Diagnose\n");
+    let _ = writeln!(o, "- Berichte: {} (nicht entschlüsselbar: {unlesbar})", berichte.len());
+    let _ = writeln!(o, "- Zeilen: {zeilen} geprüft, {verworfen} verworfen (passten nicht zum Format)");
+
+    // Köpfe
+    let mut versionen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut boards: BTreeMap<String, usize> = BTreeMap::new();
+    let mut laeufe = 0;
+    for b in berichte {
+        for z in &b.zeilen {
+            if let Inhalt::Kopf(Kopf { version, board, .. }) = &z.inhalt {
+                *versionen.entry(version.clone()).or_default() += 1;
+                *boards.entry(name(board)).or_default() += 1;
+                laeufe += 1;
+            }
+        }
+    }
+    let _ = writeln!(o, "- Programmstarts/Tage (Köpfe): {laeufe}");
+    let _ = writeln!(o, "- Versionen: {}", versionen.iter().map(|(v, n)| format!("{v} ({n})")).collect::<Vec<_>>().join(", "));
+    let _ = writeln!(o, "- Boards: {}\n", boards.iter().map(|(v, n)| format!("{v} ({n})")).collect::<Vec<_>>().join(", "));
+
+    // Befunde mit Ablauf davor
+    struct Fall<'a> {
+        bericht: &'a str,
+        lauf: u32,
+        t: u64,
+        vorher: Vec<(u64, Ereignis)>,
+        ursache: Ursache,
+        sicher: Sicher,
+        zustand: Zustand,
+        version: String,
+    }
+    let mut faelle: BTreeMap<Befund, Vec<Fall>> = BTreeMap::new();
+    let mut alle_zustaende = Vec::new();
+    let mut heilungen: BTreeMap<(String, String), (usize, usize, Vec<u64>)> = BTreeMap::new();
+    let mut soloist_ende: BTreeMap<String, usize> = BTreeMap::new();
+    let mut start_ms: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let mut ws_ms = Vec::new();
+    let mut meldungen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut befunde_je_version: BTreeMap<String, usize> = BTreeMap::new();
+    for b in berichte {
+        let mut je_lauf: HashMap<u32, Vec<(u64, Ereignis)>> = HashMap::new();
+        let mut version = String::from("?");
+        let mut version_je_lauf: HashMap<u32, String> = HashMap::new();
+        for z in &b.zeilen {
+            match &z.inhalt {
+                Inhalt::Kopf(k) => {
+                    version = k.version.clone();
+                    version_je_lauf.insert(z.lauf, version.clone());
+                }
+                Inhalt::Ereignis(e) => {
+                    je_lauf.entry(z.lauf).or_default().push((z.t, e.clone()));
+                    match e {
+                        Ereignis::HeilungErgebnis { fuer, massnahme, geholfen, ms } => {
+                            let h = heilungen.entry((name(fuer), name(massnahme))).or_default();
+                            h.0 += 1;
+                            if *geholfen {
+                                h.1 += 1;
+                                h.2.push(*ms);
+                            }
+                        }
+                        Ereignis::SoloistEnde { code, signal, .. } => {
+                            *soloist_ende.entry(format!("Code {} / Signal {}", code.map_or("–".into(), |c| c.to_string()), signal.map_or("–".into(), |s| s.to_string()))).or_default() += 1;
+                        }
+                        Ereignis::WiedergabeLaeuft { quelle, ms } => start_ms.entry(name(quelle)).or_default().push(*ms),
+                        Ereignis::SoloistWsAdresse { ms } => ws_ms.push(*ms),
+                        Ereignis::Meldung { von, muster, abdruck } => {
+                            *meldungen.entry(format!("{} · {} · {}", name(von), name(muster), abdruck.clone().unwrap_or_default())).or_default() += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                Inhalt::Zustand(zu) => alle_zustaende.push(zu.clone()),
+                _ => {}
+            }
+        }
+        for z in &b.zeilen {
+            if let Inhalt::Befund(bz) = &z.inhalt {
+                let v = version_je_lauf.get(&z.lauf).cloned().unwrap_or_else(|| version.clone());
+                *befunde_je_version.entry(v.clone()).or_default() += 1;
+                let vorher = je_lauf
+                    .get(&z.lauf)
+                    .map(|l| l.iter().filter(|(t, _)| *t >= bz.vorher_ab_t && *t <= z.t + 2_000).cloned().collect())
+                    .unwrap_or_default();
+                faelle.entry(bz.b).or_default().push(Fall {
+                    bericht: &b.name,
+                    lauf: z.lauf,
+                    t: z.t,
+                    vorher,
+                    ursache: bz.ursache,
+                    sicher: bz.sicher,
+                    zustand: bz.zustand.clone(),
+                    version: v,
+                });
+            }
+        }
+    }
+
+    let gesamt: usize = faelle.values().map(Vec::len).sum();
+    let unklar: usize = faelle.values().flatten().filter(|f| f.ursache == Ursache::Unklar).count();
+    let _ = writeln!(o, "## Befunde\n");
+    let _ = writeln!(o, "{gesamt} Befunde, davon **{} ohne erkannte Ursache** (Ziel: unter 10 %).\n", prozent(unklar, gesamt));
+    let _ = writeln!(o, "| Befund | Anzahl | Ursachen | sicher |");
+    let _ = writeln!(o, "|---|---:|---|---|");
+    let mut sortiert: Vec<_> = faelle.iter().collect();
+    sortiert.sort_by_key(|(_, f)| std::cmp::Reverse(f.len()));
+    for (b, f) in &sortiert {
+        let mut u: BTreeMap<String, usize> = BTreeMap::new();
+        for x in f.iter() {
+            *u.entry(name(&x.ursache)).or_default() += 1;
+        }
+        let hoch = f.iter().filter(|x| x.sicher == Sicher::Hoch).count();
+        let _ = writeln!(
+            o,
+            "| {} | {} | {} | {} hoch |",
+            name(*b),
+            f.len(),
+            u.iter().map(|(k, n)| format!("{k} {}", prozent(*n, f.len()))).collect::<Vec<_>>().join(", "),
+            prozent(hoch, f.len())
+        );
+    }
+
+    let _ = writeln!(o, "\n## Je Version\n");
+    let _ = writeln!(o, "| Version | Starts/Tage | Befunde | je Start |");
+    let _ = writeln!(o, "|---|---:|---:|---:|");
+    for (v, n) in &versionen {
+        let bf = befunde_je_version.get(v).copied().unwrap_or(0);
+        let _ = writeln!(o, "| {v} | {n} | {bf} | {:.1} |", bf as f64 / (*n).max(1) as f64);
+    }
+
+    let _ = writeln!(o, "\n## Zusammenhänge\n");
+    let _ = writeln!(o, "Anteil der Befunde mit diesem Umstand, verglichen mit allen gemessenen Zuständen (Grundrate).\n");
+    let alle: Vec<&str> = ["WLAN schwach", "kein WLAN", "kein Internet", "Unterspannung", "Speicher knapp", "warm (≥ 70 °C)"].to_vec();
+    let grund = |m: &str| prozent(alle_zustaende.iter().filter(|z| merkmale(z).contains(&m)).count(), alle_zustaende.len());
+    let _ = writeln!(o, "| Befund | {} |", alle.join(" | "));
+    let _ = writeln!(o, "|---|{}|", alle.iter().map(|_| "---:").collect::<Vec<_>>().join("|"));
+    let _ = writeln!(o, "| *Grundrate* | {} |", alle.iter().map(|m| grund(m)).collect::<Vec<_>>().join(" | "));
+    for (b, f) in &sortiert {
+        let werte: Vec<String> = alle.iter().map(|m| prozent(f.iter().filter(|x| merkmale(&x.zustand).contains(m)).count(), f.len())).collect();
+        let _ = writeln!(o, "| {} | {} |", name(*b), werte.join(" | "));
+    }
+
+    let _ = writeln!(o, "\n## Abläufe vor den Befunden\n");
+    for (b, f) in &sortiert {
+        let _ = writeln!(o, "### {} ({})\n", name(*b), f.len());
+        // Welche Ereignisse kamen davor, in wie vielen Fällen?
+        let mut haeufig: BTreeMap<String, usize> = BTreeMap::new();
+        for x in f.iter() {
+            let mut gesehen: Vec<String> = x.vorher.iter().map(|(_, e)| e.name()).collect();
+            gesehen.sort();
+            gesehen.dedup();
+            for g in gesehen {
+                *haeufig.entry(g).or_default() += 1;
+            }
+        }
+        let mut h: Vec<_> = haeufig.into_iter().collect();
+        h.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let _ = writeln!(o, "In der Minute davor: {}\n", h.iter().take(8).map(|(k, n)| format!("{k} ({})", prozent(*n, f.len()))).collect::<Vec<_>>().join(", "));
+        for (i, x) in f.iter().take(3).enumerate() {
+            let _ = writeln!(o, "Beispiel {} – {} · Lauf {} · Version {} · Ursache {} ({})\n", i + 1, x.bericht, x.lauf, x.version, name(&x.ursache), name(&x.sicher));
+            let _ = writeln!(o, "```");
+            for (t, e) in &x.vorher {
+                let _ = writeln!(o, "{:>+9.1} s  {}", (*t as f64 - x.t as f64) / 1000.0, kurz(e));
+            }
+            let _ = writeln!(o, "{:>+9.1} s  >>> {}", 0.0, name(*b));
+            let _ = writeln!(o, "Zustand: {}", serde_json::to_string(&x.zustand).unwrap_or_default());
+            let _ = writeln!(o, "```\n");
+        }
+    }
+
+    let _ = writeln!(o, "## Selbstheilung\n");
+    let _ = writeln!(o, "| für | Maßnahme | Versuche | geholfen | Dauer bis es lief |");
+    let _ = writeln!(o, "|---|---|---:|---:|---|");
+    for ((fuer, m), (n, ok, ms)) in &heilungen {
+        let _ = writeln!(o, "| {fuer} | {m} | {n} | {} | {} |", prozent(*ok, *n), median(ms.clone()));
+    }
+
+    let _ = writeln!(o, "\n## Spotify\n");
+    let _ = writeln!(o, "- WebSocket-Adresse nach dem Start: {}", median(ws_ms));
+    let _ = writeln!(o, "- Soloist beendet:");
+    for (k, n) in &soloist_ende {
+        let _ = writeln!(o, "  - {k}: {n}");
+    }
+    let _ = writeln!(o, "\n## Zeit vom Antippen bis es läuft\n");
+    for (q, v) in &start_ms {
+        let _ = writeln!(o, "- {q}: {}", median(v.clone()));
+    }
+    let _ = writeln!(o, "\n## Meldungen von Soloist und mpv\n");
+    let mut m: Vec<_> = meldungen.into_iter().collect();
+    m.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    for (k, n) in m.iter().take(30) {
+        let _ = writeln!(o, "- {n} × {k}");
+    }
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fremde_felder_werden_verworfen() {
+        assert!(pruefen(r#"{"lauf":1,"t":5,"art":"ereignis","e":"SOLOIST_START"}"#).is_some());
+        // zusätzliches Feld
+        assert!(pruefen(r#"{"lauf":1,"t":5,"art":"ereignis","e":"SOLOIST_START","titel":"Erfundenes Hörspiel"}"#).is_none());
+        // Text, wo keiner sein darf
+        assert!(pruefen(r#"{"lauf":1,"t":5,"art":"ereignis","e":"MELDUNG","von":"soloist","muster":"unbekannt","abdruck":"error Lea"}"#).is_none());
+        assert!(pruefen(r#"{"lauf":1,"t":5,"art":"ereignis","e":"MELDUNG","von":"soloist","muster":"unbekannt","abdruck":"error ‹›"}"#).is_some());
+        assert!(pruefen(r#"{"lauf":1,"t":5,"art":"ereignis","e":"PANIK","datei":"/home/lea/x.rs","zeile":3}"#).is_none());
+        assert!(pruefen("kein json").is_none());
+    }
+
+    #[test]
+    fn bericht_mit_ablauf() {
+        let text = [
+            r#"{"lauf":1,"t":0,"art":"kopf","v":1,"version":"c392d72","board":"pi3","display":"ws-43","mupihat":true}"#,
+            r#"{"lauf":1,"t":1000,"art":"ereignis","e":"SOLOIST_START"}"#,
+            r#"{"lauf":1,"t":50000,"art":"ereignis","e":"OOM_KILL","anzahl":1}"#,
+            r#"{"lauf":1,"t":50010,"art":"ereignis","e":"SOLOIST_ENDE","signal":9,"laufzeit_s":49}"#,
+            r#"{"lauf":1,"t":50020,"art":"befund","b":"SPOTIFY_ABSTURZ","ursache":"SPEICHER","sicher":"hoch","vorher_ab_t":0,"zustand":{"netz":{"wlan":true},"system":{},"ton":{"ausgang":"lautsprecher"},"spotify":{"zustand":"bereit"}}}"#,
+        ];
+        let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
+        let o = bericht(&[Bericht { name: "a.age".into(), zeilen, verworfen: 0 }], 0);
+        assert!(o.contains("| SPOTIFY_ABSTURZ | 1 | SPEICHER 100 %"));
+        assert!(o.contains("OOM_KILL anzahl=1"));
+        assert!(o.contains("Code – / Signal 9: 1"));
+    }
+}

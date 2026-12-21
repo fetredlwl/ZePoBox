@@ -119,6 +119,8 @@ pub struct Snapshot {
     pub items: usize,
     /// Spielzeit: Zustand, Restzeit, Ruhezeit
     pub playtime: crate::playtime::Status,
+    /// Fehlerberichte: Die Eltern wurden schon gefragt (sonst Hinweis auf der Startseite)
+    pub diagnose_gefragt: bool,
 }
 
 pub type Shared = Arc<RwLock<Snapshot>>;

@@ -1,0 +1,397 @@
+# Konzept: Diagnose für die ZePoBox
+
+Stand: 21.12.2026 · Status: **Vorschlag**, noch nicht gebaut.
+
+## 0. Ziel
+
+Heute läuft die Fehlersuche so: Auf der Box hakt etwas (meist Spotify), das Protokoll wird kopiert und von Hand
+ausgewertet. Das ist mühsam, und im Protokoll stehen Dinge, die die Box nicht verlassen sollen.
+
+**Ziel:** Die Box schreibt selbst eine **Diagnose-Datei**, die alles enthält, was man zur Fehlersuche braucht, aber
+nichts über die Familie, das Kind oder die gehörten Inhalte. Mit dieser Datei soll man:
+
+1. **jedes Problem bemerken**, auch solche, an die beim Programmieren niemand gedacht hat,
+2. **die Ursache erkennen**, ohne das Protokoll zu lesen (Ablauf, Zeiten, Exit-Codes, Zustand von Netz, Speicher,
+   Ton),
+3. **die Software automatisch verbessern**: Die Datei wird maschinell ausgewertet, bekannte Fehler heilt die Box
+   selbst, und aus einem Fehlerablauf wird ein Testfall.
+
+Diese Datei soll die Protokolle bei der Fehlersuche ersetzen. Sie kann ohne Bedenken weitergegeben werden, auch zur
+Auswertung mit einer KI, weil nichts Persönliches darin steht.
+
+## 1. Grundsätze
+
+| Grundsatz | Bedeutung |
+|---|---|
+| **Kein Fernzugang** | Kein SSH, kein Tunnel, keine Befehle von außen. Die Diagnose ist eine Einbahnstraße. |
+| **Datenschutz zuerst** | Im Zweifel wird ein Wert **nicht** erhoben. |
+| **Nur festgelegte Werte** | Jeder Eintrag besteht aus Codes und Zahlen, die im Programm fest definiert sind. **Kein Protokolltext**, keine Meldungen von Soloist/mpv im Wortlaut (Ausnahme mit Wortliste: Abschnitt 5). |
+| **Keine Kennung** | Kein Name, keine Geräte-Nummer, keine IP, kein WLAN-Name, keine MAC, keine Uhrzeit, kein Datum. |
+| **Nichts über Inhalte** | Keine Titel, Sender, Podcasts, Spotify-Kennungen, Kacheln, Suchbegriffe. Nur die **Art** („Spotify-Album“, „Podcast“, „Radio“). |
+| **Eltern entscheiden** | Die Datei bleibt auf der Box. Senden ist ab Werk an, die Eltern werden bei der Einrichtung **einmal ausdrücklich gefragt** und können es jederzeit abschalten (Abschnitt 8). |
+
+### Warum keine Protokolle
+
+Im Protokoll stehen schon heute: jede Zeile, die Soloist ausgibt, im Wortlaut (`soloist: …`, darin z. B. der
+Gerätename der Box, oft mit dem Namen des Kindes), Fehlermeldungen von Soloist (`Soloist meldet: …`), Namen der
+Home-Assistant-Geräte, Adressen von Feeds und Streams. Ein Filter für freien Text ist nie vollständig. Deshalb
+verlässt Protokolltext die Box nie. Die Diagnose misst **zusätzlich** an denselben Stellen, aber in festen Feldern.
+
+## 2. Bausteine
+
+```
+ Programmteile (Soloist, mpv, Ton, Netz, Oberfläche …)
+        │  diagnose::ereignis(…)        nur Codes + Zahlen
+        ▼
+ ┌────────────────────────────────────────────────────────────┐
+ │ Flugschreiber   Ringpuffer: Ereignisse mit Zeit seit Start  │
+ │ Zustand         Netz · Speicher · Temperatur · Strom · Ton  │◄── alle 10 s gemessen
+ │ Befund-Regeln   erkennen Fehlerbilder + vermutliche Ursache │
+ │ Selbstheilung   bekannte Fehler beheben, Erfolg messen      │
+ └────────────────────────────────────────────────────────────┘
+        │
+        ▼
+ Diagnose-Datei (/var/lib/zepobox/diagnose/*.jsonl, max. 7 Tage, max. 2 MB)
+        │
+        ├──► Eltern-Seite „Zustand“ (Ampel, Klartext, Herunterladen)
+        ├──► Home Assistant (Sensoren, nur im Heimnetz)
+        └──► Auswerte-Werkzeug (am PC): Bericht, Ursachen, Testfälle
+```
+
+### 2.1 Flugschreiber (Ereignisse)
+
+Jedes Ereignis ist eine Zeile mit:
+
+- `t`: Millisekunden seit Programmstart, `lauf`: Nummer des Programmstarts (zählt hoch, damit man Neustarts sieht),
+- `e`: Ereignis-Code aus einer festen Liste (`enum` im Code),
+- Zusatzfelder, ausschließlich **Zahlen, Ja/Nein oder Werte aus festen Listen**.
+
+Erfasst wird **der Ablauf**, nicht nur das Ergebnis: Befehl gegeben → Antwort nach x ms → Zustand gewechselt →
+Verbindung weg → Prozess beendet mit Code/Signal. Genau das, was man heute im Protokoll von Hand nachverfolgt.
+
+Beispiele für Ereignisse (Auswahl, vollständige Liste im Code):
+
+| Bereich | Ereignisse |
+|---|---|
+| Bedienung | `KACHEL_GETIPPT` (Art: Spotify-Album/Playlist/Künstler/Podcast/ARD/Radio), `TASTE` (Play/Pause/Weiter/Zurück), `MEHRFACH_GETIPPT` (gleiche Kachel ≥ 3× in 10 s – Hinweis auf „nichts passiert“) |
+| Wiedergabe | `WIEDERGABE_ANGEFORDERT`, `WIEDERGABE_LAEUFT` (+ ms seit Anforderung), `WIEDERGABE_PAUSE`, `WIEDERGABE_ENDE` (Grund: Ende des Inhalts / Benutzer / Schlaftimer / Spielzeit / Ausschalten / anderes Gerät / **unerwartet**) |
+| Soloist | `SOLOIST_START`, `SOLOIST_WS_ADRESSE` (+ ms), `SOLOIST_WS_VERBUNDEN`, `SOLOIST_WS_GETRENNT` (Art: Close / Fehler / Ende), `SOLOIST_ANMELDUNG` (angemeldet ja/nein), `SOLOIST_MELDUNG` (Muster-Nummer, siehe 5), `SOLOIST_ENDE` (Exit-Code **oder Signal**, Laufzeit), `SOLOIST_LADEN` (Ergebnis), `SOLOIST_ABGELAUFEN` |
+| mpv | `MPV_START`, `MPV_BEREIT`, `MPV_ENDE` (Code/Signal), `STREAM_PUFFERT` (+ Dauer), `STREAM_FEHLER` (Art: Netz / HTTP-Status-Klasse / Format) |
+| Ton | `AUSGANG` (Lautsprecher/Bluetooth), `PW_KNOTEN_FEHLT`, `TON_STILL` (Wiedergabe läuft, aber kein Signal) |
+| Netz | `WLAN_WEG`, `WLAN_DA` (+ Signalstufe), `INTERNET_WEG`, `DNS_FEHLER`, `INTERNET_DA` |
+| System | `UNTERSPANNUNG`, `DROSSELUNG`, `SPEICHER_KNAPP`, `OOM_KILL` (welcher Prozess: ZePoBox/Soloist/mpv), `SD_FEHLER` (Datei-Art), `APP_START`, `APP_ABSTURZ` (Code-Stelle), `UI_HAENGT` (+ ms) |
+| Wartung | `UPDATE` (Schritt, Ergebnis), `NACHTWARTUNG` |
+
+**Nicht erfasst:** Uhrzeiten, Datum, Titel, Kachel-Nummer, Lautstärke, Spielzeit-Regeln, wer bedient hat.
+
+### 2.2 Zustand (Schnappschuss)
+
+Alle 10 s misst die Box einige Werte und hängt sie **an jeden Befund** an (Abschnitt 3). Damit sieht man bei jedem
+Fehler sofort die Umstände:
+
+| Feld | Werte |
+|---|---|
+| `netz` | WLAN verbunden, Signalstufe (gut/mittel/schwach), DNS ok, letzter erfolgreicher Internet-Test vor x s |
+| `system` | Temperatur (5-°C-Stufen), freier Arbeitsspeicher (25-MB-Stufen), Last, Unterspannung jetzt/seit Start, gedrosselt |
+| `ton` | Ausgang, PipeWire-Knoten von Soloist/mpv vorhanden, Signal fließt ja/nein |
+| `spotify` | Zustand (kein Schlüssel / startet / nicht gekoppelt / bereit / defekt), Alter des Soloist-Builds in Tagen, Soloist läuft seit x s, WebSocket verbunden seit x s |
+| `wiedergabe` | Quelle (Art), Status, Position läuft ja/nein |
+
+Quellen auf der Box: `/sys/class/thermal`, `vcgencmd get_throttled`, `/proc/meminfo`, `memory.events` der
+eigenen cgroup (`oom_kill`-Zähler), `wpctl status`/PipeWire, NetworkManager, eigener Zustand.
+
+## 3. Befunde: Probleme erkennen und Ursachen zuordnen
+
+Ein **Befund** ist ein erkanntes Fehlerbild. Regeln im Programm werten den Flugschreiber aus und schreiben einen
+Befund mit vermutlicher **Ursache**, **Sicherheit** (hoch/mittel/unklar), den **letzten Ereignissen davor**
+(Verweis), dem **Zustand** und der **Selbstheilung** samt Ergebnis.
+
+### 3.1 Der Fang für alles Unbekannte
+
+Damit **jedes** Problem auffällt, nicht nur die vorhergesehenen, gibt es zwei allgemeine Regeln:
+
+- **`STOPP_UNERWARTET`**: Wiedergabe lief und endet, ohne dass ein bekannter Grund vorliegt (Ende des Inhalts,
+  Benutzer, Schlaftimer, Spielzeit, Ausschalten, anderes Gerät). Das ist aus Sicht des Kindes „es hört einfach auf“.
+- **`START_OHNE_TON`**: Wiedergabe angefordert, aber nach 10 s läuft nichts (oder läuft ohne Ton).
+
+Findet keine speziellere Regel eine Ursache, bleibt der Befund mit Ursache **`UNKLAR`** stehen. Der Anteil
+`UNKLAR` ist die wichtigste Kennzahl: Er zeigt, wo noch Messpunkte fehlen (Abschnitt 7.3).
+
+### 3.2 Spotify (erster Schwerpunkt)
+
+Messpunkte im heutigen Code (`src/soloist.rs`): `supervise` (Laden, Start, Neustart mit Wartezeit), `run_once`
+(Prozess, WebSocket-Adresse, Verbindung, Ende), `Session::on_message` (`auth_state`, `playback_state`,
+`device_changed`, `error`), `on_tick` (Weiterhören).
+
+**Lücke heute:** `status.code()` ist `None`, wenn Soloist durch ein Signal beendet wurde (z. B. vom Kernel wegen
+Speichermangel). Im Protokoll steht dann nur „Code None“. Die Diagnose speichert zusätzlich das Signal
+(`ExitStatusExt::signal`) und vergleicht den `oom_kill`-Zähler der cgroup vorher/nachher.
+
+| Befund | Erkennung | Mögliche Ursachen (automatisch geprüft) | Selbstheilung |
+|---|---|---|---|
+| `SPOTIFY_STARTET_NICHT` | Soloist endet, bevor die WebSocket-Adresse da ist, oder 20 s keine Adresse | Exit-Code 10 → abgelaufen · Meldungs-Muster „Schlüssel“ → Schlüssel · kein Internet · Datei fehlt/kaputt | neu laden (abgelaufen/kaputt), sonst Neustart mit Wartezeit |
+| `SPOTIFY_ABSTURZ` | Soloist endet, während die Box läuft | Signal 9 + `oom_kill` gestiegen → **Speicher** · Signal 11 → Absturz in Soloist · Exit-Code ≠ 0 + Muster | Neustart; bei Speicher: Cover-Cache leeren, Befund „Speicher“ |
+| `SPOTIFY_WS_ABBRUCH` | WebSocket weg, Prozess lebt | Last/Speicher hoch · Soloist hängt (keine Antwort auf Ping) | neu verbinden (gibt es), nach 3 Fehlschlägen Soloist neu starten |
+| `SPOTIFY_NICHT_ANGEMELDET` | `auth_state logged_in=false` oder Meldung „authentic…“ | Kopplung verloren · Schlüssel widerrufen | Eltern-Hinweis „neu koppeln“ |
+| `SPOTIFY_BEFEHL_OHNE_ANTWORT` | `play` gesendet, nach 10 s kein `playback_state`/`track_changed` | Netz (DNS/Internet-Test) · Soloist hängt | Befehl einmal wiederholen, dann Soloist neu starten |
+| `SPOTIFY_POSITION_STEHT` | Status „spielt“, Position bewegt sich > 10 s nicht | Netz schwach/weg · Puffer | 30 s abwarten, dann `play` erneut ab aktueller Stelle |
+| `SPOTIFY_SPIELT_STUMM` | Status „spielt“, Position läuft, aber PipeWire-Knoten fehlt oder kein Signal | falscher Ausgang · Bluetooth getrennt · PipeWire neu gestartet | Ausgang neu setzen, sonst Soloist neu starten |
+| `SPOTIFY_ANDERES_GERAET` | `device_changed is_active=false` | jemand hat Spotify auf ein anderes Gerät geholt (kein Fehler, aber wichtig zur Abgrenzung) | keine |
+| `SPOTIFY_WEITERHOEREN_HING` | `on_tick` gibt auf | Titel nicht gefunden · Soloist langsam | ab aktueller Stelle spielen (gibt es) |
+| `SPOTIFY_ERNEUERN_FEHLER` | Laden des neuen Builds misslingt | Netz · Platz · Prüfung | später erneut, Eltern-Hinweis bei Ablauf |
+
+Jede Selbstheilung wird als Ereignis `HEILUNG` mit Ergebnis (`geholfen` ja/nein, Dauer) gespeichert. So sieht man,
+welche Maßnahmen wirken, und kann unwirksame ersetzen.
+
+### 3.3 Weitere Bereiche
+
+Nach demselben Muster, später: Podcasts/ARD/Radio (mpv: Start, Puffern, Abbruch, HTTP-Klasse), Bluetooth (Trennung,
+Lautstärke gekappt), WLAN (Abbrüche, Signal), Oberfläche (hängt, Startzeit), Updates, Home Assistant.
+
+## 4. Die Diagnose-Datei
+
+- Format **JSON Lines** (eine Zeile je Eintrag), eine Datei je Tag, `diagnose/tag-0.jsonl` (heute) bis
+  `tag-6.jsonl`; danach gelöscht. Höchstens 2 MB insgesamt, sonst werden die ältesten Ereignisse verworfen (Befunde
+  bleiben).
+- Zeilenarten: `kopf` (einmal je Programmstart), `ereignis`, `zustand` (nur bei Änderung), `befund`, `zaehler`
+  (Tagessummen).
+- Kein Datum: Die Datei heißt „Tag 0, −1, …“, die Zeit ist „ms seit Programmstart“.
+- Format mit Versionsnummer (`v`), beschrieben als JSON-Schema im Repository (`docs/diagnose-schema.json`).
+
+Beispiel (erfundene Werte): Spotify hört auf, Ursache Speicher.
+
+```json
+{"art":"kopf","v":1,"lauf":4,"version":"c392d72","board":"pi3","display":"ws-43","mupihat":true,"soloist_alter_tage":12}
+{"art":"ereignis","lauf":4,"t":5120,"e":"SOLOIST_START"}
+{"art":"ereignis","lauf":4,"t":6890,"e":"SOLOIST_WS_ADRESSE","ms":1770}
+{"art":"ereignis","lauf":4,"t":7010,"e":"SOLOIST_ANMELDUNG","angemeldet":true}
+{"art":"ereignis","lauf":4,"t":912400,"e":"KACHEL_GETIPPT","quelle":"spotify_album"}
+{"art":"ereignis","lauf":4,"t":913950,"e":"WIEDERGABE_LAEUFT","ms":1550}
+{"art":"zustand","lauf":4,"t":2410000,"system":{"temp_c":60,"ram_frei_mb":50,"unterspannung":false},"netz":{"signal":"mittel","dns_ok":true}}
+{"art":"ereignis","lauf":4,"t":2433120,"e":"SOLOIST_WS_GETRENNT","wie":"ende"}
+{"art":"ereignis","lauf":4,"t":2433180,"e":"SOLOIST_ENDE","code":null,"signal":9,"laufzeit_s":2428}
+{"art":"ereignis","lauf":4,"t":2433190,"e":"OOM_KILL","prozess":"soloist"}
+{"art":"befund","lauf":4,"t":2433200,"b":"SPOTIFY_ABSTURZ","ursache":"SPEICHER","sicher":"hoch","vorher_ab_t":2410000,"heilung":"SOLOIST_NEUSTART"}
+{"art":"ereignis","lauf":4,"t":2441900,"e":"HEILUNG","fuer":"SPOTIFY_ABSTURZ","geholfen":true,"ms":8700}
+```
+
+## 5. Meldungen von Soloist und mpv (Muster mit Wortliste)
+
+Soloist und mpv geben freien Text aus (`stderr`, WebSocket-`error`). Darin steckt oft die eigentliche Ursache, aber
+auch Gerätename, Adressen, Titel. Lösung, auf der Box:
+
+1. **Bekannte Meldungen** werden über Muster einer **Muster-Nummer** zugeordnet (`SOLOIST_MELDUNG muster=17`
+   = „Schlüssel ungültig“). Die Muster stehen im Code.
+2. **Unbekannte Meldungen** werden zu einem **Abdruck** gemacht: Jedes Wort, das **nicht** in einer festen,
+   geprüften Liste technischer Wörter steht (`error`, `failed`, `timeout`, `websocket`, `pipewire`, `session`,
+   `token`, `expired`, …, ca. 300 Wörter), wird durch `‹›` ersetzt, Zahlen durch `#`, Adressen und Pfade ganz
+   entfernt. Beispiel:
+   `error audio: pipewire stream error: no target node ‹›` – der Name des Geräts ist weg, die Ursache bleibt lesbar.
+3. Ein Abdruck wird nur gespeichert, wenn er höchstens 20 Wörter hat; gleiche Abdrücke werden gezählt.
+
+So bleibt die Wortliste die einzige Quelle für Text in der Datei, und neue Fehlerarten fallen trotzdem auf.
+Erscheint ein neuer Abdruck öfter, wird daraus beim nächsten Update ein Muster mit eigener Nummer.
+
+## 6. Auswertung und Automatisierung
+
+### 6.1 Auswerte-Werkzeug (am PC)
+
+Ein kleines Programm im Repository (`zepobox --diagnose-auswerten <ordner>` oder eigenes Werkzeug unter `tools/`)
+liest eine oder mehrere Diagnose-Dateien und schreibt einen Bericht:
+
+- **Befunde nach Häufigkeit**, je Version und Board,
+- **typische Abläufe** vor jedem Befund (welche Ereignisse kamen in den 60 s davor, wie oft),
+- **Zusammenhänge**: Befund vs. WLAN-Signal, Unterspannung, freier Speicher, Temperatur, Alter des Soloist-Builds,
+- **Selbstheilung**: Erfolgsquote je Maßnahme,
+- **Lücken**: Anteil `UNKLAR`, neue Abdrücke von Soloist/mpv,
+- **Vergleich vorher/nachher** nach einem Update.
+
+### 6.2 Ablauf bei einem Problem
+
+```
+ Box hakt ─► Eltern-Seite „Zustand“ zeigt Befund ─► Diagnose-Datei herunterladen
+     ▲                                                        │
+     │                                                        ▼
+ Update mit Fix ◄── Testfall + Fix im Code ◄── Auswertung (Werkzeug, gern mit KI)
+```
+
+1. Statt Protokolle zu kopieren, wird **die Diagnose-Datei** weitergegeben. Sie kann ohne Bedenken zur Auswertung
+   an eine KI gehen, weil nichts Persönliches darin steht.
+2. Aus dem Ablauf vor einem Befund wird ein **Testfall**: Das Werkzeug schneidet die Ereignisse aus, und der
+   Ersatz-Abspieler (`src/sim.rs`) bzw. die `Session`-Tests in `src/soloist.rs` spielen sie mit erfundenen Titeln
+   nach. Der Test schlägt fehl, bis der Fix da ist, und schützt danach vor Rückfällen.
+3. Nach dem Update zeigt die Auswertung, ob der Befund seltener wird und ob die Selbstheilung greift.
+
+### 6.3 Neue Regeln ohne Protokoll
+
+Wenn `UNKLAR` häufig auftritt: Das Werkzeug zeigt die Ereignisse davor. Fehlt dort die entscheidende Information,
+kommt ein neuer Messpunkt oder eine neue Regel dazu. Die Diagnose wird so Schritt für Schritt vollständiger.
+
+## 7. Einführung: Abgleich mit den Protokollen
+
+Damit die Diagnose die Protokolle wirklich ersetzt, gibt es eine **Abgleich-Phase** auf den eigenen Boxen:
+
+1. Flugschreiber, Zustand und Spotify-Regeln bauen (Abschnitte 2–3.2).
+2. Wie bisher: Wenn Spotify hakt, wird das Protokoll lokal ausgewertet. **Zusätzlich** wird geprüft: Hat die
+   Diagnose-Datei denselben Befund mit derselben Ursache gefunden?
+3. Wenn nein → Lücke. Messpunkt oder Regel ergänzen, Testfall schreiben.
+4. **Ziel:** Jedes Problem aus dem Protokoll steht auch in der Diagnose-Datei, und der Anteil `UNKLAR` liegt unter
+   10 %. Danach werden Protokolle nur noch im Ausnahmefall lokal angesehen.
+
+Gleichzeitig wird das Protokoll selbst sparsamer: Soloist-Ausgaben im Wortlaut nur noch auf Stufe `debug`, nicht
+mehr bei `info`.
+
+## 8. Wohin die Datei geht
+
+| Weg | Wer sieht es | Wann |
+|---|---|---|
+| **Eltern-Seite „Zustand“** | Eltern, im Heimnetz | sofort: Ampel je Baustein, Befunde der letzten 7 Tage im Klartext mit **einem Satz und einem Knopf, der hilft** („Die Box bekommt zu wenig Strom. Bitte ein Netzteil mit mind. 2,5 A verwenden.“), Selbsttest, Knopf „Diagnose-Datei herunterladen“ |
+| **Home Assistant** | du, im Heimnetz | Sensoren über `/api/ha/v1`: `zustand`, `befunde_heute`, letzter Befund + Ursache, Temperatur, Unterspannung. Neues Recht `diagnose:lesen`. So siehst du alle eigenen Boxen auf einen Blick und kannst Benachrichtigungen bauen. |
+| **Datei weitergeben** | wem die Eltern sie schicken | Eltern laden sie herunter und schicken sie selbst. Die Box sendet nichts. |
+| **Automatisch senden** | nur du | Vorgabe **an**; bei der Einrichtung fragt die Eltern-Seite einmal („Ja, senden“ / „Nein“), bereits eingerichtete Boxen zeigen dafür einen Hinweis auf der Startseite, bis die Eltern gewählt haben. Jederzeit abschaltbar unter Einstellungen › Zustand & Fehlerberichte; Ausschalten löscht noch nicht gesendete Berichte sofort. Einmal am Tag die Datei des Vortags, **verschlüsselt**, an deinen **eigenen Webspace** (Abschnitt 8.1). Zieladresse fest im Programm, nur HTTPS, kein Rückkanal, keine Kennung, keine Zugangsdaten auf der Box. |
+
+Die Eltern-Seite erklärt, was gesendet wird und was nie („Was wird gesendet?“), und bietet die Datei genau so zum
+Herunterladen an, wie sie gesendet würde.
+
+### 8.1 Empfang auf dem eigenen Webspace
+
+Grundidee: Der Webspace ist ein **Briefkasten mit Einwurfschlitz**. Jeder kann einwerfen, niemand kann über das
+Internet herausnehmen, und die Briefe sind so verschlüsselt, dass nur du sie öffnen kannst.
+
+```
+ Box                                   Webspace                                 dein PC
+ ┌──────────────────────┐  HTTPS POST  ┌─────────────────────────────┐         ┌────────────────────────┐
+ │ Bericht (JSON)       │ ───────────► │ empfang.php                 │ ◄─FTPS─ │ abholen, danach löschen│
+ │ verschlüsseln mit    │              │ prüft Größe + Format,       │         │ entschlüsseln mit dem  │
+ │ ÖFFENTLICHEM Schlüssel│             │ speichert außerhalb des     │         │ PRIVATEN Schlüssel     │
+ │ (steht im Programm)  │              │ Web-Ordners, Antwort: 204   │         │ (nur hier, mit Passwort)│
+ └──────────────────────┘              └─────────────────────────────┘         └────────────────────────┘
+   kein Passwort, kein Konto             kein Lesezugriff übers Web,             Auswerte-Werkzeug
+                                         keine Passwörter im Skript
+```
+
+**Keine Zugangsdaten auf der Box.** Die Box kennt nur die Adresse `https://…/empfang.php` und den öffentlichen
+Schlüssel. Kein FTP-, Datenbank- oder Konto-Passwort, kein Token. Das Programm ist ohnehin öffentlich (Quellcode auf
+GitHub); Reverse Engineering findet darin nichts, was nicht schon im Quellcode steht. Das Empfangsskript braucht
+ebenfalls kein Passwort (es schreibt nur Dateien, keine Datenbank). Die Zugangsdaten deines Kontos bleiben nur bei
+dir und im Panel deines Anbieters und kommen nie ins Repository.
+
+**Niemand kann fremde Berichte lesen** – drei Schichten, jede für sich ausreichend:
+
+1. **Verschlüsselt mit deinem öffentlichen Schlüssel** (Format [age](https://age-encryption.org), hybrid
+   post-quanten-sicher ML-KEM-768 + X25519, ChaCha20-Poly1305; in Rust die Bibliothek `age`, `age::pq`). Mit dem öffentlichen Schlüssel kann man nur verschlüsseln, nicht
+   entschlüsseln. Der private Schlüssel liegt **nur auf deinem PC**, nie auf dem Webspace. Selbst wer den Webspace
+   übernimmt (Fehlkonfiguration, Einbruch beim Anbieter), bekommt nur Datensalat.
+2. **Speicherort außerhalb des Web-Ordners** (z. B. `~/zepobox-eingang/` neben `~/public_html/`). Dateien dort
+   lassen sich über den Webserver gar nicht abrufen. Geht das beim Anbieter nicht: Ordner mit „alles verbieten“
+   (`.htaccess` `Require all denied`) **und** vorher prüfen, dass der Server sie beachtet (Abruf muss 403 liefern).
+3. **Kein Lese-Weg im Skript:** `empfang.php` nimmt nur `POST` an, antwortet immer mit leerem `204`, listet nichts,
+   gibt nichts zurück. Dateinamen sind zufällig (`random_bytes`), nicht erratbar. Abholen geht nur über **FTPS mit
+   einem eigenen Zugang, der nur den Eingang sieht**.
+
+**Was das Skript prüft** (gegen Müll und Missbrauch, denn einwerfen kann jeder):
+
+- nur `POST`, Größe höchstens 256 KB (die Box kürzt vorher auf 240 KB), Inhalt muss mit der age-Kennung beginnen,
+- Gesamtgröße des Eingangs höchstens z. B. 200 MB, darüber werden neue Berichte abgewiesen,
+- Begrenzung pro Absender: höchstens 5 Berichte am Tag. Dazu wird die IP nur als Hash mit täglich neuem Zufallswert
+  in `eingang/.grenzen/` gehalten und beim ersten Einwurf des nächsten Tages gelöscht, nie in die Berichte geschrieben,
+- Berichte älter als 90 Tage löscht das Skript selbst (bei jedem Einwurf).
+
+Gefälschte Berichte lassen sich nicht ganz verhindern: Ein Geheimnis, das in jeder Box steckt, wäre nicht geheim, und
+eine Kennung pro Box wollen wir nicht. Das Auswerte-Werkzeug prüft deshalb nach dem Entschlüsseln das Schema und
+verwirft alles, was nicht passt; Auswertungen zählen Gruppen erst ab mehreren Berichten.
+
+**Schlüssel:**
+
+- Einmal am PC erzeugen: `zepobox --diagnose-schluessel DATEI`. Das Werkzeug fragt zweimal nach einer Passphrase
+  (mind. 12 Zeichen), speichert den privaten Schlüssel damit verschlüsselt (age/scrypt) und gibt den öffentlichen
+  Schlüssel (`age1pq1…`) aus. Der kommt in `src/diagnose/senden.rs` (`SCHLUESSEL`), die Adresse von `empfang.php`
+  in `ZIEL`. Sind beide leer, sendet die Box nichts, und die Eltern-Seite sagt das.
+- Eine Sicherung des privaten Schlüssels offline ablegen (USB-Stick).
+- Geht der private Schlüssel verloren, sind alte Berichte nicht mehr lesbar – das ist hinnehmbar. Neuer Schlüssel
+  = neue Programmversion.
+- Der private Schlüssel kommt nie ins Repository, nie auf den Webspace, nie auf eine Box.
+
+**Vorher beim Anbieter prüfen** (im Kunden-Panel, nicht in der Box):
+
+- PHP verfügbar, HTTPS mit gültigem Zertifikat (z. B. Let's Encrypt) für die Adresse,
+- Ordner außerhalb des Web-Ordners möglich,
+- Zugriffsprotokolle: abschaltbar oder IP-Adressen gekürzt/nach wenigen Tagen gelöscht. Die Berichte selbst sind
+  verschlüsselt und ohne Kennung; im Zugriffsprotokoll stünde höchstens „eine IP hat um x Uhr etwas eingeworfen“.
+  Das gehört trotzdem in den Datenschutzhinweis, wenn es sich nicht abschalten lässt.
+
+Die Box folgt keinen Weiterleitungen, prüft das Zertifikat und sendet nur an diese eine, fest eingebaute Adresse.
+
+### 8.2 Umsetzung bei all-inkl (geprüft: PHP ja, HTTPS ja)
+
+**Eigene Subdomain nur für den Empfang**, z. B. `diagnose.<deine-domain>`. Im KAS bekommt jede (Sub-)Domain ein
+eigenes Zielverzeichnis im Konto. Damit liegt der Eingang automatisch außerhalb des Web-Ordners:
+
+```
+ /zepobox-diagnose/
+ ├── web/          ← Zielverzeichnis der Subdomain: nur empfang.php (+ index.html leer)
+ └── eingang/      ← verschlüsselte Berichte; vom Web aus nicht erreichbar
+```
+
+- Die Subdomain ist von der übrigen Webseite getrennt (eigene Protokoll-Einstellung, eigenes Verzeichnis, kein
+  Einfluss auf die Hauptseite).
+- **Vorab testen** (ein Test-Skript, danach löschen): Darf PHP nach `../eingang/` schreiben (`open_basedir`)?
+  Liefert `https://diagnose…/../eingang/` bzw. jeder direkte Aufruf eine Fehlermeldung? Falls PHP nicht außerhalb
+  schreiben darf: Eingang als Unterordner von `web/` mit `.htaccess` `Require all denied` und Test, dass der Abruf
+  403 liefert.
+- **Zugriffsprotokoll:** Im KAS gibt es laut Berichten eine Einstellung für die Logfiles (keine Logs / IP als
+  `0.0.0.0` / IP gekürzt). Für die Subdomain „keine Logs“ oder `0.0.0.0` wählen. Beim Support nachfragen, ob
+  darüber hinaus Rohdaten mit voller IP eine Zeit lang aufbewahrt werden; die Antwort kommt in den
+  Datenschutzhinweis.
+- **Abholen mit eigenem, eingeschränktem Zugang:** Im KAS einen zusätzlichen FTP-Benutzer anlegen, der **nur** den
+  Ordner `eingang/` sieht (verschlüsselte Verbindung, FTPS/SFTP je nach Tarif). Das Abhol-Werkzeug am PC nutzt
+  diesen Zugang, nie die Hauptzugangsdaten des Kontos. Das Passwort steht nur in der Anmeldeverwaltung deines PCs,
+  nicht im Repository.
+- Die Dateien liegen im Repository unter `server/` (`web/empfang.php`, `web/pruefen.php`, `web/.htaccess`,
+  `eingang/.htaccess`), enthalten keine Zugangsdaten und werden von Hand per FTP hochgeladen. Schritt für Schritt:
+  `server/README.md`.
+- Abholen und Auswerten am PC: `tools/diagnose-abholen.ps1` (FTPS über `curl.exe`, Zugang verschlüsselt für das
+  Windows-Konto gespeichert, Berichte nach dem Abholen auf dem Webspace gelöscht), danach
+  `zepobox --diagnose-auswerten ORDNER --schluessel DATEI --ausgabe bericht.md`.
+
+### 8.3 Senden auf der Box
+
+- `src/diagnose/senden.rs`: Am Tageswechsel wird die Datei des Vortags als Bericht vorgemerkt
+  (`diagnose/ausgang/`), höchstens 240 KB (gekürzt wird zuerst der Ablauf, Kopf/Befunde/Zähler bleiben).
+- Erster Versuch 10–40 Minuten nach dem Start (zufällig, damit nicht alle Boxen gleichzeitig senden), dann alle
+  15 Minuten. Vor jedem Versuch wird die Einstellung neu gelesen; ist sie aus, wird gelöscht statt gesendet.
+- Unverschlüsselt verlässt nichts die Box. Kein Folgen von Weiterleitungen, Zeitlimit 30 s, User-Agent ohne
+  Version, keine Cookies, keine Kennung. Nicht zustellbare Berichte werden nach 3 Tagen gelöscht.
+
+## 9. Absicherung im Code
+
+1. **Eigenes Modul `diagnose`** ohne Zugriff auf Medienliste, Verlauf, Spielzeit, Spotify-Inhalte. Andere Teile
+   rufen nur `diagnose::ereignis(Ereignis::SoloistEnde { code, signal, laufzeit_s })` auf.
+2. **Keine Text-Felder:** Alle Ereignisse und Befunde sind `enum`s mit Zahlen/`bool`/`enum`-Feldern. Einzige
+   Ausnahme: der Abdruck (Abschnitt 5). Ein Test prüft jede erzeugte Zeile gegen das Schema; beim Abdruck prüft er,
+   dass jedes Wort aus der Wortliste stammt.
+3. **Schutztest mit Lockvögeln:** Ein Test spielt einen Ablauf mit erfundenen auffälligen Namen (Gerätename,
+   Titel, WLAN-Name, Feed-Adresse) durch und prüft, dass keiner davon in der Diagnose-Datei auftaucht.
+4. **Wortliste und Ereignis-Liste** ändern sich nur mit Eintrag in dieser Datei.
+5. Die Diagnose-Dateien sind **nicht im Backup** und werden beim Zurücksetzen der Box gelöscht.
+6. Das Schreiben ist sparsam (gepuffert, höchstens einmal pro Minute auf die SD-Karte, Befunde sofort).
+
+## 10. Reihenfolge
+
+| Schritt | Inhalt | Aufwand |
+|---|---|---|
+| 1 | Modul `diagnose`: Flugschreiber, Zustand, Datei, Schema, Schutztests | mittel |
+| 2 | Spotify-Messpunkte in `src/soloist.rs` (inkl. Signal + `oom_kill`), Spotify-Regeln, `STOPP_UNERWARTET`/`START_OHNE_TON` | mittel |
+| 3 | Muster und Abdruck für Soloist-Meldungen | klein |
+| 4 | Eltern-Seite „Zustand“ + Herunterladen; HA-Sensoren | mittel |
+| 5 | Auswerte-Werkzeug + Testfall-Erzeugung | mittel |
+| 6 | Abgleich-Phase auf den eigenen Boxen (Abschnitt 7) | laufend |
+| 7 | Selbstheilung je Befund, Erfolg messen | je Befund klein |
+| 8 | Weitere Bereiche (mpv, Bluetooth, WLAN, Oberfläche) | je klein |
+| 9 | Automatisches Senden + eigener Server | umgesetzt; wartet auf Adresse und Schlüssel |
+
+## 11. Offene Fragen
+
+- Soll das Protokoll auf der Box flüchtig werden (`journald` nur im RAM, schont die SD-Karte), sobald die
+  Diagnose-Datei es ersetzt?
+- Reichen 7 Tage auf der Box, oder lieber 14?
