@@ -8,6 +8,10 @@ name: Bauen
 on:
   push:
     branches: [main]
+    # (nur Texte geändert: kein neuer Build, das spart Zeit und Speicher bei GitHub)
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   pull_request:
   workflow_dispatch:
 
@@ -57,10 +61,13 @@ jobs:
       - name: Display-Prüfung (Bilder aller Seiten)
         run: ./target/release/zepobox --screenshots screenshots
 
+      # (Artefakte nur kurz aufheben: GitHub erlaubt für alle zusammen wenig Speicher, und gebraucht werden
+      # sie nur in diesem Lauf bzw. zum Anschauen der Display-Bilder)
       - uses: actions/upload-artifact@v4
         with:
           name: display-bilder
           path: screenshots/
+          retention-days: 3
 
       - name: Paket
         run: |
@@ -77,6 +84,7 @@ jobs:
         with:
           name: zepobox-aarch64
           path: zepobox-aarch64.tar.gz
+          retention-days: 1
 
       - name: Vorabversion „dev“ erneuern
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
