@@ -201,6 +201,12 @@ if [ "${MUPIHAT}" = 1 ]; then
 	sed -i -E 's/^[[:space:]]*dtoverlay=vc4-kms-v3d[[:space:]]*$/dtoverlay=vc4-kms-v3d,noaudio/' "${NEU}"
 	sed -i -E 's/^[[:space:]]*dtparam=audio=on[[:space:]]*$/dtparam=audio=off/' "${NEU}"
 fi
+if [ "${DISPLAY_MODEL}" = ws-43 ]; then
+	# Raspberry Pi OS sucht das Display sonst selbst: Das Waveshare gibt sich als offizielles 7″-Display aus, die
+	# Firmware lädt dessen Overlay zusätzlich zu unserem. Dann meldet der Kernel „failed to add DSI device -17“
+	# und das Bild verwischt (die MuPiBox hat diese Zeile nicht)
+	sed -i -E 's/^[[:space:]]*display_auto_detect=1[[:space:]]*$/display_auto_detect=0/' "${NEU}"
+fi
 grep -qE '^[[:space:]]*dtoverlay=vc4-kms-v3d' "${NEU}" || KMS_FEHLT=1
 {
 	echo "# >>> ZePoBox (install.sh schreibt diesen Block neu)"
@@ -211,6 +217,7 @@ grep -qE '^[[:space:]]*dtoverlay=vc4-kms-v3d' "${NEU}" || KMS_FEHLT=1
 		# (Nicht das Overlay des offiziellen 7″-Displays: dessen Taktung nimmt das Waveshare nicht ganz an,
 		# dann reißen Schrift und Kanten zeilenweise aus und das Bild zittert. Eigenes Overlay seit Kernel 6.6.)
 		echo "# Waveshare 4.3\" DSI, 800×480"
+		echo "display_auto_detect=0"
 		echo "dtoverlay=vc4-kms-dsi-waveshare-800x480"
 	fi
 	if [ "${MUPIHAT}" = 1 ]; then
