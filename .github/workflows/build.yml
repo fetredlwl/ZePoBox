@@ -1,0 +1,81 @@
+name: Bauen
+
+# Baut die Box-Version (aarch64, für Raspberry Pi OS Trixie) direkt auf einem ARM-Rechner von GitHub,
+# prüft sie (Clippy, Tests, Display-Bilder) und legt sie als Vorabversion „dev“ ab.
+# Das Installationsskript lädt sie von dort (ohne Anmeldung, das Repository ist öffentlich).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bauen-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  box:
+    name: Box (aarch64)
+    # Ubuntu 24.04 hat glibc 2.39, Trixie 2.41: was hier gebaut wird, läuft auf der Box
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pakete zum Bauen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libinput-dev libudev-dev libxkbcommon-dev libssl-dev libfontconfig-dev fonts-dejavu-core
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --release
+
+      - name: Bauen
+        run: cargo build --release
+
+      - name: Display-Prüfung (Bilder aller Seiten)
+        run: ./target/release/zepobox --screenshots screenshots
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: display-bilder
+          path: screenshots/
+
+      - name: Paket
+        run: |
+          mkdir -p dist
+          cp target/release/zepobox dist/
+          cp packaging/zepobox.service packaging/config.example.toml packaging/media.example.json dist/
+          cp packaging/install.sh packaging/update.sh packaging/zepobox-update.service dist/
+          echo "${GITHUB_SHA::7}" > dist/VERSION
+          tar -czf zepobox-aarch64.tar.gz -C dist .
+          ls -l zepobox-aarch64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zepobox-aarch64
+          path: zepobox-aarch64.tar.gz
+
+      - name: Vorabversion „dev“ erneuern
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete dev --yes --cleanup-tag || true
+          gh release create dev zepobox-aarch64.tar.gz \
+            --prerelease --target "$GITHUB_SHA" \
+            --title "Entwicklungsstand" \
+            --notes "Automatisch gebaut aus ${GITHUB_SHA::7}. Nur zum Testen."

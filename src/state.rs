@@ -1,0 +1,125 @@
+//! Was die Box sich merkt: Lautstärke und wo jede Kachel weiterläuft (`state.json`).
+//!
+//! Geschrieben wird immer erst in eine Nebendatei, die dann umbenannt wird: ein Stromausfall
+//! hinterlässt die alte oder die neue Datei, nie eine halbe.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    /// Weiterhören je Kachel (Nummer der Kachel)
+    pub resume: HashMap<String, Resume>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Resume {
+    /// Spotify: Nummer des Titels im Album / in der Playlist (0 = der erste)
+    pub track: u32,
+    /// Podcast / ARD: welche Folge
+    pub episode: Option<String>,
+    /// … und so viel von ihr, dass „Weiterhören“ sie ohne den Feed spielen kann
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub episode_title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub episode_url: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub episode_image: String,
+    /// Länge der Folge (für den Balken unter dem Cover), 0 = unbekannt
+    #[serde(skip_serializing_if = "is_zero")]
+    pub duration_ms: u64,
+    /// Stelle im Titel bzw. in der Folge
+    pub position_ms: u64,
+    /// Wann zuletzt gehört (Sekunden seit 1970)
+    pub updated: u64,
+}
+
+impl State {
+    pub fn load(path: &Path) -> State {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+                log::warn!("{} unlesbar ({e}), beginne leer", path.display());
+                State::default()
+            }),
+            Err(_) => State::default(),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let text = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        write_atomic(path, &text)
+    }
+
+    pub fn set_resume(&mut self, item: &str, mut resume: Resume) {
+        resume.updated = now_secs();
+        self.resume.insert(item.to_string(), resume);
+    }
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+pub fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Schreibt neben die Datei, sichert auf die Karte und benennt dann um
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    write_with_mode(path, data, 0o644)
+}
+
+/// Wie `write_atomic`, aber nur für den Benutzer der Box lesbar (Schlüssel, Passwort-Hash)
+pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    write_with_mode(path, data, 0o600)
+}
+
+fn write_with_mode(path: &Path, data: &[u8], _mode: u32) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("neu");
+    let _ = std::fs::remove_file(&tmp);
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, _mode);
+        let mut file = options.open(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent()
+        && let Ok(d) = std::fs::File::open(dir)
+    {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip() {
+        let dir = std::env::temp_dir().join(format!("zepobox-test-{}", std::process::id()));
+        let path = dir.join("state.json");
+        let mut state = State::default();
+        state.set_resume("k1", Resume { track: 3, position_ms: 61_000, ..Resume::default() });
+        state.save(&path).unwrap();
+        let back = State::load(&path);
+        assert_eq!(back.resume["k1"].track, 3);
+        assert_eq!(back.resume["k1"].position_ms, 61_000);
+        assert!(back.resume["k1"].updated > 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

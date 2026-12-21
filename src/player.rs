@@ -1,0 +1,95 @@
+//! Gemeinsame Sprache der beiden Abspieler: Soloist (Spotify) und mpv (Podcasts, ARD, Radio).
+
+use tokio::sync::mpsc::UnboundedSender;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineKind {
+    Spotify,
+    Mpv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Status {
+    #[default]
+    Idle,
+    Loading,
+    Playing,
+    Paused,
+}
+
+/// Was gerade läuft, so wie es ein Abspieler meldet
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NowPlaying {
+    pub status: Status,
+    pub title: String,
+    pub subtitle: String,
+    /// Cover-Adresse der Quelle (Spotify liefert es mit), oder leer
+    pub cover: String,
+    pub position_ms: u64,
+    /// 0 = unbekannt oder Live (Radio)
+    pub duration_ms: u64,
+    /// Spotify: Nummer des Titels im Album / in der Playlist
+    pub track_index: Option<u32>,
+    /// Spotify: die Titel des Albums / der Playlist (für die Titelliste), leer = unbekannt
+    pub tracks: Vec<String>,
+}
+
+/// Wie weit Spotify bereit ist
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpotifyState {
+    /// In den Einstellungen ausgeschaltet
+    Off,
+    /// Kein Soloist-Schlüssel hinterlegt
+    NoKey,
+    /// Soloist wird geladen oder startet
+    Starting,
+    /// Läuft, aber noch mit keinem Konto verbunden (in der Spotify-App die Box als Gerät wählen)
+    NotPaired,
+    Ready,
+    /// Geht gerade nicht (Grund für das Protokoll)
+    Broken(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    Now(EngineKind, NowPlaying),
+    /// Folge oder Album zu Ende gespielt
+    Ended(EngineKind),
+    Error(EngineKind, String),
+    Spotify(SpotifyState),
+}
+
+pub type Events = UnboundedSender<EngineEvent>;
+
+#[derive(Debug, Clone)]
+pub enum SpotifyCmd {
+    /// Ab Titel `track` (0 = erster) an Stelle `position_ms`
+    Play { uri: String, track: u32, position_ms: u64 },
+    Pause,
+    Resume,
+    Next,
+    Prev,
+    /// An diese Stelle im Titel
+    Seek(u64),
+    /// Titel Nummer n des Albums / der Playlist (0 = der erste)
+    Track(u32),
+    /// Soloist neu starten (neuer Schlüssel aus der Eltern-Seite)
+    Restart,
+}
+
+#[derive(Debug, Clone)]
+pub enum MpvCmd {
+    Play { url: String, title: String, subtitle: String, start_ms: u64, live: bool },
+    Pause,
+    Resume,
+    /// Springt um so viele Millisekunden (negativ = zurück)
+    SeekBy(i64),
+    /// An diese Stelle (Millisekunden)
+    SeekTo(u64),
+    Stop,
+}
+
+/// Millisekunden seit 1970
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}

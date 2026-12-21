@@ -1,0 +1,495 @@
+//! Brücke zur Slint-Oberfläche: Knöpfe → Befehle an den Kern, Zustand des Kerns → Anzeige.
+//!
+//! Der Kern läuft in tokio und schickt einfache Daten (`UiMsg`); erst hier, im Oberflächen-Thread,
+//! werden daraus Slint-Modelle und Bilder.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::{AppWindow, BtRow, Key, KeyRow, NetRow, StageItem, TrackRow};
+
+/// Was die Oberfläche dem Kern meldet
+#[derive(Debug, Clone)]
+pub enum Command {
+    /// Reiter der Startseite (Nummer unter den gezeigten)
+    Category(usize),
+    /// Cover in der Mitte der Bühne angetippt: Startseite, Albumliste, Weiterhören
+    OpenHome(usize),
+    OpenList(usize),
+    OpenResume(usize),
+    /// Knopf „Weiterhören“ links oben
+    ResumePage,
+    /// Name unter dem Cover angetippt: vorlesen
+    Say(String),
+    /// Runder Knopf links oben (zurück bzw. Player klein machen)
+    Back,
+    /// „Läuft gerade“ angetippt
+    OpenPlayer,
+    /// Stopp in „Läuft gerade“
+    Stop,
+    TogglePlay,
+    Next,
+    Prev,
+    SeekBy(i64),
+    /// Schieber im Player losgelassen (0…1)
+    SeekTo(f32),
+    Volume(i32),
+    /// Titel aus der Titelliste
+    Track(usize),
+    /// WLAN-Zeichen lange gedrückt: Einstellungen
+    Settings,
+    Wake,
+    PopupOk,
+    PowerButton,
+    /// Kachel der Einstellungen: 0 Netzwerk, 1 Bluetooth, 3 Eltern-WebApp (2 ist die Nachfrage am Display)
+    SettingsTile(usize),
+    /// Neu starten (true) oder ausschalten
+    Power(bool),
+    WifiScan,
+    /// Netz in der Liste angetippt
+    WifiRow(usize),
+    WifiAdd,
+    WifiChange(usize),
+    WifiForget(usize),
+    WifiSubmit { ssid: String, password: String },
+    BtPower(bool),
+    BtScan,
+    BtPair(usize),
+    BtRemove(usize),
+    /// „Hören mit“: Lautsprecher ↔ Kopfhörer
+    OutputToggle,
+    ParentsClose,
+}
+
+/// Ein Cover auf der Bühne
+#[derive(Debug, Clone, Default)]
+pub struct StageData {
+    pub name: String,
+    pub cover: Option<PathBuf>,
+    /// rund mit Rand (Startseite) statt eckig
+    pub round: bool,
+    /// Folge: so weit gehört (0…1), oder ganz
+    pub progress: f32,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NowKind {
+    /// Cover zeigen
+    #[default]
+    Cover = 0,
+    Radio = 1,
+    Podcast = 2,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NowState {
+    #[default]
+    Playing = 0,
+    Paused = 1,
+    Loading = 2,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NowData {
+    pub active: bool,
+    pub state: NowState,
+    pub kind: NowKind,
+    /// Kopf des Players: Album bzw. Sendung
+    pub album: String,
+    /// Titel bzw. Folge (auch in „Läuft gerade“)
+    pub track: String,
+    pub cover: Option<PathBuf>,
+    pub progress: f32,
+    pub position: String,
+    pub duration: String,
+    pub live: bool,
+    /// „3 / 8“ (leer: kein Titelknopf)
+    pub counter: String,
+    pub tracks: Vec<String>,
+    pub track_index: usize,
+    pub can_skip: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Home = 0,
+    List = 1,
+    Player = 2,
+    Resume = 3,
+    Settings = 4,
+    Wifi = 5,
+    WifiForm = 6,
+    Bluetooth = 7,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NetData {
+    pub ssid: String,
+    pub bars: i32,
+    pub secured: bool,
+    pub current: bool,
+    pub saved: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WifiData {
+    pub name: String,
+    pub detail: String,
+    pub ip: String,
+    pub gateway: String,
+    pub rows: Vec<NetData>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BtData {
+    pub name: String,
+    pub mac: String,
+    pub connected: bool,
+    pub busy: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum UiMsg {
+    /// Gezeigte Reiter (0 Hörspiele, 1 Musik, 2 Sonstiges) und der gewählte
+    Categories { icons: Vec<i32>, active: usize },
+    /// Bühne der Startseite; `reset`: wieder beim ersten Cover anfangen
+    Home { items: Vec<StageData>, reset: bool },
+    List { title: String, items: Vec<StageData>, loading: bool, reset: bool },
+    Resume(Vec<StageData>),
+    Now(NowData),
+    Volume(u8),
+    /// Name, der gerade vorgelesen wird (leer: keiner)
+    Speaking(String),
+    Popup(Option<String>),
+    Screen(Screen),
+    DisplayOff(bool),
+    Goodbye(bool),
+    /// Kopf der Einstellungen: „Einstellungen: Name - Adresse“
+    SettingsTitle(String),
+    /// WLAN-Zeichen oben rechts (verbunden?)
+    WifiOn(bool),
+    Wifi(WifiData),
+    WifiLoading(bool),
+    /// Formular zum Verbinden: Titel, vorgegebener Name (leer: abfragen), Passwort nötig?
+    WifiForm { title: String, ssid: String, ask_ssid: bool, secured: bool },
+    Bt { powered: bool, paired: Vec<BtData>, found: Vec<BtData>, scanning: bool },
+    /// „Hören mit“: Feld zeigen? 0 Lautsprecher, 1 Kopfhörer, 2 verbindet, 3 nicht gefunden
+    Output { field: bool, state: i32 },
+    /// QR-Code mit Einmal-Link (None: zu)
+    Parents(Option<String>),
+    /// „Bitte warten“ (leer: weg)
+    Busy(String),
+}
+
+#[derive(Clone)]
+pub struct Ui {
+    weak: slint::Weak<AppWindow>,
+}
+
+impl Ui {
+    pub fn new(window: &AppWindow) -> Ui {
+        Ui { weak: window.as_weak() }
+    }
+
+    pub fn send(&self, msg: UiMsg) {
+        let _ = self.weak.upgrade_in_event_loop(move |w| apply_now(&w, msg));
+    }
+}
+
+thread_local! {
+    /// Schon geöffnete Cover (nur im Oberflächen-Thread)
+    static IMAGES: RefCell<HashMap<PathBuf, Image>> = RefCell::new(HashMap::new());
+    /// Ebene der Bildschirmtastatur: 0 klein, 1 groß, 2 Zahlen und Zeichen
+    static KEY_MODE: Cell<u8> = const { Cell::new(0) };
+}
+
+/// Tastatur wie im Fork (simple-keyboard, deutsches Layout)
+fn keyboard(mode: u8) -> ModelRc<KeyRow> {
+    let rows: [&str; 4] = match mode {
+        1 => ["Q W E R T Z U I O P Ü", "A S D F G H J K L Ö Ä", "{shift} Y X C V B N M {shift}", "{alt} , {space} . {bksp}"],
+        2 => ["1 2 3 4 5 6 7 8 9 0 =", "% @ # $ § & * ° ^ / \\ ' \"", "_ ~ - + ; : { } [ ] ( )", "{default} ! {space} ? {bksp}"],
+        _ => ["q w e r t z u i o p ü", "a s d f g h j k l ö ä", "{shift} y x c v b n m {shift}", "{alt} , {space} . {bksp}"],
+    };
+    model(
+        rows.iter()
+            .map(|row| KeyRow {
+                keys: model(
+                    row.split(' ')
+                        .map(|k| {
+                            let (label, value, wide, special) = match k {
+                                "{shift}" => ("⇧", "SHIFT", 1.5, true),
+                                "{bksp}" => ("⌫", "BKSP", 1.5, true),
+                                "{alt}" => ("123", "ALT", 1.5, true),
+                                "{default}" => ("ABC", "ABC", 1.5, true),
+                                "{space}" => ("", " ", 5.0, false),
+                                k => (k, k, 1.0, false),
+                            };
+                            Key { label: label.into(), value: value.into(), wide, special, active: mode == 1 && value == "SHIFT" }
+                        })
+                        .collect(),
+                ),
+            })
+            .collect(),
+    )
+}
+
+/// QR-Code als Bild: ein Bildpunkt je Modul (Slint vergrößert ihn ohne Weichzeichnen)
+pub fn qr_image(text: &str) -> Image {
+    let Ok(qr) = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium) else { return Image::default() };
+    let size = qr.size().max(1) as u32;
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(size, size);
+    for (i, px) in buffer.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = ((i as u32 % size) as i32, (i as u32 / size) as i32);
+        let v = if qr.get_module(x, y) { 0 } else { 255 };
+        *px = Rgba8Pixel { r: v, g: v, b: v, a: 255 };
+    }
+    Image::from_rgba8(buffer)
+}
+
+fn image(path: &Option<PathBuf>) -> (Image, bool) {
+    let Some(path) = path else { return (Image::default(), false) };
+    IMAGES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(img) = cache.get(path) {
+            return (img.clone(), true);
+        }
+        match Image::load_from_path(path) {
+            Ok(img) => {
+                if cache.len() > 120 {
+                    cache.clear();
+                }
+                cache.insert(path.clone(), img.clone());
+                (img, true)
+            }
+            Err(_) => {
+                log::info!("Cover unlesbar: {}", path.display());
+                (Image::default(), false)
+            }
+        }
+    })
+}
+
+fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::from(Rc::new(VecModel::from(items)))
+}
+
+fn stage(items: Vec<StageData>) -> ModelRc<StageItem> {
+    model(
+        items
+            .into_iter()
+            .map(|d| {
+                let (cover, has_cover) = image(&d.cover);
+                StageItem { name: d.name.into(), cover, has_cover, round: d.round, progress: d.progress, done: d.done }
+            })
+            .collect(),
+    )
+}
+
+/// Zeigt eine Meldung an (nur im Oberflächen-Thread)
+pub fn apply_now(w: &AppWindow, msg: UiMsg) {
+    match msg {
+        UiMsg::Categories { icons, active } => {
+            w.set_categories(model(icons));
+            w.set_category(active as i32);
+        }
+        UiMsg::Home { items, reset } => {
+            w.set_home_items(stage(items));
+            if reset {
+                w.set_home_index(0);
+            }
+        }
+        UiMsg::List { title, items, loading, reset } => {
+            w.set_list_title(title.into());
+            w.set_list_items(stage(items));
+            w.set_list_loading(loading);
+            if reset {
+                w.set_list_index(0);
+            }
+        }
+        UiMsg::Resume(items) => {
+            w.set_resume_items(stage(items));
+            w.set_resume_index(0);
+        }
+        UiMsg::Now(n) => {
+            let (img, has) = image(&n.cover);
+            w.set_now_active(n.active);
+            w.set_now_state(n.state as i32);
+            w.set_now_kind(n.kind as i32);
+            w.set_now_album(n.album.into());
+            w.set_now_track(n.track.into());
+            w.set_now_cover(img);
+            w.set_now_has_cover(has);
+            w.set_now_progress(n.progress);
+            w.set_now_position(n.position.into());
+            w.set_now_duration(n.duration.into());
+            w.set_now_live(n.live);
+            w.set_now_counter(n.counter.into());
+            w.set_now_can_skip(n.can_skip);
+            let current = n.track_index;
+            w.set_tracks(model(
+                n.tracks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| TrackRow { name: name.into(), current: i == current })
+                    .collect(),
+            ));
+            w.set_track_index(current as i32);
+        }
+        UiMsg::Volume(v) => w.set_volume(i32::from(v)),
+        UiMsg::Speaking(name) => w.set_speaking(name.into()),
+        UiMsg::Popup(text) => {
+            w.set_popup_visible(text.is_some());
+            w.set_popup_text(SharedString::from(text.unwrap_or_default()));
+        }
+        UiMsg::Screen(s) => {
+            w.set_track_list_open(false);
+            w.set_screen(s as i32);
+        }
+        UiMsg::DisplayOff(off) => w.set_display_off(off),
+        UiMsg::Goodbye(on) => w.set_goodbye(on),
+        UiMsg::SettingsTitle(t) => w.set_settings_title(t.into()),
+        UiMsg::WifiOn(on) => w.set_wifi(on),
+        UiMsg::Wifi(d) => {
+            w.set_wifi_name(d.name.into());
+            w.set_wifi_detail(d.detail.into());
+            w.set_wifi_ip(d.ip.into());
+            w.set_wifi_gateway(d.gateway.into());
+            w.set_wifi_rows(model(
+                d.rows
+                    .into_iter()
+                    .map(|n| NetRow { ssid: n.ssid.into(), bars: n.bars, secured: n.secured, current: n.current, saved: n.saved, detail: n.detail.into() })
+                    .collect(),
+            ));
+        }
+        UiMsg::WifiLoading(on) => w.set_wifi_loading(on),
+        UiMsg::WifiForm { title, ssid, ask_ssid, secured } => {
+            KEY_MODE.with(|m| m.set(0));
+            w.set_keyboard(keyboard(0));
+            w.set_form_title(title.into());
+            w.set_form_ssid(ssid.into());
+            w.set_form_password(SharedString::new());
+            w.set_form_ask_ssid(ask_ssid);
+            w.set_form_secured(secured);
+            w.set_form_focus(if ask_ssid { 0 } else { 1 });
+        }
+        UiMsg::Bt { powered, paired, found, scanning } => {
+            let rows = |list: Vec<BtData>| {
+                model(list.into_iter().map(|d| BtRow { name: d.name.into(), mac: d.mac.into(), connected: d.connected, busy: d.busy }).collect())
+            };
+            w.set_bt_powered(powered);
+            w.set_bt_paired(rows(paired));
+            w.set_bt_found(rows(found));
+            w.set_bt_scanning(scanning);
+        }
+        UiMsg::Output { field, state } => {
+            w.set_out_field(field);
+            w.set_out_state(state);
+        }
+        UiMsg::Parents(url) => match url {
+            Some(url) => {
+                w.set_parents_qr(qr_image(&url));
+                w.set_parents_url(url.into());
+                w.set_parents_seconds(60);
+                w.set_parents_visible(true);
+            }
+            None => {
+                w.set_parents_visible(false);
+                w.set_parents_url(SharedString::new());
+                w.set_parents_qr(Image::default());
+            }
+        },
+        UiMsg::Busy(text) => w.set_busy_text(text.into()),
+    }
+}
+
+/// Bildschirmtastatur: schreibt in das gewählte Feld (nur im Oberflächen-Thread)
+fn key_pressed(w: &AppWindow, value: &str) {
+    let mode = KEY_MODE.with(Cell::get);
+    let set_mode = |m: u8| {
+        KEY_MODE.with(|c| c.set(m));
+        w.set_keyboard(keyboard(m));
+    };
+    match value {
+        "SHIFT" => set_mode(if mode == 1 { 0 } else { 1 }),
+        "ALT" => set_mode(2),
+        "ABC" => set_mode(0),
+        _ => {
+            let ssid = w.get_form_focus() == 0 && w.get_form_ask_ssid();
+            let mut text = if ssid { w.get_form_ssid().to_string() } else { w.get_form_password().to_string() };
+            if value == "BKSP" {
+                text.pop();
+            } else if (ssid && text.len() + value.len() <= 32) || (!ssid && text.chars().count() < 64) {
+                text.push_str(value);
+            }
+            if ssid { w.set_form_ssid(text.into()) } else { w.set_form_password(text.into()) }
+        }
+    }
+}
+
+/// Verbindet die Knöpfe der Oberfläche mit dem Kern
+pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
+    let send = move |c: Command| {
+        let _ = tx.send(c);
+    };
+    macro_rules! on {
+        ($setter:ident, |$($arg:ident),*| $cmd:expr) => {{
+            let send = send.clone();
+            w.$setter(move |$($arg),*| send($cmd));
+        }};
+    }
+    on!(on_category_chosen, |i| Command::Category(i.max(0) as usize));
+    on!(on_home_open, |i| Command::OpenHome(i.max(0) as usize));
+    on!(on_list_open, |i| Command::OpenList(i.max(0) as usize));
+    on!(on_resume_open, |i| Command::OpenResume(i.max(0) as usize));
+    on!(on_resume_page, | | Command::ResumePage);
+    on!(on_say, |t| Command::Say(t.to_string()));
+    on!(on_back, | | Command::Back);
+    on!(on_open_player, | | Command::OpenPlayer);
+    on!(on_stop, | | Command::Stop);
+    on!(on_toggle_play, | | Command::TogglePlay);
+    on!(on_next_track, | | Command::Next);
+    on!(on_prev_track, | | Command::Prev);
+    on!(on_seek_by, |s| Command::SeekBy(i64::from(s)));
+    on!(on_seek_to, |f| Command::SeekTo(f));
+    on!(on_volume_step, |d| Command::Volume(d));
+    on!(on_track_chosen, |i| Command::Track(i.max(0) as usize));
+    on!(on_settings, | | Command::Settings);
+    on!(on_wake, | | Command::Wake);
+    on!(on_popup_ok, | | Command::PopupOk);
+    on!(on_settings_tile, |i| Command::SettingsTile(i.max(0) as usize));
+    on!(on_power, |reboot| Command::Power(reboot));
+    on!(on_wifi_scan, | | Command::WifiScan);
+    on!(on_wifi_row, |i| Command::WifiRow(i.max(0) as usize));
+    on!(on_wifi_add, | | Command::WifiAdd);
+    on!(on_wifi_change, |i| Command::WifiChange(i.max(0) as usize));
+    on!(on_wifi_forget, |i| Command::WifiForget(i.max(0) as usize));
+    on!(on_bt_power, |on| Command::BtPower(on));
+    on!(on_bt_scan, | | Command::BtScan);
+    on!(on_bt_pair, |i| Command::BtPair(i.max(0) as usize));
+    on!(on_bt_remove, |i| Command::BtRemove(i.max(0) as usize));
+    on!(on_output_toggle, | | Command::OutputToggle);
+    on!(on_parents_close, | | Command::ParentsClose);
+    {
+        let send = send.clone();
+        let weak = w.as_weak();
+        w.on_wifi_submit(move || {
+            if let Some(w) = weak.upgrade() {
+                send(Command::WifiSubmit { ssid: w.get_form_ssid().to_string(), password: w.get_form_password().to_string() });
+            }
+        });
+    }
+    let weak = w.as_weak();
+    w.on_key_pressed(move |v| {
+        if let Some(w) = weak.upgrade() {
+            key_pressed(&w, &v);
+        }
+    });
+    w.set_keyboard(keyboard(0));
+}

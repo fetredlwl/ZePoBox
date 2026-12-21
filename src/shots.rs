@@ -1,0 +1,194 @@
+//! Display-Prüfung ohne Display: `zepobox --screenshots ORDNER` zeichnet alle Seiten mit erfundenen Daten
+//! in den Größen 800×480 und 1024×600 als PNG. Läuft auch ohne Bildschirm (z. B. in GitHub Actions).
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Platform, WindowAdapter};
+use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
+
+use crate::AppWindow;
+use crate::ui::{BtData, NetData, NowData, NowKind, NowState, Screen, StageData, UiMsg, WifiData, apply_now};
+
+struct ShotPlatform {
+    window: Rc<MinimalSoftwareWindow>,
+}
+
+impl Platform for ShotPlatform {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.window.clone())
+    }
+}
+
+/// Wie die MuPiBox: gebaut für 800 × 480, größere Displays bekommen mehr Rand
+const SIZES: [(u32, u32); 2] = [(800, 480), (1024, 600)];
+
+pub fn run(dir: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(ShotPlatform { window: window.clone() })).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let ui = AppWindow::new()?;
+    ui.show()?;
+
+    let mut written = 0;
+    for (w, h) in SIZES {
+        window.set_size(PhysicalSize::new(w, h));
+        for (name, msgs) in scenes() {
+            // Jede Szene beginnt vom Grundzustand
+            for msg in base().into_iter().chain(msgs) {
+                apply_now(&ui, msg);
+            }
+            ui.set_track_list_open(name == "titelliste");
+            // (Fenster über den Seiten: nur in ihrer Szene)
+            ui.set_power_dialog(name == "ausschalten");
+            ui.set_confirm_kind(if name == "wlan-loeschen" { 1 } else { 0 });
+            ui.set_confirm_text(if name == "wlan-loeschen" { "„Nachbar-WLAN“ löschen?".into() } else { "".into() });
+            ui.set_form_password(if name == "wlan-passwort" { "geheim12".into() } else { "".into() });
+            let path = dir.join(format!("{w}x{h}-{name}.png"));
+            render(&window, w, h, &path)?;
+            written += 1;
+        }
+    }
+    println!("{written} Bilder in {}", dir.display());
+    Ok(())
+}
+
+fn render(window: &MinimalSoftwareWindow, w: u32, h: u32, path: &PathBuf) -> anyhow::Result<()> {
+    slint::platform::update_timers_and_animations();
+    let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; (w * h) as usize];
+    window.request_redraw();
+    window.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, w as usize);
+    });
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut encoder = png::Encoder::new(file, w, h);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    let bytes: Vec<u8> = buffer.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+    writer.write_image_data(&bytes)?;
+    Ok(())
+}
+
+fn cover(n: usize) -> Option<PathBuf> {
+    Some(PathBuf::from(format!("fixtures/covers/cover-{n}.svg")))
+}
+
+fn stage(names: &[(&str, usize)], round: bool) -> Vec<StageData> {
+    names.iter().map(|(name, c)| StageData { name: name.to_string(), cover: cover(*c), round, ..StageData::default() }).collect()
+}
+
+fn home() -> Vec<StageData> {
+    stage(&[("Lumi", 1), ("Tilo", 2), ("Professorin Pimpelbart", 3), ("Nuri", 4), ("Ivo", 5), ("Sami", 6)], true)
+}
+
+fn now(kind: &str) -> NowData {
+    let mut n = NowData {
+        active: true,
+        state: NowState::Playing,
+        kind: NowKind::Cover,
+        album: "Lumi 1: Der Mondgarten".into(),
+        track: "03 Kapitel 3".into(),
+        cover: cover(1),
+        progress: 0.38,
+        position: "2:32".into(),
+        duration: "6:40".into(),
+        counter: "3 / 8".into(),
+        tracks: (1..=8).map(|n| format!("{n:02} Kapitel {n}")).collect(),
+        track_index: 2,
+        can_skip: true,
+        ..NowData::default()
+    };
+    if kind == "radio" {
+        n = NowData {
+            active: true,
+            state: NowState::Playing,
+            kind: NowKind::Radio,
+            album: "Beispiel-Radio".into(),
+            track: "Ein erfundenes Lied".into(),
+            live: true,
+            ..NowData::default()
+        };
+    }
+    n
+}
+
+fn base() -> Vec<UiMsg> {
+    vec![
+        UiMsg::Categories { icons: vec![0, 1, 2], active: 0 },
+        UiMsg::Home { items: home(), reset: true },
+        UiMsg::Now(NowData::default()),
+        UiMsg::Volume(40),
+        UiMsg::Speaking(String::new()),
+        UiMsg::Popup(None),
+        UiMsg::DisplayOff(false),
+        UiMsg::Goodbye(false),
+        UiMsg::Parents(None),
+        UiMsg::Busy(String::new()),
+        UiMsg::Output { field: false, state: 0 },
+        UiMsg::Screen(Screen::Home),
+    ]
+}
+
+fn wifi() -> WifiData {
+    let net = |ssid: &str, bars, current, saved, detail: &str| NetData { ssid: ssid.into(), bars, secured: true, current, saved, detail: detail.into() };
+    WifiData {
+        name: "Beispiel-WLAN".into(),
+        detail: "Signal sehr gut".into(),
+        ip: "192.168.178.42".into(),
+        gateway: "192.168.178.1".into(),
+        rows: vec![
+            net("Beispiel-WLAN", 4, true, true, ""),
+            net("Nachbar-WLAN", 2, false, true, ""),
+            NetData { ssid: "Gast".into(), bars: 1, secured: false, current: false, saved: false, detail: String::new() },
+        ],
+    }
+}
+
+fn headphones(connected: bool) -> Vec<BtData> {
+    vec![BtData { name: "Beispiel-Kopfhörer".into(), mac: "00:11:22:33:44:55".into(), connected, busy: false }]
+}
+
+fn scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
+    let albums = stage(&[("Lumi 1: Der Mondgarten", 1), ("Lumi 2: Sternschnuppen", 1), ("Lumi 3: Die Nachtwolke", 1)], false);
+    let mut episodes = stage(
+        &[
+            ("Folge 3: Der Mond hat Schluckauf", 6),
+            ("Folge 2: Die Wolke, die nicht regnen wollte und deshalb sehr lange unterwegs war", 6),
+            ("Folge 1: Ein Igel lernt Fahrrad fahren", 6),
+        ],
+        false,
+    );
+    episodes[0].progress = 0.4;
+    episodes[1].done = true;
+    let mut resume = albums.clone();
+    resume[0].progress = 0.3;
+    vec![
+        ("start", vec![]),
+        ("start-musik", vec![UiMsg::Categories { icons: vec![0, 1, 2], active: 1 }, UiMsg::Home { items: stage(&[("Morgenlied", 3), ("Regentanz", 4), ("Sonnenstrahl", 5)], true), reset: true }]),
+        ("start-laeuft", vec![UiMsg::Now(now("spotify"))]),
+        ("start-vorlesen", vec![UiMsg::Speaking("Lumi".into())]),
+        ("albumliste", vec![UiMsg::List { title: "Lumi".into(), items: albums, loading: false, reset: true }, UiMsg::Screen(Screen::List)]),
+        ("albumliste-laedt", vec![UiMsg::List { title: "Beispiel-Podcast".into(), items: vec![], loading: true, reset: true }, UiMsg::Screen(Screen::List)]),
+        ("folgen", vec![UiMsg::List { title: "Beispiel-Podcast".into(), items: episodes, loading: false, reset: true }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::List)]),
+        ("weiterhoeren", vec![UiMsg::Resume(resume), UiMsg::Screen(Screen::Resume)]),
+        ("player", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
+        ("titelliste", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
+        ("player-radio", vec![UiMsg::Now(now("radio")), UiMsg::Screen(Screen::Player)]),
+        ("hinweis", vec![UiMsg::Popup(Some("Spotify ist mit keinem Konto verbunden.\nEltern: in der Spotify-App das Gerät „ZePoBox“ wählen.".into()))]),
+        ("tschuess", vec![UiMsg::Goodbye(true)]),
+        ("hoeren-mit-kopfhoerer", vec![UiMsg::Output { field: true, state: 1 }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
+        ("einstellungen", vec![UiMsg::SettingsTitle("Einstellungen: zepobox - 192.168.178.42".into()), UiMsg::Screen(Screen::Settings)]),
+        ("ausschalten", vec![UiMsg::Screen(Screen::Settings)]),
+        ("eltern-qr", vec![UiMsg::Screen(Screen::Settings), UiMsg::Parents(Some(format!("http://192.168.178.42/#login={}", "0".repeat(64))))]),
+        ("wlan", vec![UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi)]),
+        ("wlan-loeschen", vec![UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi)]),
+        ("wlan-passwort", vec![UiMsg::WifiForm { title: "Nachbar-WLAN".into(), ssid: "Nachbar-WLAN".into(), ask_ssid: false, secured: true }, UiMsg::Screen(Screen::WifiForm)]),
+        ("wlan-neu", vec![UiMsg::WifiForm { title: "Netz hinzufügen".into(), ssid: String::new(), ask_ssid: true, secured: true }, UiMsg::Screen(Screen::WifiForm)]),
+        ("wlan-verbinde", vec![UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi), UiMsg::Busy("Verbinde mit „Nachbar-WLAN“ …".into())]),
+        ("bluetooth", vec![UiMsg::Bt { powered: true, paired: headphones(true), found: vec![], scanning: false }, UiMsg::Screen(Screen::Bluetooth)]),
+        ("bluetooth-suche", vec![UiMsg::Bt { powered: true, paired: headphones(false), found: vec![BtData { name: "Kopfhörer im Kopplungsmodus".into(), mac: "66:77:88:99:AA:BB".into(), connected: false, busy: false }], scanning: true }, UiMsg::Screen(Screen::Bluetooth)]),
+        ("bluetooth-aus", vec![UiMsg::Bt { powered: false, paired: vec![], found: vec![], scanning: false }, UiMsg::Screen(Screen::Bluetooth)]),
+    ]
+}

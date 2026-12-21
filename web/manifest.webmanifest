@@ -1,0 +1,9 @@
+{
+  "name": "ZePoBox",
+  "short_name": "ZePoBox",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0F1522",
+  "theme_color": "#0F1522",
+  "icons": [{ "src": "logo.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

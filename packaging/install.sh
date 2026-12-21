@@ -1,0 +1,222 @@
+#!/bin/bash
+# ZePoBox auf einer frischen Karte mit Raspberry Pi OS Lite (Trixie, 64 Bit) einrichten.
+#
+#   curl -fsSLO https://raw.githubusercontent.com/fetredlwl/ZePoBox/main/packaging/install.sh
+#   sudo bash install.sh --display ws-43 --mupihat
+#
+# Optionen:
+#   --display ws-43        Waveshare 4.3" DSI (800×480) einschalten
+#   --mupihat              MupiHAT: Verstärker (MAX98357A), Ein-/Aus-Taster, Strom aus nach dem Herunterfahren
+#   --import DATEI         Kacheln aus der data.json einer MuPiBox übernehmen
+#   --paket DATEI          eigenes Paket (zepobox-aarch64.tar.gz) statt des Entwicklungsstands von GitHub
+#   --update               wie bei der ersten Installation (Optionen aus /etc/zepobox/install.conf), ohne Fragen
+#
+# Das Skript kann mehrmals laufen (z. B. für ein Update): es ändert nur, was noch fehlt.
+# Den Spotify-Schlüssel und alles Weitere stellst du danach auf der Eltern-Seite ein (QR-Code am Display).
+
+set -euo pipefail
+
+REPO="fetredlwl/ZePoBox"
+PAKET_URL="https://github.com/${REPO}/releases/download/dev/zepobox-aarch64.tar.gz"
+DISPLAY_MODEL=""
+MUPIHAT=0
+IMPORT=""
+PAKET=""
+UPDATE=0
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--display) DISPLAY_MODEL="${2:-}"; shift 2 ;;
+		--mupihat) MUPIHAT=1; shift ;;
+		--import) IMPORT="${2:-}"; shift 2 ;;
+		--paket) PAKET="${2:-}"; shift 2 ;;
+		--update) UPDATE=1; shift ;;
+		-h | --help) sed -n '2,16p' "$0"; exit 0 ;;
+		*) echo "Unbekannte Option: $1" >&2; exit 2 ;;
+	esac
+done
+
+schritt() { echo; echo "== $*"; }
+warnung() { echo "!! $*" >&2; }
+
+[ "$(id -u)" = 0 ] || { echo "Bitte mit sudo starten." >&2; exit 1; }
+[ "$(uname -m)" = aarch64 ] || { echo "Nur für 64-Bit-Systeme (aarch64), hier: $(uname -m)" >&2; exit 1; }
+if ! grep -q 'VERSION_CODENAME=trixie' /etc/os-release; then
+	warnung "Gedacht für Raspberry Pi OS Trixie; dieses System ist ein anderes. Es geht trotzdem weiter."
+fi
+# Optionen der ersten Installation merken (für Updates)
+INSTALL_CONF=/etc/zepobox/install.conf
+if [ "${UPDATE}" = 1 ] && [ -f "${INSTALL_CONF}" ]; then
+	DISPLAY_MODEL=$(sed -n 's/^DISPLAY_MODEL=\([a-z0-9-]*\)$/\1/p' "${INSTALL_CONF}")
+	MUPIHAT=$(sed -n 's/^MUPIHAT=\([01]\)$/\1/p' "${INSTALL_CONF}")
+	MUPIHAT=${MUPIHAT:-0}
+fi
+case "${DISPLAY_MODEL}" in "" | ws-43) ;; *) echo "Unbekanntes Display: ${DISPLAY_MODEL} (bekannt: ws-43)" >&2; exit 2 ;; esac
+
+BOOT_CONFIG=/boot/firmware/config.txt
+[ -f "${BOOT_CONFIG}" ] || BOOT_CONFIG=/boot/config.txt
+
+# ------------------------------------------------------------------------------------------------
+schritt "Pakete installieren"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -y -q --no-install-recommends \
+	pipewire wireplumber pipewire-pulse pipewire-alsa libspa-0.2-bluetooth dbus-user-session \
+	mpv libinput10 libxkbcommon0 libudev1 libssl3t64 libfontconfig1 fonts-dejavu-core \
+	network-manager bluez rfkill espeak-ng \
+	gpiod polkitd ca-certificates curl tar
+# Freundlichere Stimme für Ansagen (aus „non-free“; fehlt sie, spricht espeak-ng)
+apt-get install -y -q --no-install-recommends libttspico-utils 2>/dev/null || echo "(pico2wave nicht verfügbar, es spricht espeak-ng)"
+
+# ------------------------------------------------------------------------------------------------
+schritt "Benutzer zepobox"
+for g in audio video input render gpio bluetooth netdev systemd-journal; do getent group "$g" >/dev/null || groupadd --system "$g"; done
+if ! id zepobox >/dev/null 2>&1; then
+	useradd --system --create-home --home-dir /var/lib/zepobox --shell /usr/sbin/nologin zepobox
+fi
+usermod -a -G audio,video,input,render,gpio,bluetooth,netdev,systemd-journal zepobox
+ZUID=$(id -u zepobox)
+# Eigenes PipeWire für zepobox, gleich beim Hochfahren (ohne Anmeldung)
+loginctl enable-linger zepobox
+install -d -o zepobox -g zepobox -m 0755 /var/lib/zepobox /var/cache/zepobox
+install -d -m 0755 /etc/zepobox /opt/zepobox
+printf 'DISPLAY_MODEL=%s\nMUPIHAT=%s\n' "${DISPLAY_MODEL}" "${MUPIHAT}" > "${INSTALL_CONF}"
+# Bluetooth-Kopfhörer auch ohne angemeldeten Benutzer am Display (WirePlumber prüft sonst den „Sitz“)
+install -d -o zepobox -g zepobox -m 0755 /var/lib/zepobox/.config /var/lib/zepobox/.config/wireplumber /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d
+cat > /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf <<'EOF'
+# ZePoBox: Bluetooth-Ton ohne Anmeldung (die Box läuft als Dienst)
+wireplumber.profiles = {
+  main = {
+    monitor.bluez.seat-monitoring = disabled
+  }
+}
+EOF
+chown zepobox:zepobox /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf
+systemctl enable --now bluetooth.service NetworkManager.service 2>/dev/null || true
+
+# ------------------------------------------------------------------------------------------------
+schritt "ZePoBox holen"
+ARBEIT=$(mktemp -d)
+trap 'rm -rf "${ARBEIT}"' EXIT
+if [ -n "${PAKET}" ]; then
+	cp "${PAKET}" "${ARBEIT}/paket.tar.gz"
+else
+	curl -fL --retry 3 -o "${ARBEIT}/paket.tar.gz" "${PAKET_URL}"
+fi
+mkdir "${ARBEIT}/inhalt"
+tar -xzf "${ARBEIT}/paket.tar.gz" -C "${ARBEIT}/inhalt"
+install -m 0755 "${ARBEIT}/inhalt/zepobox" /opt/zepobox/zepobox.neu
+mv -f /opt/zepobox/zepobox.neu /opt/zepobox/zepobox
+install -m 0644 "${ARBEIT}/inhalt/config.example.toml" "${ARBEIT}/inhalt/media.example.json" /opt/zepobox/
+install -m 0755 "${ARBEIT}/inhalt/update.sh" /opt/zepobox/update.sh
+install -m 0644 "${ARBEIT}/inhalt/zepobox-update.service" /etc/systemd/system/zepobox-update.service
+if [ -f "${ARBEIT}/inhalt/VERSION" ]; then install -m 0644 "${ARBEIT}/inhalt/VERSION" /opt/zepobox/VERSION; fi
+echo "Version: $(cat /opt/zepobox/VERSION 2>/dev/null || echo unbekannt)"
+
+[ -f /etc/zepobox/config.toml ] || install -m 0644 /opt/zepobox/config.example.toml /etc/zepobox/config.toml
+
+# ------------------------------------------------------------------------------------------------
+schritt "Kacheln"
+if [ -n "${IMPORT}" ]; then
+	/opt/zepobox/zepobox --import-mupibox "${IMPORT}" /var/lib/zepobox/media.json
+	chown zepobox:zepobox /var/lib/zepobox/media.json
+elif [ ! -f /var/lib/zepobox/media.json ]; then
+	install -o zepobox -g zepobox -m 0644 /opt/zepobox/media.example.json /var/lib/zepobox/media.json
+	warnung "Noch keine eigenen Kacheln: /var/lib/zepobox/media.json ist nur ein Muster."
+	warnung "Übernehmen aus einer MuPiBox: sudo bash install.sh --import /pfad/zur/data.json"
+else
+	echo "media.json bleibt, wie sie ist"
+fi
+
+# ------------------------------------------------------------------------------------------------
+schritt "Rechte: Ausschalten, Neustart, WLAN, Update, Display-Licht"
+cat > /etc/polkit-1/rules.d/50-zepobox.rules <<'EOF'
+// ZePoBox (Benutzer zepobox) darf genau das, was die Box braucht – sonst nichts:
+polkit.addRule(function (action, subject) {
+	if (subject.user != "zepobox") {
+		return polkit.Result.NOT_HANDLED;
+	}
+	// Ausschalten und neu starten (Schlaftimer, Taster, Eltern-Seite)
+	if (action.id.indexOf("org.freedesktop.login1.power-off") == 0 || action.id.indexOf("org.freedesktop.login1.reboot") == 0) {
+		return polkit.Result.YES;
+	}
+	// WLAN suchen, verbinden, vergessen (Display und Eltern-Seite)
+	if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0) {
+		return polkit.Result.YES;
+	}
+	// Das Update starten (nur diesen einen Dienst, nur starten)
+	if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("unit") == "zepobox-update.service" && action.lookup("verb") == "start") {
+		return polkit.Result.YES;
+	}
+	return polkit.Result.NOT_HANDLED;
+});
+EOF
+cat > /etc/udev/rules.d/90-zepobox-backlight.rules <<'EOF'
+# ZePoBox schaltet das Display-Licht (Gruppe video)
+SUBSYSTEM=="backlight", RUN+="/bin/sh -c 'chgrp video /sys%p/brightness /sys%p/bl_power; chmod g+w /sys%p/brightness /sys%p/bl_power'"
+EOF
+udevadm control --reload || true
+udevadm trigger --subsystem-match=backlight || true
+
+# ------------------------------------------------------------------------------------------------
+schritt "Boot-Einstellungen (${BOOT_CONFIG})"
+[ -f "${BOOT_CONFIG}.vor-zepobox" ] || cp -p "${BOOT_CONFIG}" "${BOOT_CONFIG}.vor-zepobox"
+NEU=$(mktemp)
+# Den eigenen Block neu schreiben (der alte fliegt raus)
+sed '/^# >>> ZePoBox/,/^# <<< ZePoBox/d' "${BOOT_CONFIG}" > "${NEU}"
+if [ "${MUPIHAT}" = 1 ]; then
+	# Nur der Verstärker des MupiHAT als Tonausgabe: Ton über HDMI und den Klinkenstecker aus
+	sed -i -E 's/^[[:space:]]*dtoverlay=vc4-kms-v3d[[:space:]]*$/dtoverlay=vc4-kms-v3d,noaudio/' "${NEU}"
+	sed -i -E 's/^[[:space:]]*dtparam=audio=on[[:space:]]*$/dtparam=audio=off/' "${NEU}"
+fi
+grep -qE '^[[:space:]]*dtoverlay=vc4-kms-v3d' "${NEU}" || KMS_FEHLT=1
+{
+	echo "# >>> ZePoBox (install.sh schreibt diesen Block neu)"
+	echo "[all]"
+	[ "${KMS_FEHLT:-0}" = 1 ] && { [ "${MUPIHAT}" = 1 ] && echo "dtoverlay=vc4-kms-v3d,noaudio" || echo "dtoverlay=vc4-kms-v3d"; }
+	echo "disable_splash=1"
+	if [ "${DISPLAY_MODEL}" = ws-43 ]; then
+		echo "# Waveshare 4.3\" DSI, 800×480"
+		echo "dtoverlay=vc4-kms-dsi-7inch"
+	fi
+	if [ "${MUPIHAT}" = 1 ]; then
+		echo "# MupiHAT: Verstärker MAX98357A über I2S, Strom aus nach dem Herunterfahren (KILL an GPIO 4)"
+		echo "dtparam=i2c_arm=on"
+		echo "dtoverlay=max98357a,sdmode-pin=16"
+		echo "dtoverlay=i2s-mmap"
+		grep -qE '^[[:space:]]*dtoverlay=.*gpio-(poweroff|shutdown)' "${NEU}" || echo "dtoverlay=gpio-poweroff,gpiopin=4,active_low=1"
+	fi
+	echo "# <<< ZePoBox"
+} >> "${NEU}"
+if ! cmp -s "${NEU}" "${BOOT_CONFIG}"; then
+	cp "${NEU}" "${BOOT_CONFIG}"
+	NEUSTART=1
+	echo "geändert (alte Fassung: ${BOOT_CONFIG}.vor-zepobox)"
+else
+	echo "unverändert"
+fi
+rm -f "${NEU}"
+
+# ------------------------------------------------------------------------------------------------
+schritt "Dienst"
+sed "s/@UID@/${ZUID}/g" "${ARBEIT}/inhalt/zepobox.service" > /etc/systemd/system/zepobox.service
+systemctl daemon-reload
+# Auf dem Handy reicht „http://zepobox.local“ (Avahi ist auf Raspberry Pi OS dabei)
+systemctl enable --now avahi-daemon.service 2>/dev/null || true
+systemctl enable zepobox.service
+# Kein Anmeldebildschirm auf dem Display
+systemctl disable --now getty@tty1.service 2>/dev/null || true
+
+if [ "${NEUSTART:-0}" = 1 ]; then
+	echo
+	echo "Fertig. Die Boot-Einstellungen haben sich geändert: bitte neu starten (sudo reboot)."
+else
+	systemctl restart zepobox.service
+	echo
+	echo "Fertig. ZePoBox läuft. Protokoll: journalctl -u zepobox -f"
+fi
+if [ "${UPDATE}" = 0 ]; then
+	echo
+	echo "Weiter am Display: lange (3 Sekunden) auf das WLAN-Zeichen oben rechts drücken › „Eltern-WebApp“"
+	echo "und den QR-Code mit dem Handy scannen. Dort Spotify einrichten und Hörspiele hinzufügen."
+fi

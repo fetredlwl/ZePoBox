@@ -1,0 +1,1107 @@
+//! Die Eltern-Seite: eine kleine Web-App (Aussehen wie die Eltern-App des MuPiBox-Forks), ausgeliefert von der Box.
+//!
+//! Sicherheit (siehe auch `auth.rs`):
+//! - Anmelden nur mit dem Einmal-Link vom Display oder mit dem Passwort der Eltern; kein Standard-Passwort.
+//! - Sitzungs-Cookie `HttpOnly; SameSite=Strict`; jede Änderung braucht zusätzlich das CSRF-Token der Sitzung.
+//! - Nur Aufrufe an die Box selbst (IP-Adresse, `*.local`, Name der Box): schützt vor DNS-Rebinding.
+//! - Jede Eingabe wird geprüft (Länge, Zeichen, Art der Adresse), Anfragen sind klein begrenzt.
+//! - Strenge Content-Security-Policy: nur eigene Skripte und Stile, keine fremden Seiten im Rahmen.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::auth::{self, Auth, LoginError};
+use crate::bt::{self, Bt};
+use crate::config::{Config, ParentSettings};
+use crate::media::{CATEGORIES, MediaItem, MediaList, Source};
+use crate::net::{self, Net};
+use crate::remote::{Remote, Shared};
+use crate::state::{self, State as BoxState};
+
+const COOKIE: &str = "zepobox";
+const SESSION_MAX_AGE: u64 = 180 * 86400;
+const MAX_ITEMS: usize = 2000;
+pub const REPO: &str = "fetredlwl/ZePoBox";
+
+pub struct Web {
+    pub auth: Auth,
+    pub shared: Shared,
+    pub remote: UnboundedSender<Remote>,
+    pub config: Config,
+    pub net: Net,
+    pub bt: Bt,
+    pub http: reqwest::Client,
+    /// Nur eine Änderung der Medienliste zur Zeit
+    pub media_lock: tokio::sync::Mutex<()>,
+}
+
+type Ctx = State<Arc<Web>>;
+
+// ---------- Antworten ----------
+
+fn fail(status: StatusCode, text: &str) -> Response {
+    (status, Json(json!({ "error": text }))).into_response()
+}
+
+fn bad(text: &str) -> Response {
+    fail(StatusCode::BAD_REQUEST, text)
+}
+
+fn ok() -> Response {
+    Json(json!({ "ok": true })).into_response()
+}
+
+fn internal(e: impl std::fmt::Display) -> Response {
+    log::warn!("Eltern-Seite: {e}");
+    fail(StatusCode::INTERNAL_SERVER_ERROR, "Das hat nicht geklappt.")
+}
+
+// ---------- Anmeldung ----------
+
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|part| {
+        let (name, value) = part.trim().split_once('=')?;
+        (name == COOKIE && value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())).then(|| value.to_string())
+    })
+}
+
+/// Angemeldet? Bei Änderungen (`write`) muss auch das CSRF-Token stimmen.
+fn guard(web: &Web, headers: &HeaderMap, write: bool) -> Result<String, Response> {
+    let Some(token) = cookie_token(headers).filter(|t| web.auth.check(t)) else {
+        return Err(fail(StatusCode::UNAUTHORIZED, "Bitte anmelden."));
+    };
+    if write {
+        let sent = headers.get("x-csrf").and_then(|v| v.to_str().ok()).unwrap_or_default();
+        if !auth::same(sent, &auth::csrf_of(&token)) {
+            return Err(fail(StatusCode::FORBIDDEN, "Bitte die Seite neu laden."));
+        }
+    }
+    Ok(token)
+}
+
+fn session_cookie(token: &str) -> HeaderValue {
+    HeaderValue::from_str(&format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE}")).expect("Cookie")
+}
+
+fn logged_in(token: String, web: &Web) -> Response {
+    let body = Json(json!({ "ok": true, "csrf": auth::csrf_of(&token), "hasPassword": web.auth.has_password() }));
+    let mut res = body.into_response();
+    res.headers_mut().insert(header::SET_COOKIE, session_cookie(&token));
+    res
+}
+
+async fn session(State(web): Ctx, headers: HeaderMap) -> Response {
+    match cookie_token(&headers).filter(|t| web.auth.check(t)) {
+        Some(token) => Json(json!({ "loggedIn": true, "csrf": auth::csrf_of(&token), "hasPassword": web.auth.has_password() })).into_response(),
+        None => Json(json!({ "loggedIn": false, "hasPassword": web.auth.has_password() })).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct LinkBody {
+    token: String,
+}
+
+async fn login_link(State(web): Ctx, Json(b): Json<LinkBody>) -> Response {
+    if b.token.len() != 64 {
+        return fail(StatusCode::UNAUTHORIZED, "Der Link ist abgelaufen.");
+    }
+    match web.auth.redeem(&b.token) {
+        Some(token) => {
+            let _ = web.remote.send(Remote::LinkUsed);
+            logged_in(token, &web)
+        }
+        None => fail(StatusCode::UNAUTHORIZED, "Der Link ist abgelaufen. Am Display einen neuen QR-Code öffnen."),
+    }
+}
+
+#[derive(Deserialize)]
+struct PasswordBody {
+    password: String,
+}
+
+async fn login_password(State(web): Ctx, Json(b): Json<PasswordBody>) -> Response {
+    if b.password.len() > 200 {
+        return fail(StatusCode::UNAUTHORIZED, "Das Passwort stimmt nicht.");
+    }
+    let auth = web.auth.clone();
+    let result = tokio::task::spawn_blocking(move || auth.login(&b.password)).await;
+    match result {
+        Ok(Ok(token)) => logged_in(token, &web),
+        Ok(Err(LoginError::Wrong)) => fail(StatusCode::UNAUTHORIZED, "Das Passwort stimmt nicht."),
+        Ok(Err(LoginError::NoPassword)) => fail(StatusCode::UNAUTHORIZED, "Es gibt noch kein Passwort. Bitte über den QR-Code am Display anmelden."),
+        Ok(Err(LoginError::Wait(s))) => fail(StatusCode::TOO_MANY_REQUESTS, &format!("Zu viele Versuche. Bitte {s} Sekunden warten.")),
+        Err(e) => internal(e),
+    }
+}
+
+async fn logout(State(web): Ctx, headers: HeaderMap) -> Response {
+    let token = match guard(&web, &headers, true) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    web.auth.logout(&token);
+    let mut res = ok();
+    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("zepobox=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"));
+    res
+}
+
+async fn set_password(State(web): Ctx, headers: HeaderMap, Json(b): Json<PasswordBody>) -> Response {
+    let token = match guard(&web, &headers, true) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let auth = web.auth.clone();
+    match tokio::task::spawn_blocking(move || auth.set_password(&b.password, &token)).await {
+        Ok(Ok(())) => ok(),
+        Ok(Err(e)) => bad(&e.to_string()),
+        Err(e) => internal(e),
+    }
+}
+
+async fn logout_others(State(web): Ctx, headers: HeaderMap) -> Response {
+    match guard(&web, &headers, true) {
+        Ok(token) => {
+            web.auth.logout_others(&token);
+            ok()
+        }
+        Err(r) => r,
+    }
+}
+
+// ---------- Zustand und Steuerung ----------
+
+async fn get_state(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let snapshot = web.shared.read().map(|s| s.clone()).unwrap_or_default();
+    Json(snapshot).into_response()
+}
+
+#[derive(Deserialize)]
+struct ControlBody {
+    action: String,
+    #[serde(default)]
+    value: Option<i64>,
+    #[serde(default)]
+    id: Option<String>,
+}
+
+async fn control(State(web): Ctx, headers: HeaderMap, Json(b): Json<ControlBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let cmd = match b.action.as_str() {
+        "toggle" => Remote::TogglePlay,
+        "stop" => Remote::Stop,
+        "next" => Remote::Next,
+        "prev" => Remote::Prev,
+        "volume" => Remote::Volume(b.value.unwrap_or(0).clamp(0, 100) as u8),
+        "sleep" => Remote::Sleep(b.value.unwrap_or(0).clamp(0, 600) as u32),
+        "play" => match b.id {
+            Some(id) if valid_id(&id) => Remote::Play(id),
+            _ => return bad("Unbekannter Eintrag"),
+        },
+        "reboot" => Remote::Power(true),
+        "poweroff" => Remote::Power(false),
+        _ => return bad("Unbekannter Befehl"),
+    };
+    let _ = web.remote.send(cmd);
+    ok()
+}
+
+// ---------- Medienliste ----------
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn is_web_url(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && url.len() <= 2000
+        && reqwest::Url::parse(url).is_ok_and(|u| u.host_str().is_some_and(|h| !h.is_empty()))
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// Spotify-Adresse `spotify:album:…` (album, playlist, track, episode, show, artist)
+pub fn valid_spotify_uri(uri: &str) -> bool {
+    let parts: Vec<&str> = uri.split(':').collect();
+    parts.len() == 3
+        && parts[0] == "spotify"
+        && ["album", "playlist", "track", "episode", "show", "artist"].contains(&parts[1])
+        && (1..=64).contains(&parts[2].len())
+        && parts[2].bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Ein Pfad zu einer Beispieldatei (nur am PC, für die erfundenen Beispiele)
+fn is_local_example(path: &str) -> bool {
+    !path.is_empty() && !path.starts_with('/') && !path.starts_with('\\') && !path.contains("..") && !path.contains(':')
+}
+
+/// Prüft einen Eintrag, wie er von der Eltern-Seite kommt
+pub fn check_item(item: &MediaItem, allow_local: bool) -> Result<(), String> {
+    let text_ok = |t: &str, max: usize| t.chars().count() <= max && !t.chars().any(char::is_control);
+    if !valid_id(&item.id) {
+        return Err("Ungültige Nummer".into());
+    }
+    if item.title.trim().is_empty() || !text_ok(&item.title, 200) {
+        return Err("Bitte einen Namen eingeben (höchstens 200 Zeichen).".into());
+    }
+    if !text_ok(&item.artist, 200) {
+        return Err("Der Künstler ist zu lang.".into());
+    }
+    if !CATEGORIES.contains(&item.category.as_str()) {
+        return Err("Unbekannte Kategorie".into());
+    }
+    let local = |p: &str| allow_local && is_local_example(p);
+    if !item.cover.is_empty() && !is_web_url(&item.cover) && !local(&item.cover) {
+        return Err("Das Cover muss eine Internet-Adresse sein (https://…).".into());
+    }
+    let source_ok = match &item.source {
+        Source::Spotify { uri } => valid_spotify_uri(uri),
+        Source::Podcast { feed } => is_web_url(feed) || local(feed),
+        Source::Ard { show } => (1..=64).contains(&show.len()) && show.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        Source::Radio { stream } => is_web_url(stream),
+    };
+    if !source_ok {
+        return Err(format!("Die Quelle von „{}“ passt nicht.", item.title));
+    }
+    Ok(())
+}
+
+pub fn check_media(list: &MediaList, allow_local: bool) -> Result<(), String> {
+    if list.items.len() > MAX_ITEMS {
+        return Err(format!("Höchstens {MAX_ITEMS} Einträge"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for item in &list.items {
+        check_item(item, allow_local)?;
+        if !ids.insert(item.id.as_str()) {
+            return Err("Ein Eintrag steht doppelt in der Liste.".into());
+        }
+    }
+    Ok(())
+}
+
+async fn get_media(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    match MediaList::load(&web.config.media_file()) {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+async fn put_media(State(web): Ctx, headers: HeaderMap, Json(list): Json<MediaList>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    if let Err(e) = check_media(&list, web.config.simulate) {
+        return bad(&e);
+    }
+    let _lock = web.media_lock.lock().await;
+    let text = match serde_json::to_vec_pretty(&list) {
+        Ok(t) => t,
+        Err(e) => return internal(e),
+    };
+    if let Err(e) = state::write_atomic(&web.config.media_file(), &text) {
+        return internal(e);
+    }
+    let _ = web.remote.send(Remote::Reload);
+    ok()
+}
+
+#[derive(Deserialize)]
+struct ResolveBody {
+    link: String,
+}
+
+/// Was steckt hinter einem eingefügten Link? Vorschlag für einen neuen Eintrag.
+async fn resolve(State(web): Ctx, headers: HeaderMap, Json(b): Json<ResolveBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let link = b.link.trim();
+    match resolve_link(&web, link).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => bad(&e),
+    }
+}
+
+/// Spotify-Link oder -Adresse → `spotify:art:id`
+pub fn spotify_uri_from(link: &str) -> Option<String> {
+    if valid_spotify_uri(link) {
+        return Some(link.to_string());
+    }
+    let url = reqwest::Url::parse(link).ok()?;
+    if url.host_str()? != "open.spotify.com" {
+        return None;
+    }
+    let parts: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty() && !s.starts_with("intl-")).collect();
+    let uri = format!("spotify:{}:{}", parts.first()?, parts.get(1)?);
+    valid_spotify_uri(&uri).then_some(uri)
+}
+
+/// ARD-Audiothek-Link → Nummer der Sendung (`…/sendung/name/12345678/`)
+pub fn ard_show_from(link: &str) -> Option<String> {
+    let url = reqwest::Url::parse(link).ok()?;
+    if !url.host_str()?.ends_with("ardaudiothek.de") {
+        return None;
+    }
+    let parts: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let at = parts.iter().position(|p| *p == "sendung")?;
+    let id = parts.get(at + 2).or(parts.get(at + 1))?;
+    (id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| id.to_string())
+}
+
+async fn resolve_link(web: &Web, link: &str) -> Result<Value, String> {
+    if let Some(uri) = spotify_uri_from(link) {
+        let kind = uri.split(':').nth(1).unwrap_or_default().to_string();
+        let page = format!("https://open.spotify.com/{}/{}", kind, uri.rsplit(':').next().unwrap_or_default());
+        let info: Value = async { web.http.get("https://open.spotify.com/oembed").query(&[("url", page.as_str())]).send().await?.json().await }
+            .await
+            .unwrap_or(Value::Null);
+        let category = if ["playlist", "track", "artist"].contains(&kind.as_str()) { "music" } else { "audiobook" };
+        return Ok(json!({
+            "title": info["title"].as_str().unwrap_or(""),
+            "cover": info["thumbnail_url"].as_str().unwrap_or(""),
+            "category": category,
+            "source": { "kind": "spotify", "uri": uri },
+        }));
+    }
+    if let Some(show) = ard_show_from(link) {
+        let found = crate::episodes::load_ard(&web.http, &show, &web.config.cache_dir).await.map_err(|_| "Diese ARD-Sendung lässt sich nicht laden.".to_string())?;
+        return Ok(json!({ "title": found.title, "cover": "", "category": "other", "source": { "kind": "ard", "show": show } }));
+    }
+    if !is_web_url(link) {
+        return Err("Bitte einen Link einfügen (Spotify, ARD Audiothek, Podcast-Feed oder Radio-Stream).".into());
+    }
+    // Podcast-Feed oder Radio-Stream? Nur die Kopfzeilen lesen (ein Stream endet nie)
+    let res = web.http.get(link).timeout(Duration::from_secs(10)).send().await.map_err(|_| "Der Link ist nicht erreichbar.".to_string())?;
+    let ctype = res.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_lowercase();
+    let host = res.url().host_str().unwrap_or_default().to_string();
+    let audio = ctype.starts_with("audio/") || ctype.contains("mpegurl") || ctype.contains("scpls") || ctype.contains("ogg");
+    drop(res);
+    if audio {
+        return Ok(json!({ "title": host, "cover": "", "category": "other", "source": { "kind": "radio", "stream": link } }));
+    }
+    let show = crate::episodes::load_podcast(&web.http, link, &web.config.cache_dir)
+        .await
+        .map_err(|_| "Das ist weder ein Podcast-Feed noch ein Radio-Stream.".to_string())?;
+    Ok(json!({ "title": show.title, "cover": show.image, "category": "other", "source": { "kind": "podcast", "feed": link } }))
+}
+
+// ---------- Einstellungen ----------
+
+async fn get_settings(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let mut config = web.config.clone();
+    config.apply_parent_settings();
+    Json(ParentSettings::from_config(&config)).into_response()
+}
+
+async fn put_settings(State(web): Ctx, headers: HeaderMap, Json(s): Json<ParentSettings>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let s = s.clamped();
+    let text = serde_json::to_vec_pretty(&s).unwrap_or_default();
+    if let Err(e) = state::write_atomic(&web.config.parent_settings_file(), &text) {
+        return internal(e);
+    }
+    let _ = web.remote.send(Remote::Reload);
+    Json(s).into_response()
+}
+
+// ---------- Spotify ----------
+
+/// Soloist-Schlüssel: 8–512 sichtbare Zeichen ohne Leerzeichen (Leerzeichen und Umbrüche vom Kopieren fallen weg)
+pub fn clean_key(key: &str) -> Option<String> {
+    let key: String = key.chars().filter(|c| !c.is_whitespace()).collect();
+    ((8..=512).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())).then_some(key)
+}
+
+async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let s = web.shared.read().map(|s| s.clone()).unwrap_or_default();
+    let has_key = std::fs::read_to_string(&web.config.spotify.api_key_file).is_ok_and(|k| !k.trim().is_empty());
+    Json(json!({ "state": s.spotify, "detail": s.spotify_detail, "hasKey": has_key, "deviceName": web.config.device_name })).into_response()
+}
+
+#[derive(Deserialize)]
+struct KeyBody {
+    key: String,
+}
+
+async fn set_spotify_key(State(web): Ctx, headers: HeaderMap, Json(b): Json<KeyBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let Some(key) = clean_key(&b.key) else {
+        return bad("Das sieht nicht wie ein Schlüssel aus. Bitte den ganzen Schlüssel kopieren.");
+    };
+    if let Err(e) = state::write_private(&web.config.spotify.api_key_file, format!("{key}\n").as_bytes()) {
+        return internal(e);
+    }
+    log::info!("Neuer Soloist-Schlüssel gespeichert");
+    let _ = web.remote.send(Remote::RestartSpotify);
+    ok()
+}
+
+// ---------- WLAN und Bluetooth ----------
+
+async fn get_wifi(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let status = web.net.status().await;
+    let networks = web.net.networks(false).await.unwrap_or_default();
+    Json(json!({
+        "ssid": status.ssid, "ip": status.ip, "gateway": status.gateway, "host": status.host,
+        "networks": networks.iter().map(|n| json!({
+            "ssid": n.ssid, "signal": n.signal, "secured": n.secured, "current": n.current, "saved": n.saved,
+        })).collect::<Vec<_>>(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct WifiBody {
+    ssid: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    secured: bool,
+    #[serde(default)]
+    saved: Option<String>,
+}
+
+async fn wifi_connect(State(web): Ctx, headers: HeaderMap, Json(b): Json<WifiBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    if !net::valid_ssid(&b.ssid) || !net::valid_password(&b.password, b.secured) {
+        return bad("Name oder Passwort passen nicht (Passwort: 8 bis 63 Zeichen).");
+    }
+    if b.saved.as_ref().is_some_and(|s| !net::valid_ssid(s)) {
+        return bad("Unbekanntes Netz");
+    }
+    match web.net.connect(&b.ssid, &b.password, b.secured, b.saved.as_deref()).await {
+        Ok(()) => ok(),
+        Err(e) => {
+            log::warn!("WLAN (Eltern-Seite): {e:#}");
+            bad("Verbinden hat nicht geklappt. Stimmt das Passwort?")
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct NameBody {
+    name: String,
+}
+
+async fn wifi_forget(State(web): Ctx, headers: HeaderMap, Json(b): Json<NameBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    if !net::valid_ssid(&b.name) {
+        return bad("Unbekanntes Netz");
+    }
+    match web.net.forget(&b.name).await {
+        Ok(()) => ok(),
+        Err(e) => internal(e),
+    }
+}
+
+fn bt_json(s: &bt::BtStatus) -> Value {
+    json!({
+        "powered": s.powered,
+        "paired": s.paired.iter().map(|d| json!({ "mac": d.mac, "name": d.name, "connected": d.connected })).collect::<Vec<_>>(),
+    })
+}
+
+async fn get_bt(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    Json(bt_json(&web.bt.status().await)).into_response()
+}
+
+#[derive(Deserialize)]
+struct BtBody {
+    action: String,
+    #[serde(default)]
+    mac: String,
+}
+
+async fn bt_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<BtBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let needs_mac = ["pair", "remove", "connect", "disconnect"].contains(&b.action.as_str());
+    if needs_mac && !bt::valid_mac(&b.mac) {
+        return bad("Unbekanntes Gerät");
+    }
+    let result = match b.action.as_str() {
+        "on" => web.bt.set_power(true).await,
+        "off" => web.bt.set_power(false).await,
+        "scan" => {
+            return match web.bt.scan().await {
+                Ok(found) => Json(json!({ "found": found.iter().map(|d| json!({ "mac": d.mac, "name": d.name })).collect::<Vec<_>>() })).into_response(),
+                Err(e) => internal(e),
+            };
+        }
+        "pair" => web.bt.pair(&b.mac).await,
+        "remove" => web.bt.remove(&b.mac).await,
+        "connect" => web.bt.connect(&b.mac).await,
+        "disconnect" => web.bt.disconnect(&b.mac).await,
+        _ => return bad("Unbekannter Befehl"),
+    };
+    match result {
+        Ok(()) => Json(bt_json(&web.bt.status().await)).into_response(),
+        Err(e) => {
+            log::warn!("Bluetooth (Eltern-Seite): {e:#}");
+            bad(if b.action == "pair" { "Koppeln hat nicht geklappt. Ist das Gerät im Kopplungsmodus?" } else { "Das hat nicht geklappt." })
+        }
+    }
+}
+
+// ---------- System: Über, Updates, Backup, Protokoll ----------
+
+fn installed_version() -> String {
+    std::fs::read_to_string("/opt/zepobox/VERSION").map(|s| s.trim().to_string()).unwrap_or_else(|_| "Entwicklung".into())
+}
+
+async fn get_info(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let s = web.shared.read().map(|s| s.clone()).unwrap_or_default();
+    Json(json!({
+        "name": web.config.device_name,
+        "version": env!("CARGO_PKG_VERSION"),
+        "build": installed_version(),
+        "host": net::hostname(),
+        "ip": s.ip,
+        "ssid": s.ssid,
+        "sessions": web.auth.session_count(),
+    }))
+    .into_response()
+}
+
+async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let installed = installed_version();
+    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/dev");
+    // (404: noch keine Version veröffentlicht – GitHub ist trotzdem erreichbar)
+    let (reachable, latest) = match web.http.get(&url).header("Accept", "application/vnd.github+json").send().await {
+        Ok(res) if res.status() == StatusCode::NOT_FOUND => (true, Value::Null),
+        Ok(res) if res.status().is_success() => (true, res.json().await.unwrap_or(Value::Null)),
+        _ => (false, Value::Null),
+    };
+    let sha = latest["target_commitish"].as_str().unwrap_or_default();
+    let latest_short: String = sha.chars().take(7).filter(char::is_ascii_hexdigit).collect();
+    Json(json!({
+        "installed": installed,
+        "latest": latest_short,
+        "published": latest["published_at"].as_str().unwrap_or_default(),
+        "available": latest_short.len() == 7 && latest_short != installed,
+        "reachable": reachable,
+    }))
+    .into_response()
+}
+
+async fn start_update(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    if web.config.simulate {
+        log::warn!("Update würde jetzt starten (Ersatz)");
+        return ok();
+    }
+    // Das Update läuft als eigener Dienst mit root-Rechten (polkit erlaubt nur diesen einen Start)
+    match tokio::process::Command::new("systemctl").args(["start", "--no-block", "zepobox-update.service"]).status().await {
+        Ok(s) if s.success() => ok(),
+        Ok(s) => internal(format!("systemctl start zepobox-update: {s}")),
+        Err(e) => internal(e),
+    }
+}
+
+async fn get_logs(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let out = tokio::process::Command::new("journalctl").args(["-u", "zepobox", "-n", "300", "--no-pager", "-o", "short-iso"]).output().await;
+    let text = match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Err(_) => "Kein Protokoll (journalctl fehlt).".into(),
+    };
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
+}
+
+async fn get_backup(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let media = MediaList::load(&web.config.media_file()).unwrap_or_default();
+    let mut config = web.config.clone();
+    config.apply_parent_settings();
+    let state = BoxState::load(&web.config.state_file());
+    let body = json!({ "format": "zepobox-backup-1", "media": media, "settings": ParentSettings::from_config(&config), "state": state });
+    let name = format!("zepobox-backup-{}.json", chrono_day());
+    (
+        [
+            (header::CONTENT_TYPE, "application/json".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+        ],
+        serde_json::to_string_pretty(&body).unwrap_or_default(),
+    )
+        .into_response()
+}
+
+fn chrono_day() -> String {
+    // Tage seit 1970 → Jahr-Monat-Tag (ohne eigene Datums-Bibliothek)
+    let days = (state::now_secs() / 86400) as i64;
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Kalenderdatum aus Tagen seit 1970-01-01 (Algorithmus von H. Hinnant)
+pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+#[derive(Deserialize)]
+struct Backup {
+    format: String,
+    media: MediaList,
+    settings: ParentSettings,
+    #[serde(default)]
+    state: Option<BoxState>,
+}
+
+async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    if b.format != "zepobox-backup-1" {
+        return bad("Das ist kein Backup einer ZePoBox.");
+    }
+    if let Err(e) = check_media(&b.media, web.config.simulate) {
+        return bad(&e);
+    }
+    let _lock = web.media_lock.lock().await;
+    let media = serde_json::to_vec_pretty(&b.media).unwrap_or_default();
+    let settings = serde_json::to_vec_pretty(&b.settings.clamped()).unwrap_or_default();
+    if let Err(e) = state::write_atomic(&web.config.media_file(), &media).and_then(|_| state::write_atomic(&web.config.parent_settings_file(), &settings)) {
+        return internal(e);
+    }
+    let _ = web.remote.send(match b.state {
+        Some(st) => Remote::RestoreState(Box::new(st)),
+        None => Remote::Reload,
+    });
+    ok()
+}
+
+// ---------- Seite ----------
+
+macro_rules! asset {
+    ($name:ident, $file:literal, $ctype:literal) => {
+        async fn $name() -> Response {
+            ([(header::CONTENT_TYPE, $ctype), (header::CACHE_CONTROL, "no-cache")], include_bytes!(concat!("../web/", $file)).as_slice()).into_response()
+        }
+    };
+}
+
+asset!(index_html, "index.html", "text/html; charset=utf-8");
+asset!(app_js, "app.js", "text/javascript; charset=utf-8");
+asset!(icons_js, "icons.js", "text/javascript; charset=utf-8");
+asset!(app_css, "app.css", "text/css; charset=utf-8");
+asset!(tokens_css, "tokens.css", "text/css; charset=utf-8");
+asset!(fonts_css, "fonts.css", "text/css; charset=utf-8");
+asset!(logo_svg, "logo.svg", "image/svg+xml");
+asset!(manifest, "manifest.webmanifest", "application/manifest+json");
+asset!(font_fredoka, "fonts/fredoka-latin-wght-normal.woff2", "font/woff2");
+asset!(font_fredoka_ext, "fonts/fredoka-latin-ext-wght-normal.woff2", "font/woff2");
+asset!(font_nunito, "fonts/nunito-sans-latin-wght-normal.woff2", "font/woff2");
+asset!(font_nunito_ext, "fonts/nunito-sans-latin-ext-wght-normal.woff2", "font/woff2");
+
+// ---------- Schutz für alle Anfragen ----------
+
+/// Nur Aufrufe an die Box selbst: IP-Adresse, `localhost`, `*.local` oder ihr Name
+pub fn allowed_host(host: &str, hostname: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    // (Port abschneiden; IPv6 steht in Klammern)
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        return rest.split(']').next().is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok());
+    } else {
+        host.rsplit_once(':').map_or(host.as_str(), |(h, p)| if p.bytes().all(|b| b.is_ascii_digit()) { h } else { host.as_str() })
+    };
+    let hostname = hostname.to_ascii_lowercase();
+    name.parse::<std::net::Ipv4Addr>().is_ok()
+        || name == "localhost"
+        || name == hostname
+        || name == format!("{hostname}.local")
+        || (name.ends_with(".local") && name.len() > 6 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+}
+
+/// Nur aus dem Heimnetz: private, lokale und Link-Adressen (kein Zugriff aus dem Internet, auch wenn ein Router
+/// den Port weiterleiten würde)
+pub fn local_peer(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => local_peer(std::net::IpAddr::V4(v4)),
+            // ::1, fe80::/10 (Link), fc00::/7 (eigenes Netz)
+            None => v6.is_loopback() || (v6.segments()[0] & 0xffc0) == 0xfe80 || (v6.segments()[0] & 0xfe00) == 0xfc00,
+        },
+    }
+}
+
+async fn protect(req: Request, next: Next) -> Response {
+    if let Some(ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<SocketAddr>>()
+        && !local_peer(peer.ip())
+    {
+        log::warn!("Eltern-Seite: Anfrage von außerhalb des Heimnetzes abgewiesen");
+        return fail(StatusCode::FORBIDDEN, "Nur im Heimnetz");
+    }
+    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    if !allowed_host(&host, &net::hostname()) {
+        return fail(StatusCode::MISDIRECTED_REQUEST, "Unbekannte Adresse");
+    }
+    let api = req.uri().path().starts_with("/api/");
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; connect-src 'self'; \
+             font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        ),
+    );
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    if api {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    res
+}
+
+pub fn router(web: Arc<Web>) -> Router {
+    Router::new()
+        .route("/", get(index_html))
+        .route("/app.js", get(app_js))
+        .route("/icons.js", get(icons_js))
+        .route("/app.css", get(app_css))
+        .route("/tokens.css", get(tokens_css))
+        .route("/fonts.css", get(fonts_css))
+        .route("/logo.svg", get(logo_svg))
+        .route("/manifest.webmanifest", get(manifest))
+        .route("/fonts/fredoka-latin-wght-normal.woff2", get(font_fredoka))
+        .route("/fonts/fredoka-latin-ext-wght-normal.woff2", get(font_fredoka_ext))
+        .route("/fonts/nunito-sans-latin-wght-normal.woff2", get(font_nunito))
+        .route("/fonts/nunito-sans-latin-ext-wght-normal.woff2", get(font_nunito_ext))
+        .route("/api/session", get(session))
+        .route("/api/login/link", post(login_link))
+        .route("/api/login/password", post(login_password))
+        .route("/api/logout", post(logout))
+        .route("/api/password", post(set_password))
+        .route("/api/logout-others", post(logout_others))
+        .route("/api/state", get(get_state))
+        .route("/api/control", post(control))
+        .route("/api/media", get(get_media).put(put_media))
+        .route("/api/media/resolve", post(resolve))
+        .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/spotify", get(get_spotify))
+        .route("/api/spotify/key", post(set_spotify_key))
+        .route("/api/wifi", get(get_wifi))
+        .route("/api/wifi/connect", post(wifi_connect))
+        .route("/api/wifi/forget", post(wifi_forget))
+        .route("/api/bt", get(get_bt).post(bt_action))
+        .route("/api/info", get(get_info))
+        .route("/api/update", get(get_update).post(start_update))
+        .route("/api/logs", get(get_logs))
+        .route("/api/backup", get(get_backup))
+        .route("/api/restore", post(restore))
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(middleware::from_fn(protect))
+        .with_state(web)
+}
+
+/// Startet die Eltern-Seite (läuft, bis die Box ausgeht)
+pub async fn serve(web: Arc<Web>, port: u16) {
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            log::error!("Eltern-Seite: Port {port} geht nicht ({e})");
+            return;
+        }
+    };
+    log::info!("Eltern-Seite auf Port {port}");
+    if let Err(e) = axum::serve(listener, router(web).into_make_service_with_connect_info::<SocketAddr>()).await {
+        log::error!("Eltern-Seite: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(source: Source) -> MediaItem {
+        MediaItem { id: "a1".into(), artist: String::new(), title: "Titel".into(), category: "audiobook".into(), cover: String::new(), source }
+    }
+
+    #[test]
+    fn hosts() {
+        let h = "zepobox";
+        for ok in ["192.168.1.5", "192.168.1.5:8080", "zepobox", "zepobox.local", "ZePoBox.local:80", "localhost:8080", "[fe80::1]:80", "kinder-box.local"] {
+            assert!(allowed_host(ok, h), "{ok}");
+        }
+        for no in ["evil.example.com", "zepobox.evil.com", "", "192.168.1.5.nip.io", ".local", "a b.local"] {
+            assert!(!allowed_host(no, h), "{no}");
+        }
+    }
+
+    #[test]
+    fn only_home_network() {
+        for ok in ["192.168.178.20", "10.0.0.5", "172.16.1.1", "127.0.0.1", "169.254.3.4", "::1", "fe80::1", "fd00::5", "::ffff:192.168.1.2"] {
+            assert!(local_peer(ok.parse().unwrap()), "{ok}");
+        }
+        for no in ["8.8.8.8", "100.64.0.1", "172.32.0.1", "2001:db8::1", "2a00:1450::1", "::ffff:8.8.8.8"] {
+            assert!(!local_peer(no.parse().unwrap()), "{no}");
+        }
+    }
+
+    #[test]
+    fn cookies() {
+        let mut headers = HeaderMap::new();
+        let token = "ab".repeat(32);
+        headers.insert(header::COOKIE, HeaderValue::from_str(&format!("x=1; zepobox={token}; y=2")).unwrap());
+        assert_eq!(cookie_token(&headers), Some(token));
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, HeaderValue::from_static("zepobox=../../etc"));
+        assert_eq!(cookie_token(&headers), None);
+    }
+
+    #[test]
+    fn items_are_checked() {
+        assert!(check_item(&item(Source::Spotify { uri: "spotify:album:4aawyAB9vmqN3uQ7FjRGTy".into() }), false).is_ok());
+        assert!(check_item(&item(Source::Spotify { uri: "spotify:album:x;rm".into() }), false).is_err());
+        assert!(check_item(&item(Source::Spotify { uri: "spotify:user:x".into() }), false).is_err());
+        assert!(check_item(&item(Source::Podcast { feed: "https://example.org/feed.xml".into() }), false).is_ok());
+        assert!(check_item(&item(Source::Podcast { feed: "/etc/passwd".into() }), false).is_err());
+        assert!(check_item(&item(Source::Podcast { feed: "file:///etc/passwd".into() }), false).is_err());
+        assert!(check_item(&item(Source::Podcast { feed: "fixtures/podcast.xml".into() }), true).is_ok());
+        assert!(check_item(&item(Source::Podcast { feed: "../geheim.xml".into() }), true).is_err());
+        assert!(check_item(&item(Source::Radio { stream: "javascript:alert(1)".into() }), false).is_err());
+        assert!(check_item(&item(Source::Ard { show: "12345678".into() }), false).is_ok());
+        assert!(check_item(&item(Source::Ard { show: "12/34".into() }), false).is_err());
+        let mut bad_item = item(Source::Ard { show: "1".into() });
+        bad_item.category = "admin".into();
+        assert!(check_item(&bad_item, false).is_err());
+        bad_item = item(Source::Ard { show: "1".into() });
+        bad_item.id = "../x".into();
+        assert!(check_item(&bad_item, false).is_err());
+        bad_item = item(Source::Ard { show: "1".into() });
+        bad_item.cover = "/etc/shadow".into();
+        assert!(check_item(&bad_item, false).is_err());
+        let twice = MediaList { items: vec![item(Source::Ard { show: "1".into() }), item(Source::Ard { show: "2".into() })] };
+        assert!(check_media(&twice, false).is_err());
+    }
+
+    #[test]
+    fn links() {
+        assert_eq!(spotify_uri_from("https://open.spotify.com/intl-de/album/4aawyAB9vmqN3uQ7FjRGTy?si=x").as_deref(), Some("spotify:album:4aawyAB9vmqN3uQ7FjRGTy"));
+        assert_eq!(spotify_uri_from("https://open.spotify.com/playlist/37i9dQZF1DX0XUsuxWHRQd").as_deref(), Some("spotify:playlist:37i9dQZF1DX0XUsuxWHRQd"));
+        assert_eq!(spotify_uri_from("https://evil.com/album/abc"), None);
+        assert_eq!(spotify_uri_from("spotify:show:abc123").as_deref(), Some("spotify:show:abc123"));
+        assert_eq!(ard_show_from("https://www.ardaudiothek.de/sendung/beispiel-sendung/12345678/").as_deref(), Some("12345678"));
+        assert_eq!(ard_show_from("https://example.org/sendung/x/1/"), None);
+    }
+
+    #[test]
+    fn keys_and_dates() {
+        assert_eq!(clean_key("  abc-DEF_123.xyz \n").as_deref(), Some("abc-DEF_123.xyz"));
+        assert_eq!(clean_key("kurz"), None);
+        assert_eq!(clean_key("schlüssel-mit-umlaut"), None);
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(20_808), (2026, 12, 21));
+    }
+
+    // ---------- Die ganze Seite von außen: Anmeldung, Schutz, Änderungen ----------
+
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    struct Box_ {
+        router: Router,
+        auth: Auth,
+        remote: tokio::sync::mpsc::UnboundedReceiver<Remote>,
+        dir: std::path::PathBuf,
+    }
+
+    fn test_box(name: &str) -> Box_ {
+        let dir = std::env::temp_dir().join(format!("zepobox-web-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = Config { simulate: true, data_dir: dir.clone(), cache_dir: dir.join("cache"), runtime_dir: dir.join("run"), media_file: None, ..Config::default() };
+        config.spotify.api_key_file = dir.join("soloist.key");
+        std::fs::write(dir.join("media.json"), r#"{"items":[]}"#).unwrap();
+        let auth = Auth::load(Some(dir.join("auth.json")));
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let web = Arc::new(Web {
+            auth: auth.clone(),
+            shared: Shared::default(),
+            remote: tx,
+            config,
+            net: Net::new(true),
+            bt: Bt::new(true),
+            http: reqwest::Client::new(),
+            media_lock: tokio::sync::Mutex::new(()),
+        });
+        Box_ { router: router(web), auth, remote: rx, dir }
+    }
+
+    fn req(method: &str, path: &str, cookie: Option<&str>, csrf: Option<&str>, body: Option<&str>) -> Request {
+        let mut b = Request::builder().method(method).uri(path).header(header::HOST, "192.168.178.42");
+        if let Some(c) = cookie {
+            b = b.header(header::COOKIE, format!("zepobox={c}"));
+        }
+        if let Some(c) = csrf {
+            b = b.header("x-csrf", c);
+        }
+        match body {
+            Some(text) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(text.to_string())).unwrap(),
+            None => b.body(Body::empty()).unwrap(),
+        }
+    }
+
+    async fn send(b: &Box_, r: Request) -> (StatusCode, HeaderMap, String) {
+        let res = b.router.clone().oneshot(r).await.unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = axum::body::to_bytes(res.into_body(), 4 * 1024 * 1024).await.unwrap();
+        (status, headers, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn page_is_locked_until_login() {
+        let b = test_box("locked");
+        // Die Seite selbst ist offen, mit strengen Sicherheitsregeln
+        let (status, headers, body) = send(&b, req("GET", "/", None, None, None)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("app.js"));
+        assert!(headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-ancestors 'none'"));
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        // Alles andere nur angemeldet
+        for (method, path) in [("GET", "/api/state"), ("GET", "/api/media"), ("GET", "/api/backup"), ("GET", "/api/logs"), ("GET", "/api/wifi"), ("GET", "/api/info")] {
+            assert_eq!(send(&b, req(method, path, None, None, None)).await.0, StatusCode::UNAUTHORIZED, "{path}");
+        }
+        let fake = "ab".repeat(32);
+        assert_eq!(send(&b, req("GET", "/api/state", Some(&fake), None, None)).await.0, StatusCode::UNAUTHORIZED);
+        // Fremder Name der Box (DNS-Rebinding): abgewiesen
+        let mut r = req("GET", "/", None, None, None);
+        r.headers_mut().insert(header::HOST, HeaderValue::from_static("boese.example.com"));
+        assert_eq!(send(&b, r).await.0, StatusCode::MISDIRECTED_REQUEST);
+        // Falscher oder alter Einmal-Link
+        let body = format!(r#"{{"token":"{}"}}"#, "0".repeat(64));
+        assert_eq!(send(&b, req("POST", "/api/login/link", None, None, Some(&body))).await.0, StatusCode::UNAUTHORIZED);
+        // Ohne Passwort kein Passwort-Login
+        assert_eq!(send(&b, req("POST", "/api/login/password", None, None, Some(r#"{"password":"123456"}"#))).await.0, StatusCode::UNAUTHORIZED);
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    #[tokio::test]
+    async fn login_then_change_with_csrf_only() {
+        let mut b = test_box("login");
+        let link = b.auth.magic_link();
+        let (status, headers, body) = send(&b, req("POST", "/api/login/link", None, None, Some(&format!(r#"{{"token":"{link}"}}"#)))).await;
+        assert_eq!(status, StatusCode::OK);
+        let cookie = headers[header::SET_COOKIE].to_str().unwrap().to_string();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+        let session = cookie.split(';').next().unwrap().trim_start_matches("zepobox=").to_string();
+        let csrf: Value = serde_json::from_str(&body).unwrap();
+        let csrf = csrf["csrf"].as_str().unwrap().to_string();
+        assert!(matches!(b.remote.try_recv(), Ok(Remote::LinkUsed)));
+        // Der Link gilt nur einmal
+        assert_eq!(send(&b, req("POST", "/api/login/link", None, None, Some(&format!(r#"{{"token":"{link}"}}"#)))).await.0, StatusCode::UNAUTHORIZED);
+
+        // Lesen geht, Ändern nur mit dem CSRF-Token
+        assert_eq!(send(&b, req("GET", "/api/state", Some(&session), None, None)).await.0, StatusCode::OK);
+        let stop = r#"{"action":"stop"}"#;
+        assert_eq!(send(&b, req("POST", "/api/control", Some(&session), None, Some(stop))).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&b, req("POST", "/api/control", Some(&session), Some(&"0".repeat(64)), Some(stop))).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&b, req("POST", "/api/control", Some(&session), Some(&csrf), Some(stop))).await.0, StatusCode::OK);
+        assert!(matches!(b.remote.try_recv(), Ok(Remote::Stop)));
+        assert_eq!(send(&b, req("POST", "/api/control", Some(&session), Some(&csrf), Some(r#"{"action":"rm -rf"}"#))).await.0, StatusCode::BAD_REQUEST);
+
+        // Medienliste: Gutes wird gespeichert, Schlechtes nicht
+        let good = r#"{"items":[{"id":"a1","artist":"","title":"Titel","category":"music","cover":"","source":{"kind":"radio","stream":"https://example.org/stream.mp3"}}]}"#;
+        assert_eq!(send(&b, req("PUT", "/api/media", Some(&session), Some(&csrf), Some(good))).await.0, StatusCode::OK);
+        assert!(matches!(b.remote.try_recv(), Ok(Remote::Reload)));
+        let bad = good.replace("https://example.org/stream.mp3", "file:///etc/shadow");
+        assert_eq!(send(&b, req("PUT", "/api/media", Some(&session), Some(&csrf), Some(&bad))).await.0, StatusCode::BAD_REQUEST);
+        let (_, _, saved) = send(&b, req("GET", "/api/media", Some(&session), None, None)).await;
+        assert!(saved.contains("example.org") && !saved.contains("shadow"));
+
+        // Einstellungen werden begrenzt
+        let (status, _, body) = send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(r#"{"volume_start":100,"volume_max":5,"idle_off_minutes":99999,"display_off_minutes":5}"#))).await;
+        assert_eq!(status, StatusCode::OK);
+        let s: ParentSettings = serde_json::from_str(&body).unwrap();
+        assert!(s.volume_max >= 10 && s.volume_start <= s.volume_max && s.idle_off_minutes <= 240);
+
+        // Spotify-Schlüssel: nur für die Box lesbar, nie zurückgegeben
+        assert_eq!(send(&b, req("POST", "/api/spotify/key", Some(&session), Some(&csrf), Some(r#"{"key":" beispiel-schluessel-123 \n"}"#))).await.0, StatusCode::OK);
+        assert_eq!(std::fs::read_to_string(b.dir.join("soloist.key")).unwrap(), "beispiel-schluessel-123\n");
+        let (_, _, info) = send(&b, req("GET", "/api/spotify", Some(&session), None, None)).await;
+        assert!(info.contains("\"hasKey\":true") && !info.contains("beispiel-schluessel"));
+        let (_, _, backup) = send(&b, req("GET", "/api/backup", Some(&session), None, None)).await;
+        assert!(!backup.contains("beispiel-schluessel") && backup.contains("zepobox-backup-1"));
+
+        // Abmelden: die Sitzung gilt nicht mehr
+        assert_eq!(send(&b, req("POST", "/api/logout", Some(&session), Some(&csrf), None)).await.0, StatusCode::OK);
+        assert_eq!(send(&b, req("GET", "/api/state", Some(&session), None, None)).await.0, StatusCode::UNAUTHORIZED);
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    #[tokio::test]
+    async fn too_big_requests_are_refused() {
+        let b = test_box("big");
+        let link = b.auth.magic_link();
+        let (_, headers, body) = send(&b, req("POST", "/api/login/link", None, None, Some(&format!(r#"{{"token":"{link}"}}"#)))).await;
+        let session = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().trim_start_matches("zepobox=").to_string();
+        let csrf = serde_json::from_str::<Value>(&body).unwrap()["csrf"].as_str().unwrap().to_string();
+        let huge = format!(r#"{{"items":[],"x":"{}"}}"#, "a".repeat(3 * 1024 * 1024));
+        assert_eq!(send(&b, req("PUT", "/api/media", Some(&session), Some(&csrf), Some(&huge))).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+}

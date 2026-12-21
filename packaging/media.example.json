@@ -1,0 +1,38 @@
+{
+  "items": [
+    {
+      "id": "beispiel-album",
+      "artist": "Name des Künstlers (ein Cover auf der Startseite)",
+      "title": "Name des Albums",
+      "category": "audiobook",
+      "source": { "kind": "spotify", "uri": "spotify:album:HIER_DIE_ALBUM_NUMMER" }
+    },
+    {
+      "id": "beispiel-playlist",
+      "title": "Name der Playlist (ohne Künstler: spielt sofort)",
+      "category": "music",
+      "source": { "kind": "spotify", "uri": "spotify:playlist:HIER_DIE_PLAYLIST_NUMMER" }
+    },
+    {
+      "id": "beispiel-podcast",
+      "artist": "Name des Podcasts",
+      "title": "Name des Podcasts",
+      "category": "other",
+      "source": { "kind": "podcast", "feed": "https://ADRESSE.DES/FEEDS.xml" }
+    },
+    {
+      "id": "beispiel-ard",
+      "artist": "Name der Sendung",
+      "title": "Name der Sendung",
+      "category": "other",
+      "source": { "kind": "ard", "show": "NUMMER_AUS_DER_ADRESSE_DER_SENDUNG" }
+    },
+    {
+      "id": "beispiel-radio",
+      "title": "Name des Senders",
+      "category": "other",
+      "cover": "https://ADRESSE.DES/LOGOS.png",
+      "source": { "kind": "radio", "stream": "https://ADRESSE.DES/STREAMS.mp3" }
+    }
+  ]
+}

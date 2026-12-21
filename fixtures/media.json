@@ -1,0 +1,18 @@
+{
+  "items": [
+    { "id": "lumi1", "artist": "Lumi", "title": "Lumi 1: Der Mondgarten", "category": "audiobook", "cover": "fixtures/covers/cover-1.svg", "source": { "kind": "spotify", "uri": "spotify:album:beispiel000000000000001" } },
+    { "id": "lumi2", "artist": "Lumi", "title": "Lumi 2: Sternschnuppen", "category": "audiobook", "cover": "fixtures/covers/cover-1.svg", "source": { "kind": "spotify", "uri": "spotify:album:beispiel000000000000002" } },
+    { "id": "lumi3", "artist": "Lumi", "title": "Lumi 3: Die Nachtwolke", "category": "audiobook", "cover": "fixtures/covers/cover-1.svg", "source": { "kind": "spotify", "uri": "spotify:album:beispiel000000000000003" } },
+    { "id": "tilo1", "artist": "Tilo", "title": "Tilo 1: Der Mondgarten", "category": "audiobook", "cover": "fixtures/covers/cover-2.svg", "source": { "kind": "spotify", "uri": "spotify:album:beispiel000000000000004" } },
+    { "id": "tilo2", "artist": "Tilo", "title": "Tilo 2: Sternschnuppen", "category": "audiobook", "cover": "fixtures/covers/cover-2.svg", "source": { "kind": "spotify", "uri": "spotify:album:beispiel000000000000005" } },
+    { "id": "pimpel1", "artist": "Professorin Pimpelbart", "title": "Professorin Pimpelbart 1: Der Mondgarten", "category": "audiobook", "cover": "fixtures/covers/cover-3.svg", "source": { "kind": "spotify", "uri": "spotify:album:beispiel000000000000006" } },
+    { "id": "nuri1", "artist": "Nuri", "title": "Nuri 1: Der Mondgarten", "category": "audiobook", "cover": "fixtures/covers/cover-4.svg", "source": { "kind": "spotify", "uri": "spotify:album:beispiel000000000000007" } },
+    { "id": "ivo1", "artist": "Ivo", "title": "Ivo 1: Der Mondgarten", "category": "audiobook", "cover": "fixtures/covers/cover-5.svg", "source": { "kind": "spotify", "uri": "spotify:album:beispiel000000000000008" } },
+    { "id": "sami1", "artist": "Sami", "title": "Sami 1: Der Mondgarten", "category": "audiobook", "cover": "fixtures/covers/cover-6.svg", "source": { "kind": "spotify", "uri": "spotify:album:beispiel000000000000009" } },
+    { "id": "lied1", "title": "Morgenlied", "category": "music", "cover": "fixtures/covers/cover-3.svg", "source": { "kind": "spotify", "uri": "spotify:playlist:beispiel00000000000001" } },
+    { "id": "lied2", "title": "Regentanz", "category": "music", "cover": "fixtures/covers/cover-4.svg", "source": { "kind": "spotify", "uri": "spotify:playlist:beispiel00000000000002" } },
+    { "id": "lied3", "title": "Sonnenstrahl", "category": "music", "cover": "fixtures/covers/cover-5.svg", "source": { "kind": "spotify", "uri": "spotify:playlist:beispiel00000000000003" } },
+    { "id": "podcast1", "artist": "Beispiel-Podcast", "title": "Beispiel-Podcast", "category": "other", "cover": "fixtures/covers/cover-6.svg", "source": { "kind": "podcast", "feed": "fixtures/podcast-beispiel.xml" } },
+    { "id": "radio1", "title": "Beispiel-Radio", "category": "other", "source": { "kind": "radio", "stream": "https://example.org/radio/stream.mp3" } }
+  ]
+}

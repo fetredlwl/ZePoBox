@@ -1,0 +1,1244 @@
+//! Der Kern der Box: hält den Zustand, nimmt die Knöpfe der Oberfläche und die Meldungen der Abspieler
+//! entgegen und führt die Zeitschalter (Schlaftimer, Ausschalten ohne Wiedergabe, Display aus).
+//!
+//! Die Seiten sind die der MuPiBox: Startseite (Künstler je Kategorie auf der Bühne), Albumliste (die Einträge
+//! eines Künstlers, bei Podcasts die Folgen), „Weiterhören“ und der Player.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+mod settings;
+
+use crate::auth::Auth;
+use crate::bt::Bt;
+use crate::config::{Config, PowerKind};
+use crate::net::Net;
+use crate::remote::{Remote, Shared, Snapshot};
+use settings::{SettingsMsg, SettingsState};
+use crate::covers::{self, Covers};
+use crate::episodes::{self, Episode, Show};
+use crate::media::{Artist, MediaItem, MediaList, Source};
+use crate::mpv::{self, MpvHandle};
+use crate::player::{EngineEvent, EngineKind, MpvCmd, NowPlaying, SpotifyCmd, SpotifyState, Status};
+use crate::soloist::{self, SpotifyHandle};
+use crate::state::{Resume, State};
+use crate::system;
+use crate::ui::{Command, NowData, NowKind, NowState, Screen, StageData, Ui, UiMsg};
+
+/// Die Lautstärke sinkt am Ende des Schlaftimers so lange bis auf null
+const FADE: Duration = Duration::from_secs(20);
+/// So oft wird beim Hören die Stelle gesichert (und bei Pause, Wechsel, Ausschalten)
+const SAVE_EVERY: Duration = Duration::from_secs(30);
+/// So lange leuchtet ein Name, der vorgelesen wird (die Box meldet kein Ende, wie bei der MuPiBox)
+const SPEAKING: Duration = Duration::from_millis(1800);
+/// Vor- und zurückspulen im Player
+const SEEK_SECONDS: i64 = 30;
+
+/// Was die Box gerade spielt
+#[derive(Debug, Clone)]
+struct Current {
+    item: String,
+    engine: EngineKind,
+    episode: Option<Episode>,
+    /// Name der Sendung (Folgen)
+    show_title: String,
+    live: bool,
+    list: bool,
+}
+
+/// Ein Cover der Albumliste
+#[derive(Debug, Clone, PartialEq)]
+enum Entry {
+    Item(String),
+    Episode(String, usize),
+}
+
+struct OpenList {
+    artist: Artist,
+    entries: Vec<Entry>,
+}
+
+enum Internal {
+    Settings(SettingsMsg),
+    ShowLoaded { item: String, result: Result<Show, String> },
+    CoverUrl { item: String, url: String },
+    Cover(String, Option<PathBuf>),
+}
+
+struct Sleep {
+    until: Instant,
+    fade_from: Option<(Instant, u8)>,
+}
+
+pub struct App {
+    config: Config,
+    media: MediaList,
+    state: State,
+    ui: Ui,
+    http: reqwest::Client,
+    spotify: SpotifyHandle,
+    mpv: MpvHandle,
+    spotify_state: SpotifyState,
+    internal: UnboundedSender<Internal>,
+    covers: Covers,
+    /// Cover der Quelle, wenn der Eintrag keins hat (Podcast-Bild, Spotify oEmbed)
+    item_covers: HashMap<String, String>,
+    /// Geladene Folgen je Eintrag (None: lädt noch bzw. ging nicht)
+    shows: HashMap<String, Option<Show>>,
+    category: usize,
+    home: Vec<Artist>,
+    list: Option<OpenList>,
+    /// Einträge der Seite „Weiterhören“
+    resume_page: Vec<String>,
+    screen: Screen,
+    /// Wohin der Knopf im Player zurückführt
+    player_back: Screen,
+    current: Option<Current>,
+    now: NowPlaying,
+    now_at: Instant,
+    volume: u8,
+    sleep: Option<Sleep>,
+    speaking_until: Option<Instant>,
+    /// Letzte Berührung (für Display aus)
+    last_touch: Instant,
+    /// Zuletzt etwas gespielt (für Ausschalten ohne Wiedergabe)
+    last_playing: Instant,
+    display_on: bool,
+    last_save: Instant,
+    shutting_down: bool,
+    net: Net,
+    bt: Bt,
+    auth: Auth,
+    settings: SettingsState,
+    /// Zustand für die Eltern-Seite
+    shared: Shared,
+    last_volume_guard: Instant,
+}
+
+/// Verbindung zur Eltern-Seite
+pub struct Links {
+    pub auth: Auth,
+    pub shared: Shared,
+    pub remote: UnboundedReceiver<Remote>,
+    pub net: Net,
+    pub bt: Bt,
+}
+
+pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command>, command_tx: UnboundedSender<Command>, links: Links) {
+    let Links { auth, shared, remote: mut remote_rx, net, bt } = links;
+    let media = MediaList::load(&config.media_file()).unwrap_or_else(|e| {
+        log::error!("Medienliste: {e:#}");
+        MediaList::default()
+    });
+    let state = State::load(&config.state_file());
+    let http = episodes::http_client();
+    let (events_tx, mut events) = unbounded_channel();
+    let (internal_tx, mut internal) = unbounded_channel();
+    let (cover_tx, mut cover_rx) = unbounded_channel();
+
+    let spotify = if !config.spotify.enabled {
+        let _ = events_tx.send(EngineEvent::Spotify(SpotifyState::Off));
+        SpotifyHandle::from_sender(unbounded_channel().0)
+    } else if config.simulate {
+        crate::sim::spawn_spotify(events_tx.clone())
+    } else {
+        soloist::spawn(
+            soloist::Settings {
+                device_name: config.device_name.clone(),
+                binary: config.spotify.soloist_path.clone(),
+                key_file: config.spotify.api_key_file.clone(),
+                data_dir: config.soloist_data_dir(),
+                cache_dir: config.soloist_cache_dir(),
+                auto_update: config.spotify.auto_update,
+            },
+            events_tx.clone(),
+            http.clone(),
+        )
+    };
+    let mpv = if config.simulate { crate::sim::spawn_mpv(events_tx.clone()) } else { mpv::spawn(config.mpv_socket(), events_tx.clone()) };
+
+    // Ein-/Aus-Taster
+    {
+        let tx = command_tx.clone();
+        let power = config.power.clone();
+        tokio::spawn(system::watch_power_button(power, move || {
+            let _ = tx.send(Command::PowerButton);
+        }));
+    }
+
+    let mut app = App {
+        covers: Covers::new(config.cover_dir(), http.clone(), cover_tx),
+        volume: config.volume.start,
+        config,
+        media,
+        state,
+        ui,
+        http,
+        spotify,
+        mpv,
+        spotify_state: SpotifyState::Starting,
+        internal: internal_tx,
+        item_covers: HashMap::new(),
+        shows: HashMap::new(),
+        category: 0,
+        home: Vec::new(),
+        list: None,
+        resume_page: Vec::new(),
+        screen: Screen::Home,
+        player_back: Screen::Home,
+        current: None,
+        now: NowPlaying::default(),
+        now_at: Instant::now(),
+        sleep: None,
+        speaking_until: None,
+        last_touch: Instant::now(),
+        last_playing: Instant::now(),
+        display_on: true,
+        last_save: Instant::now(),
+        shutting_down: false,
+        net,
+        bt,
+        auth,
+        settings: SettingsState::default(),
+        shared,
+        last_volume_guard: Instant::now(),
+    };
+    app.start().await;
+
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            cmd = commands.recv() => match cmd {
+                Some(cmd) => app.on_command(cmd).await,
+                None => break,
+            },
+            Some(ev) = events.recv() => app.on_event(ev),
+            Some(msg) = internal.recv() => match msg {
+                Internal::Settings(msg) => app.on_settings(msg).await,
+                other => app.on_internal(other),
+            },
+            Some(r) = remote_rx.recv() => app.on_remote(r).await,
+            Some((url, path)) = cover_rx.recv() => app.on_internal(Internal::Cover(url, path)),
+            _ = tick.tick() => app.on_tick().await,
+        }
+    }
+    app.save_progress(true);
+}
+
+fn fmt_time(ms: u64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// Reiter-Bild der Kategorie: 0 Buch, 1 Noten, 2 Funk (wie die MuPiBox)
+fn category_icon(category: &str) -> i32 {
+    match category {
+        "audiobook" => 0,
+        "music" => 1,
+        _ => 2,
+    }
+}
+
+impl App {
+    async fn start(&mut self) {
+        system::set_volume(self.volume, self.config.simulate).await;
+        system::set_backlight(true, self.config.simulate);
+        self.ui.send(UiMsg::Volume(self.volume));
+        self.build_home();
+        self.push_categories();
+        self.push_home(true);
+        self.push_now();
+        self.prefetch_covers();
+        self.refresh_net();
+        self.refresh_bt();
+        self.push_output();
+        self.publish();
+    }
+
+    fn go(&mut self, screen: Screen) {
+        self.screen = screen;
+        self.ui.send(UiMsg::Screen(screen));
+    }
+
+    // ---------- Startseite ----------
+
+    fn build_home(&mut self) {
+        let categories = self.media.categories();
+        self.category = self.category.min(categories.len().saturating_sub(1));
+        self.home = categories.get(self.category).map(|c| self.media.artists(c)).unwrap_or_default();
+    }
+
+    fn push_categories(&self) {
+        let icons = self.media.categories().iter().map(|c| category_icon(c)).collect();
+        self.ui.send(UiMsg::Categories { icons, active: self.category });
+    }
+
+    /// Cover-Adresse eines Eintrags: eigenes, sonst das der Quelle
+    fn item_cover(&self, item: &MediaItem) -> String {
+        if !item.cover.is_empty() {
+            return item.cover.clone();
+        }
+        self.item_covers.get(&item.id).cloned().unwrap_or_default()
+    }
+
+    fn artist_cover(&self, artist: &Artist) -> String {
+        artist
+            .items
+            .iter()
+            .filter_map(|id| self.media.item(id))
+            .map(|i| self.item_cover(i))
+            .find(|c| !c.is_empty())
+            .unwrap_or_default()
+    }
+
+    fn push_home(&mut self, reset: bool) {
+        let artists = self.home.clone();
+        let items = artists
+            .iter()
+            .map(|a| {
+                let source = self.artist_cover(a);
+                StageData { name: a.name.clone(), cover: self.covers.get(&source), round: true, ..StageData::default() }
+            })
+            .collect();
+        self.ui.send(UiMsg::Home { items, reset });
+    }
+
+    // ---------- Albumliste ----------
+
+    fn build_entries(&self, artist: &Artist) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        for id in &artist.items {
+            let Some(item) = self.media.item(id) else { continue };
+            if item.source.has_episodes() {
+                if let Some(Some(show)) = self.shows.get(id) {
+                    entries.extend((0..show.episodes.len()).map(|i| Entry::Episode(id.clone(), i)));
+                }
+            } else {
+                entries.push(Entry::Item(id.clone()));
+            }
+        }
+        entries
+    }
+
+    fn open_list(&mut self, artist: Artist) {
+        for id in &artist.items {
+            if let Some(item) = self.media.item(id).cloned()
+                && item.source.has_episodes()
+                && !matches!(self.shows.get(id), Some(Some(_)))
+            {
+                self.load_show(&item);
+            }
+        }
+        let entries = self.build_entries(&artist);
+        self.list = Some(OpenList { artist, entries });
+        self.push_list(true);
+        self.go(Screen::List);
+    }
+
+    fn episode_progress(&self, item: &str, episode: &Episode) -> (f32, bool) {
+        let Some(r) = self.state.resume.get(item).filter(|r| r.episode.as_deref() == Some(episode.id.as_str())) else {
+            return (0.0, false);
+        };
+        let total = if r.duration_ms > 0 { r.duration_ms } else { episode.duration * 1000 };
+        if total == 0 {
+            return (0.0, false);
+        }
+        ((r.position_ms as f32 / total as f32).clamp(0.02, 1.0), false)
+    }
+
+    fn push_list(&mut self, reset: bool) {
+        let Some(list) = &self.list else { return };
+        let title = list.artist.name.clone();
+        let entries = list.entries.clone();
+        let loading = entries.is_empty()
+            && list.artist.items.iter().any(|id| self.media.item(id).is_some_and(|i| i.source.has_episodes()) && !self.shows.contains_key(id));
+        let mut items = Vec::new();
+        for entry in &entries {
+            match entry {
+                Entry::Item(id) => {
+                    let Some(item) = self.media.item(id).cloned() else { continue };
+                    let source = self.item_cover(&item);
+                    items.push(StageData { name: item.title.clone(), cover: self.covers.get(&source), ..StageData::default() });
+                }
+                Entry::Episode(id, i) => {
+                    let Some(Some(show)) = self.shows.get(id) else { continue };
+                    let Some(episode) = show.episodes.get(*i).cloned() else { continue };
+                    let fallback = self.media.item(id).map(|item| self.item_cover(item)).unwrap_or_default();
+                    let source = [episode.image.clone(), show.image.clone(), fallback].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+                    let (progress, done) = self.episode_progress(id, &episode);
+                    items.push(StageData { name: episode.title.clone(), cover: self.covers.get(&source), progress, done, ..StageData::default() });
+                }
+            }
+        }
+        self.ui.send(UiMsg::List { title, items, loading, reset });
+    }
+
+    fn load_show(&mut self, item: &MediaItem) {
+        let (http, cache, tx, item_id, source) =
+            (self.http.clone(), self.config.cache_dir.clone(), self.internal.clone(), item.id.clone(), item.source.clone());
+        tokio::spawn(async move {
+            let result = match &source {
+                Source::Podcast { feed } => episodes::load_podcast(&http, feed, &cache).await,
+                Source::Ard { show } => episodes::load_ard(&http, show, &cache).await,
+                _ => return,
+            };
+            let _ = tx.send(Internal::ShowLoaded { item: item_id, result: result.map_err(|e| format!("{e:#}")) });
+        });
+    }
+
+    // ---------- Weiterhören ----------
+
+    fn build_resume_page(&mut self) {
+        let mut entries: Vec<(&String, &Resume)> =
+            self.state.resume.iter().filter(|(id, _)| self.media.item(id).is_some_and(|i| !matches!(i.source, Source::Radio { .. }))).collect();
+        entries.sort_by_key(|a| std::cmp::Reverse(a.1.updated));
+        self.resume_page = entries.into_iter().map(|(id, _)| id.clone()).collect();
+    }
+
+    fn push_resume(&mut self) {
+        let ids = self.resume_page.clone();
+        let items = ids
+            .iter()
+            .filter_map(|id| {
+                let item = self.media.item(id)?.clone();
+                let r = self.state.resume.get(id)?.clone();
+                let (name, source) = if r.episode.is_some() {
+                    let cover = if r.episode_image.is_empty() { self.item_cover(&item) } else { r.episode_image.clone() };
+                    (r.episode_title.clone(), cover)
+                } else {
+                    (item.title.clone(), self.item_cover(&item))
+                };
+                let progress = if r.duration_ms > 0 { (r.position_ms as f32 / r.duration_ms as f32).clamp(0.02, 1.0) } else { 0.0 };
+                Some(StageData { name, cover: self.covers.get(&source), progress, ..StageData::default() })
+            })
+            .collect();
+        self.ui.send(UiMsg::Resume(items));
+    }
+
+    // ---------- Läuft gerade / Player ----------
+
+    fn position_now(&self) -> u64 {
+        let mut pos = self.now.position_ms;
+        let spotify = self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify);
+        if self.now.status == Status::Playing && spotify && !self.config.simulate {
+            pos += self.now_at.elapsed().as_millis() as u64;
+        }
+        if self.now.duration_ms > 0 { pos.min(self.now.duration_ms) } else { pos }
+    }
+
+    fn push_now(&mut self) {
+        let Some(current) = self.current.clone() else {
+            self.ui.send(UiMsg::Now(NowData::default()));
+            return;
+        };
+        let item = self.media.item(&current.item).cloned();
+        let item_cover = item.as_ref().map(|i| self.item_cover(i)).unwrap_or_default();
+        let episode_cover = current.episode.as_ref().map(|e| e.image.clone()).unwrap_or_default();
+        // eigenes Cover des Eintrags zuerst (wie in der Liste), dann das der Quelle
+        let cover_source = [item.as_ref().map(|i| i.cover.clone()).unwrap_or_default(), episode_cover, self.now.cover.clone(), item_cover]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        let pos = self.position_now();
+        let dur = self.now.duration_ms;
+        let item_title = item.as_ref().map(|i| i.title.clone()).unwrap_or_default();
+        let (album, track) = match &current.episode {
+            Some(e) => (if current.show_title.is_empty() { item_title } else { current.show_title.clone() }, e.title.clone()),
+            None => (item_title, self.now.title.clone()),
+        };
+        let kind = match item.as_ref().map(|i| &i.source) {
+            Some(Source::Radio { .. }) => NowKind::Radio,
+            Some(Source::Podcast { .. } | Source::Ard { .. }) if episode_cover_missing(&current) => NowKind::Podcast,
+            _ => NowKind::Cover,
+        };
+        let index = self.now.track_index.unwrap_or(0) as usize;
+        let counter = if current.engine == EngineKind::Spotify && current.list {
+            if self.now.tracks.is_empty() { format!("{}", index + 1) } else { format!("{} / {}", index + 1, self.now.tracks.len()) }
+        } else {
+            String::new()
+        };
+        let data = NowData {
+            active: true,
+            state: match self.now.status {
+                Status::Playing => NowState::Playing,
+                Status::Loading => NowState::Loading,
+                Status::Paused | Status::Idle => NowState::Paused,
+            },
+            kind,
+            album,
+            track,
+            cover: self.covers.get(&cover_source),
+            progress: if dur > 0 { (pos as f32 / dur as f32).clamp(0.0, 1.0) } else { 0.0 },
+            position: fmt_time(pos),
+            duration: if dur > 0 { fmt_time(dur) } else { String::new() },
+            live: current.live,
+            counter,
+            tracks: if current.list { self.now.tracks.clone() } else { Vec::new() },
+            track_index: index,
+            can_skip: current.engine == EngineKind::Spotify && current.list,
+        };
+        self.ui.send(UiMsg::Now(data));
+    }
+
+    fn popup(&self, text: &str) {
+        self.ui.send(UiMsg::Popup(Some(text.to_string())));
+    }
+
+    // ---------- Befehle der Oberfläche ----------
+
+    async fn on_command(&mut self, cmd: Command) {
+        if self.shutting_down {
+            return;
+        }
+        self.last_touch = Instant::now();
+        if !self.display_on {
+            // Die erste Berührung weckt nur das Display
+            self.set_display(true);
+            return;
+        }
+        match cmd {
+            Command::Wake => {}
+            Command::Category(i) => {
+                if i < self.media.categories().len() && i != self.category {
+                    self.category = i;
+                    self.build_home();
+                    self.push_categories();
+                    self.push_home(true);
+                }
+            }
+            Command::OpenHome(i) => {
+                let Some(artist) = self.home.get(i).cloned() else { return };
+                let item = artist.items.first().and_then(|id| self.media.item(id)).cloned();
+                match item {
+                    Some(item) if artist.standalone && !item.source.has_episodes() => self.play_item(&item.id, false, Screen::Home),
+                    Some(_) => self.open_list(artist),
+                    None => {}
+                }
+            }
+            Command::OpenList(i) => {
+                let Some(entry) = self.list.as_ref().and_then(|l| l.entries.get(i)).cloned() else { return };
+                match entry {
+                    Entry::Item(id) => self.play_item(&id, false, Screen::List),
+                    Entry::Episode(id, index) => {
+                        let show = self.shows.get(&id).cloned().flatten();
+                        if let Some(show) = show
+                            && let Some(episode) = show.episodes.get(index).cloned()
+                        {
+                            self.play_episode(&id, episode, show.title.clone(), Screen::List);
+                        }
+                    }
+                }
+            }
+            Command::ResumePage => {
+                self.build_resume_page();
+                self.push_resume();
+                self.go(Screen::Resume);
+            }
+            Command::OpenResume(i) => {
+                let Some(id) = self.resume_page.get(i).cloned() else { return };
+                let Some(r) = self.state.resume.get(&id).cloned() else { return };
+                match r.episode.clone() {
+                    Some(episode_id) => {
+                        let episode = Episode {
+                            id: episode_id,
+                            title: r.episode_title.clone(),
+                            date: String::new(),
+                            duration: r.duration_ms / 1000,
+                            url: r.episode_url.clone(),
+                            image: r.episode_image.clone(),
+                        };
+                        if episode.url.is_empty() {
+                            return;
+                        }
+                        let show_title = self.media.item(&id).map(|i| i.title.clone()).unwrap_or_default();
+                        self.play_episode(&id, episode, show_title, Screen::Resume);
+                    }
+                    None => self.play_item(&id, true, Screen::Resume),
+                }
+            }
+            Command::Say(text) => {
+                self.speaking_until = Some(Instant::now() + SPEAKING);
+                self.ui.send(UiMsg::Speaking(text.clone()));
+                let simulated = self.config.simulate;
+                tokio::spawn(async move { system::say(&text, simulated).await });
+            }
+            Command::Back => match self.screen {
+                Screen::Player => {
+                    let back = if self.player_back == Screen::List && self.list.is_none() { Screen::Home } else { self.player_back };
+                    self.go(back);
+                }
+                Screen::WifiForm => {
+                    self.settings.form = None;
+                    self.go(Screen::Wifi);
+                }
+                Screen::Wifi | Screen::Bluetooth => self.open_settings(),
+                _ => self.go(Screen::Home),
+            },
+            Command::OpenPlayer => {
+                if self.current.is_some() {
+                    self.player_back = self.screen;
+                    self.go(Screen::Player);
+                }
+            }
+            Command::Stop => {
+                self.save_progress(true);
+                match self.current.as_ref().map(|c| c.engine) {
+                    Some(EngineKind::Spotify) => self.spotify.send(SpotifyCmd::Pause),
+                    Some(EngineKind::Mpv) => self.mpv.send(MpvCmd::Stop),
+                    None => {}
+                }
+                self.current = None;
+                self.now = NowPlaying::default();
+                self.push_now();
+            }
+            Command::TogglePlay => self.toggle_play(),
+            Command::Next => {
+                if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
+                    self.spotify.send(SpotifyCmd::Next);
+                }
+            }
+            Command::Prev => {
+                if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
+                    self.spotify.send(SpotifyCmd::Prev);
+                }
+            }
+            Command::SeekBy(secs) => self.seek_by(secs),
+            Command::SeekTo(fraction) => {
+                let dur = self.now.duration_ms;
+                if dur == 0 {
+                    return;
+                }
+                let ms = (f64::from(fraction.clamp(0.0, 1.0)) * dur as f64) as u64;
+                match self.current.as_ref() {
+                    Some(c) if c.live => {}
+                    Some(c) if c.engine == EngineKind::Spotify => self.spotify.send(SpotifyCmd::Seek(ms)),
+                    Some(_) => self.mpv.send(MpvCmd::SeekTo(ms)),
+                    None => {}
+                }
+            }
+            Command::Volume(steps) => {
+                if self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some()) {
+                    return;
+                }
+                let v = i32::from(self.volume) + steps * i32::from(self.config.volume.step);
+                self.volume = v.clamp(0, i32::from(self.config.volume.max)) as u8;
+                self.ui.send(UiMsg::Volume(self.volume));
+                system::set_volume(self.volume, self.config.simulate).await;
+            }
+            Command::Track(n) => {
+                if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify && c.list) {
+                    self.spotify.send(SpotifyCmd::Track(n as u32));
+                }
+            }
+            Command::Settings => self.open_settings(),
+            Command::PopupOk => self.ui.send(UiMsg::Popup(None)),
+            Command::PowerButton => self.shutdown("Taster", false).await,
+            Command::SettingsTile(i) => self.settings_tile(i),
+            Command::Power(reboot) => self.shutdown(if reboot { "Neustart am Display" } else { "Ausschalten am Display" }, reboot).await,
+            Command::WifiScan => self.wifi_scan(),
+            Command::WifiRow(i) => self.wifi_row(i),
+            Command::WifiAdd => self.wifi_add(),
+            Command::WifiChange(i) => self.wifi_change(i),
+            Command::WifiForget(i) => self.wifi_forget(i),
+            Command::WifiSubmit { ssid, password } => self.wifi_submit(ssid, password),
+            Command::BtPower(on) => self.bt_power(on),
+            Command::BtScan => self.bt_scan(),
+            Command::BtPair(i) => self.bt_pair(i),
+            Command::BtRemove(i) => self.bt_remove(i),
+            Command::OutputToggle => self.output_toggle(),
+            Command::ParentsClose => self.close_parents(),
+        }
+    }
+
+    fn set_sleep(&mut self, minutes: u32) {
+        let was_fading = self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some());
+        self.sleep = (minutes > 0).then(|| Sleep { until: Instant::now() + Duration::from_secs(u64::from(minutes) * 60), fade_from: None });
+        log::info!("Schlaftimer: {}", if minutes > 0 { format!("{minutes} min") } else { "aus".into() });
+        if was_fading {
+            // Abgebrochen während des Leiserwerdens: Lautstärke zurück
+            let (v, sim) = (self.volume, self.config.simulate);
+            tokio::spawn(async move { system::set_volume(v, sim).await });
+        }
+        self.publish();
+    }
+
+    /// Lautstärke am Ausgang setzen (nach einem Wechsel des Ausgangs, nach neuen Einstellungen)
+    async fn apply_volume(&mut self) {
+        self.volume = self.volume.min(self.config.volume.max);
+        system::set_volume(self.volume, self.config.simulate).await;
+        self.ui.send(UiMsg::Volume(self.volume));
+    }
+
+    /// Befehle der Eltern-Seite (wecken das Display nicht)
+    async fn on_remote(&mut self, r: Remote) {
+        if self.shutting_down {
+            return;
+        }
+        match r {
+            Remote::Play(id) => {
+                if self.media.item(&id).is_some_and(|i| !i.source.has_episodes()) {
+                    self.play_item(&id, true, Screen::Home);
+                }
+            }
+            Remote::TogglePlay => self.toggle_play(),
+            Remote::Stop => {
+                self.save_progress(true);
+                match self.current.as_ref().map(|c| c.engine) {
+                    Some(EngineKind::Spotify) => self.spotify.send(SpotifyCmd::Pause),
+                    Some(EngineKind::Mpv) => self.mpv.send(MpvCmd::Stop),
+                    None => {}
+                }
+                self.current = None;
+                self.now = NowPlaying::default();
+                self.push_now();
+                if self.screen == Screen::Player {
+                    self.go(Screen::Home);
+                }
+            }
+            Remote::Next => {
+                if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
+                    self.spotify.send(SpotifyCmd::Next);
+                }
+            }
+            Remote::Prev => {
+                if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
+                    self.spotify.send(SpotifyCmd::Prev);
+                }
+            }
+            Remote::Volume(v) => {
+                if self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some()) {
+                    return;
+                }
+                self.volume = v;
+                self.apply_volume().await;
+            }
+            Remote::Sleep(minutes) => self.set_sleep(minutes),
+            Remote::Reload => self.reload().await,
+            Remote::Power(reboot) => self.shutdown(if reboot { "Neustart (Eltern-Seite)" } else { "Ausschalten (Eltern-Seite)" }, reboot).await,
+            Remote::LinkUsed => self.ui.send(UiMsg::Parents(None)),
+            Remote::RestartSpotify => self.spotify.send(SpotifyCmd::Restart),
+            Remote::RestoreState(state) => {
+                // (der Kern schreibt state.json selbst, sonst überschriebe er das Backup beim nächsten Sichern)
+                self.state = *state;
+                if let Err(e) = self.state.save(&self.config.state_file()) {
+                    log::warn!("Weiterhören-Stellen: {e}");
+                }
+                self.reload().await;
+            }
+        }
+        self.publish();
+    }
+
+    /// Neue Medienliste oder Einstellungen von der Eltern-Seite
+    async fn reload(&mut self) {
+        self.config.apply_parent_settings();
+        self.apply_volume().await;
+        match MediaList::load(&self.config.media_file()) {
+            Ok(media) => self.media = media,
+            Err(e) => log::warn!("Medienliste: {e:#}"),
+        }
+        self.build_home();
+        self.push_categories();
+        self.push_home(true);
+        if matches!(self.screen, Screen::List | Screen::Resume) {
+            self.list = None;
+            self.go(Screen::Home);
+        }
+        self.prefetch_covers();
+    }
+
+    /// Zustand für die Eltern-Seite ablegen
+    fn publish(&self) {
+        let (album, track, cover) = match &self.current {
+            Some(c) => {
+                let item = self.media.item(&c.item);
+                let title = item.map(|i| i.title.clone()).unwrap_or_default();
+                let cover = [
+                    item.map(|i| i.cover.clone()).unwrap_or_default(),
+                    c.episode.as_ref().map(|e| e.image.clone()).unwrap_or_default(),
+                    self.now.cover.clone(),
+                    item.map(|i| self.item_cover(i)).unwrap_or_default(),
+                ]
+                .into_iter()
+                .find(|s| s.starts_with("https://") || s.starts_with("http://"))
+                .unwrap_or_default();
+                match &c.episode {
+                    Some(e) => (if c.show_title.is_empty() { title } else { c.show_title.clone() }, e.title.clone(), cover),
+                    None => (title, self.now.title.clone(), cover),
+                }
+            }
+            None => Default::default(),
+        };
+        let (spotify, detail) = match &self.spotify_state {
+            SpotifyState::Ready => ("ready", String::new()),
+            SpotifyState::Starting => ("starting", String::new()),
+            SpotifyState::NoKey => ("nokey", String::new()),
+            SpotifyState::NotPaired => ("notpaired", String::new()),
+            SpotifyState::Off => ("off", String::new()),
+            SpotifyState::Broken(why) => ("broken", why.clone()),
+        };
+        let snapshot = Snapshot {
+            box_name: self.config.device_name.clone(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            state: match (&self.current, self.now.status) {
+                (None, _) => String::new(),
+                (Some(_), Status::Playing) => "playing".into(),
+                (Some(_), Status::Paused) => "paused".into(),
+                (Some(_), Status::Loading) => "loading".into(),
+                (Some(_), Status::Idle) => "idle".into(),
+            },
+            item: self.current.as_ref().map(|c| c.item.clone()).unwrap_or_default(),
+            album,
+            track,
+            cover,
+            position_ms: self.position_now(),
+            duration_ms: self.now.duration_ms,
+            live: self.current.as_ref().is_some_and(|c| c.live),
+            volume: self.volume,
+            volume_max: self.config.volume.max,
+            sleep_left: self.sleep.as_ref().map(|s| s.until.saturating_duration_since(Instant::now()).as_secs().max(1)).unwrap_or(0),
+            spotify: spotify.into(),
+            spotify_detail: detail,
+            ssid: self.settings.net.ssid.clone(),
+            ip: self.settings.net.ip.clone(),
+            headphones: self.settings.bt.paired.iter().find(|d| d.connected).map(|d| d.name.clone()).unwrap_or_default(),
+        };
+        if let Ok(mut s) = self.shared.write() {
+            *s = snapshot;
+        }
+    }
+
+    fn spotify_problem(&self) -> Option<String> {
+        match &self.spotify_state {
+            SpotifyState::Ready => None,
+            SpotifyState::Off => Some("Spotify ist ausgeschaltet.".to_string()),
+            SpotifyState::NoKey => Some("Spotify ist noch nicht eingerichtet.\nDas machen die Eltern.".to_string()),
+            SpotifyState::NotPaired => Some(format!(
+                "Spotify ist mit keinem Konto verbunden.\nEltern: in der Spotify-App das Gerät „{}“ wählen.",
+                self.config.device_name
+            )),
+            SpotifyState::Starting => Some("Spotify startet noch.\nGleich nochmal drücken.".to_string()),
+            SpotifyState::Broken(why) => {
+                log::warn!("Spotify geht nicht: {why}");
+                Some("Spotify geht gerade nicht.".to_string())
+            }
+        }
+    }
+
+    /// Spielt einen Eintrag (Album, Playlist, Sender). `resume`: an der gemerkten Stelle weiter
+    fn play_item(&mut self, id: &str, resume: bool, from: Screen) {
+        let Some(item) = self.media.item(id).cloned() else { return };
+        if self.current.as_ref().is_some_and(|c| c.item == item.id && c.episode.is_none()) && self.now.status != Status::Idle {
+            // Läuft schon: nur zum Player
+            self.player_back = from;
+            self.go(Screen::Player);
+            return;
+        }
+        match &item.source {
+            Source::Spotify { uri } => {
+                if let Some(text) = self.spotify_problem() {
+                    self.popup(&text);
+                    return;
+                }
+                self.save_progress(true);
+                self.mpv.send(MpvCmd::Stop);
+                let list = uri.starts_with("spotify:album:") || uri.starts_with("spotify:playlist:");
+                let r = if resume { self.state.resume.get(&item.id).cloned().unwrap_or_default() } else { Resume::default() };
+                self.spotify.send(SpotifyCmd::Play { uri: uri.clone(), track: if list { r.track } else { 0 }, position_ms: r.position_ms });
+                self.begin(Current { item: item.id.clone(), engine: EngineKind::Spotify, episode: None, show_title: String::new(), live: false, list }, from);
+            }
+            Source::Radio { stream } => {
+                self.save_progress(true);
+                self.pause_spotify_if_current();
+                self.mpv.send(MpvCmd::Play { url: stream.clone(), title: item.title.clone(), subtitle: String::new(), start_ms: 0, live: true });
+                self.begin(Current { item: item.id.clone(), engine: EngineKind::Mpv, episode: None, show_title: String::new(), live: true, list: false }, from);
+            }
+            Source::Podcast { .. } | Source::Ard { .. } => {}
+        }
+    }
+
+    fn play_episode(&mut self, item_id: &str, episode: Episode, show_title: String, from: Screen) {
+        if self.current.as_ref().is_some_and(|c| c.item == item_id && c.episode.as_ref().is_some_and(|e| e.id == episode.id))
+            && self.now.status != Status::Idle
+        {
+            self.player_back = from;
+            self.go(Screen::Player);
+            return;
+        }
+        self.save_progress(true);
+        self.pause_spotify_if_current();
+        // eine angefangene Folge läuft weiter (3 Sekunden vorher, damit man wieder hineinfindet)
+        let start_ms = self
+            .state
+            .resume
+            .get(item_id)
+            .filter(|r| r.episode.as_deref() == Some(episode.id.as_str()))
+            .map(|r| r.position_ms.saturating_sub(3000))
+            .unwrap_or(0);
+        self.mpv.send(MpvCmd::Play { url: episode.url.clone(), title: episode.title.clone(), subtitle: show_title.clone(), start_ms, live: false });
+        self.begin(
+            Current { item: item_id.to_string(), engine: EngineKind::Mpv, episode: Some(episode), show_title, live: false, list: false },
+            from,
+        );
+    }
+
+    fn pause_spotify_if_current(&mut self) {
+        if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
+            self.spotify.send(SpotifyCmd::Pause);
+        }
+    }
+
+    fn begin(&mut self, current: Current, from: Screen) {
+        self.current = Some(current);
+        self.now = NowPlaying { status: Status::Loading, ..NowPlaying::default() };
+        self.now_at = Instant::now();
+        self.last_save = Instant::now();
+        self.push_now();
+        self.player_back = from;
+        self.go(Screen::Player);
+    }
+
+    fn seek_by(&mut self, secs: i64) {
+        let Some(current) = &self.current else { return };
+        if current.live {
+            return;
+        }
+        let secs = secs.signum() * SEEK_SECONDS;
+        match current.engine {
+            EngineKind::Mpv => self.mpv.send(MpvCmd::SeekBy(secs * 1000)),
+            EngineKind::Spotify => {
+                let mut target = self.position_now().saturating_add_signed(secs * 1000);
+                if self.now.duration_ms > 0 {
+                    target = target.min(self.now.duration_ms.saturating_sub(1000));
+                }
+                self.spotify.send(SpotifyCmd::Seek(target));
+            }
+        }
+    }
+
+    fn toggle_play(&mut self) {
+        let Some(current) = self.current.clone() else { return };
+        let playing = matches!(self.now.status, Status::Playing | Status::Loading);
+        match (current.engine, playing) {
+            (EngineKind::Spotify, true) => self.spotify.send(SpotifyCmd::Pause),
+            (EngineKind::Spotify, false) => self.spotify.send(SpotifyCmd::Resume),
+            (EngineKind::Mpv, true) => self.mpv.send(MpvCmd::Pause),
+            (EngineKind::Mpv, false) if self.now.status == Status::Idle => {
+                // Zu Ende gespielt oder abgebrochen: von vorn
+                match current.episode {
+                    Some(e) => self.play_episode(&current.item, e, current.show_title, self.player_back),
+                    None => {
+                        self.current = None;
+                        self.play_item(&current.item, false, self.player_back);
+                    }
+                }
+            }
+            (EngineKind::Mpv, false) => self.mpv.send(MpvCmd::Resume),
+        }
+        if playing {
+            self.save_progress(true);
+        }
+    }
+
+    // ---------- Meldungen der Abspieler ----------
+
+    fn on_event(&mut self, ev: EngineEvent) {
+        match ev {
+            EngineEvent::Spotify(s) => {
+                log::info!("Spotify: {s:?}");
+                self.spotify_state = s;
+                self.publish();
+            }
+            EngineEvent::Now(kind, now) => {
+                if self.current.as_ref().is_some_and(|c| c.engine == kind) {
+                    let was_playing = self.now.status == Status::Playing;
+                    let track_changed = self.now.track_index != now.track_index;
+                    self.now = now;
+                    self.now_at = Instant::now();
+                    if was_playing && self.now.status != Status::Playing || track_changed {
+                        self.save_progress(true);
+                    }
+                    if self.now.status == Status::Playing {
+                        self.last_playing = Instant::now();
+                    }
+                    self.push_now();
+                }
+            }
+            EngineEvent::Ended(kind) => {
+                if let Some(c) = self.current.clone().filter(|c| c.engine == kind) {
+                    // Zu Ende gehört: beim nächsten Mal von vorn
+                    self.state.resume.remove(&c.item);
+                    self.save_state();
+                    self.now.status = Status::Idle;
+                    self.push_now();
+                    if self.screen == Screen::List {
+                        self.push_list(false);
+                    }
+                }
+            }
+            EngineEvent::Error(kind, text) => {
+                log::warn!("{kind:?}: {text}");
+                if self.current.as_ref().is_some_and(|c| c.engine == kind) && matches!(self.now.status, Status::Loading | Status::Idle) {
+                    let what = if kind == EngineKind::Spotify { "Spotify" } else { "Das" };
+                    self.popup(&format!("{what} lässt sich gerade nicht abspielen."));
+                    self.now.status = Status::Idle;
+                    self.push_now();
+                }
+            }
+        }
+    }
+
+    fn on_internal(&mut self, msg: Internal) {
+        match msg {
+            // (kommt in der Hauptschleife zu on_settings)
+            Internal::Settings(_) => {}
+            Internal::ShowLoaded { item, result } => {
+                match result {
+                    Ok(show) => {
+                        if !show.image.is_empty() && !self.item_covers.contains_key(&item) {
+                            self.item_covers.insert(item.clone(), show.image.clone());
+                            self.push_home(false);
+                        }
+                        self.shows.insert(item.clone(), Some(show));
+                    }
+                    Err(e) => {
+                        log::warn!("Folgen von {item}: {e}");
+                        if !matches!(self.shows.get(&item), Some(Some(_))) {
+                            self.shows.insert(item.clone(), None);
+                        }
+                    }
+                }
+                let open = self.list.as_ref().is_some_and(|l| l.artist.items.contains(&item));
+                if open {
+                    let artist = self.list.as_ref().map(|l| l.artist.clone()).expect("offen");
+                    let entries = self.build_entries(&artist);
+                    let was_empty = self.list.as_ref().is_some_and(|l| l.entries.is_empty());
+                    if let Some(l) = self.list.as_mut() {
+                        l.entries = entries;
+                    }
+                    self.push_list(was_empty);
+                    let failed = self.list.as_ref().is_some_and(|l| l.entries.is_empty())
+                        && artist.items.iter().all(|id| self.shows.contains_key(id) || !self.media.item(id).is_some_and(|i| i.source.has_episodes()));
+                    if failed && self.screen == Screen::List {
+                        self.go(Screen::Home);
+                        self.popup("Die Folgen lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?");
+                    }
+                }
+            }
+            Internal::CoverUrl { item, url } => {
+                self.item_covers.insert(item, url);
+                self.push_home(false);
+            }
+            Internal::Cover(url, path) => {
+                if self.covers.finished(url, path) {
+                    self.push_home(false);
+                    self.push_now();
+                    match self.screen {
+                        Screen::List => self.push_list(false),
+                        Screen::Resume => self.push_resume(),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Einträge ohne eigenes Cover: Bild des Podcasts bzw. Cover von Spotify holen (eins nach dem anderen)
+    fn prefetch_covers(&self) {
+        let todo: Vec<MediaItem> = self.media.items.iter().filter(|i| i.cover.is_empty()).cloned().collect();
+        if todo.is_empty() {
+            return;
+        }
+        let (http, cache, tx, simulate) = (self.http.clone(), self.config.cache_dir.clone(), self.internal.clone(), self.config.simulate);
+        tokio::spawn(async move {
+            for item in todo {
+                match &item.source {
+                    Source::Podcast { feed } => {
+                        let result = episodes::load_podcast(&http, feed, &cache).await;
+                        let _ = tx.send(Internal::ShowLoaded { item: item.id.clone(), result: result.map_err(|e| format!("{e:#}")) });
+                    }
+                    Source::Ard { show } => {
+                        let result = episodes::load_ard(&http, show, &cache).await;
+                        let _ = tx.send(Internal::ShowLoaded { item: item.id.clone(), result: result.map_err(|e| format!("{e:#}")) });
+                    }
+                    Source::Spotify { uri } if !simulate => match covers::spotify_cover(&http, uri).await {
+                        Ok(url) => {
+                            let _ = tx.send(Internal::CoverUrl { item: item.id.clone(), url });
+                        }
+                        Err(e) => log::info!("Spotify-Cover für {}: {e:#}", item.id),
+                    },
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    // ---------- Merken ----------
+
+    fn save_progress(&mut self, write: bool) {
+        let Some(c) = &self.current else { return };
+        if c.live || !matches!(self.now.status, Status::Playing | Status::Paused) {
+            return;
+        }
+        let episode = c.episode.clone();
+        let resume = Resume {
+            track: self.now.track_index.unwrap_or(0),
+            episode: episode.as_ref().map(|e| e.id.clone()),
+            episode_title: episode.as_ref().map(|e| e.title.clone()).unwrap_or_default(),
+            episode_url: episode.as_ref().map(|e| e.url.clone()).unwrap_or_default(),
+            episode_image: episode.as_ref().map(|e| e.image.clone()).unwrap_or_default(),
+            duration_ms: if episode.is_some() { self.now.duration_ms } else { 0 },
+            position_ms: self.position_now(),
+            updated: 0,
+        };
+        let item = c.item.clone();
+        self.state.set_resume(&item, resume);
+        if write {
+            self.save_state();
+        }
+    }
+
+    fn save_state(&mut self) {
+        self.last_save = Instant::now();
+        if let Err(e) = self.state.save(&self.config.state_file()) {
+            log::warn!("state.json nicht geschrieben: {e}");
+        }
+    }
+
+    // ---------- Zeitschalter ----------
+
+    fn set_display(&mut self, on: bool) {
+        if self.display_on == on {
+            return;
+        }
+        self.display_on = on;
+        system::set_backlight(on, self.config.simulate);
+        self.ui.send(UiMsg::DisplayOff(!on));
+    }
+
+    async fn on_tick(&mut self) {
+        if self.shutting_down {
+            return;
+        }
+        if self.speaking_until.is_some_and(|t| Instant::now() >= t) {
+            self.speaking_until = None;
+            self.ui.send(UiMsg::Speaking(String::new()));
+        }
+        let playing = matches!(self.now.status, Status::Playing | Status::Loading) && self.current.is_some();
+        if self.now.status == Status::Playing {
+            self.push_now();
+            if self.last_save.elapsed() >= SAVE_EVERY {
+                self.save_progress(true);
+            }
+        }
+
+        // Schlaftimer
+        if let Some(sleep) = &mut self.sleep {
+            let now = Instant::now();
+            if now >= sleep.until {
+                let (start, from) = *sleep.fade_from.get_or_insert((now, self.volume));
+                let t = now.duration_since(start).as_secs_f32() / FADE.as_secs_f32();
+                if t >= 1.0 || !playing {
+                    self.shutdown("Schlaftimer", false).await;
+                    return;
+                }
+                let v = (f32::from(from) * (1.0 - t)).round() as u8;
+                system::set_volume(v, self.config.simulate).await;
+            }
+        }
+
+        // Display aus
+        let display_after = self.config.timers.display_off_minutes;
+        if display_after > 0 && self.display_on && self.last_touch.elapsed() >= Duration::from_secs(u64::from(display_after) * 60) {
+            self.set_display(false);
+        }
+
+        // Ausschalten, wenn nichts läuft und niemand die Box bedient
+        let idle_after = self.config.timers.idle_off_minutes;
+        if idle_after > 0
+            && !playing
+            && self.sleep.is_none()
+            && self.last_touch.elapsed() >= Duration::from_secs(u64::from(idle_after) * 60)
+            && self.last_playing.elapsed() >= Duration::from_secs(u64::from(idle_after) * 60)
+        {
+            self.shutdown("nichts lief", false).await;
+            return;
+        }
+
+        self.settings_tick();
+        // Hörschutz für Kopfhörer, die ihre Lautstärke selbst an der Box stellen (absolute Lautstärke)
+        if self.settings.bt.paired.iter().any(|d| d.connected) && self.last_volume_guard.elapsed() >= Duration::from_secs(3) {
+            self.last_volume_guard = Instant::now();
+            let (max, volume, sim) = (self.config.volume.max, self.volume, self.config.simulate);
+            tokio::spawn(async move {
+                if let Some(now) = system::get_volume(sim).await
+                    && now > max
+                {
+                    log::info!("Kopfhörer zu laut ({now} %), zurück auf {volume} %");
+                    system::set_volume(volume.min(max), sim).await;
+                }
+            });
+        }
+        self.publish();
+    }
+
+    async fn shutdown(&mut self, why: &str, reboot: bool) {
+        if self.shutting_down {
+            return;
+        }
+        log::warn!("Ausschalten ({why})");
+        self.shutting_down = true;
+        self.save_progress(true);
+        self.mpv.send(MpvCmd::Stop);
+        if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
+            self.spotify.send(SpotifyCmd::Pause);
+        }
+        self.set_display(true);
+        self.ui.send(UiMsg::Popup(None));
+        self.ui.send(UiMsg::Goodbye(true));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if reboot {
+            system::reboot(&self.config.power).await;
+        } else {
+            system::power_off(&self.config.power).await;
+        }
+        if self.config.power.kind == PowerKind::Simulated {
+            // Am PC geht es weiter, damit man weiter ausprobieren kann
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            self.sleep = None;
+            self.current = None;
+            self.now = NowPlaying::default();
+            self.push_now();
+            self.ui.send(UiMsg::Goodbye(false));
+            self.ui.send(UiMsg::Parents(None));
+            self.go(Screen::Home);
+            system::set_volume(self.volume, true).await;
+            self.last_touch = Instant::now();
+            self.last_playing = Instant::now();
+            self.shutting_down = false;
+        }
+    }
+}
+
+/// Folge ohne eigenes Bild: „Läuft gerade“ zeigt das Podcast-Zeichen (wie die MuPiBox)
+fn episode_cover_missing(current: &Current) -> bool {
+    current.episode.as_ref().is_some_and(|e| e.image.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_and_icons() {
+        assert_eq!(fmt_time(0), "0:00");
+        assert_eq!(fmt_time(61_500), "1:01");
+        assert_eq!(fmt_time(3_723_000), "1:02:03");
+        assert_eq!(category_icon("audiobook"), 0);
+        assert_eq!(category_icon("music"), 1);
+        assert_eq!(category_icon("other"), 2);
+    }
+}

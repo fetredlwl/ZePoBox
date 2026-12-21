@@ -1,0 +1,851 @@
+// ZePoBox – Eltern-Seite. Aufbau und Aussehen wie die Eltern-App des MuPiBox-Forks (Bereiche unten bzw. links,
+// Karten, Zeilen, Schalter, Blätter von unten). Ohne Build-Schritt, ohne fremde Bibliotheken, nur Deutsch.
+import { icon } from './icons.js'
+
+const $ = (s, el = document) => el.querySelector(s)
+const $$ = (s, el = document) => [...el.querySelectorAll(s)]
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const app = { csrf: '', hasPassword: false, snap: null, media: null, timers: new Set(), libCat: 'audiobook' }
+
+const CATS = [
+  ['audiobook', 'Hörspiele', 'book'],
+  ['music', 'Musik', 'music'],
+  ['other', 'Sonstiges', 'wifi'],
+]
+const KINDS = { spotify: 'Spotify', podcast: 'Podcast', ard: 'ARD Audiothek', radio: 'Radio' }
+
+/* ---------- Aussehen: dunkel (Vorgabe) oder hell ---------- */
+
+const THEME_KEY = 'zepobox-theme'
+function applyTheme() {
+  let t = 'dark'
+  try {
+    t = localStorage.getItem(THEME_KEY) || 'dark'
+  } catch {}
+  document.documentElement.dataset.theme = t
+  const meta = $('meta[name="theme-color"]')
+  if (meta) meta.content = t === 'light' ? '#F3F6F9' : '#0F1522'
+}
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'
+  try {
+    localStorage.setItem(THEME_KEY, next)
+  } catch {}
+  applyTheme()
+  route()
+}
+applyTheme()
+
+/* ---------- Verbindung zur Box ---------- */
+
+async function api(path, opts = {}) {
+  const init = { method: opts.method || 'GET', credentials: 'same-origin', headers: {} }
+  if (opts.body !== undefined) {
+    init.headers['Content-Type'] = 'application/json'
+    init.body = JSON.stringify(opts.body)
+  }
+  if (init.method !== 'GET') init.headers['X-CSRF'] = app.csrf
+  let res
+  try {
+    res = await fetch(path, init)
+  } catch {
+    return { ok: false, status: 0, body: { error: 'Die Box ist gerade nicht erreichbar.' } }
+  }
+  const type = res.headers.get('content-type') || ''
+  const body = type.includes('json') ? await res.json().catch(() => null) : await res.text()
+  if (res.status === 401 && !path.startsWith('/api/login') && path !== '/api/session') {
+    app.csrf = ''
+    renderLogin()
+  }
+  return { ok: res.ok, status: res.status, body }
+}
+const errText = (r) => r.body?.error || 'Das hat nicht geklappt.'
+
+/* ---------- Bereiche und Seiten ---------- */
+
+const AREAS = [
+  { id: 'start', title: 'Start', icon: 'home' },
+  { id: 'spielzeit', title: 'Spielzeit', icon: 'time' },
+  { id: 'bibliothek', title: 'Bibliothek', icon: 'lib' },
+  { id: 'einstellungen', title: 'Einstellungen', icon: 'gear' },
+]
+const PAGES = {
+  start: { title: '', render: pageStart },
+  spielzeit: { title: 'Spielzeit', render: pageSleep },
+  bibliothek: { title: 'Bibliothek', render: pageLibrary },
+  einstellungen: { title: 'Einstellungen', render: pageSettings },
+  spotify: { parent: 'bibliothek', title: 'Spotify einrichten', icon: 'music', render: pageSpotify },
+  lautstaerke: { parent: 'einstellungen', title: 'Lautstärke', icon: 'vol', sub: 'Jetzt, Maximum (Hörschutz), beim Start', render: pageVolume },
+  bluetooth: { parent: 'einstellungen', title: 'Bluetooth', icon: 'bt', sub: 'Kopfhörer koppeln', render: pageBt },
+  autoaus: { parent: 'einstellungen', title: 'Automatisch ausschalten', icon: 'moon', sub: 'Ohne Wiedergabe, Display', render: pageAutoOff },
+  neustart: { parent: 'einstellungen', title: 'Neu starten & Ausschalten', icon: 'power', sub: 'Die ganze Box', render: pagePower },
+  wlan: { parent: 'einstellungen', title: 'WLAN', icon: 'wifi', sub: 'Netze und Adresse der Box', render: pageWifi },
+  passwort: { parent: 'einstellungen', title: 'Passwort & Anmeldung', icon: 'lock', sub: 'Freiwillig, für den PC', render: pagePassword },
+  ueber: { parent: 'einstellungen', title: 'Über die Box', icon: 'info', sub: 'Version, Adresse, Lizenzen', render: pageAbout },
+  updates: { parent: 'einstellungen', title: 'Updates', icon: 'sync', sub: 'Neue Version holen', render: pageUpdates },
+  backup: { parent: 'einstellungen', title: 'Backup', icon: 'save', sub: 'Sichern und zurückholen', render: pageBackup },
+  protokolle: { parent: 'einstellungen', title: 'Protokolle', icon: 'doc', sub: 'Was die Box zuletzt gemeldet hat', render: pageLogs },
+}
+const GROUPS = [
+  ['Audio', ['lautstaerke', 'bluetooth']],
+  ['Strom', ['autoaus', 'neustart']],
+  ['Netzwerk', ['wlan']],
+  ['Sicherheit', ['passwort']],
+  ['System', ['ueber', 'updates', 'backup', 'protokolle']],
+]
+
+const currentId = () => {
+  const id = decodeURIComponent(location.hash.replace(/^#\/?/, ''))
+  return PAGES[id] ? id : 'start'
+}
+const areaOf = (id) => PAGES[id]?.parent || id
+function go(id) {
+  if (location.hash !== `#/${id}`) history.pushState(null, '', `#/${id}`)
+  route()
+}
+window.addEventListener('popstate', () => (location.hash.startsWith('#login=') ? boot() : route()))
+
+function every(ms, fn) {
+  const t = setInterval(fn, ms)
+  app.timers.add(t)
+}
+function stopTimers() {
+  for (const t of app.timers) clearInterval(t)
+  app.timers.clear()
+}
+
+async function route() {
+  if (!app.csrf) return
+  stopTimers()
+  closeSheet()
+  const id = currentId()
+  renderChrome(id)
+  const main = $('#content')
+  main.innerHTML = '<div class="loading"><p>Lade …</p></div>'
+  try {
+    await PAGES[id].render(main)
+  } catch (e) {
+    console.error(e)
+    main.innerHTML = `<div class="card"><div class="note warn">${icon('info', 18)}<span>Die Seite lässt sich gerade nicht laden.</span></div><div class="btns"><button class="btn primary" id="again">Nochmal</button></div></div>`
+    $('#again').onclick = () => route()
+  }
+  window.scrollTo(0, 0)
+}
+
+function renderChrome(id) {
+  const page = PAGES[id]
+  const area = areaOf(id)
+  const title = page.title || app.snap?.box_name || 'ZePoBox'
+  $('#topbar').innerHTML = `
+    ${page.parent ? `<button class="icon-btn" id="back" aria-label="Zurück">${icon('back')}</button>` : `<div class="brand-dot"><img src="logo.svg" alt=""></div>`}
+    <div class="title">${esc(title)}</div>
+    <button class="icon-btn" id="theme-btn" aria-label="Hell oder dunkel">${icon(document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun')}</button>
+    <button class="icon-btn soft" id="power-btn" aria-label="Neu starten oder ausschalten">${icon('power')}</button>
+    <button class="icon-btn" id="logout-btn" aria-label="Abmelden">${icon('logout')}</button>`
+  $('#back')?.addEventListener('click', () => (history.length > 1 ? history.back() : go(page.parent)))
+  $('#theme-btn').onclick = toggleTheme
+  $('#power-btn').onclick = openPowerSheet
+  $('#logout-btn').onclick = () =>
+    confirmSheet('Abmelden', 'Von der Eltern-Seite abmelden? Danach brauchst du wieder den QR-Code am Display oder das Passwort.', 'Abmelden', async () => {
+      await api('/api/logout', { method: 'POST' })
+      app.csrf = ''
+      renderLogin()
+    })
+  $('#tabbar').innerHTML = AREAS.map(
+    (a) => `<button class="tab" data-go="${a.id}" ${a.id === area ? 'aria-current="page"' : ''}><span class="pill">${icon(a.icon, 21)}</span><span>${a.title}</span></button>`,
+  ).join('')
+  $('#sidebar').innerHTML = `<div class="brand"><span class="brand-dot"><img src="logo.svg" alt=""></span>ZePoBox</div>
+    ${AREAS.map((a) => `<button class="side-link" data-go="${a.id}" ${a.id === area ? 'aria-current="page"' : ''}>${icon(a.icon)}${a.title}</button>`).join('')}`
+  for (const el of $$('[data-go]')) el.onclick = () => go(el.dataset.go)
+}
+
+/* ---------- Bausteine ---------- */
+
+function navRow(id) {
+  const p = PAGES[id]
+  return `<button class="navrow" data-go="${id}"><span class="tile">${icon(p.icon, 18)}</span>
+    <span class="lbl"><b>${esc(p.title)}</b>${p.sub ? `<small>${esc(p.sub)}</small>` : ''}</span><span class="chev">${icon('chevron', 18)}</span></button>`
+}
+const card = (title, body, cls = '') => `<section class="card ${cls}">${title ? `<h2>${esc(title)}</h2>` : ''}${body}</section>`
+const note = (text, warn = false) => `<div class="note${warn ? ' warn' : ''}">${icon('info', 18)}<span>${text}</span></div>`
+const kv = (rows) => `<dl class="kv">${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v || '–')}</dd></div>`).join('')}</dl>`
+function slider(key, label, value, min, max, step, fmt = (v) => `${v} %`) {
+  return `<div class="field"><div class="slider-head"><label for="k-${key}">${esc(label)}</label><span class="value-pill" data-out="${key}">${esc(fmt(value))}</span></div>
+    <input type="range" id="k-${key}" data-key="${key}" min="${min}" max="${max}" step="${step}" value="${value}">
+    <div class="range-ends"><span>${esc(fmt(min))}</span><span>${esc(fmt(max))}</span></div></div>`
+}
+function wireSlider(main, key, fmt, onChange) {
+  const el = $(`[data-key="${key}"]`, main)
+  if (!el) return
+  const out = $(`[data-out="${key}"]`, main)
+  el.addEventListener('input', () => {
+    out.textContent = fmt(Number(el.value))
+    el.style.setProperty('--fill', `${((el.value - el.min) / (el.max - el.min)) * 100}%`)
+  })
+  el.addEventListener('change', () => onChange(Number(el.value)))
+}
+function toast(text, kind = 'ok') {
+  const el = document.createElement('div')
+  el.className = `toast ${kind}`
+  el.innerHTML = `${icon(kind === 'ok' ? 'check' : 'info', 18)}<span>${esc(text)}</span>`
+  $('#toasts').append(el)
+  setTimeout(() => el.remove(), 3500)
+}
+const mins = (s) => (s >= 60 ? `${Math.ceil(s / 60)} min` : `${s} s`)
+const fmtTime = (ms) => {
+  const s = Math.floor(ms / 1000)
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+const newId = () => [...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, '0')).join('')
+
+// Die strenge Sicherheitsregel der Seite (CSP) verbietet style-Attribute im HTML: Füllstände per Skript setzen
+function paint(root = document) {
+  for (const r of $$('input[type="range"]', root)) r.style.setProperty('--fill', `${((r.value - r.min) / (r.max - r.min || 1)) * 100}%`)
+  for (const i of $$('[data-pct]', root)) i.style.width = `${i.dataset.pct}%`
+}
+new MutationObserver(() => paint()).observe(document.body, { childList: true, subtree: true })
+
+/* ---------- Blatt von unten ---------- */
+
+let sheetClose = null
+function openSheet(html, onOpen) {
+  const sheet = $('#sheet')
+  const scrim = $('#sheet-scrim')
+  sheet.innerHTML = `<div class="grip"></div>${html}`
+  sheet.hidden = false
+  scrim.hidden = false
+  const close = () => {
+    sheet.hidden = true
+    scrim.hidden = true
+    sheet.innerHTML = ''
+    sheetClose = null
+  }
+  sheetClose = close
+  scrim.onclick = close
+  onOpen?.(sheet, close)
+  $('input, button', sheet)?.focus?.()
+}
+function closeSheet() {
+  sheetClose?.()
+}
+document.addEventListener('keydown', (e) => e.key === 'Escape' && closeSheet())
+function confirmSheet(title, text, yes, onYes, danger = true) {
+  openSheet(`<h2>${esc(title)}</h2><p class="help tight">${esc(text)}</p>
+    <div class="btns"><button class="btn ${danger ? 'danger' : 'primary'}" id="c-yes">${esc(yes)}</button><button class="btn" id="c-no">Abbrechen</button></div>`, (s, close) => {
+    $('#c-no', s).onclick = close
+    $('#c-yes', s).onclick = async () => {
+      close()
+      await onYes()
+    }
+  })
+}
+function openPowerSheet() {
+  openSheet(`<h2>Neu starten oder ausschalten</h2><p class="help tight">Die ganze Box. Was gerade läuft, merkt sie sich.</p>
+    <div class="btns"><button class="btn primary" id="p-reboot">${icon('sync', 18)}Neu starten</button><button class="btn danger" id="p-off">${icon('power', 18)}Ausschalten</button></div>`, (s, close) => {
+    $('#p-reboot', s).onclick = async () => {
+      close()
+      await api('/api/control', { method: 'POST', body: { action: 'reboot' } })
+      toast('Die Box startet neu …', 'info')
+    }
+    $('#p-off', s).onclick = async () => {
+      close()
+      await api('/api/control', { method: 'POST', body: { action: 'poweroff' } })
+      toast('Die Box geht aus.', 'info')
+    }
+  })
+}
+
+/* ---------- Anmeldung ---------- */
+
+function renderLogin(message = '') {
+  stopTimers()
+  closeSheet()
+  $('#shell').classList.add('no-nav')
+  $('#tabbar').innerHTML = ''
+  $('#sidebar').innerHTML = ''
+  $('#topbar').innerHTML = `<div class="login-bar"><button class="icon-btn" id="theme-btn" aria-label="Hell oder dunkel">${icon(document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun')}</button></div>`
+  $('#theme-btn').onclick = () => {
+    toggleTheme()
+    renderLogin(message)
+  }
+  $('#content').innerHTML = `<div class="login">
+    <div class="logo"><img src="logo.svg" alt=""></div>
+    <div class="login-head"><h1>ZePoBox</h1><p class="help">Die Eltern-Seite der Box</p></div>
+    ${message ? `<p class="login-msg">${esc(message)}</p>` : ''}
+    ${app.hasPassword ? `<form class="card" id="login-form"><div class="field"><label for="pw">Passwort</label>
+      <div class="input-wrap"><input class="input" id="pw" type="password" autocomplete="current-password" required></div></div>
+      <button class="btn primary block" type="submit">Anmelden</button></form>` : ''}
+    <div class="login-other"><p class="eyebrow">${app.hasPassword ? 'Oder' : 'So meldest du dich an'}</p>
+      <div class="entry">${icon('mobile', 22)}<span class="lbl"><b>QR-Code am Display</b><small>Am Display lange (3 Sekunden) auf das WLAN-Zeichen oben rechts drücken, dann „Eltern-WebApp“ antippen und den QR-Code mit dem Handy scannen.</small></span></div>
+    </div></div>`
+  $('#login-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault()
+    const btn = $('#login-form button')
+    btn.disabled = true
+    const r = await api('/api/login/password', { method: 'POST', body: { password: $('#pw').value } })
+    btn.disabled = false
+    if (!r.ok) return renderLogin(errText(r))
+    loggedIn(r.body)
+  })
+}
+
+function loggedIn(body) {
+  $('#shell').classList.remove('no-nav')
+  app.csrf = body.csrf
+  app.hasPassword = !!body.hasPassword
+  if (!PAGES[currentId()] || location.hash.startsWith('#login')) history.replaceState(null, '', '#/start')
+  route()
+}
+
+async function boot() {
+  const m = /^#login=([0-9a-f]{64})$/.exec(location.hash)
+  if (m) {
+    // (den Link sofort aus der Adresse nehmen: er gilt nur einmal)
+    history.replaceState(null, '', '#/start')
+    const r = await api('/api/login/link', { method: 'POST', body: { token: m[1] } })
+    if (r.ok) {
+      toast('Angemeldet')
+      return loggedIn(r.body)
+    }
+    const s = await api('/api/session')
+    app.hasPassword = !!s.body?.hasPassword
+    if (s.body?.loggedIn) return loggedIn(s.body)
+    return renderLogin(errText(r))
+  }
+  const s = await api('/api/session')
+  if (!s.ok) {
+    $('#content').innerHTML = `<div class="loading"><p>Die Box ist gerade nicht erreichbar.</p><button class="btn primary" id="again">Nochmal</button></div>`
+    $('#again').onclick = boot
+    return
+  }
+  app.hasPassword = !!s.body.hasPassword
+  if (s.body.loggedIn) loggedIn(s.body)
+  else renderLogin()
+}
+
+/* ---------- Start ---------- */
+
+async function loadSnap() {
+  const r = await api('/api/state')
+  if (r.ok) app.snap = r.body
+  return app.snap
+}
+
+function nowCard(s) {
+  if (!s.state) {
+    return card('', `<div class="now-empty"><div class="mupi-circle"><img src="logo.svg" alt="" width="56" height="56"></div><b>Gerade läuft nichts</b>
+      <small>Auf der Box ein Cover antippen oder unter „Bibliothek“ etwas abspielen.</small></div>`, 'now')
+  }
+  const label = { playing: 'Läuft gerade', paused: 'Pause', loading: 'Verbinde …', idle: 'Zu Ende' }[s.state] || ''
+  const progress = s.live
+    ? ''
+    : s.duration_ms > 0
+      ? `<div class="now-progress"><div class="track"><i data-pct="${Math.min(100, (s.position_ms / s.duration_ms) * 100)}"></i></div>
+         <div class="range-ends"><span>${fmtTime(s.position_ms)}</span><span>${fmtTime(s.duration_ms)}</span></div></div>`
+      : ''
+  return card('', `<div class="now-track"><div class="now-cover">${s.cover ? `<img src="${esc(s.cover)}" alt="" referrerpolicy="no-referrer">` : icon('music', 36)}</div>
+      <div class="now-text"><span class="now-label"><span class="dot"></span>${esc(label)}${s.live ? ' · Live' : ''}</span>
+      <span class="now-title">${esc(s.album)}</span><span class="now-meta">${esc(s.track)}</span></div></div>
+    ${progress}
+    <div class="now-ctrl">
+      <button class="cbtn" data-ctl="prev" aria-label="Zurück">${icon('back', 22)}</button>
+      <button class="cbtn big" data-ctl="toggle" aria-label="${s.state === 'playing' ? 'Pause' : 'Weiter'}">${s.state === 'playing' ? pauseIcon : playIcon}</button>
+      <button class="cbtn" data-ctl="next" aria-label="Weiter">${icon('chevron', 22)}</button>
+      <button class="cbtn" data-ctl="stop" aria-label="Stopp">${icon('close', 22)}</button>
+    </div>
+    <div class="now-vol">${icon('vol', 20)}<div class="vol-wrap"><input type="range" id="vol" min="0" max="${s.volume_max}" step="5" value="${s.volume}" aria-label="Lautstärke"></div><b id="vol-out">${s.volume} %</b></div>`, 'now')
+}
+const playIcon = `<svg class="ic" width="30" height="30" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6c0 .8.9 1.3 1.6.8l9.8-6.6c.6-.4.6-1.6 0-2L9.6 4.4C8.9 3.9 8 4.4 8 5.2z" fill="currentColor"/></svg>`
+const pauseIcon = `<svg class="ic" width="30" height="30" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 5h3v14h-3zM14.5 5h3v14h-3z" fill="currentColor"/></svg>`
+
+function sleepCard(s) {
+  const left = s.sleep_left
+  return card('Schlaftimer', `<p class="help">Schaltet die ganze Box aus, wenn die Zeit um ist. In den letzten 20 Sekunden wird es leiser.</p>
+    ${left ? `<p class="sleep-line"><b>Die Box geht in ${esc(mins(left))} aus.</b></p>` : ''}
+    <div class="quick">${[15, 30, 45, 60, 90].map((m) => `<button class="qbtn${left ? '' : ' blue'}" data-sleep="${m}">${icon('moon', 20)}<span>${m} min</span></button>`).join('')}
+    ${left ? `<button class="qbtn accent" data-sleep="0">${icon('close', 20)}<span>Stoppen</span></button>` : ''}</div>`)
+}
+
+function wireNow(main) {
+  for (const b of $$('[data-ctl]', main)) {
+    b.onclick = async () => {
+      await api('/api/control', { method: 'POST', body: { action: b.dataset.ctl } })
+      setTimeout(refreshStart, 400)
+    }
+  }
+  const vol = $('#vol', main)
+  if (vol) {
+    vol.oninput = () => {
+      $('#vol-out').textContent = `${vol.value} %`
+      vol.style.setProperty('--fill', `${(vol.value / vol.max) * 100}%`)
+    }
+    vol.onchange = () => api('/api/control', { method: 'POST', body: { action: 'volume', value: Number(vol.value) } })
+  }
+  for (const b of $$('[data-sleep]', main)) {
+    b.onclick = async () => {
+      const m = Number(b.dataset.sleep)
+      await api('/api/control', { method: 'POST', body: { action: 'sleep', value: m } })
+      toast(m ? `Schlaftimer: ${m} Minuten` : 'Schlaftimer aus')
+      setTimeout(refreshStart, 300)
+    }
+  }
+}
+
+const SPOTIFY_TEXT = {
+  ready: 'verbunden',
+  starting: 'startet …',
+  nokey: 'noch nicht eingerichtet',
+  notpaired: 'mit keinem Konto gekoppelt',
+  off: 'ausgeschaltet',
+  broken: 'geht gerade nicht',
+}
+
+let startBusy = false
+async function refreshStart() {
+  const main = $('#content')
+  if (currentId() !== 'start' || startBusy) return
+  // (nicht neu zeichnen, während der Lautstärke-Regler bewegt wird)
+  if (document.activeElement?.type === 'range') return
+  startBusy = true
+  const s = await loadSnap()
+  startBusy = false
+  if (!s || currentId() !== 'start') return
+  const spotifyWarn = s.spotify !== 'ready' && s.spotify !== 'off' && s.spotify !== 'starting'
+  main.innerHTML = `
+    ${spotifyWarn ? `<button class="notice-body notice" data-go="spotify">${icon('music', 20)}<span><b>Spotify: ${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</b><small>Hier tippen, um Spotify einzurichten.</small></span></button>` : ''}
+    ${nowCard(s)}
+    ${sleepCard(s)}
+    <div class="tiles">
+      <div class="tile-card" id="tile-wlan"><span class="tile-head">${icon('wifi', 16)}WLAN</span><span class="tile-val">${esc(s.ssid || 'nicht verbunden')}</span><small class="help">${esc(s.ip)}</small></div>
+      <div class="tile-card"><span class="tile-head">${icon('music', 16)}Spotify</span><span class="tile-val">${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</span></div>
+      <div class="tile-card"><span class="tile-head">${icon('phones', 16)}Hören mit</span><span class="tile-val">${esc(s.headphones || 'Lautsprecher')}</span></div>
+      <div class="tile-card" id="tile-quiet"><span class="tile-head">${icon('vol', 16)}Lautstärke</span><span class="tile-val">${s.volume} % <small class="help">(max. ${s.volume_max} %)</small></span></div>
+    </div>`
+  renderChrome('start')
+  for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+  wireNow(main)
+}
+
+async function pageStart() {
+  await refreshStart()
+  every(3000, refreshStart)
+}
+
+/* ---------- Spielzeit ---------- */
+
+async function pageSleep(main) {
+  const draw = async () => {
+    if (currentId() !== 'spielzeit') return
+    const s = await loadSnap()
+    if (!s) return
+    main.innerHTML = `${sleepCard(s)}${card('', `<div class="navlist">${navRow('autoaus')}</div>`, 'nav-card')}
+      ${note('Ruhezeiten und Tageslimits kommen in einer späteren Version.')}`
+    wireNow(main)
+    for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+  }
+  await draw()
+  every(5000, draw)
+}
+
+/* ---------- Bibliothek ---------- */
+
+async function loadMedia() {
+  const r = await api('/api/media')
+  if (!r.ok) throw new Error(errText(r))
+  app.media = r.body
+  app.media.items ||= []
+  return app.media
+}
+const sortKey = (t) => (t || '').toLowerCase().replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u').replace(/ß/g, 'ss')
+
+async function saveMedia(items, okText) {
+  const r = await api('/api/media', { method: 'PUT', body: { items } })
+  if (!r.ok) {
+    toast(errText(r), 'info')
+    return false
+  }
+  app.media.items = items
+  toast(okText)
+  return true
+}
+
+async function pageLibrary(main) {
+  await loadMedia()
+  const s = app.snap || (await loadSnap()) || {}
+  const items = app.media.items.filter((i) => i.category === app.libCat)
+  items.sort((a, b) => sortKey(a.artist || a.title).localeCompare(sortKey(b.artist || b.title)) || sortKey(a.title).localeCompare(sortKey(b.title)))
+  main.innerHTML = `
+    <div class="pills" role="tablist">${CATS.map(([id, name]) => `<button role="tab" data-cat="${id}" aria-selected="${id === app.libCat}">${name} (${app.media.items.filter((i) => i.category === id).length})</button>`).join('')}</div>
+    <div class="btns"><button class="btn primary" id="add">${icon('plus', 18)}Hinzufügen</button></div>
+    <div class="covers">${items.length ? items.map((i) => coverTile(i)).join('') : `<p class="covers-empty help">Hier ist noch nichts. Mit „Hinzufügen“ einen Link einfügen.</p>`}</div>
+    ${card('', `<div class="navlist"><button class="navrow" data-go="spotify"><span class="tile">${icon('music', 18)}</span><span class="lbl"><b>Spotify einrichten</b><small>${esc(SPOTIFY_TEXT[s.spotify] || '')}</small></span><span class="chev">${icon('chevron', 18)}</span></button></div>`, 'nav-card')}`
+  for (const b of $$('[data-cat]', main)) b.onclick = () => ((app.libCat = b.dataset.cat), pageLibrary(main))
+  $('#add', main).onclick = () => openAddSheet(main)
+  for (const t of $$('[data-item]', main)) t.onclick = () => openItemSheet(app.media.items.find((i) => i.id === t.dataset.item), main)
+  for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+}
+
+function coverTile(i) {
+  const img = i.cover && /^https?:\/\//.test(i.cover) ? `<img src="${esc(i.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''
+  return `<button class="cover-tile" data-item="${esc(i.id)}"><span class="cover-img"><span class="cover-ph">${icon(i.source.kind === 'radio' ? 'wifi' : 'music', 28)}</span>${img}<span class="cover-badge">${esc(KINDS[i.source.kind] || '')}</span></span>
+    <b>${esc(i.title)}</b><small>${esc(i.artist || 'ohne Künstler')}</small></button>`
+}
+
+function itemForm(i) {
+  const artists = [...new Set(app.media.items.map((x) => x.artist).filter(Boolean))].sort()
+  return `<div class="field"><label for="f-title">Name</label><input class="input" id="f-title" maxlength="200" value="${esc(i.title)}"></div>
+    <div class="field"><label for="f-artist">Künstler <small>(Einträge mit gleichem Künstler stehen am Display zusammen)</small></label>
+      <input class="input" id="f-artist" maxlength="200" list="artists" value="${esc(i.artist || '')}"><datalist id="artists">${artists.map((a) => `<option value="${esc(a)}">`).join('')}</datalist></div>
+    <div class="field"><label>Reiter am Display</label><div class="seg" id="f-cat">${CATS.map(([id, name]) => `<button type="button" data-v="${id}" aria-pressed="${id === i.category}">${name}</button>`).join('')}</div></div>
+    <div class="field"><label for="f-cover">Cover (Internet-Adresse, leer: von der Quelle)</label><input class="input" id="f-cover" maxlength="2000" value="${esc(i.cover || '')}" placeholder="https://…"></div>`
+}
+function readForm(s, i) {
+  return {
+    ...i,
+    title: $('#f-title', s).value.trim(),
+    artist: $('#f-artist', s).value.trim(),
+    category: $('#f-cat [aria-pressed="true"]', s)?.dataset.v || i.category,
+    cover: $('#f-cover', s).value.trim(),
+  }
+}
+function wireSeg(s) {
+  for (const b of $$('#f-cat button', s)) b.onclick = () => $$('#f-cat button', s).forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+}
+
+function openItemSheet(item, main) {
+  if (!item) return
+  const playable = item.source.kind === 'spotify' || item.source.kind === 'radio'
+  openSheet(`<h2>${esc(item.title)}</h2><p class="help tight">${esc(KINDS[item.source.kind])}</p>${itemForm(item)}
+    <div class="btns"><button class="btn primary" id="i-save">Speichern</button>${playable ? `<button class="btn" id="i-play">${icon('chevron', 18)}Abspielen</button>` : ''}<button class="btn danger" id="i-del">Löschen</button></div>`, (s, close) => {
+    wireSeg(s)
+    $('#i-save', s).onclick = async () => {
+      const changed = readForm(s, item)
+      if (!changed.title) return toast('Bitte einen Namen eingeben.', 'info')
+      if (await saveMedia(app.media.items.map((x) => (x.id === item.id ? changed : x)), 'Gespeichert')) {
+        close()
+        pageLibrary(main)
+      }
+    }
+    $('#i-play', s)?.addEventListener('click', async () => {
+      await api('/api/control', { method: 'POST', body: { action: 'play', id: item.id } })
+      close()
+      toast('Läuft auf der Box')
+    })
+    $('#i-del', s).onclick = () =>
+      confirmSheet('Löschen', `„${item.title}“ von der Box nehmen?`, 'Löschen', async () => {
+        if (await saveMedia(app.media.items.filter((x) => x.id !== item.id), 'Gelöscht')) pageLibrary(main)
+      })
+  })
+}
+
+function openAddSheet(main) {
+  openSheet(`<h2>Hinzufügen</h2>
+    <p class="help tight">Link einfügen: Spotify (Album, Playlist, Hörbuch), ARD Audiothek (Sendung), Podcast-Feed oder Radio-Stream.</p>
+    <div class="field"><label for="a-link">Link</label><input class="input" id="a-link" maxlength="2000" placeholder="https://open.spotify.com/album/…" autocomplete="off"></div>
+    <div class="btns"><button class="btn primary" id="a-check">Prüfen</button></div><div id="a-more"></div>`, (s, close) => {
+    $('#a-check', s).onclick = async () => {
+      const btn = $('#a-check', s)
+      btn.disabled = true
+      btn.textContent = 'Prüfe …'
+      const r = await api('/api/media/resolve', { method: 'POST', body: { link: $('#a-link', s).value } })
+      btn.disabled = false
+      btn.textContent = 'Prüfen'
+      if (!r.ok) return toast(errText(r), 'info')
+      const item = { id: newId(), artist: '', title: r.body.title || '', category: r.body.category || app.libCat, cover: r.body.cover || '', source: r.body.source }
+      $('#a-more', s).innerHTML = `${note(`Gefunden: ${esc(KINDS[item.source.kind])}`)}${itemForm(item)}<div class="btns"><button class="btn primary" id="a-save">Hinzufügen</button></div>`
+      wireSeg(s)
+      $('#a-save', s).onclick = async () => {
+        const full = readForm(s, item)
+        if (!full.title) return toast('Bitte einen Namen eingeben.', 'info')
+        if (await saveMedia([...app.media.items, full], 'Hinzugefügt')) {
+          app.libCat = full.category
+          close()
+          pageLibrary(main)
+        }
+      }
+    }
+  })
+}
+
+/* ---------- Spotify einrichten (Bauplan 3.1a) ---------- */
+
+async function pageSpotify(main) {
+  const draw = async (keepInput = false) => {
+    if (currentId() !== 'spotify') return
+    const r = await api('/api/spotify')
+    if (!r.ok) return
+    const sp = r.body
+    if (keepInput && document.activeElement?.id === 'key') return
+    if (sp.state === 'ready') {
+      main.innerHTML = card('', `<div class="now-empty"><div class="mupi-circle">${icon('check', 40)}</div><b>Spotify ist eingerichtet</b>
+        <small>Die Box heißt in der Spotify-App „${esc(sp.deviceName)}“. Der Spotify-Player erneuert sich von selbst.</small></div>
+        <div class="btns"><button class="btn" id="newkey">Neuen Schlüssel eingeben</button></div>`)
+      $('#newkey').onclick = () => drawSteps(sp, true)
+      return
+    }
+    drawSteps(sp, false)
+  }
+  const drawSteps = (sp, forceKey) => {
+    const step3 = sp.hasKey && !forceKey
+    main.innerHTML = `
+      ${card('Was du brauchst', `<p class="help">Die Anmeldedaten des <b>Spotify-Kontos dieser Box</b> (mit Premium) und ein Handy im selben WLAN wie die Box. Ohne Premium gibt Spotify keinen Schlüssel heraus.</p>`)}
+      ${card('1 · Schlüssel holen', `<ol class="help steps">
+          <li>Die Spotify-Seite öffnen und mit dem Konto <b>der Box</b> anmelden. Bist du schon mit deinem eigenen Konto angemeldet? Erst oben rechts abmelden – oder den Link in einem privaten Tab öffnen.</li>
+          <li>Falls gefragt: die Bedingungen akzeptieren.</li><li>„Generate API key“ antippen.</li><li>Den Schlüssel kopieren und hierher zurückkommen.</li></ol>
+        <div class="btns"><a class="btn primary" href="https://developer.spotify.com/dashboard/soloist" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a><button class="btn" id="copy">${icon('copy', 18)}Link kopieren</button></div>`)}
+      ${card('2 · Schlüssel einfügen', `<div class="field"><label for="key">Schlüssel</label><input class="input mono" id="key" autocomplete="off" spellcheck="false" placeholder="Schlüssel hier einfügen"></div>
+        <div class="btns"><button class="btn primary" id="savekey">Weiter</button></div>`)}
+      ${step3 ? card('3 · Koppeln', `${sp.state === 'starting' ? note('Der Spotify-Player wird geladen …') : ''}${sp.state === 'broken' ? note(`Spotify geht gerade nicht. ${esc(sp.detail)}`, true) : ''}
+        <p class="help">Öffne Spotify auf einem Handy <b>im selben WLAN</b>, angemeldet mit dem Konto der Box. Tippe auf das Geräte-Symbol und wähle <b>„${esc(sp.deviceName)}“</b>. Spiele kurz etwas ab.</p>
+        <p class="help">Diese Seite wird von selbst grün, sobald die Box gekoppelt ist. Taucht die Box nicht auf: Ist das Handy im selben WLAN (kein Gast-WLAN, kein VPN)?</p>`) : ''}`
+    $('#copy').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText('https://developer.spotify.com/dashboard/soloist')
+        toast('Link kopiert')
+      } catch {
+        toast('Kopieren geht hier nicht', 'info')
+      }
+    }
+    $('#savekey').onclick = async () => {
+      const r = await api('/api/spotify/key', { method: 'POST', body: { key: $('#key').value } })
+      if (!r.ok) return toast(errText(r), 'info')
+      toast('Schlüssel gespeichert – Spotify startet')
+      setTimeout(() => draw(), 1500)
+    }
+  }
+  await draw()
+  every(3000, () => draw(true))
+}
+
+/* ---------- Einstellungen ---------- */
+
+async function pageSettings(main) {
+  main.innerHTML = GROUPS.map(([title, ids]) => card(title, `<div class="navlist">${ids.map(navRow).join('')}</div>`, 'nav-card')).join('')
+  for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+}
+
+async function loadSettings() {
+  const r = await api('/api/settings')
+  if (!r.ok) throw new Error(errText(r))
+  return r.body
+}
+async function saveSettings(change) {
+  const now = await loadSettings()
+  const r = await api('/api/settings', { method: 'PUT', body: { ...now, ...change } })
+  if (r.ok) toast('Gespeichert')
+  else toast(errText(r), 'info')
+  return r.ok ? r.body : null
+}
+
+async function pageVolume(main) {
+  const st = await loadSettings()
+  const s = (await loadSnap()) || { volume: st.volume_start }
+  main.innerHTML = card('', `${slider('vol', 'Lautstärke jetzt', s.volume, 0, st.volume_max, 5)}
+    ${slider('volMax', 'Maximum (Hörschutz)', st.volume_max, 10, 100, 5)}<small class="help">Gilt für Display, Eltern-Seite und Bluetooth-Kopfhörer.</small>
+    ${slider('volStart', 'Lautstärke beim Einschalten', st.volume_start, 0, 100, 5)}`)
+  const pct = (v) => `${v} %`
+  wireSlider(main, 'vol', pct, (v) => api('/api/control', { method: 'POST', body: { action: 'volume', value: v } }))
+  wireSlider(main, 'volMax', pct, async (v) => (await saveSettings({ volume_max: v })) && pageVolume(main))
+  wireSlider(main, 'volStart', pct, async (v) => (await saveSettings({ volume_start: v })) && pageVolume(main))
+}
+
+const IDLE = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120]
+const DISPLAY = [0, 1, 2, 3, 5, 10, 15, 30]
+async function pageAutoOff(main) {
+  const st = await loadSettings()
+  const never = (v) => (v === 0 ? 'nie' : `${v} min`)
+  const pick = (list, v) => Math.max(0, list.findIndex((x) => x >= v))
+  main.innerHTML = card('', `${slider('idle', 'Box aus, wenn nichts läuft und niemand drückt, nach', pick(IDLE, st.idle_off_minutes), 0, IDLE.length - 1, 1, (i) => never(IDLE[i]))}
+    ${slider('disp', 'Display dunkel ohne Berührung nach', pick(DISPLAY, st.display_off_minutes), 0, DISPLAY.length - 1, 1, (i) => never(DISPLAY[i]))}
+    <small class="help">Den Schlaftimer stellst du unter „Spielzeit“ oder auf der Startseite.</small>`)
+  wireSlider(main, 'idle', (i) => never(IDLE[i]), (i) => saveSettings({ idle_off_minutes: IDLE[i] }))
+  wireSlider(main, 'disp', (i) => never(DISPLAY[i]), (i) => saveSettings({ display_off_minutes: DISPLAY[i] }))
+}
+
+async function pagePower(main) {
+  main.innerHTML = card('', `<p class="help">Die ganze Box. Was gerade läuft, merkt sie sich.</p>
+    <div class="btns"><button class="btn primary" id="reboot">${icon('sync', 18)}Neu starten</button><button class="btn danger" id="off">${icon('power', 18)}Ausschalten</button></div>`)
+  $('#reboot').onclick = () => confirmSheet('Neu starten', 'Die Box jetzt neu starten?', 'Neu starten', () => api('/api/control', { method: 'POST', body: { action: 'reboot' } }), false)
+  $('#off').onclick = () => confirmSheet('Ausschalten', 'Die Box jetzt ausschalten? Einschalten geht dann nur an der Box.', 'Ausschalten', () => api('/api/control', { method: 'POST', body: { action: 'poweroff' } }))
+}
+
+async function pageBt(main) {
+  const r = await api('/api/bt')
+  if (!r.ok) throw new Error(errText(r))
+  drawBt(main, r.body, [])
+}
+function drawBt(main, bt, found, scanning = false) {
+  main.innerHTML = `${card('', `<div class="row"><span class="lbl"><b>Bluetooth</b><small>Für Kopfhörer und Lautsprecher</small></span>
+      <label class="switch"><input type="checkbox" id="bt-on" ${bt.powered ? 'checked' : ''} aria-label="Bluetooth"><span></span></label></div>`)}
+    ${bt.powered ? card('Gekoppelte Geräte', bt.paired.length ? `<div class="rows">${bt.paired.map((d) => `<div class="entry"><span class="avatar">${icon('phones', 18)}</span>
+        <span class="lbl"><b>${esc(d.name)}</b><small>${d.connected ? 'verbunden' : 'nicht verbunden'}</small></span>
+        <button class="btn" data-bt="${d.connected ? 'disconnect' : 'connect'}" data-mac="${esc(d.mac)}">${d.connected ? 'Trennen' : 'Verbinden'}</button>
+        <button class="icon-btn" data-bt="remove" data-mac="${esc(d.mac)}" aria-label="Entfernen">${icon('close', 18)}</button></div>`).join('')}</div>` : '<p class="help">Noch keine Geräte gekoppelt.</p>') : ''}
+    ${bt.powered ? card('Neue Kopfhörer finden', `<p class="help">Kopfhörer in den Kopplungsmodus bringen (meist lange auf den Ein-Knopf drücken), dann „Suchen“.</p>
+        <div class="btns"><button class="btn primary" id="bt-scan" ${scanning ? 'disabled' : ''}>${icon('search', 18)}${scanning ? 'Suche …' : 'Suchen'}</button></div>
+        ${found.length ? `<div class="rows">${found.map((d) => `<div class="entry"><span class="avatar">${icon('bt', 18)}</span><span class="lbl"><b>${esc(d.name)}</b><small>${esc(d.mac)}</small></span>
+          <button class="btn primary" data-bt="pair" data-mac="${esc(d.mac)}">Koppeln</button></div>`).join('')}</div>` : ''}`) : ''}`
+  $('#bt-on').onchange = async (e) => {
+    const r = await api('/api/bt', { method: 'POST', body: { action: e.target.checked ? 'on' : 'off' } })
+    if (r.ok) drawBt(main, r.body, [])
+    else toast(errText(r), 'info')
+  }
+  $('#bt-scan', main)?.addEventListener('click', async () => {
+    drawBt(main, bt, [], true)
+    const r = await api('/api/bt', { method: 'POST', body: { action: 'scan' } })
+    drawBt(main, bt, r.ok ? r.body.found : [])
+    if (r.ok && !r.body.found.length) toast('Nichts gefunden', 'info')
+  })
+  for (const b of $$('[data-bt]', main)) {
+    b.onclick = async () => {
+      const run = async () => {
+        b.disabled = true
+        const r = await api('/api/bt', { method: 'POST', body: { action: b.dataset.bt, mac: b.dataset.mac } })
+        if (!r.ok) {
+          b.disabled = false
+          return toast(errText(r), 'info')
+        }
+        drawBt(main, r.body, b.dataset.bt === 'pair' ? found.filter((d) => d.mac !== b.dataset.mac) : found)
+      }
+      if (b.dataset.bt === 'remove') confirmSheet('Entfernen', 'Dieses Gerät entfernen? Danach muss es neu gekoppelt werden.', 'Entfernen', run)
+      else run()
+    }
+  }
+}
+
+async function pageWifi(main) {
+  const r = await api('/api/wifi')
+  if (!r.ok) throw new Error(errText(r))
+  const w = r.body
+  main.innerHTML = `${card('', kv([['Verbunden mit', w.ssid || 'keinem WLAN'], ['Adresse der Box', w.ip], ['Router', w.gateway], ['Name der Box', w.host]]))}
+    ${note('Wechselst du hier das WLAN, verliert dieses Handy die Verbindung zur Box, wenn es nicht im selben Netz ist.')}
+    ${card('Netze', `<div class="rows">${w.networks.map((n, i) => `<div class="entry"><span class="avatar">${icon('wifi', 18)}</span>
+        <span class="lbl"><b>${esc(n.ssid)}${n.secured ? ' 🔒' : ''}</b><small>${esc([n.current ? 'verbunden' : n.saved ? 'gespeichert' : '', n.signal != null ? `Signal ${n.signal} %` : 'nicht in Reichweite'].filter(Boolean).join(' · '))}</small></span>
+        ${n.current ? '' : `<button class="btn" data-net="${i}">Verbinden</button>`}${n.saved ? `<button class="icon-btn" data-forget="${i}" aria-label="Vergessen">${icon('close', 18)}</button>` : ''}</div>`).join('')}</div>
+      <div class="btns"><button class="btn" id="w-reload">${icon('search', 18)}Neu suchen</button></div>`)}`
+  $('#w-reload').onclick = () => pageWifi(main)
+  for (const b of $$('[data-net]', main)) {
+    const n = w.networks[Number(b.dataset.net)]
+    b.onclick = () => {
+      if (n.saved || !n.secured) return wifiConnect(main, { ssid: n.ssid, password: '', secured: false, saved: n.saved })
+      openSheet(`<h2>${esc(n.ssid)}</h2><div class="field"><label for="w-pw">WLAN-Passwort</label><input class="input" id="w-pw" type="text" autocomplete="off" spellcheck="false" maxlength="64"></div>
+        <div class="btns"><button class="btn primary" id="w-go">Verbinden</button></div>`, (s, close) => {
+        $('#w-go', s).onclick = () => {
+          close()
+          wifiConnect(main, { ssid: n.ssid, password: $('#w-pw', s).value, secured: true, saved: null })
+        }
+      })
+    }
+  }
+  for (const b of $$('[data-forget]', main)) {
+    const n = w.networks[Number(b.dataset.forget)]
+    b.onclick = () =>
+      confirmSheet('Vergessen', `„${n.ssid}“ vergessen?`, 'Vergessen', async () => {
+        const r = await api('/api/wifi/forget', { method: 'POST', body: { name: n.saved } })
+        if (!r.ok) toast(errText(r), 'info')
+        pageWifi(main)
+      })
+  }
+}
+async function wifiConnect(main, body) {
+  toast(`Verbinde mit „${body.ssid}“ …`, 'info')
+  const r = await api('/api/wifi/connect', { method: 'POST', body })
+  if (r.ok) toast('Verbunden')
+  else toast(errText(r), 'info')
+  pageWifi(main)
+}
+
+async function pagePassword(main) {
+  const s = await api('/api/session')
+  app.hasPassword = !!s.body?.hasPassword
+  main.innerHTML = `${card('', `<p class="help">Ohne Passwort meldest du dich mit dem QR-Code am Display an (lange auf das WLAN-Zeichen drücken › „Eltern-WebApp“). Mit Passwort geht es auch am PC ohne Kamera.</p>
+      <div class="field"><label for="pw1">${app.hasPassword ? 'Neues Passwort' : 'Passwort (mindestens 6 Zeichen)'}</label><input class="input" id="pw1" type="password" autocomplete="new-password" maxlength="200"></div>
+      <div class="field"><label for="pw2">Noch einmal</label><input class="input" id="pw2" type="password" autocomplete="new-password" maxlength="200"></div>
+      <div class="btns"><button class="btn primary" id="pw-save">${app.hasPassword ? 'Passwort ändern' : 'Passwort festlegen'}</button>${app.hasPassword ? '<button class="btn danger" id="pw-del">Passwort entfernen</button>' : ''}</div>`)}
+    ${card('Angemeldete Geräte', `<p class="help">Handys und PCs bleiben 180 Tage angemeldet. Ein geändertes Passwort meldet alle anderen ab.</p><div class="btns"><button class="btn" id="others">Alle anderen abmelden</button></div>`)}`
+  $('#pw-save').onclick = async () => {
+    const a = $('#pw1').value
+    if (a.length < 6) return toast('Mindestens 6 Zeichen', 'info')
+    if (a !== $('#pw2').value) return toast('Die beiden Passwörter sind verschieden.', 'info')
+    const r = await api('/api/password', { method: 'POST', body: { password: a } })
+    if (!r.ok) return toast(errText(r), 'info')
+    toast('Passwort gespeichert')
+    pagePassword(main)
+  }
+  $('#pw-del')?.addEventListener('click', () =>
+    confirmSheet('Passwort entfernen', 'Danach geht die Anmeldung nur noch mit dem QR-Code am Display.', 'Entfernen', async () => {
+      const r = await api('/api/password', { method: 'POST', body: { password: '' } })
+      if (r.ok) toast('Passwort entfernt')
+      pagePassword(main)
+    }),
+  )
+  $('#others').onclick = async () => {
+    const r = await api('/api/logout-others', { method: 'POST' })
+    if (r.ok) toast('Alle anderen Geräte sind abgemeldet')
+  }
+}
+
+async function pageAbout(main) {
+  const r = await api('/api/info')
+  if (!r.ok) throw new Error(errText(r))
+  const i = r.body
+  main.innerHTML = `${card('', kv([['Name in Spotify', i.name], ['Version', `${i.version} (${i.build})`], ['Adresse', i.ip], ['WLAN', i.ssid], ['Name im Netz', `${i.host}.local`], ['Angemeldete Geräte', String(i.sessions)]]))}
+    ${card('Lizenzen', `<p class="help">ZePoBox ist freie Software: eigener Code unter MIT, das Box-Programm mit der Oberfläche Slint unter GPLv3. Aufbau und Aussehen folgen der MuPiBox (MIT, Copyright MuPiBox.de). Schriften Fredoka und Nunito Sans: SIL Open Font License. Spotify-Wiedergabe mit Spotify Soloist (wird von Spotify selbst geladen).</p>
+      <p class="help"><a href="https://github.com/fetredlwl/ZePoBox" target="_blank" rel="noopener noreferrer">Quelltext auf GitHub</a></p>`)}`
+}
+
+async function pageUpdates(main) {
+  main.innerHTML = card('', '<p class="help">Frage GitHub nach einer neuen Version …</p>')
+  const r = await api('/api/update')
+  if (!r.ok) throw new Error(errText(r))
+  const u = r.body
+  main.innerHTML = card('', `${kv([['Installiert', u.installed], ['Neueste', u.latest || '–'], ['Erschienen', u.published ? new Date(u.published).toLocaleString('de-DE') : '–']])}
+    ${!u.reachable ? note('GitHub ist gerade nicht erreichbar. Ist die Box online?', true) : !u.latest ? note('Es gibt noch keine veröffentlichte Version.') : u.available ? note('Eine neue Version ist da.') : note('Die Box ist auf dem neuesten Stand.')}
+    <div class="btns">${u.available ? `<button class="btn primary" id="upd">${icon('download', 18)}Jetzt aktualisieren</button>` : ''}<button class="btn" id="chk">Nochmal prüfen</button></div>`)
+  $('#chk').onclick = () => pageUpdates(main)
+  $('#upd')?.addEventListener('click', () =>
+    confirmSheet('Aktualisieren', 'Die Box lädt die neue Version und startet das Programm neu. Was gerade läuft, hört kurz auf.', 'Aktualisieren', async () => {
+      const r = await api('/api/update', { method: 'POST' })
+      if (!r.ok) return toast(errText(r), 'info')
+      main.innerHTML = card('', '<div class="loading"><p>Update läuft. Die Seite lädt sich gleich von selbst neu …</p></div>')
+      let tries = 0
+      every(5000, async () => {
+        tries++
+        const s = await api('/api/session')
+        if (s.ok && tries > 2) location.reload()
+      })
+    }, false),
+  )
+}
+
+async function pageBackup(main) {
+  main.innerHTML = `${card('Sichern', `<p class="help">Eine Datei mit allen Einträgen, den Einstellungen und wo jedes Hörspiel weiterläuft. Ohne Passwort und ohne Spotify-Schlüssel.</p>
+      <div class="btns"><a class="btn primary" href="/api/backup" download>${icon('download', 18)}Backup herunterladen</a></div>`)}
+    ${card('Zurückholen', `<p class="help">Ersetzt Einträge und Einstellungen der Box durch die aus dem Backup.</p>
+      <div class="field"><input class="input" type="file" id="file" accept="application/json,.json"></div>
+      <div class="btns"><button class="btn danger" id="restore">Backup einspielen</button></div>`)}`
+  $('#restore').onclick = async () => {
+    const f = $('#file').files?.[0]
+    if (!f) return toast('Bitte erst eine Datei wählen.', 'info')
+    if (f.size > 2 * 1024 * 1024) return toast('Die Datei ist zu groß.', 'info')
+    let data
+    try {
+      data = JSON.parse(await f.text())
+    } catch {
+      return toast('Das ist keine Backup-Datei.', 'info')
+    }
+    confirmSheet('Backup einspielen', 'Einträge und Einstellungen der Box werden ersetzt.', 'Einspielen', async () => {
+      const r = await api('/api/restore', { method: 'POST', body: data })
+      toast(r.ok ? 'Backup eingespielt' : errText(r), r.ok ? 'ok' : 'info')
+    })
+  }
+}
+
+async function pageLogs(main) {
+  const r = await api('/api/logs')
+  main.innerHTML = card('', `<div class="btns"><button class="btn" id="lreload">${icon('sync', 18)}Neu laden</button></div>
+    <pre class="input mono log-box">${esc(typeof r.body === 'string' ? r.body : errText(r))}</pre>`)
+  $('#lreload').onclick = () => pageLogs(main)
+}
+
+boot()

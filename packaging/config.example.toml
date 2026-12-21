@@ -1,0 +1,27 @@
+# Einstellungen der ZePoBox (/etc/zepobox/config.toml).
+# Fehlt eine Zeile, gilt die Vorgabe. Nach einer Änderung: sudo systemctl restart zepobox
+
+# So heißt die Box in der Spotify-App unter „Geräte“
+device_name = "ZePoBox"
+
+[volume]
+start = 30      # Lautstärke beim Einschalten (Prozent)
+max = 70        # Höchstlautstärke (Hörschutz)
+step = 5        # Schritt der Plus-/Minus-Knöpfe
+
+[timers]
+idle_off_minutes = 30      # aus, wenn so lange nichts läuft und niemand drückt (0 = nie)
+display_off_minutes = 3    # Display dunkel nach so langer Zeit ohne Berührung (0 = nie)
+sleep_choices = [15, 30, 45, 60, 90]
+
+[spotify]
+enabled = true
+# Den Soloist-Schlüssel legt das Installationsskript hier ab (eine Zeile)
+api_key_file = "/var/lib/zepobox/soloist.key"
+# Die Box lädt Soloist selbst von Spotify und holt rechtzeitig einen neuen Build
+auto_update = true
+
+[power]
+kind = "systemd"          # Ausschalten mit systemctl poweroff; der MupiHAT trennt danach den Strom
+button_gpio = 17          # Ein-/Aus-Taster des MupiHAT
+button_hold_seconds = 3

@@ -1,0 +1,472 @@
+//! Die Einstellungen am Display (lange auf das WLAN-Zeichen drücken), wie im MuPiBox-Fork: Netzwerk, Bluetooth,
+//! Neustart / Ausschalten, Eltern-WebApp. Dazu „Hören mit“ im Player (Lautsprecher ↔ Kopfhörer).
+//!
+//! Alles, was dauert (Netze suchen, verbinden, koppeln), läuft nebenher; das Ergebnis kommt als `SettingsMsg`.
+
+use std::time::{Duration, Instant};
+
+use super::{App, Internal};
+use crate::bt::{BtStatus, Device};
+use crate::net::{self, Network, Status};
+use crate::ui::{BtData, NetData, Screen, UiMsg, WifiData};
+
+#[derive(Debug)]
+pub enum SettingsMsg {
+    Net(Status),
+    Networks(Result<Vec<Network>, String>),
+    Connected { ssid: String, result: Result<(), String> },
+    Forgot,
+    Bt(BtStatus),
+    Found(Result<Vec<Device>, String>),
+    Paired { result: Result<(), String> },
+    Output(Result<bool, String>),
+}
+
+/// Das offene WLAN-Formular
+#[derive(Debug, Clone)]
+pub struct WifiForm {
+    pub ssid: Option<String>,
+    pub secured: bool,
+    pub saved: Option<String>,
+}
+
+#[derive(Default)]
+pub struct SettingsState {
+    pub net: Status,
+    pub networks: Vec<Network>,
+    pub loading: bool,
+    pub form: Option<WifiForm>,
+    pub bt: BtStatus,
+    pub found: Vec<Device>,
+    pub scanning: bool,
+    pub pairing: Option<String>,
+    /// „Hören mit“ wechselt gerade
+    pub switching: bool,
+    /// Kopfhörer sollte verbunden werden, ging aber nicht
+    pub not_found: bool,
+    pub last_net_check: Option<Instant>,
+    pub last_bt_check: Option<Instant>,
+}
+
+/// Signal in Prozent → Striche (0…4)
+pub fn bars(signal: Option<u8>) -> i32 {
+    match signal {
+        None => -1,
+        Some(s) if s >= 75 => 4,
+        Some(s) if s >= 50 => 3,
+        Some(s) if s >= 25 => 2,
+        Some(s) if s > 0 => 1,
+        Some(_) => 0,
+    }
+}
+
+impl App {
+    fn spawn_settings<F>(&self, f: F)
+    where
+        F: std::future::Future<Output = SettingsMsg> + Send + 'static,
+    {
+        let tx = self.internal.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(Internal::Settings(f.await));
+        });
+    }
+
+    pub(super) fn refresh_net(&mut self) {
+        self.settings.last_net_check = Some(Instant::now());
+        let net = self.net.clone();
+        self.spawn_settings(async move { SettingsMsg::Net(net.status().await) });
+    }
+
+    pub(super) fn refresh_bt(&mut self) {
+        self.settings.last_bt_check = Some(Instant::now());
+        let bt = self.bt.clone();
+        self.spawn_settings(async move { SettingsMsg::Bt(bt.status().await) });
+    }
+
+    fn load_networks(&mut self, rescan: bool) {
+        self.settings.loading = true;
+        self.ui.send(UiMsg::WifiLoading(true));
+        let net = self.net.clone();
+        self.spawn_settings(async move { SettingsMsg::Networks(net.networks(rescan).await.map_err(|e| format!("{e:#}"))) });
+    }
+
+    /// Lange auf das WLAN-Zeichen gedrückt
+    pub(super) fn open_settings(&mut self) {
+        self.refresh_net();
+        self.refresh_bt();
+        self.push_settings_title();
+        self.go(Screen::Settings);
+    }
+
+    fn push_settings_title(&self) {
+        let n = &self.settings.net;
+        let title = if n.ip.is_empty() { "Einstellungen".to_string() } else { format!("Einstellungen: {} - {}", n.host, n.ip) };
+        self.ui.send(UiMsg::SettingsTitle(title));
+    }
+
+    /// Adresse der Eltern-Seite (ohne Anmeldung)
+    pub(super) fn parents_base(&self) -> Option<String> {
+        let ip = &self.settings.net.ip;
+        if ip.is_empty() {
+            return None;
+        }
+        let port = self.config.web.port;
+        Some(if port == 80 { format!("http://{ip}") } else { format!("http://{ip}:{port}") })
+    }
+
+    pub(super) fn settings_tile(&mut self, tile: usize) {
+        match tile {
+            0 => {
+                self.push_wifi();
+                self.go(Screen::Wifi);
+                self.refresh_net();
+                self.load_networks(true);
+            }
+            1 => {
+                self.push_bt();
+                self.go(Screen::Bluetooth);
+                self.refresh_bt();
+            }
+            3 => match self.parents_base() {
+                Some(base) => {
+                    let token = self.auth.magic_link();
+                    self.ui.send(UiMsg::Parents(Some(format!("{base}/#login={token}"))));
+                }
+                None => self.popup("Die Box ist nicht mit dem WLAN verbunden.\nErst unter „Netzwerk“ ein WLAN wählen."),
+            },
+            _ => {}
+        }
+    }
+
+    pub(super) fn close_parents(&mut self) {
+        self.auth.close_magic_link();
+        self.ui.send(UiMsg::Parents(None));
+    }
+
+    // ---------- WLAN ----------
+
+    fn push_wifi(&self) {
+        let s = &self.settings;
+        let rows = s
+            .networks
+            .iter()
+            .map(|n| NetData {
+                ssid: n.ssid.clone(),
+                bars: bars(n.signal),
+                secured: n.secured,
+                current: n.current,
+                saved: n.saved.is_some(),
+                detail: match n.signal {
+                    Some(sig) => format!("Signal {sig} %"),
+                    None => "Nicht in Reichweite".into(),
+                },
+            })
+            .collect();
+        let detail = match s.net.signal.or_else(|| s.networks.iter().find(|n| n.current).and_then(|n| n.signal)) {
+            Some(sig) if !s.net.ssid.is_empty() => format!("verbunden · Signal {sig} %"),
+            _ if !s.net.ssid.is_empty() => "verbunden".into(),
+            _ => "Die Box ist mit keinem WLAN verbunden.".into(),
+        };
+        self.ui.send(UiMsg::Wifi(WifiData {
+            name: s.net.ssid.clone(),
+            detail,
+            ip: s.net.ip.clone(),
+            gateway: s.net.gateway.clone(),
+            rows,
+        }));
+    }
+
+    pub(super) fn wifi_scan(&mut self) {
+        if !self.settings.loading {
+            self.load_networks(true);
+        }
+    }
+
+    pub(super) fn wifi_row(&mut self, i: usize) {
+        let Some(n) = self.settings.networks.get(i).cloned() else { return };
+        if n.current {
+            return;
+        }
+        if n.saved.is_some() || !n.secured {
+            // gespeichert oder offen: gleich verbinden
+            self.wifi_connect(n.ssid.clone(), String::new(), false, n.saved.clone());
+            return;
+        }
+        self.open_form(format!("Verbinden: {}", n.ssid), WifiForm { ssid: Some(n.ssid), secured: n.secured, saved: None });
+    }
+
+    pub(super) fn wifi_add(&mut self) {
+        self.open_form("WLAN hinzufügen".into(), WifiForm { ssid: None, secured: true, saved: None });
+    }
+
+    pub(super) fn wifi_change(&mut self, i: usize) {
+        let Some(n) = self.settings.networks.get(i).cloned() else { return };
+        let Some(saved) = n.saved.clone() else { return };
+        self.open_form(format!("Passwort ändern: {}", n.ssid), WifiForm { ssid: Some(n.ssid), secured: true, saved: Some(saved) });
+    }
+
+    fn open_form(&mut self, title: String, form: WifiForm) {
+        self.ui.send(UiMsg::WifiForm {
+            title,
+            ssid: form.ssid.clone().unwrap_or_default(),
+            ask_ssid: form.ssid.is_none(),
+            secured: form.secured,
+        });
+        self.settings.form = Some(form);
+        self.go(Screen::WifiForm);
+    }
+
+    pub(super) fn wifi_submit(&mut self, ssid: String, password: String) {
+        let Some(form) = self.settings.form.clone() else { return };
+        let ssid = form.ssid.clone().unwrap_or(ssid);
+        if !net::valid_ssid(&ssid) {
+            self.popup("Dieser WLAN-Name geht nicht.");
+            return;
+        }
+        if !net::valid_password(&password, form.secured) {
+            self.popup("Das Passwort braucht 8 bis 63 Zeichen.");
+            return;
+        }
+        // Ein neues offenes Netz aus „hinzufügen“: ohne Passwort verbinden
+        let secured = form.secured && !(form.ssid.is_none() && password.is_empty());
+        self.wifi_connect(ssid, password, secured, form.saved);
+    }
+
+    /// Verbinden; `secured` = false: ohne (neues) Passwort (offenes Netz oder gespeichertes)
+    fn wifi_connect(&mut self, ssid: String, password: String, secured: bool, saved: Option<String>) {
+        self.ui.send(UiMsg::Busy(format!("Verbinde mit „{ssid}“ …")));
+        let net = self.net.clone();
+        self.spawn_settings(async move {
+            let result = net.connect(&ssid, &password, secured, saved.as_deref()).await;
+            SettingsMsg::Connected { ssid, result: result.map_err(|e| format!("{e:#}")) }
+        });
+    }
+
+    pub(super) fn wifi_forget(&mut self, i: usize) {
+        let Some(name) = self.settings.networks.get(i).and_then(|n| n.saved.clone()) else { return };
+        let net = self.net.clone();
+        self.spawn_settings(async move {
+            if let Err(e) = net.forget(&name).await {
+                log::warn!("WLAN vergessen: {e:#}");
+            }
+            SettingsMsg::Forgot
+        });
+    }
+
+    // ---------- Bluetooth ----------
+
+    fn push_bt(&self) {
+        let s = &self.settings;
+        let paired = s.bt.paired.iter().map(|d| BtData { name: d.name.clone(), mac: d.mac.clone(), connected: d.connected, busy: false }).collect();
+        let found = s
+            .found
+            .iter()
+            .map(|d| BtData { name: d.name.clone(), mac: d.mac.clone(), connected: false, busy: s.pairing.as_deref() == Some(d.mac.as_str()) })
+            .collect();
+        self.ui.send(UiMsg::Bt { powered: s.bt.powered, paired, found, scanning: s.scanning });
+    }
+
+    /// „Hören mit“: das Feld erscheint, sobald ein Kopfhörer gekoppelt ist
+    pub(super) fn push_output(&self) {
+        let s = &self.settings;
+        let field = s.bt.powered && !s.bt.paired.is_empty();
+        let state = if s.switching {
+            2
+        } else if s.bt.paired.iter().any(|d| d.connected) {
+            1
+        } else if s.not_found {
+            3
+        } else {
+            0
+        };
+        self.ui.send(UiMsg::Output { field, state });
+    }
+
+    pub(super) fn bt_power(&mut self, on: bool) {
+        let bt = self.bt.clone();
+        self.spawn_settings(async move {
+            if let Err(e) = bt.set_power(on).await {
+                log::warn!("Bluetooth {}: {e:#}", if on { "an" } else { "aus" });
+            }
+            SettingsMsg::Bt(bt.status().await)
+        });
+    }
+
+    pub(super) fn bt_scan(&mut self) {
+        if self.settings.scanning {
+            return;
+        }
+        self.settings.scanning = true;
+        self.push_bt();
+        let bt = self.bt.clone();
+        self.spawn_settings(async move { SettingsMsg::Found(bt.scan().await.map_err(|e| format!("{e:#}"))) });
+    }
+
+    pub(super) fn bt_pair(&mut self, i: usize) {
+        let Some(d) = self.settings.found.get(i).cloned() else { return };
+        if self.settings.pairing.is_some() {
+            return;
+        }
+        self.settings.pairing = Some(d.mac.clone());
+        self.push_bt();
+        let bt = self.bt.clone();
+        self.spawn_settings(async move { SettingsMsg::Paired { result: bt.pair(&d.mac).await.map_err(|e| format!("{e:#}")) } });
+    }
+
+    pub(super) fn bt_remove(&mut self, i: usize) {
+        let Some(d) = self.settings.bt.paired.get(i).cloned() else { return };
+        let bt = self.bt.clone();
+        self.spawn_settings(async move {
+            if let Err(e) = bt.remove(&d.mac).await {
+                log::warn!("Bluetooth entfernen: {e:#}");
+            }
+            SettingsMsg::Bt(bt.status().await)
+        });
+    }
+
+    pub(super) fn output_toggle(&mut self) {
+        let s = &self.settings;
+        if s.switching || !s.bt.powered {
+            return;
+        }
+        let connected = s.bt.paired.iter().find(|d| d.connected).cloned();
+        // der zuletzt gekoppelte Kopfhörer zuerst
+        let target = s.bt.paired.last().cloned();
+        let bt = self.bt.clone();
+        self.settings.switching = true;
+        self.settings.not_found = false;
+        self.push_output();
+        self.spawn_settings(async move {
+            let result = match (connected, target) {
+                (Some(d), _) => bt.disconnect(&d.mac).await.map(|_| false),
+                (None, Some(d)) => bt.connect(&d.mac).await.map(|_| true),
+                (None, None) => Ok(false),
+            };
+            SettingsMsg::Output(result.map_err(|e| format!("{e:#}")))
+        });
+    }
+
+    // ---------- Ergebnisse ----------
+
+    pub(super) async fn on_settings(&mut self, msg: SettingsMsg) {
+        match msg {
+            SettingsMsg::Net(status) => {
+                let on = !status.ssid.is_empty();
+                self.settings.net = status;
+                self.ui.send(UiMsg::WifiOn(on));
+                self.push_settings_title();
+                self.push_wifi();
+                self.publish();
+            }
+            SettingsMsg::Networks(result) => {
+                self.settings.loading = false;
+                self.ui.send(UiMsg::WifiLoading(false));
+                match result {
+                    Ok(list) => self.settings.networks = list,
+                    Err(e) => log::warn!("WLAN-Liste: {e}"),
+                }
+                self.push_wifi();
+            }
+            SettingsMsg::Connected { ssid, result } => {
+                self.ui.send(UiMsg::Busy(String::new()));
+                match result {
+                    Ok(()) => {
+                        log::info!("WLAN verbunden");
+                        self.settings.form = None;
+                        if self.screen == Screen::WifiForm {
+                            self.go(Screen::Wifi);
+                        }
+                        self.refresh_net();
+                        self.load_networks(false);
+                    }
+                    Err(e) => {
+                        log::warn!("WLAN verbinden: {e}");
+                        self.popup(&format!("Mit „{ssid}“ hat es nicht geklappt.\nStimmt das Passwort?"));
+                        self.refresh_net();
+                    }
+                }
+            }
+            SettingsMsg::Forgot => {
+                self.refresh_net();
+                self.load_networks(false);
+            }
+            SettingsMsg::Bt(status) => {
+                let was_connected = self.settings.bt.paired.iter().any(|d| d.connected);
+                let connected = status.paired.iter().any(|d| d.connected);
+                self.settings.bt = status;
+                if connected {
+                    self.settings.not_found = false;
+                }
+                if connected != was_connected {
+                    // Neuer Ausgang: Lautstärke dort setzen (Hörschutz gilt auch für Kopfhörer)
+                    self.apply_volume().await;
+                }
+                self.push_bt();
+                self.push_output();
+            }
+            SettingsMsg::Found(result) => {
+                self.settings.scanning = false;
+                match result {
+                    Ok(list) => self.settings.found = list,
+                    Err(e) => log::warn!("Bluetooth suchen: {e}"),
+                }
+                self.push_bt();
+            }
+            SettingsMsg::Paired { result } => {
+                let mac = self.settings.pairing.take();
+                match result {
+                    Ok(()) => {
+                        self.settings.found.retain(|d| Some(&d.mac) != mac.as_ref());
+                    }
+                    Err(e) => {
+                        log::warn!("Bluetooth koppeln: {e}");
+                        self.popup("Koppeln hat nicht geklappt.\nIst der Kopfhörer im Kopplungsmodus?");
+                    }
+                }
+                self.refresh_bt();
+                self.push_bt();
+            }
+            SettingsMsg::Output(result) => {
+                self.settings.switching = false;
+                if let Err(e) = result {
+                    log::info!("Hören mit: {e}");
+                    self.settings.not_found = true;
+                }
+                // kurz warten, bis PipeWire den Ausgang gewechselt hat
+                let bt = self.bt.clone();
+                let tx = self.internal.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    let _ = tx.send(Internal::Settings(SettingsMsg::Bt(bt.status().await)));
+                });
+                self.push_output();
+            }
+        }
+    }
+
+    /// Ab und zu nachsehen: WLAN (für das Zeichen oben) und Bluetooth (Kopfhörer an oder aus?)
+    pub(super) fn settings_tick(&mut self) {
+        let due = |t: Option<Instant>, every: u64| t.is_none_or(|t| t.elapsed() >= Duration::from_secs(every));
+        if due(self.settings.last_net_check, 30) {
+            self.refresh_net();
+        }
+        if !self.settings.switching && self.settings.pairing.is_none() && due(self.settings.last_bt_check, 15) {
+            self.refresh_bt();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signal_bars() {
+        assert_eq!(bars(None), -1);
+        assert_eq!(bars(Some(0)), 0);
+        assert_eq!(bars(Some(10)), 1);
+        assert_eq!(bars(Some(49)), 2);
+        assert_eq!(bars(Some(50)), 3);
+        assert_eq!(bars(Some(100)), 4);
+    }
+}

@@ -1,0 +1,2712 @@
+// ZePoBox – die Oberfläche der MuPiBox (Fork, Kinder-Themes „km“, Ansicht „Bühne“) in Slint nachgebaut.
+// Maße, Farben und Abläufe stammen aus dem MuPiBox-Fork (MIT, Copyright MuPiBox.de und Mitwirkende):
+// Kopfzeile, Bühne und Player aus km-round2.scss und swiper.component, Farben aus themes/sonnenhof.css.
+// Grundlage ist wie dort ein Display mit 800 × 480; größere Displays bekommen mehr Rand.
+
+import "assets/fonts/Fredoka-Variable.ttf";
+
+export struct StageItem {
+    name: string,
+    cover: image,
+    has-cover: bool,
+    round: bool,
+    progress: float,
+    done: bool,
+}
+
+export struct TrackRow {
+    name: string,
+    current: bool,
+}
+
+// Theme „Sonnenhof“ (themes/sonnenhof.css, --km-*)
+global T {
+    out property <color> night: #BFE3E6;
+    out property <color> night-2: #FFFFFF;
+    out property <color> night-3: #2F7F8C;
+    out property <color> night-4: #256B76;
+    out property <color> shadow: #93C3C8;
+    out property <color> cream: #FFFFFF;
+    out property <color> ring: #FFFFFF;
+    out property <color> ink: #3B2F2A;
+    out property <color> lavender: #2F5E66;
+    out property <color> apricot: #F28C6B;
+    out property <color> apricot-shadow: #C4613F;
+    out property <color> moon: #FFD66B;
+    out property <color> on-band: #3B2F2A;
+    out property <color> on-band-2: #2F5E66;
+    out property <color> btn: #2F7F8C;
+    out property <color> on-btn: #FFFFFF;
+    out property <color> tab-idle: #3B2F2A;
+    out property <color> on-pill: #3B2F2A;
+    // helles Theme: Zeitleiste grau (km-round2.scss, .km-light)
+    out property <color> range-track: #00000024;
+    // Zeilen der Titelliste (hell auf dem weißen Blatt)
+    out property <color> row: #EAF3F8;
+    out property <image> background: @image-url("assets/sonnenhof/background.svg");
+    out property <image> cover-placeholder: @image-url("assets/sonnenhof/cover-platzhalter.svg");
+}
+
+// Bildzeichen der MuPiBox (24 × 24, wie in den Vorlagen des Forks)
+global Icons {
+    out property <string> history: "M 4.5 12 A 7.5 7.5 0 1 0 6.7 6.7 M 4 3.5 L 4 7.5 L 8 7.5 M 12 8 L 12 12.2 L 14.8 14";
+    out property <string> back: "M 19 12 L 5 12 M 11 6 L 5 12 L 11 18";
+    out property <string> minimize: "M 5.5 9 L 12 15.5 L 18.5 9";
+    // ionicons book-outline, musical-notes-outline, radio-outline (vereinfacht)
+    out property <string> book: "M 12 6.5 C 10 5 6.5 4.3 3 4.8 L 3 18.6 C 6.5 18.1 10 18.7 12 20.2 C 14 18.7 17.5 18.1 21 18.6 L 21 4.8 C 17.5 4.3 14 5 12 6.5 Z M 12 6.5 L 12 20.2";
+    out property <string> music: "M 9 17.5 L 9 5.5 L 20 3.5 L 20 15.5 M 9 9.5 L 20 7.5 M 4 17.5 A 2.5 2.5 0 1 0 9 17.5 A 2.5 2.5 0 1 0 4 17.5 M 15 15.5 A 2.5 2.5 0 1 0 20 15.5 A 2.5 2.5 0 1 0 15 15.5";
+    out property <string> radio: "M 10 12 A 2 2 0 1 0 14 12 A 2 2 0 1 0 10 12 M 8 8 A 5.6 5.6 0 0 0 8 16 M 16 8 A 5.6 5.6 0 0 1 16 16 M 5 5 A 10 10 0 0 0 5 19 M 19 5 A 10 10 0 0 1 19 19";
+    out property <string> mic: "M 12 2 A 3 3 0 0 0 9 5 L 9 11 A 3 3 0 0 0 15 11 L 15 5 A 3 3 0 0 0 12 2 Z M 5 11 A 7 7 0 0 0 19 11 M 12 18 L 12 22 M 8 22 L 16 22";
+    out property <string> wifi: "M 2 9 A 15 15 0 0 1 22 9 M 5.5 12.5 A 10 10 0 0 1 18.5 12.5 M 9 16 A 5 5 0 0 1 15 16";
+    out property <string> wifi-dot: "M 10.5 19.5 A 1.5 1.5 0 1 0 13.5 19.5 A 1.5 1.5 0 1 0 10.5 19.5 Z";
+    out property <string> speaker: "M 3 9.2 L 6.6 9.2 L 11.2 5 L 11.2 19 L 6.6 14.8 L 3 14.8 Z";
+    out property <string> minus-sign: "M 14.5 12 L 20.5 12";
+    out property <string> plus-sign: "M 14.5 12 L 20.5 12 M 17.5 9 L 17.5 15";
+    out property <string> play: "M 8 5.2 L 8 18.8 C 8 19.6 8.9 20.1 9.6 19.6 L 19.4 13 C 20 12.6 20 11.4 19.4 11 L 9.6 4.4 C 8.9 3.9 8 4.4 8 5.2 Z";
+    out property <string> pause: "M 6.5 5 L 9.5 5 L 9.5 19 L 6.5 19 Z M 14.5 5 L 17.5 5 L 17.5 19 L 14.5 19 Z";
+    out property <string> prev: "M 5 5 L 7.8 5 L 7.8 19 L 5 19 Z M 19 5 L 19 19 L 8.5 12 Z";
+    out property <string> next: "M 16.2 5 L 19 5 L 19 19 L 16.2 19 Z M 5 5 L 5 19 L 15.5 12 Z";
+    out property <string> rewind: "M 11.5 6 L 11.5 18 L 3 12 Z M 21 6 L 21 18 L 12.5 12 Z";
+    out property <string> forward: "M 12.5 6 L 12.5 18 L 21 12 Z M 3 6 L 3 18 L 11.5 12 Z";
+    out property <string> list: "M 4 6 L 20 6 M 4 12 L 20 12 M 4 18 L 14 18";
+    out property <string> close: "M 6 6 L 18 18 M 18 6 L 6 18";
+    out property <string> up: "M 5.5 15 L 12 8.5 L 18.5 15";
+    out property <string> down: "M 5.5 9 L 12 15.5 L 18.5 9";
+    out property <string> check: "M 5 12.5 L 10 17.5 L 19 7";
+}
+
+// Ein Bildzeichen: Linien (stroke) oder gefüllt (solid)
+component Glyph inherits Rectangle {
+    in property <string> d;
+    in property <color> ink;
+    in property <length> size: 28px;
+    in property <bool> solid: false;
+    in property <float> line: 2.6;
+    width: self.size;
+    height: self.size;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.d;
+        fill: root.solid ? root.ink : transparent;
+        stroke: root.solid ? transparent : root.ink;
+        stroke-width: root.solid ? 0px : root.size / 24 * root.line;
+        stroke-line-cap: round;
+    }
+}
+
+// Ein Knopf, der beim Drücken kleiner wird, mit dem flachen Schatten der km-Themes darunter
+component PressButton inherits Rectangle {
+    in property <color> fill;
+    in property <color> shadow-color: T.shadow;
+    in property <length> shadow: 4px;
+    in property <length> radius: self.height / 2;
+    in property <float> pressed-scale: 0.92;
+    in property <bool> enabled: true;
+    out property <bool> pressed: touch.pressed;
+    callback clicked;
+    property <float> s: touch.pressed && root.enabled ? root.pressed-scale : 1;
+    opacity: root.enabled ? 1 : 0.4;
+    if root.shadow > 0: Rectangle {
+        width: root.width * root.s;
+        height: root.height * root.s;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2 + root.shadow * root.s;
+        border-radius: root.radius * root.s;
+        background: root.shadow-color;
+    }
+    face := Rectangle {
+        width: root.width * root.s;
+        height: root.height * root.s;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: root.radius * root.s;
+        background: root.fill;
+        @children
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Runder Knopf links oben (Weiterhören, zurück, Player klein): 64, Farben des Themes
+component RoundHeaderButton inherits PressButton {
+    in property <string> icon;
+    width: 64px;
+    height: 64px;
+    fill: T.btn;
+    pressed-scale: 0.9;
+    Glyph {
+        d: root.icon;
+        ink: T.on-btn;
+        size: 28px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+// WLAN-Zeichen rechts oben; lange drücken (3 s, wie die MuPiBox) öffnet die Einstellungen
+component StatusGroup inherits Rectangle {
+    in property <bool> wifi: true;
+    in property <color> ink: T.on-band;
+    callback hold;
+    width: 44px;
+    height: 64px;
+    Glyph {
+        d: Icons.wifi;
+        ink: root.ink;
+        size: 30px;
+        line: 2.2;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        opacity: root.wifi ? 1 : 0.35;
+    }
+    Glyph {
+        d: Icons.wifi-dot;
+        ink: root.ink;
+        size: 30px;
+        solid: true;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        opacity: root.wifi ? 1 : 0.35;
+    }
+    touch := TouchArea { }
+    Timer {
+        interval: 3s;
+        running: touch.pressed;
+        triggered => {
+            root.hold();
+        }
+    }
+}
+
+// Die drei hüpfenden Striche in „Läuft gerade“
+component Bars inherits Rectangle {
+    width: 18px;
+    height: 18px;
+    property <float> t: 0;
+    Timer {
+        interval: 60ms;
+        running: true;
+        triggered => {
+            root.t = Math.mod(root.t + 60, 900);
+        }
+    }
+    for h[i] in [14px, 8px, 18px]: Rectangle {
+        property <float> phase: Math.mod(root.t + i * 300, 900) / 900;
+        property <float> s: 1 - 0.55 * (self.phase < 0.5 ? self.phase * 2 : 2 - self.phase * 2);
+        x: i * 7px;
+        width: 4px;
+        height: h * self.s;
+        y: root.height - self.height;
+        border-radius: 2px;
+        background: T.apricot;
+    }
+}
+
+// „Läuft gerade“ in der Kopfzeile (now-playing-pill)
+component NowPill inherits PressButton {
+    in property <image> cover;
+    in property <bool> has-cover;
+    in property <int> kind; // 0 Cover, 1 Radio, 2 Podcast
+    in property <int> state; // 0 spielt, 1 Pause, 2 verbindet
+    in property <string> title;
+    in property <bool> live;
+    callback stop;
+    height: 64px;
+    fill: T.night-2;
+    shadow: 0px;
+    pressed-scale: 0.97;
+    HorizontalLayout {
+        width: root.width * 1;
+        height: root.height * 1;
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 10px;
+        Rectangle {
+            width: 52px;
+            height: 52px;
+            y: 6px;
+            border-radius: 26px;
+            clip: true;
+            background: root.kind == 1 ? #e0344e : root.kind == 2 ? #6b4fd6 : #000000;
+            if root.kind == 0 && root.has-cover: Image {
+                width: 100%;
+                height: 100%;
+                source: root.cover;
+                image-fit: ImageFit.cover;
+            }
+            if root.kind == 1: Glyph {
+                d: Icons.radio;
+                ink: white;
+                line: 2.2;
+                x: 12px;
+                y: 12px;
+            }
+            if root.kind == 2: Glyph {
+                d: Icons.mic;
+                ink: white;
+                line: 2.2;
+                x: 12px;
+                y: 12px;
+            }
+            if root.state == 1: Rectangle {
+                background: #00000073;
+                Glyph {
+                    d: "M 8 5 L 8 19 M 16 5 L 16 19";
+                    ink: white;
+                    size: 24px;
+                    line: 3;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                font-size: 16px;
+                font-weight: 600;
+                color: T.on-pill;
+                overflow: elide;
+            }
+            if root.state == 1: Text {
+                text: "Pause";
+                font-size: 13px;
+                font-weight: 600;
+                color: T.lavender;
+            }
+            if root.state == 2: Text {
+                text: "Verbinde …";
+                font-size: 13px;
+                font-weight: 600;
+                color: T.lavender;
+            }
+            if root.state == 0 && root.live: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    y: 4px;
+                    border-radius: 4px;
+                    background: #e0344e;
+                }
+                Text {
+                    text: "Live";
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: T.lavender;
+                }
+            }
+            if root.state == 0 && !root.live: HorizontalLayout {
+                alignment: start;
+                Bars { }
+            }
+        }
+        PressButton {
+            width: 44px;
+            height: 44px;
+            y: 10px;
+            fill: T.btn;
+            shadow: 0px;
+            clicked => {
+                root.stop();
+            }
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 3px;
+                background: T.on-btn;
+            }
+        }
+    }
+}
+
+// Die Lautstärke im Kopf des Players (output-switch): Lautsprecher und Prozent
+// Ein Cover auf der Bühne (rund mit Rand auf der Startseite, sonst eckig)
+component StageCard inherits Rectangle {
+    in property <StageItem> item;
+    in property <float> s: 1;
+    // Schatten: 0 8px 0
+    Rectangle {
+        y: 8px * root.s;
+        width: root.width;
+        height: root.height;
+        border-radius: root.item.round ? root.width / 2 : 26px * root.s;
+        background: T.shadow;
+    }
+    Rectangle {
+        border-radius: root.item.round ? root.width / 2 : 26px * root.s;
+        background: root.item.round ? T.ring : T.night-4;
+        clip: true;
+        Rectangle {
+            x: root.item.round ? 6px * root.s : 0px;
+            y: self.x;
+            width: root.width - 2 * self.x;
+            height: root.height - 2 * self.y;
+            border-radius: root.item.round ? self.width / 2 : 26px * root.s;
+            background: T.night-4;
+            clip: true;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.item.has-cover ? root.item.cover : T.cover-placeholder;
+                image-fit: root.item.round || !root.item.has-cover ? ImageFit.cover : ImageFit.contain;
+            }
+            if root.item.done: Rectangle {
+                x: parent.width - self.width - 10px * root.s;
+                y: parent.height - self.height - 10px * root.s;
+                width: 34px * root.s;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: #00000099;
+                Glyph {
+                    d: Icons.check;
+                    ink: white;
+                    size: 22px * root.s;
+                    line: 3;
+                }
+            }
+            if !root.item.done && root.item.progress > 0: Rectangle {
+                x: 12px * root.s;
+                y: parent.height - self.height - 12px * root.s;
+                width: parent.width - 24px * root.s;
+                height: 8px * root.s;
+                border-radius: 4px * root.s;
+                background: #00000080;
+                clip: true;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * root.item.progress;
+                    border-radius: 4px * root.s;
+                    background: T.apricot;
+                }
+            }
+        }
+    }
+}
+
+// Die Bühne: ein großes Cover in der Mitte, kleinere links und rechts, darunter der Name (antippen: vorlesen)
+// und die Leiste. Wischen schiebt die Bühne mit, ein Cover je 180 px (swiper.component, kmStage).
+component Stage inherits Rectangle {
+    in property <[StageItem]> items;
+    in-out property <int> index;
+    in property <string> speaking;
+    callback open(int);
+    callback say(string);
+    property <float> shown: 0;
+    property <float> drag: 0;
+    property <int> last: Math.max(0, root.items.length - 1);
+    property <int> current: Math.max(0, Math.min(root.index, root.last));
+    property <float> pos: Math.max(-0.4, Math.min(root.shown - root.drag, root.last + 0.4));
+    // Mitte der Covers: 18 px unter der Kopfzeile + halbe Größe
+    property <length> center-y: 18px + 140px;
+    public function jump(i: int) {
+        root.index = i;
+        root.shown = i;
+        root.drag = 0;
+    }
+    function go(i: int) {
+        root.index = Math.max(0, Math.min(i, root.last));
+    }
+    // 320 ms mit sanftem Ende: jeder Schritt holt ein Fünftel auf
+    Timer {
+        interval: 16ms;
+        running: !swipe.swiping && Math.abs(root.shown - root.current) > 0.001;
+        triggered => {
+            root.shown = Math.abs(root.current - root.shown) < 0.004 ? root.current : root.shown + (root.current - root.shown) * 0.2;
+        }
+    }
+    swipe := SwipeGestureHandler {
+        handle-swipe-left: true;
+        handle-swipe-right: true;
+        moved => {
+            root.drag = (self.current-position.x - self.pressed-position.x) / 180px;
+        }
+        swiped => {
+            let moved-by = Math.round((self.current-position.x - self.pressed-position.x) / 180px);
+            root.shown = root.pos;
+            root.drag = 0;
+            root.go(root.current - moved-by);
+        }
+        cancelled => {
+            root.shown = root.pos;
+            root.drag = 0;
+        }
+        for item[i] in root.items: Rectangle {
+            property <float> off: i - root.pos;
+            property <float> a: Math.min(Math.abs(self.off), 3);
+            // Abstand, Größe und Deckkraft 0, 1, 2 und 3 Plätze neben der Mitte (250/420/560, 65/45/35 %, 60/30/0 %)
+            property <float> offset: self.a <= 1 ? 250 * self.a : self.a <= 2 ? 250 + 170 * (self.a - 1) : 420 + 140 * (self.a - 2);
+            property <float> s: self.a <= 1 ? 1 - 0.35 * self.a : self.a <= 2 ? 0.65 - 0.2 * (self.a - 1) : 0.45 - 0.1 * (self.a - 2);
+            property <float> fade: self.a <= 1 ? 1 - 0.4 * self.a : self.a <= 2 ? 0.6 - 0.3 * (self.a - 1) : 0.3 - 0.3 * (self.a - 2);
+            visible: self.a < 3;
+            z: 10 - self.a * 2;
+            width: 280px * self.s;
+            height: self.width;
+            x: root.width / 2 + (self.off < 0 ? -1 : 1) * self.offset * 1px - self.width / 2;
+            y: root.center-y - self.height / 2;
+            opacity: self.fade;
+            StageCard {
+                item: item;
+                s: parent.s * (tap.pressed ? 0.95 : 1);
+                width: parent.width * (tap.pressed ? 0.95 : 1);
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            tap := TouchArea {
+                clicked => {
+                    if i == root.current {
+                        root.open(i);
+                    } else {
+                        root.go(i);
+                    }
+                }
+            }
+        }
+    }
+    // der Name: 440 breit, unten 8 px über dem Ende der Bühne, eine oder zwei Zeilen
+    if root.items.length > 0: PressButton {
+        property <string> name: root.items[root.current].name;
+        property <bool> reading: root.speaking != "" && root.speaking == self.name;
+        width: 440px * (self.reading ? 1.05 : 1);
+        height: Math.max(46px, name-text.preferred-height + 20px) * (self.reading ? 1.05 : 1);
+        x: (root.width - self.width) / 2;
+        y: 380px - 8px - self.height;
+        z: 20;
+        fill: self.reading ? T.moon : T.cream;
+        shadow: 5px;
+        radius: 24px;
+        pressed-scale: 0.96;
+        clicked => {
+            root.say(self.name);
+        }
+        name-text := Text {
+            x: 10px;
+            width: parent.width - 20px;
+            height: parent.height;
+            text: parent.name;
+            font-size: 22px;
+            font-weight: 600;
+            color: T.ink;
+            wrap: word-wrap;
+            overflow: elide;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    // die Leiste: 200 × 8 bei 378, der Griff zeigt die Stelle in der ganzen Liste
+    if root.items.length > 1: Rectangle {
+        property <float> w: Math.max(0.12, 1 / root.items.length);
+        width: 200px;
+        height: 8px;
+        x: (root.width - self.width) / 2;
+        y: 378px;
+        border-radius: 4px;
+        background: T.night-3;
+        Rectangle {
+            x: parent.width * (root.current / Math.max(1, root.last)) * (1 - parent.w);
+            width: parent.width * parent.w;
+            border-radius: 4px;
+            background: T.lavender;
+        }
+        TouchArea {
+            y: -4px;
+            height: 26px;
+            moved => {
+                let f = (self.mouse-x / self.width - parent.w / 2) / Math.max(0.01, 1 - parent.w);
+                root.go(Math.round(Math.max(0, Math.min(1, f)) * root.last));
+            }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    let f = (self.mouse-x / self.width - parent.w / 2) / Math.max(0.01, 1 - parent.w);
+                    root.go(Math.round(Math.max(0, Math.min(1, f)) * root.last));
+                }
+            }
+        }
+    }
+}
+
+// Eine Zeile der Titelliste
+component TrackLine inherits PressButton {
+    in property <int> number;
+    in property <string> name;
+    in property <bool> current;
+    height: 56px;
+    radius: 16px;
+    fill: root.current ? T.apricot : T.row;
+    shadow: root.current ? 4px : 0px;
+    shadow-color: T.apricot-shadow;
+    pressed-scale: 0.98;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 14px;
+        spacing: 14px;
+        Rectangle {
+            width: 36px;
+            height: 36px;
+            y: 10px;
+            border-radius: 18px;
+            background: white;
+            if root.current: Glyph {
+                d: Icons.play;
+                ink: T.ink;
+                size: 20px;
+                solid: true;
+                x: 8px;
+                y: 8px;
+            }
+            if !root.current: Text {
+                text: root.number;
+                font-size: 17px;
+                font-weight: 600;
+                color: T.ink;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.name;
+            font-size: 19px;
+            font-weight: root.current ? 700 : 500;
+            color: T.ink;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+// Kopfzeile der Albumliste und von „Weiterhören“: zurück, Titel, „Läuft gerade“, WLAN
+component ListHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <bool> now-active;
+    in property <image> now-cover;
+    in property <bool> now-has-cover;
+    in property <int> now-kind;
+    in property <int> now-state;
+    in property <string> now-title;
+    in property <bool> now-live;
+    in property <bool> wifi;
+    callback back;
+    callback open-player;
+    callback stop;
+    callback settings;
+    height: 72px;
+    padding-left: 14px;
+    padding-right: 14px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    spacing: 12px;
+    RoundHeaderButton {
+        icon: Icons.back;
+        clicked => {
+            root.back();
+        }
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        font-size: 26px;
+        font-weight: 600;
+        color: T.on-band;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.now-active: NowPill {
+        width: 240px;
+        cover: root.now-cover;
+        has-cover: root.now-has-cover;
+        kind: root.now-kind;
+        state: root.now-state;
+        title: root.now-title;
+        live: root.now-live;
+        clicked => {
+            root.open-player();
+        }
+        stop => {
+            root.stop();
+        }
+    }
+    StatusGroup {
+        wifi: root.wifi;
+        hold => {
+            root.settings();
+        }
+    }
+}
+
+// ======================================================================================================
+// Einstellungen (lange auf das WLAN-Zeichen drücken). Wie im MuPiBox-Fork in den dunklen Farben von Ionic,
+// unabhängig vom Theme: Kacheln, WLAN, Bluetooth, Neustart / Ausschalten, Eltern-WebApp.
+// ======================================================================================================
+
+export struct NetRow {
+    ssid: string,
+    // 0…4 Striche, -1: nicht in Reichweite
+    bars: int,
+    secured: bool,
+    current: bool,
+    saved: bool,
+    detail: string,
+}
+
+export struct BtRow {
+    name: string,
+    mac: string,
+    connected: bool,
+    busy: bool,
+}
+
+export struct Key {
+    label: string,
+    value: string,
+    wide: float,
+    special: bool,
+    active: bool,
+}
+
+export struct KeyRow {
+    keys: [Key],
+}
+
+global D {
+    out property <color> bg: #121212;
+    out property <color> bar: #1f1f1f;
+    out property <color> card: #1e1e1e;
+    out property <color> tile: #262626;
+    out property <color> line: #ffffff1f;
+    out property <color> text: #ffffff;
+    out property <color> muted: #989aa2;
+    out property <color> primary: #428cff;
+    out property <color> danger: #ff4961;
+    out property <color> success: #2fdf75;
+}
+
+global DIcons {
+    // aus den Bildern der Einstellungen des Forks (Material Design Icons, Apache 2.0)
+    out property <string> wifi: "M12,21L15.6,16.2C14.6,15.45 13.35,15 12,15C10.65,15 9.4,15.45 8.4,16.2L12,21M12,3C7.95,3 4.21,4.34 1.2,6.6L3,9C5.5,7.12 8.62,6 12,6C15.38,6 18.5,7.12 21,9L22.8,6.6C19.79,4.34 16.05,3 12,3M12,9C9.3,9 6.81,9.89 4.8,11.4L6.6,13.8C8.1,12.67 9.97,12 12,12C14.03,12 15.9,12.67 17.4,13.8L19.2,11.4C17.19,9.89 14.7,9 12,9Z";
+    out property <string> bluetooth: "M14.88,16.29L13,18.17V14.41M13,5.83L14.88,7.71L13,9.58M17.71,7.71L12,2H11V9.58L6.41,5L5,6.41L10.59,12L5,17.58L6.41,19L11,14.41V22H12L17.71,16.29L13.41,12L17.71,7.71Z";
+    out property <string> power: "M16.56,5.44L15.11,6.89C16.84,7.94 18,9.83 18,12A6,6 0 0,1 12,18A6,6 0 0,1 6,12C6,9.83 7.16,7.94 8.88,6.88L7.44,5.44C5.36,6.88 4,9.28 4,12A8,8 0 0,0 12,20A8,8 0 0,0 20,12C20,9.28 18.64,6.88 16.56,5.44M13,3H11V13H13";
+    out property <string> parents: "M16,13C15.71,13 15.38,13 15.03,13.05C16.19,13.89 17,15 17,16.5V19H23V16.5C23,14.17 18.33,13 16,13M8,13C5.67,13 1,14.17 1,16.5V19H15V16.5C15,14.17 10.33,13 8,13M8,11A3,3 0 0,0 11,8A3,3 0 0,0 8,5A3,3 0 0,0 5,8A3,3 0 0,0 8,11M16,11A3,3 0 0,0 19,8A3,3 0 0,0 16,5A3,3 0 0,0 13,8A3,3 0 0,0 16,11Z";
+    out property <string> lock: "M 7 11 L 7 8 A 5 5 0 0 1 17 8 L 17 11 M 5 11 L 19 11 L 19 21 L 5 21 Z";
+    out property <string> trash: "M 4 7 L 20 7 M 9 7 L 9 4 L 15 4 L 15 7 M 6 7 L 7 20 L 17 20 L 18 7 M 10 11 L 10 16 M 14 11 L 14 16";
+    out property <string> search: "M 10.5 4 A 6.5 6.5 0 1 0 10.5 17 A 6.5 6.5 0 1 0 10.5 4 M 15.5 15.5 L 20 20";
+    out property <string> plus: "M 12 5 L 12 19 M 5 12 L 19 12";
+    out property <string> headphones: "M 4 15 L 4 12 A 8 8 0 0 1 20 12 L 20 15 M 3 14 L 8 14 L 8 21 L 3 21 Z M 16 14 L 21 14 L 21 21 L 16 21 Z";
+    out property <string> bt-line: "M 6.5 7.5 L 17.5 16.5 L 12 21 L 12 3 L 17.5 7.5 L 6.5 16.5";
+}
+
+// Knopf der Einstellungsseiten (ion-button: gefüllt oder umrandet)
+component DButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> outline: false;
+    in property <color> tint: D.primary;
+    in property <bool> enabled: true;
+    in property <bool> busy: false;
+    in property <length> font: 15px;
+    in property <string> icon;
+    callback clicked;
+    height: 36px;
+    min-width: label.preferred-width + (root.icon != "" ? 52px : 28px);
+    border-radius: 6px;
+    background: root.outline ? (touch.pressed ? root.tint.with-alpha(0.15) : transparent) : (touch.pressed ? root.tint.darker(0.25) : root.tint);
+    border-width: root.outline ? 1px : 0px;
+    border-color: root.tint;
+    opacity: root.enabled ? 1 : 0.45;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        if root.icon != "": Glyph {
+            d: root.icon;
+            ink: root.outline ? root.tint : #fff;
+            size: 18px;
+            line: 2.2;
+            y: (root.height - 18px) / 2;
+        }
+        label := Text {
+            text: root.busy ? "…" : root.text;
+            color: root.outline ? root.tint : #ffffff;
+            font-size: root.font;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled && !root.busy;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Kopfzeile der Einstellungsseiten (ion-toolbar): zurück, Titel, rechts eigene Knöpfe
+component DarkHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> sub;
+    callback back;
+    height: 70px;
+    background: D.bar;
+    Rectangle {
+        x: 8px;
+        y: (parent.height - 48px) / 2;
+        width: 48px;
+        height: 48px;
+        border-radius: 24px;
+        background: back-touch.pressed ? #ffffff1f : transparent;
+        Glyph {
+            d: Icons.back;
+            ink: D.text;
+            size: 26px;
+            line: 2.2;
+            x: 11px;
+            y: 11px;
+        }
+        back-touch := TouchArea {
+            clicked => {
+                root.back();
+            }
+        }
+    }
+    HorizontalLayout {
+        x: 72px;
+        width: parent.width - 72px - 150px;
+        alignment: start;
+        spacing: 10px;
+        Text {
+            text: root.title;
+            color: D.text;
+            font-size: 20px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.sub != "": Text {
+            text: root.sub;
+            color: D.muted;
+            font-size: 14px;
+            vertical-alignment: center;
+        }
+    }
+    @children
+}
+
+// Signal in vier Strichen (wie die WLAN-Liste des Forks)
+component SignalBars inherits Rectangle {
+    in property <int> bars;
+    width: 26px;
+    height: 22px;
+    for i in 4: Rectangle {
+        x: i * 7px;
+        width: 5px;
+        height: 6px + i * 5px;
+        y: parent.height - self.height;
+        border-radius: 1px;
+        background: root.bars > i ? D.text : #ffffff33;
+    }
+}
+
+// Schalter (ion-toggle)
+component DToggle inherits Rectangle {
+    in property <bool> checked;
+    callback toggled(bool);
+    width: 52px;
+    height: 32px;
+    Rectangle {
+        y: 8px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.checked ? D.primary.with-alpha(0.5) : #ffffff4d;
+    }
+    Rectangle {
+        x: root.checked ? parent.width - 24px : 0px;
+        y: 4px;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: root.checked ? D.primary : #e0e0e0;
+        animate x { duration: 150ms; }
+    }
+    TouchArea {
+        clicked => {
+            root.toggled(!root.checked);
+        }
+    }
+}
+
+// Ein Eingabefeld ohne Systemtastatur: die Bildschirmtastatur schreibt hinein
+component DField inherits Rectangle {
+    in property <string> text;
+    in property <string> placeholder;
+    in property <bool> focused;
+    callback tapped;
+    height: 56px;
+    background: D.card;
+    border-radius: 4px;
+    Text {
+        x: 16px;
+        width: parent.width - 32px;
+        text: root.text == "" ? root.placeholder : root.text + (root.focused ? "|" : "");
+        color: root.text == "" ? D.muted : D.text;
+        font-size: 20px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Rectangle {
+        y: parent.height - self.height;
+        height: root.focused ? 2px : 1px;
+        background: root.focused ? D.primary : #ffffff33;
+    }
+    TouchArea {
+        clicked => {
+            root.tapped();
+        }
+    }
+}
+
+// Bildschirmtastatur (simple-keyboard wie im Fork: deutsches Layout, ⇧, 123)
+component Keyboard inherits Rectangle {
+    in property <[KeyRow]> rows;
+    callback key(string);
+    background: #d6d8dc;
+    VerticalLayout {
+        padding: 6px;
+        spacing: 6px;
+        for row in root.rows: HorizontalLayout {
+            spacing: 5px;
+            for k in row.keys: Rectangle {
+                horizontal-stretch: k.wide;
+                min-width: 10px;
+                border-radius: 5px;
+                background: k.active ? #356feb : ktouch.pressed ? #b8bcc2 : (k.special ? #adb5bb : #ffffff);
+                drop-shadow-color: #00000040;
+                drop-shadow-offset-y: 1px;
+                if k.value != "BKSP": Text {
+                    text: k.label;
+                    color: k.active ? #ffffff : #1c1c1e;
+                    font-size: 20px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                // (das Zeichen ⌫ fehlt in der Schrift: als Bild, wie die Löschtaste von simple-keyboard)
+                if k.value == "BKSP": Glyph {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    d: "M19,15.59L17.59,17L14,13.41L10.41,17L9,15.59L12.59,12L9,8.41L10.41,7L14,10.59L17.59,7L19,8.41L15.41,12L19,15.59M22,3A2,2 0 0,1 24,5V19A2,2 0 0,1 22,21H7C6.31,21 5.77,20.64 5.41,20.11L0,12L5.41,3.88C5.77,3.35 6.31,3 7,3H22M22,5H7L2.28,12L7,19H22V5Z";
+                    ink: #1c1c1e;
+                    size: 24px;
+                    solid: true;
+                }
+                ktouch := TouchArea {
+                    clicked => {
+                        root.key(k.value);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// „Hören mit“ und Lautstärke im Kopf des Players (output-switch des Forks): Feld für den Ausgang, sobald ein
+// Kopfhörer gekoppelt ist (Tipp wechselt Lautsprecher ↔ Kopfhörer), daneben die Lautstärke
+component OutputCapsule inherits Rectangle {
+    in property <int> volume;
+    in property <bool> field;
+    // 0 Lautsprecher, 1 Kopfhörer verbunden, 2 verbindet, 3 Kopfhörer nicht gefunden
+    in property <int> state;
+    callback toggle;
+    height: 64px;
+    width: root.field ? 4px + 56px + 2px + 1px + 2px + 82px : 98px;
+    border-radius: 32px;
+    background: T.night-2;
+    if root.field: Rectangle {
+        x: 4px;
+        y: 4px;
+        width: 56px;
+        height: 56px;
+        border-radius: 28px;
+        background: root.state == 1 ? T.apricot : transparent;
+        property <float> s: otouch.pressed ? 0.9 : 1;
+        Glyph {
+            d: root.state == 0 ? Icons.speaker : DIcons.bt-line;
+            ink: root.state == 1 ? T.ink : T.on-pill;
+            size: 26px * parent.s;
+            solid: root.state == 0;
+            line: 2.2;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        if root.state == 2: Rectangle {
+            width: 50px;
+            height: 50px;
+            x: 3px;
+            y: 3px;
+            border-radius: 25px;
+            border-width: 3px;
+            border-color: T.apricot;
+            opacity: blink.on ? 1 : 0.3;
+            blink := Timer {
+                property <bool> on: true;
+                interval: 500ms;
+                running: true;
+                triggered => {
+                    self.on = !self.on;
+                }
+            }
+        }
+        if root.state == 3 || root.state == 0: Rectangle {
+            x: 40px;
+            y: 6px;
+            width: 11px;
+            height: 11px;
+            border-radius: 5.5px;
+            border-width: 2px;
+            border-color: T.night-2;
+            background: root.state == 3 ? #e5484d : #3ccb7f;
+            visible: root.state == 3;
+        }
+        otouch := TouchArea {
+            clicked => {
+                root.toggle();
+            }
+        }
+    }
+    if root.field: Rectangle {
+        x: 62px;
+        y: 16px;
+        width: 1px;
+        height: 32px;
+        background: T.on-pill.with-alpha(0.25);
+    }
+    HorizontalLayout {
+        x: root.field ? 65px : 0px;
+        width: root.field ? 82px : root.width;
+        alignment: center;
+        spacing: 8px;
+        if !root.field: Glyph {
+            d: Icons.speaker;
+            ink: T.on-pill;
+            size: 20px;
+            solid: true;
+            y: 22px;
+        }
+        Text {
+            text: root.volume + " %";
+            font-size: 18px;
+            font-weight: 600;
+            color: T.on-pill;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "ZePoBox";
+    preferred-width: 800px;
+    preferred-height: 480px;
+    min-width: 800px;
+    min-height: 480px;
+    default-font-family: "Fredoka";
+    background: T.night;
+
+    // Seiten: 0 Startseite, 1 Albumliste, 2 Player, 3 Weiterhören, 4 Einstellungen
+    in property <int> screen: 0;
+
+    // Startseite
+    in property <[int]> categories;
+    in property <int> category;
+    in property <[StageItem]> home-items;
+    in-out property <int> home-index;
+    // Albumliste
+    in property <string> list-title;
+    in property <[StageItem]> list-items;
+    in-out property <int> list-index;
+    in property <bool> list-loading;
+    // Weiterhören
+    in property <[StageItem]> resume-items;
+    in-out property <int> resume-index;
+    in property <string> speaking;
+
+    // Läuft gerade / Player
+    in property <bool> now-active;
+    in property <int> now-state;
+    in property <int> now-kind;
+    in property <string> now-album;
+    in property <string> now-track;
+    in property <image> now-cover;
+    in property <bool> now-has-cover;
+    in property <float> now-progress;
+    in property <string> now-position;
+    in property <string> now-duration;
+    in property <bool> now-live;
+    in property <string> now-counter;
+    in property <bool> now-can-skip;
+    in property <[TrackRow]> tracks;
+    in property <int> track-index;
+    in-out property <bool> track-list-open;
+    in property <int> volume;
+    in property <bool> wifi: true;
+
+    in property <bool> popup-visible;
+    in property <string> popup-text;
+    in property <bool> display-off;
+    in property <bool> goodbye;
+
+    callback category-chosen(int);
+    callback home-open(int);
+    callback list-open(int);
+    callback resume-open(int);
+    callback resume-page;
+    callback say(string);
+    callback back;
+    callback open-player;
+    callback stop;
+    callback toggle-play;
+    callback next-track;
+    callback prev-track;
+    callback seek-by(int);
+    callback seek-to(float);
+    callback volume-step(int);
+    callback track-chosen(int);
+    callback settings;
+    callback wake;
+    callback popup-ok;
+
+    // ---------- Einstellungen ----------
+    in property <string> settings-title: "Einstellungen";
+    in-out property <bool> power-dialog;
+    in property <string> wifi-name;
+    in property <string> wifi-detail;
+    in property <string> wifi-ip;
+    in property <string> wifi-gateway;
+    in property <[NetRow]> wifi-rows;
+    in property <bool> wifi-loading;
+    in property <string> form-title;
+    in-out property <string> form-ssid;
+    in-out property <string> form-password;
+    in property <bool> form-ask-ssid;
+    in property <bool> form-secured: true;
+    in-out property <int> form-focus;
+    in property <[KeyRow]> keyboard;
+    in property <bool> bt-powered;
+    in property <[BtRow]> bt-paired;
+    in property <[BtRow]> bt-found;
+    in property <bool> bt-scanning;
+    in property <bool> out-field;
+    in property <int> out-state;
+    in property <bool> parents-visible;
+    in property <string> parents-url;
+    in property <image> parents-qr;
+    in-out property <int> parents-seconds: 60;
+    in property <string> busy-text;
+    // Nachfrage vor dem Löschen: 0 keine, 1 WLAN vergessen, 2 Bluetooth-Gerät entfernen
+    in-out property <int> confirm-kind;
+    in-out property <int> confirm-index;
+    in-out property <string> confirm-text;
+
+    callback settings-tile(int);
+    callback power(bool);
+    callback wifi-scan;
+    callback wifi-row(int);
+    callback wifi-add;
+    callback wifi-change(int);
+    callback wifi-forget(int);
+    callback wifi-submit;
+    callback key-pressed(string);
+    callback bt-power(bool);
+    callback bt-scan;
+    callback bt-pair(int);
+    callback bt-remove(int);
+    callback output-toggle;
+    callback parents-close;
+
+    // Passwort gültig? (8–63 Zeichen bzw. 64 Hex; offenes Netz: leer)
+    property <bool> form-valid: (!root.form-ask-ssid || root.form-ssid != "")
+        && (root.form-secured ? (root.form-password.character-count >= 8 && root.form-password.character-count <= 64) : true);
+
+    property <string> now-title: root.now-track != "" ? root.now-track : root.now-album;
+
+    // Hintergrund des Themes, das ganze Display füllend
+    Image {
+        width: 100%;
+        height: 100%;
+        source: T.background;
+        image-fit: ImageFit.cover;
+    }
+
+    // ---------- Startseite ----------
+    if root.screen == 0: Rectangle {
+        HorizontalLayout {
+            y: 0;
+            height: 72px;
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 12px;
+            RoundHeaderButton {
+                icon: Icons.history;
+                clicked => {
+                    root.resume-page();
+                }
+            }
+            // die Reiter: mittig im freien Platz, mit „Läuft gerade“ schmaler (80 statt 96)
+            tabwrap := Rectangle {
+                property <length> tab-width: root.now-active ? 80px : 96px;
+                property <length> tabs-width: root.categories.length * self.tab-width + 8px;
+                horizontal-stretch: root.now-active ? 0 : 1;
+                min-width: self.tabs-width;
+                Rectangle {
+                    width: parent.tabs-width;
+                    height: 64px;
+                    x: (parent.width - self.width) / 2;
+                    border-radius: 34px;
+                    background: T.night-2;
+                    for icon[i] in root.categories: PressButton {
+                        x: 4px + i * tabwrap.tab-width;
+                        y: 4px;
+                        width: tabwrap.tab-width;
+                        height: 56px;
+                        radius: 28px;
+                        shadow: 0px;
+                        fill: i == root.category ? T.apricot : transparent;
+                        clicked => {
+                            root.category-chosen(i);
+                        }
+                        Glyph {
+                            d: icon == 0 ? Icons.book : icon == 1 ? Icons.music : Icons.radio;
+                            ink: i == root.category ? T.ink : T.tab-idle;
+                            size: 30px;
+                            line: 1.9;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+            }
+            if root.now-active: NowPill {
+                horizontal-stretch: 1;
+                cover: root.now-cover;
+                has-cover: root.now-has-cover;
+                kind: root.now-kind;
+                state: root.now-state;
+                title: root.now-title;
+                live: root.now-live;
+                clicked => {
+                    root.open-player();
+                }
+                stop => {
+                    root.stop();
+                }
+            }
+            StatusGroup {
+                wifi: root.wifi;
+                hold => {
+                    root.settings();
+                }
+            }
+        }
+        Stage {
+            y: 72px;
+            height: 380px;
+            items: root.home-items;
+            index <=> root.home-index;
+            speaking: root.speaking;
+            open(i) => {
+                root.home-open(i);
+            }
+            say(t) => {
+                root.say(t);
+            }
+        }
+    }
+
+    // ---------- Albumliste ----------
+    if root.screen == 1: Rectangle {
+        ListHeader {
+            y: 0;
+            title: root.list-title;
+            now-active: root.now-active;
+            now-cover: root.now-cover;
+            now-has-cover: root.now-has-cover;
+            now-kind: root.now-kind;
+            now-state: root.now-state;
+            now-title: root.now-title;
+            now-live: root.now-live;
+            wifi: root.wifi;
+            back => {
+                root.back();
+            }
+            open-player => {
+                root.open-player();
+            }
+            stop => {
+                root.stop();
+            }
+            settings => {
+                root.settings();
+            }
+        }
+        Stage {
+            y: 72px;
+            height: 380px;
+            items: root.list-items;
+            index <=> root.list-index;
+            speaking: root.speaking;
+            open(i) => {
+                root.list-open(i);
+            }
+            say(t) => {
+                root.say(t);
+            }
+        }
+        // lädt noch: drei Punkte in der Mitte
+        if root.list-loading: HorizontalLayout {
+            y: 72px + 150px;
+            height: 14px;
+            alignment: center;
+            spacing: 10px;
+            for k in 3: Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                background: T.night-3;
+            }
+        }
+    }
+
+    // ---------- Weiterhören ----------
+    if root.screen == 3: Rectangle {
+        ListHeader {
+            y: 0;
+            title: "Weiterhören";
+            now-active: root.now-active;
+            now-cover: root.now-cover;
+            now-has-cover: root.now-has-cover;
+            now-kind: root.now-kind;
+            now-state: root.now-state;
+            now-title: root.now-title;
+            now-live: root.now-live;
+            wifi: root.wifi;
+            back => {
+                root.back();
+            }
+            open-player => {
+                root.open-player();
+            }
+            stop => {
+                root.stop();
+            }
+            settings => {
+                root.settings();
+            }
+        }
+        Stage {
+            y: 72px;
+            height: 380px;
+            items: root.resume-items;
+            index <=> root.resume-index;
+            speaking: root.speaking;
+            open(i) => {
+                root.resume-open(i);
+            }
+            say(t) => {
+                root.say(t);
+            }
+        }
+    }
+
+    // ---------- Player ----------
+    if root.screen == 2: Rectangle {
+        HorizontalLayout {
+            y: 0;
+            height: 72px;
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 10px;
+            RoundHeaderButton {
+                icon: Icons.minimize;
+                clicked => {
+                    root.back();
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.now-album;
+                    font-size: 21px;
+                    font-weight: 600;
+                    color: T.on-band;
+                    overflow: elide;
+                }
+                if root.now-track != "": Text {
+                    text: root.now-track;
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: T.on-band-2;
+                    overflow: elide;
+                }
+            }
+            OutputCapsule {
+                volume: root.volume;
+                field: root.out-field;
+                state: root.out-state;
+                toggle => {
+                    root.output-toggle();
+                }
+            }
+            StatusGroup {
+                wifi: root.wifi;
+                hold => {
+                    root.settings();
+                }
+            }
+        }
+        // Cover 324 bei x 30 / y 112, Radius 28
+        Rectangle {
+            x: 30px;
+            y: 72px + 40px + 8px;
+            width: 324px;
+            height: 324px;
+            border-radius: 28px;
+            background: T.shadow;
+        }
+        Rectangle {
+            x: 30px;
+            y: 72px + 40px;
+            width: 324px;
+            height: 324px;
+            border-radius: 28px;
+            background: T.night-4;
+            clip: true;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.now-has-cover ? root.now-cover : T.cover-placeholder;
+                image-fit: ImageFit.cover;
+            }
+        }
+        // der Titelknopf wie ein Griff unter dem Cover: 160 × 48 bei x 112 / y 420
+        if root.now-counter != "": PressButton {
+            x: 112px;
+            y: 72px + 348px;
+            width: 160px;
+            height: 48px;
+            fill: T.cream;
+            pressed-scale: 0.95;
+            clicked => {
+                root.track-list-open = true;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Glyph {
+                    d: Icons.list;
+                    ink: T.ink;
+                    size: 24px;
+                    y: 12px;
+                }
+                Text {
+                    text: root.now-counter;
+                    font-size: 20px;
+                    font-weight: 700;
+                    color: T.ink;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        // die Knöpfe: links 384, rechts 30, oben 136,5, mittig, Abstand 10
+        VerticalLayout {
+            x: 384px;
+            y: 72px + 64.5px - 10px;
+            width: root.width - 384px - 30px;
+            height: self.preferred-height;
+            spacing: 10px;
+            if !root.now-live: VerticalLayout {
+                Rectangle {
+                    property <float> shown: range-touch.pressed ? Math.max(0, Math.min(1, range-touch.mouse-x / self.width)) : root.now-progress;
+                    height: 32px;
+                    Rectangle {
+                        y: 10px;
+                        height: 12px;
+                        border-radius: 6px;
+                        background: T.range-track;
+                    }
+                    Rectangle {
+                        x: 0;
+                        y: 10px;
+                        width: Math.max(12px, parent.width * parent.shown);
+                        height: 12px;
+                        border-radius: 6px;
+                        background: T.apricot;
+                    }
+                    Rectangle {
+                        x: Math.max(0px, Math.min(parent.width - 32px, parent.width * parent.shown - 16px));
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 16px;
+                        background: T.cream;
+                        border-width: 4px;
+                        border-color: T.apricot;
+                    }
+                    range-touch := TouchArea {
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.up {
+                                root.seek-to(Math.max(0, Math.min(1, self.mouse-x / self.width)));
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    Text {
+                        text: root.now-position;
+                        font-size: 14px;
+                        font-weight: 500;
+                        color: T.on-band-2;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        horizontal-alignment: right;
+                        text: root.now-duration;
+                        font-size: 14px;
+                        font-weight: 500;
+                        color: T.on-band-2;
+                    }
+                }
+            }
+            if root.now-live: HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 48px;
+                    width: 140px;
+                    border-radius: 24px;
+                    background: T.night-2;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        Rectangle {
+                            width: 12px;
+                            height: 12px;
+                            y: 18px;
+                            border-radius: 6px;
+                            background: #e0344e;
+                        }
+                        Text {
+                            text: root.now-state == 2 ? "Verbinde …" : "Live";
+                            font-size: 18px;
+                            font-weight: 600;
+                            color: T.on-pill;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            // leiser 76 – spielen 116 – lauter 76, Abstand 28
+            HorizontalLayout {
+                alignment: center;
+                spacing: 28px;
+                height: 116px;
+                VerticalLayout {
+                    alignment: center;
+                    PressButton {
+                        width: 76px;
+                        height: 76px;
+                        fill: T.btn;
+                        shadow: 5px;
+                        clicked => {
+                            root.volume-step(-1);
+                        }
+                        Glyph {
+                            d: Icons.speaker;
+                            ink: T.on-btn;
+                            size: 30px;
+                            solid: true;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Glyph {
+                            d: Icons.minus-sign;
+                            ink: T.on-btn;
+                            size: 30px;
+                            line: 2.4;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    PressButton {
+                        width: 116px;
+                        height: 116px;
+                        fill: T.apricot;
+                        shadow: 5px;
+                        shadow-color: T.apricot-shadow;
+                        clicked => {
+                            root.toggle-play();
+                        }
+                        Glyph {
+                            d: root.now-state == 0 ? Icons.pause : Icons.play;
+                            ink: T.ink;
+                            size: 46px;
+                            solid: true;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    PressButton {
+                        width: 76px;
+                        height: 76px;
+                        fill: T.btn;
+                        shadow: 5px;
+                        clicked => {
+                            root.volume-step(1);
+                        }
+                        Glyph {
+                            d: Icons.speaker;
+                            ink: T.on-btn;
+                            size: 30px;
+                            solid: true;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Glyph {
+                            d: Icons.plus-sign;
+                            ink: T.on-btn;
+                            size: 30px;
+                            line: 2.4;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+            }
+            // Titel zurück / vor 96 × 72, Abstand 56
+            if !root.now-live: HorizontalLayout {
+                alignment: center;
+                spacing: 56px;
+                height: 72px;
+                PressButton {
+                    width: 96px;
+                    height: 72px;
+                    fill: T.btn;
+                    shadow: 5px;
+                    enabled: root.now-can-skip;
+                    clicked => {
+                        root.prev-track();
+                    }
+                    Glyph {
+                        d: Icons.prev;
+                        ink: T.on-btn;
+                        size: 30px;
+                        solid: true;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+                PressButton {
+                    width: 96px;
+                    height: 72px;
+                    fill: T.btn;
+                    shadow: 5px;
+                    enabled: root.now-can-skip;
+                    clicked => {
+                        root.next-track();
+                    }
+                    Glyph {
+                        d: Icons.next;
+                        ink: T.on-btn;
+                        size: 30px;
+                        solid: true;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+            // spulen 72 × 60, ohne Schatten, Abstand 24
+            if !root.now-live: HorizontalLayout {
+                alignment: center;
+                spacing: 24px;
+                height: 60px;
+                PressButton {
+                    width: 72px;
+                    height: 60px;
+                    fill: T.night-2;
+                    shadow: 0px;
+                    clicked => {
+                        root.seek-by(-30);
+                    }
+                    Glyph {
+                        d: Icons.rewind;
+                        ink: T.on-pill;
+                        size: 26px;
+                        solid: true;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+                PressButton {
+                    width: 72px;
+                    height: 60px;
+                    fill: T.night-2;
+                    shadow: 0px;
+                    clicked => {
+                        root.seek-by(30);
+                    }
+                    Glyph {
+                        d: Icons.forward;
+                        ink: T.on-pill;
+                        size: 26px;
+                        solid: true;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+        }
+
+        // Titelliste: ein Blatt über dem Player, die Kopfzeile bleibt
+        if root.track-list-open: Rectangle {
+            y: 72px;
+            height: root.height - 72px;
+            TouchArea { }
+            Rectangle {
+                x: 16px;
+                y: 42px;
+                width: parent.width - 32px;
+                height: parent.height - 52px;
+                Rectangle {
+                    y: 8px;
+                    border-radius: 24px;
+                    background: T.shadow;
+                }
+                Rectangle {
+                    border-radius: 24px;
+                    background: T.night-2;
+                }
+                Rectangle {
+                    x: 20px;
+                    y: 20px;
+                    width: 160px;
+                    height: 160px;
+                    border-radius: 16px;
+                    background: T.night-4;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.now-has-cover ? root.now-cover : T.cover-placeholder;
+                        image-fit: ImageFit.cover;
+                    }
+                }
+                PressButton {
+                    x: 20px;
+                    y: 194px;
+                    width: 160px;
+                    height: 64px;
+                    fill: T.apricot;
+                    shadow: 5px;
+                    shadow-color: T.apricot-shadow;
+                    pressed-scale: 0.95;
+                    clicked => {
+                        root.track-list-open = false;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        Glyph {
+                            d: Icons.close;
+                            ink: T.ink;
+                            size: 22px;
+                            line: 2.4;
+                            y: 21px;
+                        }
+                        Text {
+                            text: "Zu";
+                            font-size: 22px;
+                            font-weight: 700;
+                            color: T.ink;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Text {
+                    x: 200px;
+                    y: 14px;
+                    text: "Titel " + (root.track-index + 1) + " von " + root.tracks.length;
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: T.on-band-2;
+                }
+                // die Zeilen: mit Pfeilen blättern (keine Scrollseite)
+                rows := Rectangle {
+                    in-out property <int> first: Math.max(0, Math.min(root.track-index - 2, root.tracks.length - 5));
+                    property <length> step: 66px;
+                    x: 200px;
+                    y: 42px;
+                    width: parent.width - 200px - 76px;
+                    height: parent.height - 42px;
+                    clip: true;
+                    for t[i] in root.tracks: TrackLine {
+                        y: (i - rows.first) * rows.step;
+                        width: rows.width;
+                        visible: self.y > -rows.step && self.y < rows.height;
+                        number: i + 1;
+                        name: t.name;
+                        current: t.current;
+                        clicked => {
+                            root.track-chosen(i);
+                        }
+                    }
+                }
+                PressButton {
+                    x: parent.width - 66px;
+                    y: 112px;
+                    width: 56px;
+                    height: 56px;
+                    fill: T.btn;
+                    clicked => {
+                        rows.first = Math.max(0, rows.first - 4);
+                    }
+                    Glyph {
+                        d: Icons.up;
+                        ink: T.on-btn;
+                        size: 26px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+                PressButton {
+                    x: parent.width - 66px;
+                    y: 184px;
+                    width: 56px;
+                    height: 56px;
+                    fill: T.btn;
+                    clicked => {
+                        rows.first = Math.min(Math.max(0, root.tracks.length - 5), rows.first + 4);
+                    }
+                    Glyph {
+                        d: Icons.down;
+                        ink: T.on-btn;
+                        size: 26px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Einstellungen: vier Kacheln ----------
+    if root.screen == 4: Rectangle {
+        background: D.bg;
+        TouchArea { }
+        DarkHeader {
+            y: 0px;
+            width: parent.width;
+            title: root.settings-title;
+            back => {
+                root.back();
+            }
+            StatusGroup {
+                x: parent.width - self.width - 20px;
+                y: (parent.height - self.height) / 2;
+                wifi: root.wifi;
+                ink: D.text;
+            }
+        }
+        for tile[i] in [
+            { icon: DIcons.wifi, name: "Netzwerk" },
+            { icon: DIcons.bluetooth, name: "Bluetooth" },
+            { icon: DIcons.power, name: "Neustart / Ausschalten" },
+            { icon: DIcons.parents, name: "Eltern-WebApp" },
+        ]: Rectangle {
+            property <length> half: parent.width / 2;
+            width: Math.min(320px, self.half - 40px);
+            height: 140px;
+            // (wie im Fork: bei 800 px links 43, rechts 438)
+            x: Math.mod(i, 2) == 0 ? self.half - self.width - 37px : self.half + 38px;
+            y: 92px + (i >= 2 ? 174px : 0px) + (parent.height - 480px) / 2;
+            border-radius: 4px;
+            background: ttouch.pressed ? #333333 : D.tile;
+            drop-shadow-color: #00000066;
+            drop-shadow-offset-y: 2px;
+            drop-shadow-blur: 4px;
+            Glyph {
+                d: tile.icon;
+                ink: D.text;
+                size: 44px;
+                solid: true;
+                x: (parent.width - self.width) / 2;
+                y: 34px;
+            }
+            Text {
+                y: 88px;
+                width: parent.width;
+                height: 30px;
+                text: tile.name;
+                color: #e8e8e8;
+                font-size: 19px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            ttouch := TouchArea {
+                clicked => {
+                    if i == 2 {
+                        root.power-dialog = true;
+                    } else {
+                        root.settings-tile(i);
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- WLAN ----------
+    if root.screen == 5: Rectangle {
+        background: D.bg;
+        TouchArea { }
+        DarkHeader {
+            y: 0px;
+            width: parent.width;
+            title: "WLAN";
+            back => {
+                root.back();
+            }
+        }
+        // Zustand: Netz, Adresse der Box, Router
+        Rectangle {
+            x: 12px;
+            y: 80px;
+            width: parent.width - 24px;
+            height: 76px;
+            border-radius: 4px;
+            background: D.card;
+            Glyph {
+                x: 16px;
+                y: 22px;
+                d: DIcons.wifi;
+                ink: root.wifi-name != "" ? D.text : D.muted;
+                size: 32px;
+                solid: true;
+            }
+            VerticalLayout {
+                x: 62px;
+                width: parent.width * 0.5;
+                alignment: center;
+                Text {
+                    text: root.wifi-name != "" ? root.wifi-name : "Nicht verbunden";
+                    color: D.text;
+                    font-size: 20px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.wifi-detail;
+                    color: D.muted;
+                    font-size: 14px;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                x: parent.width - 236px;
+                width: 220px;
+                alignment: center;
+                Text {
+                    text: "IP-Adresse der Box";
+                    color: D.muted;
+                    font-size: 12px;
+                    horizontal-alignment: right;
+                }
+                Text {
+                    text: root.wifi-ip != "" ? root.wifi-ip : "—";
+                    color: D.text;
+                    font-size: 22px;
+                    font-weight: 600;
+                    horizontal-alignment: right;
+                }
+                Text {
+                    text: "Router: " + (root.wifi-gateway != "" ? root.wifi-gateway : "—");
+                    color: D.muted;
+                    font-size: 12px;
+                    horizontal-alignment: right;
+                }
+            }
+        }
+        HorizontalLayout {
+            x: 16px;
+            y: 166px;
+            width: parent.width - 32px;
+            height: 40px;
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: "Netze in Reichweite";
+                color: D.muted;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            DButton {
+                y: 2px;
+                text: "Suchen";
+                icon: DIcons.search;
+                outline: true;
+                busy: root.wifi-loading;
+                clicked => {
+                    root.wifi-scan();
+                }
+            }
+            DButton {
+                y: 2px;
+                text: "Netz hinzufügen";
+                icon: DIcons.plus;
+                clicked => {
+                    root.wifi-add();
+                }
+            }
+        }
+        Flickable {
+            x: 0px;
+            y: 212px;
+            width: parent.width;
+            height: parent.height - 212px;
+            content-height: Math.max(self.height, root.wifi-rows.length * 68px + 8px);
+            for net[i] in root.wifi-rows: Rectangle {
+                y: i * 68px;
+                height: 68px;
+                width: parent.width;
+                background: rtouch.pressed ? #ffffff10 : (net.current ? #428cff14 : transparent);
+                rtouch := TouchArea {
+                    clicked => {
+                        root.wifi-row(i);
+                    }
+                }
+                SignalBars {
+                    x: 20px;
+                    y: 22px;
+                    bars: net.bars;
+                    opacity: net.bars < 0 ? 0.4 : 1;
+                }
+                VerticalLayout {
+                    x: 64px;
+                    width: parent.width - 64px - (net.saved ? 220px : 20px);
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        Text {
+                            text: net.ssid;
+                            color: net.bars < 0 ? D.muted : D.text;
+                            font-size: 18px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        if net.secured: Glyph {
+                            d: DIcons.lock;
+                            ink: D.muted;
+                            size: 16px;
+                            line: 2.2;
+                            y: 3px;
+                        }
+                        if net.current: Text {
+                            text: "✓ verbunden";
+                            color: D.success;
+                            font-size: 14px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        if !net.current && net.saved: Text {
+                            text: "gespeichert";
+                            color: D.muted;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Text {
+                        text: net.detail;
+                        color: D.muted;
+                        font-size: 14px;
+                    }
+                }
+                if net.saved: HorizontalLayout {
+                    x: parent.width - 212px;
+                    width: 196px;
+                    y: 16px;
+                    height: 36px;
+                    spacing: 8px;
+                    alignment: end;
+                    DButton {
+                        text: "Ändern";
+                        outline: true;
+                        clicked => {
+                            root.wifi-change(i);
+                        }
+                    }
+                    DButton {
+                        text: "Löschen";
+                        outline: true;
+                        tint: D.danger;
+                        clicked => {
+                            root.confirm-kind = 1;
+                            root.confirm-index = i;
+                            root.confirm-text = "„" + net.ssid + "“ vergessen? Die Box verbindet sich dann nicht mehr von selbst damit.";
+                        }
+                    }
+                }
+                Rectangle {
+                    x: 64px;
+                    y: parent.height - 1px;
+                    height: 1px;
+                    width: parent.width - 64px;
+                    background: D.line;
+                }
+            }
+            if root.wifi-rows.length == 0: Text {
+                y: 30px;
+                width: parent.width;
+                text: root.wifi-loading ? "Suche Netze …" : "Keine Netze gefunden. „Suchen“ tippen.";
+                color: D.muted;
+                font-size: 16px;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // ---------- WLAN verbinden / Passwort ändern (Bildschirmtastatur) ----------
+    if root.screen == 6: Rectangle {
+        background: D.bg;
+        TouchArea { }
+        DarkHeader {
+            y: 0px;
+            height: 56px;
+            width: parent.width;
+            title: root.form-title;
+            back => {
+                root.back();
+            }
+        }
+        VerticalLayout {
+            x: 16px;
+            y: 64px;
+            width: parent.width - 32px;
+            spacing: 8px;
+            if root.form-ask-ssid: DField {
+                text: root.form-ssid;
+                placeholder: "WLAN-Name (SSID)";
+                focused: root.form-focus == 0;
+                tapped => {
+                    root.form-focus = 0;
+                }
+            }
+            DField {
+                text: root.form-password;
+                placeholder: root.form-secured ? "WLAN-Passwort" : "offenes Netz – kein Passwort";
+                focused: root.form-focus == 1;
+                tapped => {
+                    root.form-focus = 1;
+                }
+            }
+            HorizontalLayout {
+                height: 22px;
+                Text {
+                    text: root.form-secured && root.form-password != "" && root.form-password.character-count < 8
+                        ? "Mindestens 8 Zeichen (" + root.form-password.character-count + "/8)"
+                        : root.form-password.character-count > 64 ? "Höchstens 63 Zeichen" : "";
+                    color: D.muted;
+                    font-size: 14px;
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                height: 52px;
+                DButton {
+                    height: 52px;
+                    horizontal-stretch: 1;
+                    font: 18px;
+                    text: "Verbinden";
+                    enabled: root.form-valid;
+                    clicked => {
+                        root.wifi-submit();
+                    }
+                }
+                DButton {
+                    height: 52px;
+                    horizontal-stretch: 1;
+                    font: 18px;
+                    text: "Abbrechen";
+                    tint: D.danger;
+                    clicked => {
+                        root.back();
+                    }
+                }
+            }
+        }
+        Keyboard {
+            y: parent.height - self.height;
+            width: parent.width;
+            height: 228px;
+            rows: root.keyboard;
+            key(v) => {
+                root.key-pressed(v);
+            }
+        }
+    }
+
+    // ---------- Bluetooth ----------
+    if root.screen == 7: Rectangle {
+        background: D.bg;
+        TouchArea { }
+        DarkHeader {
+            y: 0px;
+            width: parent.width;
+            title: "Bluetooth";
+            back => {
+                root.back();
+            }
+            DToggle {
+                x: parent.width - self.width - 24px;
+                y: (parent.height - self.height) / 2;
+                checked: root.bt-powered;
+                toggled(on) => {
+                    root.bt-power(on);
+                }
+            }
+        }
+        if !root.bt-powered: VerticalLayout {
+            y: 70px;
+            height: parent.height - 70px;
+            alignment: center;
+            spacing: 10px;
+            HorizontalLayout {
+                alignment: center;
+                Glyph {
+                    d: DIcons.bluetooth;
+                    ink: D.muted;
+                    size: 72px;
+                    solid: true;
+                }
+            }
+            Text {
+                text: "Bluetooth ist aus.";
+                color: D.text;
+                font-size: 20px;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Oben einschalten, um Kopfhörer oder Lautsprecher zu koppeln.";
+                color: D.muted;
+                font-size: 16px;
+                horizontal-alignment: center;
+            }
+        }
+        if root.bt-powered: Flickable {
+            y: 70px;
+            width: parent.width;
+            height: parent.height - 70px;
+            content-height: Math.max(self.height, btcol.preferred-height);
+            btcol := VerticalLayout {
+                padding-bottom: 16px;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    height: 48px;
+                    Text {
+                        text: "Gekoppelte Geräte";
+                        color: D.muted;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                for d[i] in root.bt-paired: Rectangle {
+                    height: 64px;
+                    background: D.card;
+                    VerticalLayout {
+                        x: 16px;
+                        width: parent.width - 100px;
+                        alignment: center;
+                        Text {
+                            text: d.name + (d.connected ? "  · verbunden" : "");
+                            color: D.text;
+                            font-size: 18px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: d.mac;
+                            color: D.muted;
+                            font-size: 13px;
+                        }
+                    }
+                    DButton {
+                        x: parent.width - self.width - 16px;
+                        y: 14px;
+                        width: 52px;
+                        text: "";
+                        icon: DIcons.trash;
+                        outline: true;
+                        tint: D.danger;
+                        clicked => {
+                            root.confirm-kind = 2;
+                            root.confirm-index = i;
+                            root.confirm-text = "„" + d.name + "“ entfernen? Danach muss das Gerät neu gekoppelt werden.";
+                        }
+                    }
+                    Rectangle {
+                        x: 16px;
+                        y: parent.height - 1px;
+                        width: parent.width - 16px;
+                        height: 1px;
+                        background: D.line;
+                    }
+                }
+                if root.bt-paired.length == 0: Rectangle {
+                    height: 56px;
+                    background: D.card;
+                    Text {
+                        x: 16px;
+                        text: "Noch keine Geräte gekoppelt.";
+                        color: D.muted;
+                        font-size: 16px;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 12px;
+                    height: 60px;
+                    Text {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        text: "Neue Kopfhörer finden";
+                        color: D.muted;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    DButton {
+                        width: 130px;
+                        horizontal-stretch: 0;
+                        text: "Suchen";
+                        icon: DIcons.search;
+                        busy: root.bt-scanning;
+                        clicked => {
+                            root.bt-scan();
+                        }
+                    }
+                }
+                for d[i] in root.bt-found: Rectangle {
+                    height: 64px;
+                    background: D.card;
+                    VerticalLayout {
+                        x: 16px;
+                        width: parent.width - 150px;
+                        alignment: center;
+                        Text {
+                            text: d.name;
+                            color: D.text;
+                            font-size: 18px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: d.mac;
+                            color: D.muted;
+                            font-size: 13px;
+                        }
+                    }
+                    DButton {
+                        x: parent.width - self.width - 16px;
+                        y: 14px;
+                        width: 110px;
+                        text: "Koppeln";
+                        busy: d.busy;
+                        clicked => {
+                            root.bt-pair(i);
+                        }
+                    }
+                    Rectangle {
+                        x: 16px;
+                        y: parent.height - 1px;
+                        width: parent.width - 16px;
+                        height: 1px;
+                        background: D.line;
+                    }
+                }
+                if root.bt-found.length == 0 && !root.bt-scanning: Rectangle {
+                    height: 64px;
+                    background: D.card;
+                    Text {
+                        x: 16px;
+                        width: parent.width - 32px;
+                        text: "Noch nichts gefunden. Kopfhörer in den Kopplungsmodus bringen und „Suchen“ tippen.";
+                        color: D.muted;
+                        font-size: 16px;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Neustart / Ausschalten (ion-alert) ----------
+    if root.power-dialog: Rectangle {
+        background: #00000099;
+        TouchArea {
+            clicked => {
+                root.power-dialog = false;
+            }
+        }
+        Rectangle {
+            width: 520px;
+            height: 190px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            background: #1e1e1e;
+            TouchArea { }
+            Text {
+                x: 24px;
+                y: 22px;
+                text: "Neustart / Ausschalten";
+                color: D.text;
+                font-size: 21px;
+                font-weight: 600;
+            }
+            Text {
+                x: 24px;
+                y: 64px;
+                width: parent.width - 48px;
+                text: "ZePoBox neu starten oder ausschalten?";
+                color: D.muted;
+                font-size: 17px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                x: 12px;
+                y: parent.height - 60px;
+                width: parent.width - 24px;
+                height: 48px;
+                alignment: end;
+                spacing: 4px;
+                for b[i] in ["Ausschalten", "Neu starten", "Abbrechen"]: Rectangle {
+                    width: btext.preferred-width + 28px;
+                    border-radius: 4px;
+                    background: btouch.pressed ? #428cff26 : transparent;
+                    btext := Text {
+                        text: b;
+                        color: D.primary;
+                        font-size: 17px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                    btouch := TouchArea {
+                        clicked => {
+                            root.power-dialog = false;
+                            if i < 2 {
+                                root.power(i == 1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Nachfrage vor dem Löschen ----------
+    if root.confirm-kind != 0: Rectangle {
+        background: #00000099;
+        TouchArea {
+            clicked => {
+                root.confirm-kind = 0;
+            }
+        }
+        Rectangle {
+            width: 520px;
+            height: 200px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            background: #1e1e1e;
+            TouchArea { }
+            Text {
+                x: 24px;
+                y: 24px;
+                width: parent.width - 48px;
+                text: root.confirm-text;
+                color: D.text;
+                font-size: 18px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                x: 12px;
+                y: parent.height - 60px;
+                width: parent.width - 24px;
+                height: 48px;
+                alignment: end;
+                spacing: 4px;
+                for b[i] in ["Abbrechen", root.confirm-kind == 1 ? "Vergessen" : "Entfernen"]: Rectangle {
+                    width: ctext.preferred-width + 28px;
+                    border-radius: 4px;
+                    background: ctouch.pressed ? #ffffff1a : transparent;
+                    ctext := Text {
+                        text: b;
+                        color: i == 1 ? D.danger : D.primary;
+                        font-size: 17px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                    ctouch := TouchArea {
+                        clicked => {
+                            if i == 1 {
+                                if root.confirm-kind == 1 {
+                                    root.wifi-forget(root.confirm-index);
+                                } else {
+                                    root.bt-remove(root.confirm-index);
+                                }
+                            }
+                            root.confirm-kind = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Eltern-WebApp: QR-Code mit Einmal-Link (km-Karte des Forks) ----------
+    if root.parents-visible: Rectangle {
+        background: #141024db;
+        TouchArea {
+            clicked => {
+                root.parents-close();
+            }
+        }
+        Timer {
+            interval: 1s;
+            running: root.parents-visible;
+            triggered => {
+                root.parents-seconds -= 1;
+                if root.parents-seconds <= 0 {
+                    root.parents-close();
+                }
+            }
+        }
+        Rectangle {
+            width: Math.min(680px, parent.width - 32px);
+            height: 340px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 32px;
+            background: T.cream;
+            drop-shadow-color: T.shadow;
+            drop-shadow-offset-y: 8px;
+            TouchArea { }
+            Rectangle {
+                x: 28px;
+                y: 28px;
+                width: 284px;
+                height: 284px;
+                border-radius: 20px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #00000014;
+                Image {
+                    x: 16px;
+                    y: 16px;
+                    width: 252px;
+                    height: 252px;
+                    source: root.parents-qr;
+                    image-rendering: pixelated;
+                }
+            }
+            VerticalLayout {
+                x: 340px;
+                y: 28px;
+                width: parent.width - 368px;
+                height: parent.height - 56px;
+                spacing: 8px;
+                Text {
+                    text: "Eltern-Setup";
+                    font-size: 30px;
+                    font-weight: 600;
+                    color: T.ink;
+                }
+                Text {
+                    text: "Mit dem Smartphone scannen oder im Browser öffnen:";
+                    font-size: 17px;
+                    font-weight: 500;
+                    color: T.ink;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    border-radius: 10px;
+                    background: #2a214014;
+                    height: urltext.preferred-height + 16px;
+                    urltext := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: root.parents-url;
+                        font-size: 15px;
+                        color: T.ink;
+                        wrap: char-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: "Verschwindet in " + root.parents-seconds + " Sek";
+                    font-size: 16px;
+                    font-weight: 500;
+                    color: T.ink;
+                    opacity: 0.7;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+                PressButton {
+                    height: 64px;
+                    fill: T.ink;
+                    shadow: 0px;
+                    clicked => {
+                        root.parents-close();
+                    }
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "Schließen";
+                        font-size: 22px;
+                        font-weight: 600;
+                        color: T.cream;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Bitte warten (Verbinden, Koppeln) ----------
+    if root.busy-text != "": Rectangle {
+        background: #000000b3;
+        TouchArea { }
+        Rectangle {
+            width: 420px;
+            height: 120px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 8px;
+            background: #1e1e1e;
+            Text {
+                x: 24px;
+                width: parent.width - 48px;
+                text: root.busy-text;
+                color: D.text;
+                font-size: 19px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // ---------- Hinweis (nur bei echtem Problem) ----------
+    if root.popup-visible: Rectangle {
+        background: #0a081499;
+        TouchArea { }
+        Rectangle {
+            x: 60px;
+            y: 70px;
+            width: parent.width - 120px;
+            height: popup-col.preferred-height;
+            border-radius: 32px;
+            background: T.night-2;
+            popup-col := VerticalLayout {
+                padding: 24px;
+                spacing: 20px;
+                Text {
+                    text: root.popup-text;
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: T.on-band;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    PressButton {
+                        width: 160px;
+                        height: 64px;
+                        fill: T.apricot;
+                        shadow: 5px;
+                        shadow-color: T.apricot-shadow;
+                        clicked => {
+                            root.popup-ok();
+                        }
+                        Text {
+                            text: "OK";
+                            font-size: 22px;
+                            font-weight: 700;
+                            color: T.ink;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Tschüss ----------
+    if root.goodbye: Rectangle {
+        background: T.night;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: T.background;
+            image-fit: ImageFit.cover;
+        }
+        TouchArea { }
+        Text {
+            text: "Tschüss!";
+            font-size: 44px;
+            font-weight: 700;
+            color: T.on-band;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // ---------- Display aus: schwarz, die erste Berührung weckt nur ----------
+    if root.display-off: Rectangle {
+        background: black;
+        TouchArea {
+            clicked => {
+                root.wake();
+            }
+        }
+    }
+}

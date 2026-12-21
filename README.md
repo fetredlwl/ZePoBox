@@ -9,7 +9,27 @@ Raspberry Pi Zero 2 W (oder einem vergleichbaren „Zero“-Board) läuft.
 - Eltern-Verwaltung als kleine Webseite, bedient am Handy.
 - Schlaftimer, automatisches Ausschalten, Hörschutz, Bluetooth-Kopfhörer, Home-Assistant-Anbindung.
 
-**Stand:** Stufe 0 (Grundlagen). Noch nicht benutzbar.
+**Stand:** Stufe 1 und 2 fertig zum Testen auf der Box. Spielt Spotify, Podcasts, ARD Sounds und Radio;
+Schlaftimer, automatisches Ausschalten, Hörschutz; Einstellungen am Display (WLAN, Bluetooth, Kopfhörer) und die
+Eltern-Seite im Aussehen der MuPiBox-App. Home Assistant folgt (Stufe 3). Details: [docs/funktionsliste.md](docs/funktionsliste.md).
+
+## Ausprobieren
+
+**Am PC** (mit [Rust](https://rustup.rs)): `cargo run` öffnet die Oberfläche im Fenster, mit erfundenen Beispielen
+und Ersatz-Abspielern (kein Ton); die Eltern-Seite läuft auf http://localhost:8080 (der Anmelde-Link steht im
+Protokoll). `cargo run -- --screenshots bilder` zeichnet alle Seiten als PNG.
+
+**Auf einem Raspberry Pi** mit Raspberry Pi OS Lite (Trixie, 64 Bit), z. B. auf einer zweiten SD-Karte:
+Schritt für Schritt in [docs/sd-karte.md](docs/sd-karte.md). Kurz:
+
+```
+curl -fsSLO https://raw.githubusercontent.com/fetredlwl/ZePoBox/main/packaging/install.sh
+sudo bash install.sh --display ws-43 --mupihat
+```
+
+`--display ws-43` schaltet das Waveshare 4,3″ DSI ein, `--mupihat` den MupiHAT. Mit `--import data.json`
+übernimmt das Skript die Kacheln einer MuPiBox. Danach am Display lange auf das WLAN-Zeichen drücken,
+„Eltern-WebApp“ antippen und den QR-Code mit dem Handy scannen: dort Spotify einrichten.
 
 Der Plan steht in [docs/bauplan.md](docs/bauplan.md).
 

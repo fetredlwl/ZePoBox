@@ -1,0 +1,12 @@
+# Update der ZePoBox (holt das neueste Paket und spielt es ein). Läuft einmal und endet.
+# Der Benutzer zepobox darf genau diesen Dienst starten (polkit-Regel aus install.sh), sonst nichts.
+
+[Unit]
+Description=ZePoBox-Update
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/zepobox/update.sh
+TimeoutStartSec=20min

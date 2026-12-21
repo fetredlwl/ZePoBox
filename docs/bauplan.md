@@ -199,6 +199,14 @@ Grundlage: Handbuch und Code unseres Forks. Vorschlag, was übernommen wird:
 
 ## 6. Oberfläche am Display
 
+**Die Oberfläche ist ein Nachbau der MuPiBox (Fork), nichts Eigenes:** Kinder-Theme im km-Layout, Ansicht „Bühne“
+(ein großes Cover, kleinere daneben, Name darunter, Leiste), Kopfzeile mit „Weiterhören“, Reitern, „Läuft gerade“ und
+WLAN, Albumliste, Player mit Titelliste. Maße und Farben kommen aus `km-round2.scss`, `swiper.component` und
+`themes/sonnenhof.css`; die Handbuch-Bilder des Forks (`display-*.png`) sind die Vorlage. Nur eine Cover-Ansicht (die
+Bühne), zuerst nur das Theme „Sonnenhof“. Einstellungen mit WLAN und Bluetooth kommen als nächstes, ebenfalls wie
+in der MuPiBox. Der Schlaftimer wird wie dort nicht am Display gestellt, sondern über die Eltern-Webseite und Home
+Assistant.
+
 Es gelten dieselben Regeln aus Kindersicht wie im Fork:
 - Hinweise nur, wenn wirklich etwas nicht geht (z. B. Spotify spielt nicht), immer als Popup, nie als Leiste.
 - Unterseiten sehen aus wie die Startseite und der Player (gleicher Kopf, Cover, Theme).
@@ -207,11 +215,11 @@ Es gelten dieselben Regeln aus Kindersicht wie im Fork:
   Anfragen.
 - Namen auf der Namensleiste, nie direkt auf dem Hintergrundbild. Tippen auf einen Namen liest ihn vor (ab Stufe 4).
 
-**Auflösungen:** 1024×600 und 800×480 (vorhandene Boxen), dazu **480×320** (günstiges 3,5″-Display für die neue
-Box). Die Oberfläche skaliert. Bei 480×320 werden weniger Kacheln je Seite gezeigt, statt alles kleiner zu machen.
+**Auflösungen:** wie die MuPiBox gebaut für 800×480 (Waveshare 4,3″), 1024×600 bekommt mehr Rand. Ein
+480×320-Display passt zu diesem Layout nicht.
 
 **Automatische Prüfung:** Slint kann Seiten ohne Display als Bild rendern. Daraus wird das Gegenstück zu
-`tools/display-check`: Bildschirmfotos aller Seiten in allen drei Auflösungen und zwei Themes, mit Prüfregeln
+`tools/display-check`: Bildschirmfotos aller Seiten in beiden Auflösungen, mit Prüfregeln
 (nichts scrollt, Text nicht auf dem Hintergrund, ein Zurück). Läuft bei jedem Build.
 
 ## 6a. Hardware
@@ -230,7 +238,7 @@ vorhandenen Boxen passt also nicht. Möglichkeiten:
 
 | Display | Anschluss | Bewertung |
 |---|---|---|
-| 3,5″ SPI-Touch, 480×320 (ca. 20 €) | GPIO | billig, etwas träge, kleiner |
+| 3,5″ SPI-Touch, 480×320 (ca. 20 €) | GPIO | billig, etwas träge, kleiner; passt nicht zum MuPiBox-Layout (800×480) |
 | 4,3–5″ HDMI-Display mit USB-Touch (ca. 35–45 €) | Mini-HDMI + USB | fast wie bisher, braucht kurze Kabel/Adapter im Gehäuse |
 | DPI-Display (z. B. HyperPixel) | fast alle GPIO | belegt die I2S-Pins für den Verstärker, **ungeeignet** |
 
@@ -269,8 +277,12 @@ auf der Platine. Er braucht aber mehr Strom und sprengt das Budget.
 ### 7.1 Aufbau
 - **Zweite microSD-Karte** mit Raspberry Pi OS Lite (Trixie) und der Hörbox. Die MuPiBox-Karte bleibt unberührt.
   Testen nur, wenn das Kind die Box nicht braucht. Zurück auf die MuPiBox durch Kartentausch.
-- Display- und Audio-Einstellungen (`config.txt`-Zeilen für Display, I2S/MupiHAT) von der MuPiBox-Karte übernehmen.
-- **Pi Zero 2 W nachstellen** in `config.txt`: `arm_freq=1000` und `total_mem=512`.
+- Display- und Audio-Einstellungen (`config.txt`-Zeilen für Display, I2S/MupiHAT) setzt das Installationsskript
+  (`packaging/install.sh --display ws-43 --mupihat`), so wie der Fork sie setzt.
+- **Getestet wird auf dem Pi 3 B+**, bis das Endprodukt ordentlich getestet ist. Erst danach wird ein Zero gekauft
+  (entschieden 20.12.2026).
+- Wer vorab abschätzen will, wie es auf einem Zero läuft: in `config.txt` `arm_freq=1000` und `total_mem=512`
+  setzen. Das ist freiwillig und ersetzt den späteren Test auf dem Zero nicht.
 
 ### 7.2 Vergleichswert
 Vorher auf der laufenden MuPiBox messen (per SSH ausgeführt, die Ausgabe enthält nur das Pi-Modell,
@@ -279,7 +291,22 @@ Programmnamen und Zahlen):
 tr -d '\0' < /proc/device-tree/model; echo; free -m; ps -eo rss,pcpu,comm --sort=-rss | head -15
 ```
 
-### 7.3 Zielwerte für Stufe 1 (mit nachgestelltem Zero)
+**Gemessen am 20.12.2026 auf der Test-Box** (Raspberry Pi 3 Model B Plus Rev 1.3, 1 GB, MuPiBox-Fork):
+
+| | Wert |
+|---|---|
+| Speicher belegt | 621 von 953 MB, dazu **275 MB im Swap** (auf der SD-Karte) |
+| Chromium (11 Prozesse) | zusammen ca. 820 MB RSS (gemeinsam genutzte Seiten doppelt gezählt; real der größte Posten) |
+| Node (2 Prozesse) + PM2 | ca. 170 MB + 25 MB |
+| Spotify-Player | nicht unter den 15 größten Prozessen |
+
+Die MuPiBox braucht also mehr, als der Pi 3 B+ an Speicher hat. Der Rest wandert in den Swap auf der SD-Karte,
+das macht die Box träge. Chromium ist der Hauptverbraucher, wie erwartet. Ziel der ZePoBox: alles zusammen unter
+300 MB, ohne Swap.
+
+Die Test-Box hat WLAN mit 2,4 und 5 GHz. Für den Bluetooth-Test (7.3) wird sie auf 2,4 GHz festgelegt.
+
+### 7.3 Zielwerte für Stufe 1 (gemessen auf dem Pi 3 B+)
 
 | Messgröße | Ziel |
 |---|---|
@@ -291,6 +318,9 @@ tr -d '\0' < /proc/device-tree/model; echo; free -m; ps -eo rss,pcpu,comm --sort
 | Spotify-Start nach Tippen | < 3 s |
 | Bluetooth-Kopfhörer, 30 min Spotify über WLAN **nur 2,4 GHz** | keine hörbaren Aussetzer |
 
+Auf dem Pi 3 B+ gibt es mehr Reserven als auf dem Zero (1 GB statt 512 MB, schnellerer Prozessor). Die Werte gelten
+dort deshalb mit Abstand: Speicher deutlich unter 300 MB, damit auf dem Zero noch Luft bleibt.
+
 Für den Bluetooth-Test wird die Test-Box auf 2,4-GHz-WLAN festgelegt (wie beim Zero 2 W). Gibt es Aussetzer, ist ein
 Board mit 5-GHz-WLAN (Orange Pi Zero 2W, Radxa Zero 3W) die bessere Wahl für die neue Box. Deren WLAN-/Bluetooth-Treiber
 sind aber weniger erprobt als beim Raspberry Pi und müssen dann eigens getestet werden.
@@ -300,42 +330,44 @@ GPU ↔ Software, notfalls LVGL) oder als Ziel-Hardware den Radxa Zero 3W / Oran
 
 ## 8. Stufen
 
-**Stufe 0 – Grundlagen (kurz)**
-- Repository, Projektgerüst (angelegt 20.12.2026).
-- Build über **GitHub Actions**: baut bei jedem Push für den Pi (`aarch64`, Raspberry Pi OS Trixie), führt Tests und
-  Display-Prüfung (6) aus. So braucht der PC kein Docker und keinen Cross-Compiler. Zum Entwickeln am PC: Rust
-  (rustup) unter Windows, die Oberfläche läuft dort im Fenster.
-- Installationsskript für die Test-Karte (Pakete, PipeWire, Autostart als systemd-Dienst).
+Was genau fertig ist und was fehlt: [funktionsliste.md](funktionsliste.md). Installation zum Testen:
+[sd-karte.md](sd-karte.md).
+
+**Stufe 0 – Grundlagen** ✅ (20.12.2026)
+- Repository, Projektgerüst.
+- Build über **GitHub Actions** (`.github/workflows/build.yml`): baut bei jedem Push auf `main` auf einem
+  ARM-Rechner von GitHub für den Pi (`aarch64`, Raspberry Pi OS Trixie), prüft mit Clippy und Tests, zeichnet die
+  Display-Bilder (`zepobox --screenshots`, als Artefakt) und legt das Paket als Vorab-Release „dev“ ab.
+- Installationsskript für die Test-Karte (`packaging/install.sh`: Pakete, PipeWire, Rechte, systemd-Dienst).
+
+**Stufe 1 – Kern** ✅ (am PC; Messung auf der Box steht aus)
+- Startseite (Bühne), Player, Titelliste, Weiterhören, Lautstärke.
+- Schlaftimer, automatisches Ausschalten, Display aus (Ausschalten über die „Strom“-Schnittstelle, auf der
+  Test-Box über den MupiHAT).
+- Spotify über Soloist, Podcasts, ARD Sounds, Radio.
+
+**Stufe 2 – Rund um die Box** ✅ bis auf Spielzeit-Regeln
+- Display-Einstellungen wie im Fork: Netzwerk (WLAN mit Bildschirmtastatur), Bluetooth, Neustart/Ausschalten,
+  Eltern-WebApp (QR-Code mit Einmal-Anmeldung); „Hören mit“ Lautsprecher/Kopfhörer im Player.
+- Eltern-Seite im Aussehen der MuPiBox-App: Start, Spielzeit (Schlaftimer), Bibliothek (Link einfügen, ändern,
+  löschen, abspielen), Spotify-Assistent, Lautstärke/Hörschutz, Bluetooth, WLAN, automatisch ausschalten,
+  Passwort, Backup, Updates, Über die Box, Protokolle.
+- Offen: Tageslimits, Ruhezeiten, Sperrbildschirm.
 
 ### Updates
-- **Während der Entwicklung:** Ein Skript am PC holt den fertigen Build von GitHub und spielt ihn per SSH auf die
-  Test-Box (wie heute `tools/build-deploy.sh` im Fork).
-- **Später, im Alltag:** Jede freigegebene Version wird ein **GitHub-Release** (ein fertiges Programm-Archiv). Die
-  Box schaut regelmäßig nach, und die Eltern-Seite zeigt „Neue Version verfügbar → Installieren“. Das alte Programm
-  bleibt als Rückfall liegen; startet die neue Version nicht, schaltet die Box selbst zurück.
-- Damit die Box Releases ohne Anmeldung laden kann, muss das Repository dann **öffentlich** sein. Solange es privat
-  ist, gehen Updates nur über das Skript am PC.
-
-**Stufe 1 – Kern** → *danach Messung auf der Box, Entscheidung zur Hardware*
-- Startseite, Player, Fortsetzen, Lautstärke.
-- Schlaftimer, automatisches Ausschalten, Display aus (Ausschalten über die „Strom“-Schnittstelle, auf der Test-Box
-  über den MupiHAT).
-- Spotify über Soloist (+ Web API für Startposition), Podcasts, ARD Sounds.
-- Medienliste vorerst als Datei (aus erfundenen Beispieldaten oder aus dem Import).
-
-**Stufe 2 – Rund um die Box**
-- Eltern-Webseite mit Anmeldung, Inhalte verwalten, Import aus MuPiBox-Backup.
-- Hörschutz, Spielzeit, Ruhezeiten.
-- MupiHAT, Tasten/Drehregler, WLAN, Updates, Backup/Restore.
-- **Ab hier kann die Hörbox eine MuPiBox im Alltag ersetzen.**
+- Das Paket liegt als Vorab-Release „dev“ auf GitHub (öffentliches Repository, Laden ohne Anmeldung).
+- Die Eltern-Seite zeigt „Neue Version“ und startet auf Wunsch den Dienst `zepobox-update` (root). Der lädt das
+  Paket und spielt es mit dessen `install.sh --update` ein; die Optionen der ersten Installation
+  (`/etc/zepobox/install.conf`), Kacheln, Schlüssel und Einstellungen bleiben.
+- Von Hand: `sudo systemctl start zepobox-update`.
 
 **Stufe 3 – Fork-Funktionen**
-- Suche am Display, Vorrat, Wunschliste mit Home Assistant, Entdecken, Playlists.
-- Themes, Bluetooth, Hör-Verlauf, Offline-Folgen.
+- **Home Assistant** mit derselben Schnittstelle wie der Fork (`/api/ha/v1`, HTTPS, Kopplung), damit die
+  HA-Erweiterung passt. Danach Wunschliste mit HA.
+- Suche am Display, Vorrat, Entdecken, Playlists, Hör-Verlauf, Offline-Folgen, weitere Themes.
 
 **Stufe 4 – Feinschliff**
-- Sprachausgabe (falls der Zero es schafft), Handbuch, Soloist-Erneuerung automatisieren.
-- Hardware-Bauanleitung für die neue Box (Stückliste, Gehäuse).
+- Handbuch, Hardware-Bauanleitung für die neue Box (Stückliste, Gehäuse).
 
 ## 9. Risiken
 
@@ -350,12 +382,13 @@ GPU ↔ Software, notfalls LVGL) oder als Ziel-Hardware den Radxa Zero 3W / Oran
 
 ## 10. Offene Fragen
 
-1. **Pi-Modell der Test-Box:** mit dem Befehl aus 7.2 auslesen.
-2. **Display der neuen Box:** SPI 3,5″ oder HDMI 4,3–5″ (siehe 6a). Entscheidet sich nach der Messung in Stufe 1.
-3. **Soloist-Erneuerung:** Darf und kann die Box neue Versionen selbst laden? (Nutzungsbedingungen prüfen.)
+1. **Display der neuen Box:** SPI 3,5″ oder HDMI 4,3–5″ (siehe 6a). Entscheidet sich nach der Messung in Stufe 1.
+2. **Soloist-Erneuerung:** Darf und kann die Box neue Versionen selbst laden? (Nutzungsbedingungen prüfen.) Technisch
+   ist es eingebaut: die Box lädt den Build von Spotify, nach 30 Tagen beim Start einen frischen, bei Ablauf sofort.
 
 Geklärt am 20.12.2026: Radio kommt mit; Home Assistant bleibt; Telegram, MQTT und WLED entfallen; Test-Box hat
-MupiHAT und Waveshare 4,3″ DSI (800×480), Bedienung nur über Touch und den Ein-/Aus-Taster.
+MupiHAT und Waveshare 4,3″ DSI (800×480), Bedienung nur über Touch und den Ein-/Aus-Taster; getestet wird auf dem
+Pi 3 B+, ein Zero erst nach dem Test des Endprodukts.
 
 ## 11. Ordner und Repository
 

@@ -1,0 +1,241 @@
+//! Bluetooth-Kopfhörer über BlueZ (`bluetoothctl`): an/aus, gekoppelte Geräte, suchen, koppeln, entfernen,
+//! verbinden. Wie die Bluetooth-Seite der MuPiBox.
+//!
+//! Der Ton wechselt von selbst: Ist ein Kopfhörer verbunden, nimmt PipeWire ihn als Ausgang; wird er getrennt,
+//! spielt wieder der Lautsprecher. „Hören mit“ verbindet bzw. trennt deshalb nur den Kopfhörer.
+
+use std::time::Duration;
+
+use tokio::process::Command;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Device {
+    pub mac: String,
+    pub name: String,
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BtStatus {
+    pub powered: bool,
+    pub paired: Vec<Device>,
+}
+
+/// Nur echte Adressen (AA:BB:CC:DD:EE:FF) gehen an bluetoothctl
+pub fn valid_mac(mac: &str) -> bool {
+    let parts: Vec<&str> = mac.split(':').collect();
+    parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Farb-Codes und Eingabe-Aufforderungen aus der Ausgabe von bluetoothctl entfernen
+pub fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c != '\u{1}' && c != '\u{2}' && c != '\r' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Geräte aus `bluetoothctl devices …` („Device AA:BB:… Name“). Geräte ohne Namen (der Name ist die Adresse)
+/// sind für Eltern nicht zu erkennen und fallen weg.
+pub fn parse_devices(text: &str) -> Vec<Device> {
+    let mut out: Vec<Device> = Vec::new();
+    for line in strip_ansi(text).lines() {
+        // (Änderungen und gelöschte Geräte während der Suche sind keine Einträge)
+        if line.contains("[CHG]") || line.contains("[DEL]") {
+            continue;
+        }
+        let Some(at) = line.find("Device ") else { continue };
+        let rest = &line[at + 7..];
+        let mut parts = rest.splitn(2, ' ');
+        let mac = parts.next().unwrap_or_default().trim().to_string();
+        let name = parts.next().unwrap_or_default().trim().to_string();
+        if !valid_mac(&mac) || name.is_empty() || name.replace('-', ":") == mac {
+            continue;
+        }
+        if !out.iter().any(|d| d.mac == mac) {
+            out.push(Device { mac, name, connected: false });
+        }
+    }
+    out
+}
+
+/// Wert einer Zeile „Schlüssel: Wert“ aus `bluetoothctl show` / `info`
+pub fn field(text: &str, key: &str) -> Option<String> {
+    strip_ansi(text).lines().find_map(|l| l.trim().strip_prefix(key).and_then(|r| r.strip_prefix(':')).map(|v| v.trim().to_string()))
+}
+
+#[derive(Clone)]
+pub struct Bt {
+    simulated: bool,
+    sim: std::sync::Arc<std::sync::Mutex<SimBt>>,
+}
+
+struct SimBt {
+    powered: bool,
+    paired: Vec<Device>,
+}
+
+async fn run(args: &[&str], timeout: Duration) -> anyhow::Result<String> {
+    let out = tokio::time::timeout(timeout, Command::new("bluetoothctl").args(args).kill_on_drop(true).output())
+        .await
+        .map_err(|_| anyhow::anyhow!("bluetoothctl antwortet nicht"))??;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        anyhow::bail!("bluetoothctl {}: {}", args.first().unwrap_or(&""), strip_ansi(text.lines().last().unwrap_or_default()));
+    }
+    Ok(text)
+}
+
+impl Bt {
+    pub fn new(simulated: bool) -> Bt {
+        let sim = SimBt { powered: true, paired: vec![Device { mac: "00:11:22:33:44:55".into(), name: "Beispiel-Kopfhörer".into(), connected: false }] };
+        Bt { simulated, sim: std::sync::Arc::new(std::sync::Mutex::new(sim)) }
+    }
+
+    pub async fn status(&self) -> BtStatus {
+        if self.simulated {
+            let sim = self.sim.lock().expect("sim");
+            return BtStatus { powered: sim.powered, paired: if sim.powered { sim.paired.clone() } else { Vec::new() } };
+        }
+        let show = run(&["show"], Duration::from_secs(5)).await.unwrap_or_default();
+        let powered = field(&show, "Powered").as_deref() == Some("yes");
+        let mut paired = parse_devices(&run(&["devices", "Paired"], Duration::from_secs(5)).await.unwrap_or_default());
+        let connected = parse_devices(&run(&["devices", "Connected"], Duration::from_secs(5)).await.unwrap_or_default());
+        for d in &mut paired {
+            d.connected = connected.iter().any(|c| c.mac == d.mac);
+        }
+        BtStatus { powered, paired }
+    }
+
+    pub async fn set_power(&self, on: bool) -> anyhow::Result<()> {
+        if self.simulated {
+            self.sim.lock().expect("sim").powered = on;
+            return Ok(());
+        }
+        if on {
+            // (nach dem Start ist der Funk manchmal per rfkill gesperrt)
+            let _ = Command::new("rfkill").args(["unblock", "bluetooth"]).status().await;
+        }
+        run(&["power", if on { "on" } else { "off" }], Duration::from_secs(10)).await.map(|_| ())
+    }
+
+    /// Sucht neue Geräte (einige Sekunden) und gibt die noch nicht gekoppelten Kopfhörer und Lautsprecher zurück
+    pub async fn scan(&self) -> anyhow::Result<Vec<Device>> {
+        if self.simulated {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let sim = self.sim.lock().expect("sim");
+            let found = vec![Device { mac: "66:77:88:99:AA:BB".into(), name: "Beispiel-Lautsprecher".into(), connected: false }];
+            return Ok(found.into_iter().filter(|d| !sim.paired.iter().any(|p| p.mac == d.mac)).collect());
+        }
+        let _ = run(&["--timeout", "12", "scan", "on"], Duration::from_secs(20)).await;
+        let all = parse_devices(&run(&["devices"], Duration::from_secs(5)).await?);
+        let paired = parse_devices(&run(&["devices", "Paired"], Duration::from_secs(5)).await.unwrap_or_default());
+        let mut out = Vec::new();
+        for d in all.into_iter().filter(|d| !paired.iter().any(|p| p.mac == d.mac)) {
+            let info = run(&["info", &d.mac], Duration::from_secs(5)).await.unwrap_or_default();
+            // nur Geräte für Ton (Kopfhörer, Lautsprecher); unbekannte Art: zeigen, damit nichts fehlt
+            let icon = field(&info, "Icon").unwrap_or_default();
+            if icon.is_empty() || icon.starts_with("audio") {
+                out.push(d);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Koppeln, vertrauen (verbindet sich später von selbst) und verbinden
+    pub async fn pair(&self, mac: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(valid_mac(mac), "keine Bluetooth-Adresse");
+        if self.simulated {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let mut sim = self.sim.lock().expect("sim");
+            if !sim.paired.iter().any(|d| d.mac == mac) {
+                sim.paired.push(Device { mac: mac.into(), name: "Beispiel-Lautsprecher".into(), connected: true });
+            }
+            return Ok(());
+        }
+        run(&["--agent", "NoInputNoOutput", "--timeout", "25", "pair", mac], Duration::from_secs(35)).await?;
+        run(&["trust", mac], Duration::from_secs(10)).await?;
+        self.connect(mac).await
+    }
+
+    pub async fn connect(&self, mac: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(valid_mac(mac), "keine Bluetooth-Adresse");
+        if self.simulated {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            for d in &mut self.sim.lock().expect("sim").paired {
+                d.connected = d.mac == mac;
+            }
+            return Ok(());
+        }
+        let text = run(&["--timeout", "15", "connect", mac], Duration::from_secs(25)).await?;
+        if strip_ansi(&text).contains("Failed") {
+            anyhow::bail!("nicht verbunden");
+        }
+        Ok(())
+    }
+
+    pub async fn disconnect(&self, mac: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(valid_mac(mac), "keine Bluetooth-Adresse");
+        if self.simulated {
+            for d in &mut self.sim.lock().expect("sim").paired {
+                d.connected = false;
+            }
+            return Ok(());
+        }
+        run(&["disconnect", mac], Duration::from_secs(10)).await.map(|_| ())
+    }
+
+    pub async fn remove(&self, mac: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(valid_mac(mac), "keine Bluetooth-Adresse");
+        if self.simulated {
+            self.sim.lock().expect("sim").paired.retain(|d| d.mac != mac);
+            return Ok(());
+        }
+        run(&["remove", mac], Duration::from_secs(10)).await.map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macs() {
+        assert!(valid_mac("00:1A:2b:33:44:55"));
+        assert!(!valid_mac("00:1A:2b:33:44"));
+        assert!(!valid_mac("--help"));
+        assert!(!valid_mac("00:1A:2b:33:44:5G"));
+    }
+
+    #[test]
+    fn devices_from_output() {
+        let text = "\u{1b}[0;94m[bluetooth]\u{1b}[0m# Device 00:11:22:33:44:55 Kopfhörer Lumi\nDevice 66:77:88:99:AA:BB 66-77-88-99-AA-BB\nDevice 66:77:88:99:AA:CC\nDevice 00:11:22:33:44:55 Kopfhörer Lumi\n[CHG] Device 11:22:33:44:55:66 RSSI: -60\n[NEW] Device 11:22:33:44:55:66 Box\n";
+        let list = parse_devices(text);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "Kopfhörer Lumi");
+        assert_eq!(list[1].mac, "11:22:33:44:55:66");
+        assert_eq!(list[1].name, "Box");
+    }
+
+    #[test]
+    fn fields() {
+        let show = "Controller AA:BB:CC:DD:EE:FF (public)\n\tName: box\n\tPowered: yes\n";
+        assert_eq!(field(show, "Powered").as_deref(), Some("yes"));
+        assert_eq!(field(show, "Pairable"), None);
+    }
+}
