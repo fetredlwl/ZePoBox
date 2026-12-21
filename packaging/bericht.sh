@@ -66,6 +66,17 @@ nm() { timeout 10 nmcli "$@" 2>&1; }
 	dmesg 2>/dev/null | grep -iE 'brcm|wlan|firmware|rtl|rtw|mt7|8821|8188|8192|80211|regdom|drm|vc4|dsi|panel|backlight|touch|ft5|under-?voltage' | tail -n 60
 
 	echo
+	echo "== Anzeige-Modus (Auflösung, Takt, Bildwiederholrate)"
+	for c in /sys/class/drm/card*-*; do
+		[ -f "${c}/status" ] || continue
+		[ "$(cat "${c}/status" 2>/dev/null)" = connected ] || continue
+		echo "${c##*/}: $(tr '\n' ' ' < "${c}/modes" 2>/dev/null)"
+	done
+	# (Debug-Dateisystem: tatsächlicher Modus und Takte; „mode:“ = Name, Hz, Pixeltakt kHz, Zeilen- und Bildtakte)
+	grep -hE '^[[:space:]]*(crtc\[|mode:|enable=|active=)' /sys/kernel/debug/dri/*/state 2>/dev/null | head -n 20
+	grep -iE 'dsi|pixel|plld|pllh' /sys/kernel/debug/clk/clk_summary 2>/dev/null | head -n 20
+
+	echo
 	echo "== ZePoBox (nur Anzeige und WLAN)"
 	journalctl -b -u zepobox.service --no-pager -o short-monotonic 2>/dev/null \
 		| grep -iE 'zepobox [0-9]|wlan|wps|nmcli|empfänger|anzeige|display|slint|egl|gbm|drm|kms|render|femtovg|panic|backlight' | tail -n 80
