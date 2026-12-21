@@ -1,6 +1,6 @@
 # Funktionsliste: ZePoBox gegenüber dem MuPiBox-Fork
 
-Stand: 21.12.2026. Grundlage: Handbuch des Forks (Inhaltsverzeichnis), die Seiten der Eltern-App (`schema.json`),
+Stand: 22.12.2026. Grundlage: Handbuch des Forks (Inhaltsverzeichnis), die Seiten der Eltern-App (`schema.json`),
 die Display-Seiten (`frontend-box`), die Display-Prüfung (`tools/display-check`, Regeln R1–R18) und die
 Home-Assistant-Schnittstelle (`ha/ha-api.ts`). Maßstab: **wie bei der MuPiBox**; anders nur, wenn es einfacher,
 leichter zu bedienen oder stabiler ist.
@@ -31,7 +31,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Einrichtungsassistent einer neuen Box: Willkommen, WLAN, Name, Update, Handy (QR-Code), Fertig | ✅ | neu (gibt es im Fork nicht): keine Installationsdatei, kein SSH; Stand bleibt über Neustarts erhalten |
 | Sortieren durch langes Drücken (R18) | 🧩 | im Fork ein Schalter, ab Werk aus; ZePoBox sortiert wie der Fork ab Werk (A–Z) |
 | Spielzeit: Sperrbildschirm, Restzeit-Chip | ✅ | wie im Fork (km-Theme): schlafendes Maskottchen, Sanduhr bzw. „Zzz“, Uhrzeit links oben (mit „Uhrzeit nicht abgeglichen“), WLAN-Zeichen hält zu den Einstellungen; Restzeit oben rechts ab 10 min farbig |
-| Suche am Display (Spotify, Podcasts, ARD, Radio, Wünsche, Playlists) | 🧩 | Stufe 3; Spotify-Suche braucht die Web API mit Anmeldung |
+| Suche am Display (Spotify, Podcasts, ARD, Radio, Wünsche, Playlists) | 🧩 | Stufe 3; offen ist die Entscheidung, ob Kinder am Display im Internet suchen dürfen (im Fork ohne Freigabe der Eltern) |
 | Themes | ✅ | 19 Themes: Sonnenhof (ab Werk), die 17 Farb-Themes der MuPiBox im km-Aufbau (Blau, Schokolade, Kino, Signalgelb, Dunkel, Dunkelrot, Tiefblau, Grün, Hell, Mint, Orange, Rosa, Lila, Rot, Vintage, Holz, Weihnachten; ohne Hintergrundbild, mit Leiste oben und Fläche hinter den Player-Knöpfen wie im Fork) und die Weltkugel mit eigenem Hintergrundbild (das Foto im Fork darf nicht weitergegeben werden). Bild-Themes mit Figuren (Dinoland, Weltraum …) und Themes mit geschützten Figuren (Spider-Man, Pikachu …) bewusst nicht |
 | Display aus, Ausschalten ohne Wiedergabe, Schlaftimer | ✅ | Schlaftimer wie im Fork aus Eltern-Seite/HA |
 | Akku-Anzeige | ➖ | neue Box hat keinen Akku |
@@ -47,7 +47,9 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Bibliothek: Inhalte verwalten (Liste, ändern, löschen, abspielen) | ✅ | Reihenfolge A–Z nach Künstler wie am Display |
 | Bibliothek: Link einfügen (Spotify-Album/-Playlist, Podcast-Feed, ARD-Sendung, Radio) | ✅ | erkennt die Art am Link, holt Name und Cover |
 | Bibliothek: Podcasts suchen, ARD-Sendungen suchen, Radiosender suchen | ✅ | im Blatt „Hinzufügen“ (Reiter Link · Podcast · ARD Audiothek · Radio); Quellen wie im Fork: Apple-Verzeichnis (DE), ARD-Audiothek-Suche, radio-browser.info nur mit geprüften Sendern, die die Box spielt |
-| Bibliothek: Auf Spotify suchen, Sync | 🧩 | Stufe 3 (Web API) |
+| Bibliothek: Auf Spotify suchen | ✅ | Künstler, Alben, Playlists, Podcasts; eigene „App“ bei Spotify mit Schritt-für-Schritt-Einrichtung und Kopier-Knöpfen |
+| Spotify: Konto verbinden, Smart-Sync | ✅ | wie im Fork: Playlists mit Präfix (ab Werk „ZePoBox“) landen als Kacheln auf der Box, je Album bzw. Podcast; Rubrik aus dem Namen der Playlist oder `[zepobox:category=…]`; Abstand 5 min–4 h, „Jetzt abgleichen“; von den Eltern gelöschte Einträge kommen nicht wieder (zurückholbar). Rücksprung von Spotify über `spotify.html` auf dem eigenen Webspace (Spotify verlangt https), sonst Adresse einfügen |
+| Spotify: Künstler-Abos („Verwaltete Inhalte“) | ✅ | wie im Fork: alle Alben eines Künstlers, wahlweise Folge von–bis, neue kommen von selbst; geht ohne verbundenes Konto |
 | Spotify einrichten (Assistent, Bauplan 3.1a) | ✅ | Schlüssel einfügen, Soloist startet neu, Seite wird grün, sobald gekoppelt |
 | Einrichtung fortsetzen (nach dem QR-Code einer neuen Box) | ✅ | neu: Liste Spotify, Inhalte, Passwort; „Einrichtung abschließen“ schaltet das Display auf die Startseite |
 | Bibliothek › Ideen: Inhalte auf die Box bringen | ✅ | neu: Anleitung je Quelle (Spotify, ARD Audiothek, Podcast, Radio) mit „Link einfügen“; Kacheln einer MuPiBox übernehmen (`data.json` hochladen) |
@@ -55,10 +57,12 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Spielzeit: Tageslimits, Ruhezeiten | ✅ | wie im Fork: Minuten je Wochentag (0 = gesperrt), Tageswechsel-Stunde, Nachlauf (sofort / Titel / Album, höchstens 5 min–3 h; Podcasts dürfen die Folge beenden, Radio stoppt sofort), Ausblenden über 20 s; Zeitfenster mit Bezeichnung, auch über Mitternacht; „Ruhe sofort“, „Sperren aufheben“, „+ Bonus-Zeit“; Zähler übersteht einen Neustart |
 | Einstellungen › Lautstärke (Start, Höchst) | ✅ | Hörschutz |
 | Einstellungen › Automatisch ausschalten, Display aus | ✅ | |
+| Einstellungen › Display & Bedienung | ✅ | Helligkeit (ab Werk 100 %), „Abends dunkler“ (von–bis, eigene Helligkeit), Rubriken am Display ausblenden; Drehung und Auflösung entfallen (ein Display-Modell) |
+| Start: Sofort-Aktionen (+15 min, Ruhe sofort, Durchsage) | ✅ | wie im Fork; Durchsage spricht die Box laut (pico2wave) |
 | Einstellungen › Bluetooth, WLAN | ✅ | dieselben Funktionen wie am Display |
 | Einstellungen › Home Assistant (Kopplung) | ✅ | wie im Fork: Schalter, Schlüssel kopieren, „Koppeln erlauben (60 s)“, Gekoppelt-Liste mit „Entfernen“ |
 | Einstellungen › Passwort | ✅ | auch: alle anderen Geräte abmelden |
-| Einstellungen › Backup (herunterladen, einspielen) | ✅ | Medienliste, Einstellungen, Weiterhören (ohne Passwort und Schlüssel) |
+| Einstellungen › Backup (herunterladen, einspielen) | ✅ | Medienliste, Einstellungen, Weiterhören, Spielzeit, Smart-Sync und Künstler-Abos (ohne Passwort, Schlüssel und Spotify-Zugang) |
 | Einstellungen › Updates | ✅ | eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten |
 | Einstellungen › Neu starten & Ausschalten, Über die Box, Protokolle | ✅ | |
 | Einstellungen › Zustand & Fehlerberichte (Diagnose) | ✅ | neu (nicht im Fork): Ampel je Bereich, Befunde der letzten 7 Tage mit Tipp, Diagnose-Datei herunterladen; anonyme, verschlüsselte Fehlerberichte (Vorgabe an, bei der Einrichtung einmal gefragt, abschaltbar); „Problem jetzt melden“ sendet einmal sofort, auch wenn das automatische Senden aus ist. Konzept: `docs/diagnose-konzept.md` |
@@ -106,11 +110,13 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 | Home Assistant | aus, bis die Eltern es einschalten; nur Heimnetz, nur HTTPS (TLS 1.2/1.3, eigene CA der Box); Koppeln nur 60 s nach „Koppeln erlauben“ und mit dem Code vom Display, nach 5 falschen Codes Schluss; Rechte „Nachrichten“ und „Ausschalten“ nur nach „Alles erlauben“ am Display; Token zufällig, gespeichert nur als SHA-256 (0600); unbekannte Rechte werden nicht vergeben |
 | Ansagen | ein Text, der mit „-“ beginnt, wird nie zur Option von pico2wave/espeak-ng |
 | Spielzeit | gesperrt nimmt die Box nichts Neues an – auch nicht über die Eltern-Seite oder Home Assistant (Antwort 409); Pause, Stopp und Lautstärke gehen immer; Regeln werden auf der Box geprüft (Uhrzeiten, Grenzen, Bezeichnung ohne Steuerzeichen, höchstens 80 Zeichen) |
-| Tests | `cargo test`: u. a. die ganze Eltern-Seite von außen (ohne Anmeldung, falsche Adresse, ohne CSRF-Token, zu große Anfragen, schlechte Links) |
+| Spotify-Konto | dauerhafter Zugang nur für die Box lesbar (0600), nie angezeigt, nie im Backup; Verbinden nur mit einmaligem `state` (15 min) und Rücksprung nur zu Heimnetz-Adressen; neue Client ID trennt das Konto |
+| Fremde Inhalte | Antworten fremder Server (Feeds, Cover, Suche) nur bis zu einer festen Größe; Bilder mit riesigen Abmessungen werden nicht ausgepackt; Folgen nur mit http(s)-Adresse |
+| Gleichzeitiges Speichern | Medienliste mit Stand: Speichern auf altem Stand wird abgewiesen (der Spotify-Abgleich überschreibt nichts) |
+| Tests | siehe [testkonzept.md](testkonzept.md): `cargo test` (u. a. die ganze Eltern-Seite von außen), Browser-Test jeder Seite bei jedem Build, RustSec-Prüfung der Bibliotheken |
 | Bekannt | WLAN-Passwort und Soloist-Schlüssel stehen beim Start von `nmcli`/Soloist kurz in der Prozessliste (nur für Benutzer der Box sichtbar) |
 
 ## Noch offen (eigene Stufen)
 
-1. Wunschliste mit Freigabe über Home Assistant.
-2. Suche am Display und Spotify-Suche (brauchen die Spotify Web API mit Anmeldung), Sortieren (R18; im Fork
-   ab Werk aus).
+1. Suche am Display (Entscheidung offen, siehe oben), Sortieren (R18; im Fork ab Werk aus).
+2. Wunschliste mit Freigabe (im Fork nicht gefunden; nur bei Bedarf).
