@@ -75,6 +75,10 @@ nm() { timeout 10 nmcli "$@" 2>&1; }
 	# (Debug-Dateisystem: tatsächlicher Modus und Takte; „mode:“ = Name, Hz, Pixeltakt kHz, Zeilen- und Bildtakte)
 	grep -hE '^[[:space:]]*(crtc\[|mode:|enable=|active=)' /sys/kernel/debug/dri/*/state 2>/dev/null | head -n 20
 	grep -iE 'dsi|pixel|plld|pllh' /sys/kernel/debug/clk/clk_summary 2>/dev/null | head -n 20
+	for b in /sys/class/backlight/*; do
+		[ -e "${b}/brightness" ] || continue
+		echo "Licht ${b##*/}: Helligkeit $(cat "${b}/brightness" 2>/dev/null) von $(cat "${b}/max_brightness" 2>/dev/null), bl_power $(cat "${b}/bl_power" 2>/dev/null)"
+	done
 
 	echo
 	echo "== ZePoBox (nur Anzeige und WLAN)"

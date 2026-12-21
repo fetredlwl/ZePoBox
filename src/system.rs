@@ -108,13 +108,24 @@ pub fn set_backlight(on: bool, simulated: bool) {
     let Ok(dir) = std::fs::read_dir("/sys/class/backlight") else { return };
     for entry in dir.flatten() {
         let path: PathBuf = entry.path();
+        let max = std::fs::read_to_string(path.join("max_brightness")).unwrap_or_else(|_| "255".into());
+        let max = max.trim();
+        if on {
+            // Immer volle Helligkeit (wie die MuPiBox mit 100 %): Nach dem Einschalten steht das Licht oft
+            // gedimmt, und gedimmt flackert die Beleuchtung des Waveshare-Displays sichtbar
+            let before = std::fs::read_to_string(path.join("brightness")).unwrap_or_default();
+            if before.trim() != max {
+                log::info!("Display-Licht: Helligkeit {} von {max}, stelle auf {max} ({})", before.trim(), path.display());
+                if let Err(e) = std::fs::write(path.join("brightness"), max) {
+                    log::warn!("Display-Licht: Helligkeit nicht gesetzt ({}): {e}", path.display());
+                }
+            }
+        }
         // bl_power: 0 = an, 4 = aus
         if std::fs::write(path.join("bl_power"), if on { "0" } else { "4" }).is_ok() {
             continue;
         }
-        let max = std::fs::read_to_string(path.join("max_brightness")).unwrap_or_else(|_| "255".into());
-        let value = if on { max.trim().to_string() } else { "0".into() };
-        if let Err(e) = std::fs::write(path.join("brightness"), value) {
+        if !on && let Err(e) = std::fs::write(path.join("brightness"), "0") {
             log::debug!("{}: {e}", path.display());
         }
     }
