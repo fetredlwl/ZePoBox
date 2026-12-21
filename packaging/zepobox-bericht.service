@@ -1,0 +1,10 @@
+# ZePoBox: Bericht für die Fehlersuche auf die Boot-Partition schreiben (siehe bericht.sh)
+[Unit]
+Description=ZePoBox: Bericht für die Fehlersuche
+After=zepobox.service NetworkManager.service
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/opt/zepobox/bericht.sh

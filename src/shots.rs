@@ -150,6 +150,7 @@ fn wifi() -> WifiData {
             net("Nachbar-WLAN", 2, false, true, ""),
             NetData { ssid: "Gast".into(), bars: 1, secured: false, current: false, saved: false, detail: String::new() },
         ],
+        hint: String::new(),
     }
 }
 

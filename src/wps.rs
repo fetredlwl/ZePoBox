@@ -45,6 +45,8 @@ pub enum WpsError {
     Cancelled,
     /// Mehrere Router gleichzeitig im WPS-Modus
     Overlap,
+    /// Kein WLAN-Empfänger bereit (oder wpa_supplicant kennt keinen)
+    NoDevice,
     /// Sonst etwas (Router lehnt ab, wpa_supplicant nicht erreichbar, …)
     Failed(String),
 }
@@ -56,13 +58,15 @@ impl WpsError {
             WpsError::Cancelled => None,
             WpsError::Timeout => Some("Kein Router hat sich gemeldet.\nIst WPS am Router eingeschaltet?"),
             WpsError::Overlap => Some("Gerade sind mehrere Router im WPS-Modus.\nBitte in zwei Minuten noch einmal."),
-            WpsError::Failed(_) => Some("WPS hat nicht geklappt.\nBitte das WLAN von Hand wählen."),
+            WpsError::NoDevice => Some(crate::net::NO_DEVICE),
+            WpsError::Failed(_) => Some("WPS hat nicht geklappt.\nBitte das WLAN aus der Liste wählen."),
         }
     }
 }
 
-/// Wartet auf die WPS-Taste am Router. `cancel`: Abbrechen am Display.
-pub async fn push_button(iface: &str, simulated: bool, cancel: oneshot::Receiver<()>) -> Result<Credentials, WpsError> {
+/// Wartet auf die WPS-Taste am Router. `ifaces`: die WLAN-Empfänger, der beste zuerst (der erste, den
+/// wpa_supplicant kennt, wartet). `cancel`: Abbrechen am Display.
+pub async fn push_button(ifaces: &[String], simulated: bool, cancel: oneshot::Receiver<()>) -> Result<Credentials, WpsError> {
     if simulated {
         // Am PC: nach 4 s „meldet sich“ ein erfundener Router
         return tokio::select! {
@@ -72,7 +76,21 @@ pub async fn push_button(iface: &str, simulated: bool, cancel: oneshot::Receiver
     }
     let conn = zbus::Connection::system().await.map_err(fail)?;
     let root = zbus::Proxy::new(&conn, SERVICE, ROOT, SERVICE).await.map_err(fail)?;
-    let path: OwnedObjectPath = root.call("GetInterface", &(iface,)).await.map_err(fail)?;
+    let mut path: Option<OwnedObjectPath> = None;
+    for iface in ifaces {
+        match root.call("GetInterface", &(iface.as_str(),)).await {
+            Ok(p) => {
+                log::info!("WPS: warte über {iface}");
+                path = Some(p);
+                break;
+            }
+            Err(e) => log::warn!("WPS: {iface} nicht bereit: {e}"),
+        }
+    }
+    let Some(path) = path else {
+        log::warn!("WPS: kein Empfänger bereit ({})", ifaces.join(", "));
+        return Err(WpsError::NoDevice);
+    };
     let wps = zbus::Proxy::new(&conn, SERVICE, path, WPS).await.map_err(fail)?;
 
     // Zugangsdaten nur melden, nicht selbst speichern (NetworkManager bekommt sie gleich von der Box)
@@ -113,7 +131,11 @@ async fn run(wps: &zbus::Proxy<'_>, cancel: oneshot::Receiver<()>) -> Result<Cre
                 let (name, args): (String, HashMap<String, OwnedValue>) = msg.body().deserialize().map_err(fail)?;
                 match name.as_str() {
                     "pbc-overlap" => return Err(WpsError::Overlap),
-                    "fail" => return Err(WpsError::Failed(format!("Router lehnt ab ({})", args.keys().cloned().collect::<Vec<_>>().join(", ")))),
+                    "fail" => {
+                        // (nur Fehlernummern, nie Zugangsdaten)
+                        let detail: Vec<String> = args.iter().map(|(k, v)| format!("{k}={v:?}")).collect();
+                        return Err(WpsError::Failed(format!("Router lehnt ab ({})", detail.join(", "))));
+                    }
                     // „success“ kommt nach den Zugangsdaten; „m2d“: Router noch nicht bereit, weiter warten
                     _ => {}
                 }

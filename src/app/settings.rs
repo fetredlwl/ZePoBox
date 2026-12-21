@@ -38,6 +38,8 @@ pub struct SettingsState {
     pub net: Status,
     pub networks: Vec<Network>,
     pub loading: bool,
+    /// Warum die Suche nichts gebracht hat (für das Display)
+    pub scan_hint: String,
     pub form: Option<WifiForm>,
     pub bt: BtStatus,
     pub found: Vec<Device>,
@@ -187,6 +189,7 @@ impl App {
             ip: s.net.ip.clone(),
             gateway: s.net.gateway.clone(),
             rows,
+            hint: s.scan_hint.clone(),
         }));
     }
 
@@ -266,9 +269,15 @@ impl App {
         self.ui.send(UiMsg::Wps(crate::wps::WAIT.as_secs() as u32));
         let (net, tx, simulated) = (self.net.clone(), self.internal.clone(), self.config.simulate);
         tokio::spawn(async move {
-            let iface = if simulated { "wlan0".to_string() } else { net::Net::wifi_device().await };
+            // (alle Empfänger, der beste zuerst; der erste, den wpa_supplicant kennt, wartet auf den Router)
+            let ifaces: Vec<String> = if simulated {
+                vec!["wlan0".to_string()]
+            } else {
+                net.radio_on().await;
+                net::Net::wifi_devices().await.into_iter().filter(net::Device::usable).map(|d| d.name).collect()
+            };
             let msg = |m| Internal::Settings(m);
-            match crate::wps::push_button(&iface, simulated, cancel_rx).await {
+            match crate::wps::push_button(&ifaces, simulated, cancel_rx).await {
                 Ok(c) => {
                     let _ = tx.send(msg(SettingsMsg::WpsGot(c.ssid.clone())));
                     let secured = !c.key.is_empty();
@@ -409,8 +418,18 @@ impl App {
                 self.settings.loading = false;
                 self.ui.send(UiMsg::WifiLoading(false));
                 match result {
-                    Ok(list) => self.settings.networks = list,
-                    Err(e) => log::warn!("WLAN-Liste: {e}"),
+                    Ok(list) => {
+                        self.settings.scan_hint.clear();
+                        self.settings.networks = list;
+                    }
+                    Err(e) => {
+                        log::warn!("WLAN-Liste: {e}");
+                        self.settings.scan_hint = [net::NO_DEVICE, net::BLOCKED]
+                            .into_iter()
+                            .find(|own| e.contains(own))
+                            .unwrap_or("Die Suche hat nicht geklappt. „Suchen“ tippen.")
+                            .to_string();
+                    }
                 }
                 self.push_wifi();
             }
@@ -429,7 +448,7 @@ impl App {
                     }
                     Err(e) => {
                         log::warn!("WLAN verbinden: {e}");
-                        self.popup(&format!("Mit „{ssid}“ hat es nicht geklappt.\nStimmt das Passwort?"));
+                        self.popup(&net::connect_error_text(&e, &ssid));
                         self.refresh_net();
                     }
                 }

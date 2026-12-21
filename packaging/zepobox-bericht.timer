@@ -1,0 +1,10 @@
+# ZePoBox: zwei Minuten nach dem Start, dann alle fünf Minuten ein frischer Bericht
+[Unit]
+Description=ZePoBox: Bericht für die Fehlersuche (Zeitplan)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

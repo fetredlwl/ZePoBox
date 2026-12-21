@@ -1185,6 +1185,8 @@ export component AppWindow inherits Window {
     in property <string> wifi-gateway;
     in property <[NetRow]> wifi-rows;
     in property <bool> wifi-loading;
+    // Warum keine Netze in der Liste stehen (leer: der übliche Satz)
+    in property <string> wifi-hint;
     in property <string> form-title;
     in-out property <string> form-ssid;
     in-out property <string> form-password;
@@ -2440,7 +2442,7 @@ export component AppWindow inherits Window {
             if root.wifi-rows.length == 0: Text {
                 y: 30px;
                 width: parent.width;
-                text: root.wifi-loading ? "Suche Netze …" : "Keine Netze gefunden. „Suchen“ tippen.";
+                text: root.wifi-loading ? "Suche Netze …" : root.wifi-hint != "" ? root.wifi-hint : "Keine Netze gefunden. „Suchen“ tippen.";
                 color: D.muted;
                 font-size: 16px;
                 horizontal-alignment: center;

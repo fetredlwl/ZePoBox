@@ -162,6 +162,8 @@ pub struct WifiData {
     pub ip: String,
     pub gateway: String,
     pub rows: Vec<NetData>,
+    /// Warum die Liste leer ist (leer: nichts Besonderes)
+    pub hint: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -552,6 +554,7 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_wifi_detail(d.detail.into());
             w.set_wifi_ip(d.ip.into());
             w.set_wifi_gateway(d.gateway.into());
+            w.set_wifi_hint(d.hint.into());
             w.set_wifi_rows(model(
                 d.rows
                     .into_iter()

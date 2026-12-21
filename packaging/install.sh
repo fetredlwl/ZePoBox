@@ -74,6 +74,9 @@ apt-get install -y -q --no-install-recommends \
 	network-manager bluez rfkill espeak-ng \
 	gpiod polkitd ca-certificates curl tar \
 	libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri
+# Firmware für WLAN-Sticks (Realtek, MediaTek, Atheros); ohne sie bleibt ein Stick stumm, obwohl der Treiber da ist
+apt-get install -y -q --no-install-recommends firmware-realtek firmware-misc-nonfree firmware-atheros 2>/dev/null \
+	|| warnung "Firmware für WLAN-Sticks nicht verfügbar (non-free-firmware fehlt in den Paketquellen?)"
 # Freundlichere Stimme für Ansagen (aus „non-free“; fehlt sie, spricht espeak-ng)
 apt-get install -y -q --no-install-recommends libttspico-utils 2>/dev/null || echo "(pico2wave nicht verfügbar, es spricht espeak-ng)"
 
@@ -211,6 +214,7 @@ grep -qE '^[[:space:]]*dtoverlay=vc4-kms-v3d' "${NEU}" || KMS_FEHLT=1
 	if [ "${MUPIHAT}" = 1 ]; then
 		echo "# MupiHAT: Verstärker MAX98357A über I2S, Strom aus nach dem Herunterfahren (KILL an GPIO 4)"
 		echo "dtparam=i2c_arm=on"
+		echo "dtparam=i2c_arm_baudrate=50000"
 		echo "dtoverlay=max98357a,sdmode-pin=16"
 		echo "dtoverlay=i2s-mmap"
 		grep -qE '^[[:space:]]*dtoverlay=.*gpio-(poweroff|shutdown)' "${NEU}" || echo "dtoverlay=gpio-poweroff,gpiopin=4,active_low=1"
@@ -225,6 +229,41 @@ else
 	echo "unverändert"
 fi
 rm -f "${NEU}"
+# MupiHAT: I2C für Programme freigeben (Ladechip unter 0x6b, wie in der MuPiBox)
+if [ "${MUPIHAT}" = 1 ]; then
+	echo i2c-dev > /etc/modules-load.d/zepobox-mupihat.conf
+else
+	rm -f /etc/modules-load.d/zepobox-mupihat.conf
+fi
+
+# Kein Text auf dem Display: Meldungen beim Hochfahren auf eine unsichtbare Konsole (tty3), kein Logo, kein
+# blinkender Cursor, und die Konsole schaltet das Display nie von selbst dunkel. (Über die serielle Schnittstelle
+# bleibt alles lesbar.)
+CMDLINE="$(dirname "${BOOT_CONFIG}")/cmdline.txt"
+if [ -f "${CMDLINE}" ]; then
+	[ -f "${CMDLINE}.vor-zepobox" ] || cp -p "${CMDLINE}" "${CMDLINE}.vor-zepobox"
+	ZEILE=$(head -n 1 "${CMDLINE}" | tr -d '\r')
+	NEUE_ZEILE=""
+	for wort in ${ZEILE}; do
+		case "${wort}" in
+			console=tty[0-9]*) wort="console=tty3" ;;
+		esac
+		NEUE_ZEILE="${NEUE_ZEILE:+${NEUE_ZEILE} }${wort}"
+	done
+	for wort in console=tty3 quiet loglevel=3 logo.nologo vt.global_cursor_default=0 consoleblank=0 \
+		systemd.show_status=false rd.systemd.show_status=false udev.log_level=3 rd.udev.log_level=3; do
+		schluessel=${wort%%=*}
+		case " ${NEUE_ZEILE} " in
+			*" ${schluessel}="* | *" ${schluessel} "*) ;;
+			*) NEUE_ZEILE="${NEUE_ZEILE} ${wort}" ;;
+		esac
+	done
+	if [ "${NEUE_ZEILE}" != "${ZEILE}" ]; then
+		printf '%s\n' "${NEUE_ZEILE}" > "${CMDLINE}"
+		NEUSTART=1
+		echo "cmdline.txt: Startmeldungen ausgeblendet (alte Fassung: ${CMDLINE}.vor-zepobox)"
+	fi
+fi
 
 # Schalter für die Anzeige (am PC auf der Boot-Partition der Karte zu ändern, ohne SSH); bleibt bei Updates erhalten
 ANZEIGE_DATEI="$(dirname "${BOOT_CONFIG}")/zepobox-anzeige.txt"
@@ -267,11 +306,20 @@ systemctl enable zepobox-funk.service
 # Auf dem Handy reicht „http://zepobox.local“ (Avahi ist auf Raspberry Pi OS dabei)
 einschalten avahi-daemon.service 2>/dev/null || true
 systemctl enable zepobox.service
-# Kein Anmeldebildschirm auf dem Display
+# Kein Anmeldebildschirm auf dem Display (auch nicht, wenn die Box einmal neu startet)
 if [ "${ABBILD}" = 1 ]; then
 	systemctl disable getty@tty1.service 2>/dev/null || true
 else
 	systemctl disable --now getty@tty1.service 2>/dev/null || true
+fi
+systemctl mask getty@tty1.service autovt@tty1.service 2>/dev/null || true
+# Bericht für die Fehlersuche ohne Netz: alle paar Minuten eine Textdatei auf der Boot-Partition
+# (am PC lesbar; WLAN-Namen und Adressen geschwärzt)
+if [ -f "${ARBEIT}/inhalt/bericht.sh" ]; then
+	install -m 0755 "${ARBEIT}/inhalt/bericht.sh" /opt/zepobox/bericht.sh
+	install -m 0644 "${ARBEIT}/inhalt/zepobox-bericht.service" "${ARBEIT}/inhalt/zepobox-bericht.timer" /etc/systemd/system/
+	systemctl daemon-reload
+	einschalten zepobox-bericht.timer 2>/dev/null || true
 fi
 
 if [ "${ABBILD}" = 1 ]; then

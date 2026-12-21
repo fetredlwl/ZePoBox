@@ -68,6 +68,7 @@ jobs:
           cp target/release/zepobox dist/
           cp packaging/zepobox.service packaging/config.example.toml packaging/media.example.json dist/
           cp packaging/install.sh packaging/update.sh packaging/zepobox-update.service dist/
+          cp packaging/bericht.sh packaging/zepobox-bericht.service packaging/zepobox-bericht.timer dist/
           echo "${GITHUB_SHA::7}" > dist/VERSION
           tar -czf zepobox-aarch64.tar.gz -C dist .
           ls -l zepobox-aarch64.tar.gz

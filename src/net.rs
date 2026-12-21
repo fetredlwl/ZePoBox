@@ -1,8 +1,10 @@
 //! WLAN über NetworkManager (`nmcli`): Netze in Reichweite, verbinden, Passwort ändern, vergessen, Adresse der Box.
 //!
-//! Wie die WLAN-Seite der MuPiBox, aber nur für das eingebaute WLAN (die neue Box hat kein LAN und keinen
-//! zweiten Adapter). `nmcli` wird immer mit getrennten Argumenten aufgerufen, nie über eine Shell; Namen und
-//! Passwörter werden vorher geprüft und nie ins Protokoll geschrieben.
+//! Wie die WLAN-Seite der MuPiBox. Hat die Box mehrere WLAN-Empfänger (eingebaut und ein USB-Stick, wie in den
+//! alten Boxen), sucht sie mit allen und verbindet über den, der das Netz am besten hört; sonst gilt der USB-Stick
+//! zuerst (er steckt meist, weil der eingebaute im Gehäuse zu schlecht empfängt). `nmcli` wird immer mit
+//! getrennten Argumenten aufgerufen, nie über eine Shell; Namen und Passwörter werden vorher geprüft und nie ins
+//! Protokoll geschrieben.
 
 use std::time::Duration;
 
@@ -19,8 +21,30 @@ pub struct Network {
     pub current: bool,
     /// Gespeichert (die Box verbindet sich von selbst); Name der Verbindung in NetworkManager
     pub saved: Option<String>,
+    /// Der Empfänger, der das Netz am besten hört
+    pub device: Option<String>,
 }
 
+/// Ein WLAN-Empfänger der Box
+#[derive(Debug, Clone, PartialEq)]
+pub struct Device {
+    pub name: String,
+    /// Zustand laut NetworkManager („connected“, „disconnected“, „unavailable“, …)
+    pub state: String,
+    /// Steckt am USB (Stick mit eigener Antenne)
+    pub usb: bool,
+}
+
+impl Device {
+    /// NetworkManager kann damit suchen und verbinden
+    pub fn usable(&self) -> bool {
+        !matches!(self.state.as_str(), "unavailable" | "unmanaged")
+    }
+}
+
+/// Meldungen für das Display, wenn das WLAN selbst nicht geht (nicht ein einzelnes Netz)
+pub const NO_DEVICE: &str = "Die Box findet keinen WLAN-Empfänger.\nIst der WLAN-Stick eingesteckt?";
+pub const BLOCKED: &str = "Der WLAN-Empfänger ist ausgeschaltet.\nBitte die Box einmal neu starten.";
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Status {
     pub host: String,
@@ -65,8 +89,8 @@ pub fn split_terse(line: &str) -> Vec<String> {
     fields
 }
 
-/// Netze aus `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list`: je Name einmal (das stärkste Signal),
-/// versteckte Netze ohne Namen weg, nach Signal sortiert
+/// Netze aus `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY,DEVICE device wifi list`: je Name einmal (das stärkste
+/// Signal, über alle Empfänger), versteckte Netze ohne Namen weg, nach Signal sortiert
 pub fn parse_scan(text: &str) -> Vec<Network> {
     let mut out: Vec<Network> = Vec::new();
     for line in text.lines() {
@@ -80,11 +104,15 @@ pub fn parse_scan(text: &str) -> Vec<Network> {
             signal: f[2].trim().parse().ok().map(|s: u8| s.min(100)),
             secured: !f[3].trim().is_empty() && f[3].trim() != "--",
             saved: None,
+            device: f.get(4).map(|d| d.trim().to_string()).filter(|d| !d.is_empty()),
         };
         match out.iter_mut().find(|n| n.ssid == net.ssid) {
             Some(n) => {
                 n.current |= net.current;
-                n.signal = n.signal.max(net.signal);
+                if net.signal > n.signal {
+                    n.signal = net.signal;
+                    n.device = net.device.clone().or(n.device.take());
+                }
                 n.secured |= net.secured;
             }
             None => out.push(net),
@@ -101,6 +129,45 @@ pub fn parse_connections(text: &str) -> Vec<String> {
         .filter(|f| f.len() >= 2 && f[1] == "802-11-wireless")
         .map(|f| f[0].clone())
         .collect()
+}
+
+/// WLAN-Empfänger aus `nmcli -t -f DEVICE,TYPE,STATE device` (`usb`: steckt der Empfänger am USB?), sortiert:
+/// verbunden vor bereit vor nicht bereit, bei Gleichstand der USB-Stick zuerst
+pub fn parse_devices(text: &str, usb: impl Fn(&str) -> bool) -> Vec<Device> {
+    let mut list: Vec<Device> = text
+        .lines()
+        .map(split_terse)
+        .filter(|f| f.len() >= 3 && f[1] == "wifi" && !f[0].is_empty())
+        .map(|f| Device { usb: usb(&f[0]), name: f[0].clone(), state: f[2].clone() })
+        .collect();
+    list.sort_by_key(|d| (!d.state.starts_with("connected"), !d.usable(), !d.usb));
+    list
+}
+
+/// Ein Satz für das Display, wenn das Verbinden nicht geklappt hat (aus der Meldung von nmcli)
+pub fn connect_error_text(error: &str, ssid: &str) -> String {
+    for own in [NO_DEVICE, BLOCKED] {
+        if error.contains(own) {
+            return own.into();
+        }
+    }
+    let e = error.to_lowercase();
+    if e.contains("no wi-fi device") || e.contains("not available") || e.contains("radio") {
+        return NO_DEVICE.into();
+    }
+    if e.contains("no network with ssid") || e.contains("could not be found") || e.contains("not found") {
+        return format!("„{ssid}“ ist nicht in Reichweite.\nStimmt der Name genau, auch Groß- und Kleinschreibung?");
+    }
+    if e.contains("timeout") || e.contains("timed out") || e.contains("antwortet nicht") {
+        return format!("„{ssid}“ antwortet nicht.\nSteht die Box nah genug am Router?");
+    }
+    format!("Mit „{ssid}“ hat es nicht geklappt.\nStimmt das Passwort?")
+}
+
+/// Steckt der Netzwerk-Empfänger am USB?
+fn is_usb(device: &str) -> bool {
+    std::fs::read_link(format!("/sys/class/net/{device}/device/subsystem"))
+        .is_ok_and(|p| p.file_name().is_some_and(|n| n == "usb"))
 }
 
 /// Adresse und Router aus `nmcli -t -f GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY device show wlan0`
@@ -162,16 +229,60 @@ impl Net {
         Net { simulated, sim: std::sync::Arc::new(std::sync::Mutex::new(sim)) }
     }
 
-    pub async fn wifi_device() -> String {
-        if let Ok(text) = run(&["-t", "-f", "DEVICE,TYPE", "device"], Duration::from_secs(5)).await {
-            for line in text.lines() {
-                let f = split_terse(line);
-                if f.len() >= 2 && f[1] == "wifi" {
-                    return f[0].clone();
-                }
+    /// Alle WLAN-Empfänger, der beste zuerst (siehe `parse_devices`)
+    pub async fn wifi_devices() -> Vec<Device> {
+        match run(&["-t", "-f", "DEVICE,TYPE,STATE", "device"], Duration::from_secs(5)).await {
+            Ok(text) => parse_devices(&text, is_usb),
+            Err(e) => {
+                log::warn!("WLAN-Empfänger: {e:#}");
+                Vec::new()
             }
         }
-        "wlan0".into()
+    }
+
+    /// Der Empfänger, über den die Box gerade ins Netz geht (oder gehen würde)
+    pub async fn wifi_device() -> String {
+        Self::wifi_devices().await.into_iter().next().map(|d| d.name).unwrap_or_else(|| "wlan0".into())
+    }
+
+    /// WLAN in NetworkManager einschalten (falls es aus ist: dann sieht kein Empfänger ein Netz)
+    pub async fn radio_on(&self) {
+        if self.simulated {
+            return;
+        }
+        if let Ok(text) = run(&["radio", "wifi"], Duration::from_secs(5)).await
+            && text.trim() != "enabled"
+        {
+            log::info!("WLAN war ausgeschaltet ({}), schalte ein", text.trim());
+            if let Err(e) = run(&["radio", "wifi", "on"], Duration::from_secs(10)).await {
+                log::warn!("WLAN einschalten: {e:#}");
+            }
+            // (die Empfänger brauchen einen Moment, bis sie suchen können)
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    }
+
+    /// Alle Empfänger bereit? Sonst die passende Meldung
+    async fn ready_devices(&self) -> anyhow::Result<Vec<Device>> {
+        self.radio_on().await;
+        let devices = Self::wifi_devices().await;
+        if devices.is_empty() {
+            anyhow::bail!(NO_DEVICE);
+        }
+        if !devices.iter().any(Device::usable) {
+            log::warn!(
+                "WLAN-Empfänger nicht bereit: {}",
+                devices.iter().map(|d| format!("{} {}", d.name, d.state)).collect::<Vec<_>>().join(", ")
+            );
+            anyhow::bail!(BLOCKED);
+        }
+        Ok(devices)
+    }
+
+    /// Netze in Reichweite über alle Empfänger (`rescan`: neu suchen lassen)
+    async fn scan(rescan: &str) -> anyhow::Result<Vec<Network>> {
+        let text = run(&["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY,DEVICE", "device", "wifi", "list", "--rescan", rescan], Duration::from_secs(30)).await?;
+        Ok(parse_scan(&text))
     }
 
     pub async fn status(&self) -> Status {
@@ -223,19 +334,35 @@ impl Net {
             list.sort_by_key(|n| (!n.current, std::cmp::Reverse(n.signal)));
             return Ok(list);
         }
-        let mut list = parse_scan(
-            &run(
-                &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", if rescan { "yes" } else { "auto" }],
-                Duration::from_secs(30),
-            )
-            .await?,
-        );
+        let devices = self.ready_devices().await?;
+        let mut list = match Self::scan(if rescan { "yes" } else { "auto" }).await {
+            Ok(list) => list,
+            // (gleich nach einer Suche lehnt NetworkManager eine neue ab: dann die letzte Liste)
+            Err(e) => {
+                log::info!("WLAN-Suche: {e:#}");
+                Self::scan("no").await?
+            }
+        };
+        // Gleich nach dem Start sucht der Empfänger oft noch: kurz warten und noch einmal nachsehen
+        for _ in 0..3 {
+            if !list.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            list = Self::scan("auto").await.unwrap_or_default();
+        }
+        if list.is_empty() {
+            log::warn!(
+                "WLAN: kein Netz gefunden mit {}",
+                devices.iter().map(|d| format!("{} ({}, {})", d.name, d.state, if d.usb { "USB" } else { "eingebaut" })).collect::<Vec<_>>().join(", ")
+            );
+        }
         let saved = parse_connections(&run(&["-t", "-f", "NAME,TYPE", "connection", "show"], Duration::from_secs(5)).await?);
         for name in saved {
             let ssid = self.ssid_of(&name).await.unwrap_or_else(|| name.clone());
             match list.iter_mut().find(|n| n.ssid == ssid) {
                 Some(n) => n.saved = Some(name),
-                None => list.push(Network { ssid, signal: None, secured: true, current: false, saved: Some(name) }),
+                None => list.push(Network { ssid, signal: None, secured: true, current: false, saved: Some(name), device: None }),
             }
         }
         Ok(list)
@@ -258,7 +385,11 @@ impl Net {
             }
             return Ok(());
         }
-        let dev = Self::wifi_device().await;
+        let devices = self.ready_devices().await?;
+        // Über den Empfänger, der das Netz am besten hört; hört es keiner (versteckt oder gerade nicht gefunden),
+        // über den besten Empfänger und mit aktiver Suche nach dem Namen
+        let seen = Self::scan("no").await.unwrap_or_default().into_iter().find(|n| n.ssid == ssid);
+        let dev = seen.as_ref().and_then(|n| n.device.clone()).unwrap_or_else(|| devices[0].name.clone());
         match saved {
             Some(name) => {
                 if secured {
@@ -271,6 +402,9 @@ impl Net {
                 let mut args = vec!["--wait", "40", "device", "wifi", "connect", ssid];
                 if secured {
                     args.extend(["password", password]);
+                }
+                if seen.is_none() {
+                    args.extend(["hidden", "yes"]);
                 }
                 args.extend(["ifname", &dev]);
                 if let Err(e) = run(&args, Duration::from_secs(45)).await {
@@ -308,12 +442,16 @@ mod tests {
 
     #[test]
     fn scan_list() {
-        let text = " :Nachbar:40:WPA2\n*:Haus:70:WPA2 WPA3\n :Haus:80:WPA2\n ::90:WPA2\n :Offen:20:\n :Offen2:10:--\n";
+        let text = " :Nachbar:40:WPA2:wlan0\n*:Haus:70:WPA2 WPA3:wlan0\n :Haus:80:WPA2:wlan1\n ::90:WPA2:wlan0\n :Offen:20::wlan1\n :Offen2:10:--:wlan1\n";
         let list = parse_scan(text);
         assert_eq!(list.len(), 4);
         assert_eq!(list[0].ssid, "Haus");
         assert!(list[0].current);
         assert_eq!(list[0].signal, Some(80));
+        // der Empfänger mit dem besseren Signal
+        assert_eq!(list[0].device.as_deref(), Some("wlan1"));
+        // (ohne Feld DEVICE wie früher)
+        assert_eq!(parse_scan(" :Alt:50:WPA2\n")[0].device, None);
         assert!(!list.iter().find(|n| n.ssid == "Offen").unwrap().secured);
         assert!(!list.iter().find(|n| n.ssid == "Offen2").unwrap().secured);
     }
@@ -325,6 +463,29 @@ mod tests {
         assert_eq!((c.as_str(), ip.as_str(), gw.as_str()), ("Haus", "192.168.1.5", "192.168.1.1"));
         let (c, ip, _) = parse_device("GENERAL.CONNECTION:--\nIP4.GATEWAY:--\n");
         assert!(c.is_empty() && ip.is_empty());
+    }
+
+    #[test]
+    fn devices_usb_first() {
+        let text = "wlan0:wifi:disconnected\np2p-dev-wlan0:wifi-p2p:disconnected\nwlan1:wifi:disconnected\neth0:ethernet:unavailable\nlo:loopback:unmanaged\n";
+        let list = parse_devices(text, |d| d == "wlan1");
+        assert_eq!(list.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["wlan1", "wlan0"]);
+        // verbunden geht vor, nicht bereit kommt zuletzt
+        let list = parse_devices("wlan0:wifi:connected\nwlan1:wifi:disconnected\n", |d| d == "wlan1");
+        assert_eq!(list[0].name, "wlan0");
+        let list = parse_devices("wlan0:wifi:disconnected\nwlan1:wifi:unavailable\n", |d| d == "wlan1");
+        assert_eq!(list[0].name, "wlan0");
+        assert!(!list[1].usable());
+    }
+
+    #[test]
+    fn connect_errors() {
+        assert!(connect_error_text("nmcli --wait: Error: No network with SSID 'Haus' found.", "Haus").contains("nicht in Reichweite"));
+        assert!(connect_error_text("Error: Connection activation failed: Secrets were required, but not provided.", "Haus").contains("Passwort"));
+        assert!(connect_error_text("Error: Timeout expired (40 seconds)", "Haus").contains("antwortet nicht"));
+        assert_eq!(connect_error_text("Error: No Wi-Fi device found.", "Haus"), NO_DEVICE);
+        assert_eq!(connect_error_text(NO_DEVICE, "Haus"), NO_DEVICE);
+        assert_eq!(connect_error_text(&format!("x: {BLOCKED}"), "Haus"), BLOCKED);
     }
 
     #[test]

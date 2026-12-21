@@ -103,6 +103,7 @@ echo Europe/Berlin > "${WURZEL}/etc/timezone"
 # WLAN-Land Deutschland (sonst bleibt das WLAN gesperrt oder auf wenige Kanäle beschränkt)
 CMDLINE="${WURZEL}/boot/firmware/cmdline.txt"
 grep -q 'cfg80211.ieee80211_regdom=' "${CMDLINE}" || sed -i '1 s/$/ cfg80211.ieee80211_regdom=DE/' "${CMDLINE}"
+hinweis "cmdline.txt fertig: $(cat "${CMDLINE}")"
 for f in "${WURZEL}"/var/lib/systemd/rfkill/*wlan; do
 	if [ -e "${f}" ]; then echo 0 > "${f}"; fi
 done
