@@ -21,6 +21,9 @@ MEHR_PLATZ=1536M # für die Pakete der Box; beim ersten Start wächst das System
 [ "$(uname -m)" = aarch64 ] || { echo "Nur auf einem ARM-Rechner (aarch64)." >&2; exit 1; }
 
 schritt() { echo; echo "== $*"; }
+# Auf GitHub als Hinweis in der Zusammenfassung zeigen (lesbar ohne Anmeldung)
+hinweis() { echo "$*"; [ -z "${GITHUB_ACTIONS:-}" ] || echo "::notice title=Abbild::$*"; }
+trap 'echo "::error title=Abbild fehlgeschlagen::Zeile ${LINENO}: ${BASH_COMMAND}"' ERR
 
 ARBEIT=$(mktemp -d)
 WURZEL="${ARBEIT}/wurzel"
@@ -75,9 +78,9 @@ chmod 0755 "${WURZEL}/usr/sbin/policy-rc.d"
 # Kennung der Maschine so lassen, wie Raspberry Pi OS sie ausliefert (leer: entsteht beim ersten Start)
 cp -a "${WURZEL}/etc/machine-id" "${ARBEIT}/machine-id"
 
-echo "Grundlage: $(cat "${ARBEIT}/grundlage")"
-echo "Erster Start: $(cat "${WURZEL}/boot/firmware/cmdline.txt")"
-chroot "${WURZEL}" dpkg-query -W -f='${Package} ${Version}\n' cloud-init userconf-pi raspberrypi-sys-mods 2>/dev/null || true
+hinweis "Grundlage: $(cat "${ARBEIT}/grundlage")"
+hinweis "cmdline.txt: $(cat "${WURZEL}/boot/firmware/cmdline.txt")"
+hinweis "Pakete: $(chroot "${WURZEL}" dpkg-query -W -f='${Package} ${Version}, ' cloud-init userconf-pi raspberrypi-sys-mods 2>/dev/null || true)"
 
 # ------------------------------------------------------------------------------------------------
 schritt "ZePoBox installieren"
@@ -98,7 +101,9 @@ echo Europe/Berlin > "${WURZEL}/etc/timezone"
 # WLAN-Land Deutschland (sonst bleibt das WLAN gesperrt oder auf wenige Kanäle beschränkt)
 CMDLINE="${WURZEL}/boot/firmware/cmdline.txt"
 grep -q 'cfg80211.ieee80211_regdom=' "${CMDLINE}" || sed -i '1 s/$/ cfg80211.ieee80211_regdom=DE/' "${CMDLINE}"
-for f in "${WURZEL}"/var/lib/systemd/rfkill/*wlan; do [ -e "${f}" ] && echo 0 > "${f}"; done
+for f in "${WURZEL}"/var/lib/systemd/rfkill/*wlan; do
+	if [ -e "${f}" ]; then echo 0 > "${f}"; fi
+done
 # Keine Frage nach Benutzer und Tastatur beim ersten Start: Die Box bedient man am Display,
 # nicht an einer Konsole. (Wer doch SSH möchte, richtet es im Imager unter „Anpassung“ ein.)
 chroot "${WURZEL}" systemctl mask userconfig.service 2>/dev/null || true
@@ -121,8 +126,8 @@ if find "${WURZEL}/var/lib/zepobox" -type f ! -name media.json ! -name '80-zepob
 	exit 1
 fi
 
-echo "Eingeschaltet: $(ls "${WURZEL}/etc/systemd/system/multi-user.target.wants" | tr '\n' ' ')"
-echo "ZePoBox-Version: $(cat "${WURZEL}/opt/zepobox/VERSION")"
+hinweis "Eingeschaltet: $(ls "${WURZEL}/etc/systemd/system/multi-user.target.wants" | tr '\n' ' ')"
+hinweis "ZePoBox-Version: $(cat "${WURZEL}/opt/zepobox/VERSION"), Größe: $(du -sh --apparent-size "${ZIEL}" | cut -f1)"
 grep -A20 '^# >>> ZePoBox' "${WURZEL}/boot/firmware/config.txt"
 
 for m in boot/firmware dev/pts dev proc sys run; do umount "${WURZEL}/${m}"; done
