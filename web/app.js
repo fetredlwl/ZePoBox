@@ -71,7 +71,7 @@ const AREAS = [
 ]
 const PAGES = {
   start: { title: '', render: pageStart },
-  spielzeit: { title: 'Spielzeit', render: pageSleep },
+  spielzeit: { title: 'Spielzeit', render: pagePlaytime },
   bibliothek: { title: 'Bibliothek', render: pageLibrary },
   einstellungen: { title: 'Einstellungen', render: pageSettings },
   spotify: { parent: 'bibliothek', title: 'Spotify einrichten', icon: 'music', render: pageSpotify },
@@ -107,6 +107,12 @@ function go(id) {
 }
 window.addEventListener('popstate', () => (location.hash.startsWith('#login=') ? boot() : route()))
 
+// Ein Finger liegt gerade auf der Seite: dann nichts neu zeichnen (der Tipp ginge sonst ins Leere)
+let pressing = false
+addEventListener('pointerdown', () => (pressing = true), true)
+addEventListener('pointerup', () => (pressing = false), true)
+addEventListener('pointercancel', () => (pressing = false), true)
+
 function every(ms, fn) {
   const t = setInterval(fn, ms)
   app.timers.add(t)
@@ -123,6 +129,7 @@ async function route() {
   const id = currentId()
   renderChrome(id)
   const main = $('#content')
+  delete main.dataset.html
   main.innerHTML = '<div class="loading"><p>Lade …</p></div>'
   try {
     await PAGES[id].render(main)
@@ -204,6 +211,7 @@ const newId = () => [...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.
 function paint(root = document) {
   for (const r of $$('input[type="range"]', root)) r.style.setProperty('--fill', `${((r.value - r.min) / (r.max - r.min || 1)) * 100}%`)
   for (const i of $$('[data-pct]', root)) i.style.width = `${i.dataset.pct}%`
+  for (const i of $$('[data-hpct]', root)) i.style.height = `${i.dataset.hpct}%`
 }
 new MutationObserver(() => paint()).observe(document.body, { childList: true, subtree: true })
 
@@ -402,6 +410,24 @@ const SPOTIFY_TEXT = {
   broken: 'geht gerade nicht',
 }
 
+// Spielzeit auf der Startseite (wie die Kacheln „Heute gehört“ und „Ruhezeit“ im Fork); ein Tipp führt hin
+function ptTiles(p) {
+  if (!p) return ''
+  const tiles = []
+  if (p.limit_enabled) {
+    const used = Math.floor(p.used_seconds / 60)
+    const left = Math.ceil(p.remaining_seconds / 60)
+    const pct = p.limit_minutes > 0 ? Math.min(100, (used / p.limit_minutes) * 100) : 100
+    tiles.push(`<button class="tile-card" id="tile-spielzeit" data-go="spielzeit"><span class="tile-head">${icon('time', 16)}Heute gehört</span><span class="tile-val">${used} von ${p.limit_minutes} min</span>
+      <span class="tile-bar" data-kind="${left <= 10 ? 'warn' : 'accent'}"><i data-pct="${pct}"></i></span></button>`)
+  }
+  if (p.quiet_enabled || p.block_source === 'override') {
+    const val = p.block_source === 'override' ? 'Ruhe sofort' : p.in_window ? (p.quiet_label || 'läuft') : p.next_window ? `ab ${p.next_window}` : 'heute keine mehr'
+    tiles.push(`<button class="tile-card" id="tile-quiet" data-go="spielzeit"><span class="tile-head">${icon('moon', 16)}Ruhezeit</span><span class="tile-val">${esc(val)}</span></button>`)
+  }
+  return tiles.join('')
+}
+
 let startBusy = false
 async function refreshStart() {
   const main = $('#content')
@@ -413,16 +439,21 @@ async function refreshStart() {
   startBusy = false
   if (!s || currentId() !== 'start') return
   const spotifyWarn = s.spotify !== 'ready' && s.spotify !== 'off' && s.spotify !== 'starting'
-  main.innerHTML = `
+  const html = `
     ${spotifyWarn ? `<button class="notice-body notice" data-go="spotify">${icon('music', 20)}<span><b>Spotify: ${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</b><small>Hier tippen, um Spotify einzurichten.</small></span></button>` : ''}
     ${nowCard(s)}
     ${sleepCard(s)}
     <div class="tiles">
+      ${ptTiles(s.playtime)}
       <div class="tile-card" id="tile-wlan"><span class="tile-head">${icon('wifi', 16)}WLAN</span><span class="tile-val">${esc(s.ssid || 'nicht verbunden')}</span><small class="help">${esc(s.ip)}</small></div>
       <div class="tile-card"><span class="tile-head">${icon('music', 16)}Spotify</span><span class="tile-val">${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</span></div>
       <div class="tile-card"><span class="tile-head">${icon('phones', 16)}Hören mit</span><span class="tile-val">${esc(s.headphones || 'Lautsprecher')}</span></div>
-      <div class="tile-card" id="tile-quiet"><span class="tile-head">${icon('vol', 16)}Lautstärke</span><span class="tile-val">${s.volume} % <small class="help">(max. ${s.volume_max} %)</small></span></div>
+      <div class="tile-card" id="tile-vol"><span class="tile-head">${icon('vol', 16)}Lautstärke</span><span class="tile-val">${s.volume} % <small class="help">(max. ${s.volume_max} %)</small></span></div>
     </div>`
+  // (nur bei einer Änderung neu: sonst ginge ein Tipp ins Leere, wenn der Knopf gerade ersetzt wird)
+  if (main.dataset.html === html || pressing) return
+  main.dataset.html = html
+  main.innerHTML = html
   renderChrome('start')
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
   wireNow(main)
@@ -433,20 +464,360 @@ async function pageStart() {
   every(3000, refreshStart)
 }
 
-/* ---------- Spielzeit ---------- */
+/* ---------- Spielzeit (wie im Fork: Ring „Heute“, Sofort-Aktionen, Schlaftimer, Tageslimits, Ruhezeiten) ---------- */
 
-async function pageSleep(main) {
-  const draw = async () => {
-    if (currentId() !== 'spielzeit') return
-    const s = await loadSnap()
-    if (!s) return
-    main.innerHTML = `${sleepCard(s)}${card('', `<div class="navlist">${navRow('autoaus')}</div>`, 'nav-card')}
-      ${note('Ruhezeiten und Tageslimits kommen in einer späteren Version.')}`
-    wireNow(main)
-    for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+const DAY_SHORT = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
+const DAY_LONG = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag']
+const GRACE = [
+  ['stop', 'Sofort stoppen'],
+  ['track', 'Titel zu Ende spielen'],
+  ['album', 'Album zu Ende spielen'],
+]
+const GRACE_MAX = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180]
+const graceMaxText = (m) => (m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`)
+const hhmmOf = (secs) => new Date(secs * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+const pt = { rules: null, status: null, capMin: 30 }
+
+async function loadPlaytime() {
+  const r = await api('/api/playtime')
+  if (!r.ok) throw new Error(errText(r))
+  pt.rules = r.body.rules
+  pt.status = r.body.status
+}
+
+async function savePlaytime(rules, okText) {
+  const r = await api('/api/playtime', { method: 'PUT', body: rules })
+  if (!r.ok) {
+    toast(errText(r), 'info')
+    return false
   }
-  await draw()
-  every(5000, draw)
+  pt.rules = rules
+  if (r.body?.status) pt.status = r.body.status
+  toast(okText)
+  return true
+}
+
+// der Ring von heute: Minuten übrig vom Limit, und was die Box gerade sonst anhält
+function drawRing(hero, s) {
+  const st = pt.status || {}
+  const now = Date.now() / 1000
+  const limited = !!st.limit_enabled
+  const used = Math.floor((st.used_seconds || 0) / 60)
+  const left = limited ? Math.ceil((st.remaining_seconds || 0) / 60) : null
+  const pct = limited ? (st.limit_minutes > 0 ? Math.min(1, used / st.limit_minutes) : 1) : 0
+  const blocked = st.state === 'blocked' && st.block_source === 'playtime'
+  const kind = blocked ? 'danger' : limited && left <= 10 ? 'warn' : 'accent'
+  const r = 54
+  const len = 2 * Math.PI * r
+  const chips = []
+  if (st.block_until > now) chips.push(['danger', `Ruhe sofort bis ${hhmmOf(st.block_until)}`])
+  else if (st.allow_until > now) chips.push(['ok', `Sperren aufgehoben bis ${hhmmOf(st.allow_until)}`])
+  if (st.quiet_enabled && st.in_window) chips.push(['warn', `Ruhezeit${st.quiet_label ? ` · ${st.quiet_label}` : ''}`])
+  else if (st.quiet_enabled && st.next_window) chips.push(['', `Ruhezeit ab ${st.next_window}`])
+  if (st.state === 'grace') chips.push(['warn', 'Läuft noch zu Ende'])
+  if (s?.sleep_left) chips.push(['', `Schlaftimer: noch ${Math.ceil(s.sleep_left / 60)} min`])
+  const override = st.block_until > now || st.allow_until > now
+  const html = `<div class="ring-wrap">
+      <svg class="ring" viewBox="0 0 128 128" aria-hidden="true"><circle cx="64" cy="64" r="${r}" class="ring-bg"/>
+        <circle cx="64" cy="64" r="${r}" class="ring-fg" data-kind="${kind}" stroke-dasharray="${len}" stroke-dashoffset="${len * (1 - pct)}"/></svg>
+      <div class="ring-text">${limited ? `<b>${left}</b><small>min übrig</small>` : `<b>${used}</b><small>min gehört</small>`}</div>
+    </div>
+    <div class="ring-side"><h2>Heute</h2>
+      <p class="ring-line">${limited ? `${used} von ${st.limit_minutes} min gehört${blocked ? ' – aufgebraucht' : ''}` : 'Kein Tageslimit aktiv'}</p>
+      <div class="chips">${chips.map(([k, t]) => `<span class="chip${k ? ` ${k}` : ''}">${esc(t)}</span>`).join('')}</div>
+      ${override ? `<button class="btn sm" id="ov-clear">${st.block_until > now ? 'Ruhe beenden' : 'Aufhebung beenden'}</button>` : ''}
+    </div>`
+  // (nur bei einer Änderung neu: sonst ginge ein Tipp ins Leere, wenn der Knopf gerade ersetzt wird)
+  if (hero.dataset.html === html || pressing) return
+  hero.dataset.html = html
+  hero.innerHTML = html
+  const clear = $('#ov-clear', hero)
+  if (clear) clear.onclick = () => ptAction('clear', 0, 'Beendet – es gelten wieder die normalen Zeiten')
+}
+
+async function ptAction(action, minutes, okText) {
+  const r = await api('/api/playtime/action', { method: 'POST', body: { action, minutes } })
+  toast(r.ok ? okText : errText(r), r.ok ? 'ok' : 'info')
+  if (r.ok && r.body?.status) pt.status = r.body.status
+  refreshPlaytime()
+}
+
+function capMinutes(main) {
+  const m = Math.floor(Number($('#cap-min', main).value))
+  if (!Number.isFinite(m) || m < 1 || m > 1440) {
+    toast('Bitte 1 bis 1440 Minuten eintragen', 'info')
+    return null
+  }
+  pt.capMin = m
+  return m
+}
+
+const selectField = (key, label, text, help = '') =>
+  `<div class="field"><label>${esc(label)}</label><button class="input select-btn" data-select="${key}"><span>${esc(text)}</span>${icon('chevron', 18)}</button>${help ? `<small>${esc(help)}</small>` : ''}</div>`
+const toggleRow = (key, label, on) =>
+  `<div class="row"><span class="lbl"><b>${esc(label)}</b></span><label class="switch"><input type="checkbox" data-toggle="${key}" ${on ? 'checked' : ''} aria-label="${esc(label)}"><span></span></label></div>`
+
+// Auswahl in einem Blatt (wie openSelect im Fork)
+function openOptions(label, options, current, onPick) {
+  openSheet(
+    `<h2>${esc(label)}</h2><div class="opts" role="listbox">${options
+      .map(([v, t]) => `<button class="opt" role="option" aria-selected="${v === current}" data-v="${esc(String(v))}"><span>${esc(t)}</span>${v === current ? icon('check', 18) : ''}</button>`)
+      .join('')}</div>`,
+    (sheet, close) => {
+      for (const b of $$('.opt', sheet)) {
+        b.onclick = () => {
+          close()
+          const v = options.find(([x]) => String(x) === b.dataset.v)?.[0]
+          if (v !== undefined && v !== current) onPick(v)
+        }
+      }
+    },
+  )
+}
+
+function renderDays(rules) {
+  const today = (new Date().getDay() + 6) % 7
+  const vals = rules.limit.minutes
+  const max = Math.max(60, ...vals)
+  return `<div class="days">${DAY_SHORT.map(
+    (n, i) => `<button class="day${i === today ? ' today' : ''}" data-day="${i}" aria-label="${DAY_LONG[i]}: ${vals[i]} Minuten"><span class="col"><i data-hpct="${(vals[i] / max) * 100}"></i></span><b>${n}</b><span>${vals[i]}</span></button>`,
+  ).join('')}</div>`
+}
+
+function openDay(i, main) {
+  openSheet(
+    `<h2>${DAY_LONG[i]}</h2><div class="field"><label for="day-min">Minuten (0 = gesperrt)</label>
+      <div class="input-wrap"><input class="input has-unit" id="day-min" type="number" inputmode="numeric" min="0" max="1440" value="${pt.rules.limit.minutes[i]}"><span class="unit">min</span></div></div>
+     <div class="btns"><button class="btn" data-close>Abbrechen</button><button class="btn primary" data-ok>Übernehmen</button></div>`,
+    (sheet, close) => {
+      $('[data-close]', sheet).onclick = close
+      $('[data-ok]', sheet).onclick = async () => {
+        const v = Math.max(0, Math.min(1440, Math.floor(Number($('#day-min', sheet).value) || 0)))
+        close()
+        const rules = structuredClone(pt.rules)
+        rules.limit.minutes[i] = v
+        if (await savePlaytime(rules, `${DAY_LONG[i]}: ${v === 0 ? 'gesperrt' : `${v} min`}`)) drawPlaytime(main)
+      }
+    },
+  )
+}
+
+// Ruhezeiten: ein Eintrag für gleiche Zeit und Bezeichnung an mehreren Tagen
+function quietRules() {
+  const map = new Map()
+  pt.rules.quiet.schedule.forEach((day, i) => {
+    for (const w of day) {
+      const key = `${w.from}|${w.to}|${w.label || ''}`
+      if (!map.has(key)) map.set(key, { from: w.from, to: w.to, label: w.label || '', days: [] })
+      map.get(key).days.push(i)
+    }
+  })
+  return [...map.values()].sort((a, b) => a.days[0] - b.days[0] || a.from.localeCompare(b.from))
+}
+
+// "Mo–Fr", "Sa, So", "Täglich"
+function dayRange(days) {
+  if (days.length === 7) return 'Täglich'
+  const runs = []
+  for (const d of days) {
+    const last = runs.at(-1)
+    if (last && d === last[1] + 1) last[1] = d
+    else runs.push([d, d])
+  }
+  return runs.map(([a, b]) => (a === b ? DAY_SHORT[a] : b === a + 1 ? `${DAY_SHORT[a]}, ${DAY_SHORT[b]}` : `${DAY_SHORT[a]}–${DAY_SHORT[b]}`)).join(', ')
+}
+
+function renderRules() {
+  const rules = quietRules()
+  if (!rules.length) return `<p class="help rules-empty">Noch keine Zeitfenster. Leg eins an, z. B. Schlafenszeit 19:30–7:00.</p>`
+  return `<div class="rules">${rules
+    .map(
+      (r, i) => `<button class="rule" data-rule="${i}"><span class="rule-time">${esc(r.from)}–${esc(r.to)}</span>
+        <span class="lbl"><b>${esc(r.label || 'Ruhezeit')}</b><small>${esc(dayRange(r.days))}${r.to <= r.from ? ' · über Mitternacht' : ''}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`,
+    )
+    .join('')}</div>`
+}
+
+const TIMES = Array.from({ length: 96 }, (_, i) => `${String(Math.floor(i / 4)).padStart(2, '0')}:${String((i % 4) * 15).padStart(2, '0')}`)
+function timeSelect(id, value) {
+  const opts = TIMES.includes(value) ? TIMES : [...TIMES, value].sort()
+  return `<select class="input" id="${id}">${opts.map((t) => `<option${t === value ? ' selected' : ''}>${t}</option>`).join('')}</select>`
+}
+
+// Das Blatt eines Zeitfensters (rule = null: ein neues)
+function openRule(rule, main) {
+  const r = rule ?? { from: '19:30', to: '07:00', label: '', days: [0, 1, 2, 3, 4, 5, 6] }
+  const days = new Set(r.days)
+  openSheet(
+    `<h2>${rule ? 'Zeitfenster bearbeiten' : 'Neues Zeitfenster'}</h2>
+     <div class="field"><label for="rule-label">Bezeichnung</label><input class="input" id="rule-label" maxlength="80" placeholder="z. B. Schlafenszeit" value="${esc(r.label)}">
+       <small>Steht auf dem Display als Überschrift, solange diese Ruhezeit läuft – z. B. „Hausaufgaben“ oder „Gute Nacht“.</small></div>
+     <div class="rule-times"><div class="field"><label for="rule-from">Von</label>${timeSelect('rule-from', r.from)}</div>
+       <div class="field"><label for="rule-to">Bis</label>${timeSelect('rule-to', r.to)}</div></div>
+     <div class="field"><label>Tage</label><div class="daypick" id="rule-days">${DAY_SHORT.map((d, i) => `<button aria-pressed="${days.has(i)}" data-d="${i}" aria-label="${DAY_LONG[i]}">${d}</button>`).join('')}</div></div>
+     <p class="help" id="rule-hint"></p>
+     <div class="btns">${rule ? `<button class="btn danger" data-del>Löschen</button>` : ''}<button class="btn" data-close>Abbrechen</button><button class="btn primary" data-ok>Speichern</button></div>`,
+    (sheet, close) => {
+      const hint = () => {
+        const f = $('#rule-from', sheet).value
+        const t = $('#rule-to', sheet).value
+        $('#rule-hint', sheet).textContent = f === t ? 'Von und Bis dürfen nicht gleich sein.' : t < f ? 'Geht über Mitternacht bis zum nächsten Morgen.' : ''
+      }
+      hint()
+      $('#rule-from', sheet).onchange = hint
+      $('#rule-to', sheet).onchange = hint
+      $('#rule-days', sheet).onclick = (e) => {
+        const b = e.target.closest('button')
+        if (!b) return
+        const d = Number(b.dataset.d)
+        if (days.has(d)) days.delete(d)
+        else days.add(d)
+        b.setAttribute('aria-pressed', String(days.has(d)))
+      }
+      $('[data-close]', sheet).onclick = close
+      const del = $('[data-del]', sheet)
+      if (del) {
+        del.onclick = async () => {
+          close()
+          await saveRule(rule, null, main)
+        }
+      }
+      $('[data-ok]', sheet).onclick = async () => {
+        const next = { from: $('#rule-from', sheet).value, to: $('#rule-to', sheet).value, label: $('#rule-label', sheet).value.trim(), days: [...days].sort() }
+        if (next.from === next.to) return toast('Von und Bis dürfen nicht gleich sein', 'info')
+        if (!next.days.length) return toast('Bitte mindestens einen Tag wählen', 'info')
+        close()
+        await saveRule(rule, next, main)
+      }
+    },
+  )
+}
+
+// Ersetzt die Fenster des alten Eintrags durch den neuen (null: löscht ihn) und speichert alles
+async function saveRule(old, next, main) {
+  const rules = structuredClone(pt.rules)
+  rules.quiet.schedule = rules.quiet.schedule.map((day, i) => {
+    const same = (w) => old && old.days.includes(i) && w.from === old.from && w.to === old.to && (w.label || '') === old.label
+    const list = day.filter((w) => !same(w))
+    if (next?.days.includes(i)) list.push({ from: next.from, to: next.to, ...(next.label ? { label: next.label } : {}) })
+    return list.sort((a, b) => a.from.localeCompare(b.from))
+  })
+  if (await savePlaytime(rules, next ? 'Zeitfenster gespeichert' : 'Zeitfenster gelöscht')) drawPlaytime(main)
+}
+
+function drawPlaytime(main) {
+  const s = app.snap || {}
+  const l = pt.rules.limit
+  const q = pt.rules.quiet
+  const graceText = (m) => GRACE.find(([v]) => v === m)?.[1] || ''
+  main.innerHTML = `
+    <section class="card hero pt-hero" id="pt-hero"></section>
+    ${card(
+      'Sofort-Aktionen',
+      `<div class="field"><label for="cap-min">Minuten (1–1440)</label><div class="input-wrap"><input class="input has-unit" id="cap-min" type="number" inputmode="numeric" min="1" max="1440" value="${pt.capMin}"><span class="unit">min</span></div></div>
+      <div class="btns"><button class="btn accent" id="pt-bonus" ${l.enabled ? '' : 'disabled title="Nur mit Tageslimit"'}>+ Bonus-Zeit</button><button class="btn" id="pt-allow">Sperren aufheben</button><button class="btn" id="pt-quiet">Ruhe sofort</button></div>
+      <p class="help">Bonus = +N Minuten zum heutigen Limit. Sperren aufheben = N Minuten freie Wiedergabe. Ruhe sofort = N Minuten Stopp.</p>`,
+    )}
+    ${sleepCard(s)}
+    ${card('', `<div class="navlist">${navRow('autoaus')}</div>`, 'nav-card')}
+    ${card(
+      'Tageslimits',
+      `${toggleRow('limit', 'Tageslimits aktiv', l.enabled)}
+      <div class="field">${renderDays(pt.rules)}<small>Minuten pro Wochentag. 0 = an diesem Tag gesperrt.</small></div>
+      <div class="field"><label for="reset-hour">Tageswechsel um (Stunde 0–23)</label><input class="input" id="reset-hour" type="number" inputmode="numeric" min="0" max="23" value="${l.reset_hour}">
+        <small>Zu dieser Stunde beginnt der neue Tag. Z. B. 4, damit spätes Hören nicht mittendrin abbricht.</small></div>
+      ${selectField('limit-grace', 'Wenn das Limit erreicht ist', graceText(l.grace_mode), 'Podcasts dürfen die Folge beenden, Radio stoppt sofort.')}
+      ${selectField('limit-max', 'Höchstens so lange weiterspielen', graceMaxText(l.grace_max_minutes), 'Danach stoppt die Box auch mitten im Titel oder Album.')}`,
+    )}
+    ${card(
+      'Ruhezeiten',
+      `${toggleRow('quiet', 'Ruhezeiten aktiv', q.enabled)}
+      ${renderRules()}
+      <div class="btns"><button class="btn" id="rule-new">+ Zeitfenster</button></div>
+      ${selectField('quiet-grace', 'Wenn eine Ruhezeit beginnt', graceText(q.grace_mode))}
+      ${selectField('quiet-max', 'Höchstens so lange weiterspielen', graceMaxText(q.grace_max_minutes), 'Danach stoppt die Box auch mitten im Titel oder Album.')}`,
+    )}`
+  drawRing($('#pt-hero', main), s)
+  pt.sleepHtml = sleepCard(s)
+  wireNow(main)
+  for (const b of $$('[data-sleep]', main)) b.addEventListener('click', () => setTimeout(refreshPlaytime, 400))
+  $('#pt-bonus', main).onclick = () => {
+    const m = capMinutes(main)
+    if (m) ptAction('bonus', m, `${m} Minuten mehr für heute`)
+  }
+  $('#pt-allow', main).onclick = () => {
+    const m = capMinutes(main)
+    if (m) ptAction('allow', m, `Sperren für ${m} Minuten aufgehoben`)
+  }
+  $('#pt-quiet', main).onclick = () => {
+    const m = capMinutes(main)
+    if (m) confirmSheet('Ruhe sofort', `Die Box stoppt jetzt und spielt ${m} Minuten lang nichts.`, 'Ruhe sofort', () => ptAction('quiet', m, `Ruhe für ${m} Minuten`), false)
+  }
+  for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+  for (const el of $$('[data-day]', main)) el.onclick = () => openDay(Number(el.dataset.day), main)
+  for (const el of $$('[data-rule]', main)) el.onclick = () => openRule(quietRules()[Number(el.dataset.rule)], main)
+  $('#rule-new', main).onclick = () => openRule(null, main)
+  for (const el of $$('[data-toggle]', main)) {
+    el.onchange = async () => {
+      const rules = structuredClone(pt.rules)
+      const part = el.dataset.toggle === 'limit' ? rules.limit : rules.quiet
+      part.enabled = el.checked
+      const what = el.dataset.toggle === 'limit' ? 'Tageslimits' : 'Ruhezeiten'
+      if (await savePlaytime(rules, `${what} ${el.checked ? 'an' : 'aus'}`)) drawPlaytime(main)
+      else el.checked = !el.checked
+    }
+  }
+  const hour = $('#reset-hour', main)
+  hour.onchange = async () => {
+    const v = Math.floor(Number(hour.value))
+    if (!Number.isFinite(v) || v < 0 || v > 23) {
+      hour.value = pt.rules.limit.reset_hour
+      return toast('Bitte eine Stunde von 0 bis 23 eintragen', 'info')
+    }
+    const rules = structuredClone(pt.rules)
+    rules.limit.reset_hour = v
+    await savePlaytime(rules, `Neuer Tag beginnt um ${v} Uhr`)
+  }
+  const selects = {
+    'limit-grace': ['Wenn das Limit erreicht ist', GRACE, (r) => r.limit, 'grace_mode'],
+    'limit-max': ['Höchstens so lange weiterspielen', GRACE_MAX.map((m) => [m, graceMaxText(m)]), (r) => r.limit, 'grace_max_minutes'],
+    'quiet-grace': ['Wenn eine Ruhezeit beginnt', GRACE, (r) => r.quiet, 'grace_mode'],
+    'quiet-max': ['Höchstens so lange weiterspielen', GRACE_MAX.map((m) => [m, graceMaxText(m)]), (r) => r.quiet, 'grace_max_minutes'],
+  }
+  for (const el of $$('[data-select]', main)) {
+    const [label, options, part, field] = selects[el.dataset.select]
+    el.onclick = () =>
+      openOptions(label, options, part(pt.rules)[field], async (v) => {
+        const rules = structuredClone(pt.rules)
+        part(rules)[field] = v
+        if (await savePlaytime(rules, 'Gespeichert')) drawPlaytime(main)
+      })
+  }
+}
+
+// alle paar Sekunden nur den Ring und den Schlaftimer neu (das Formular bleibt, wie es ist)
+async function refreshPlaytime() {
+  const main = $('#content')
+  if (currentId() !== 'spielzeit') return
+  const [r, s] = await Promise.all([api('/api/playtime'), loadSnap()])
+  if (r.ok) pt.status = r.body.status
+  const hero = $('#pt-hero', main)
+  if (!hero || currentId() !== 'spielzeit') return
+  drawRing(hero, s)
+  // (der Schlaftimer zeigt, ob er läuft)
+  const sleep = $('[data-sleep]', main)?.closest('.card')
+  if (sleep && s && pt.sleepHtml !== sleepCard(s)) {
+    pt.sleepHtml = sleepCard(s)
+    sleep.outerHTML = pt.sleepHtml
+    wireNow(main)
+    for (const b of $$('[data-sleep]', main)) b.addEventListener('click', () => setTimeout(refreshPlaytime, 400))
+  }
+}
+
+async function pagePlaytime(main) {
+  await Promise.all([loadPlaytime(), loadSnap()])
+  drawPlaytime(main)
+  every(5000, refreshPlaytime)
 }
 
 /* ---------- Bibliothek ---------- */

@@ -10,7 +10,7 @@ Raspberry Pi Zero 2 W (oder einem vergleichbaren „Zero“-Board) läuft.
 - Schlaftimer, automatisches Ausschalten, Hörschutz, Bluetooth-Kopfhörer, Home-Assistant-Anbindung.
 
 **Stand:** Stufe 1 und 2 fertig zum Testen auf der Box. Spielt Spotify, Podcasts, ARD Sounds und Radio;
-Schlaftimer, automatisches Ausschalten, Hörschutz; Einstellungen am Display (WLAN, Bluetooth, Kopfhörer) und die
+Spielzeit (Tageslimits, Ruhezeiten, Sperrbildschirm), Schlaftimer, automatisches Ausschalten, Hörschutz; Einstellungen am Display (WLAN, Bluetooth, Kopfhörer) und die
 Eltern-Seite im Aussehen der MuPiBox-App; Home Assistant über die Integration „MuPiBox“ (gleiche Schnittstelle wie der Fork). Details: [docs/funktionsliste.md](docs/funktionsliste.md).
 
 ## Ausprobieren

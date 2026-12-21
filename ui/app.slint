@@ -45,6 +45,10 @@ global T {
     out property <color> row: #EAF3F8;
     out property <image> background: @image-url("assets/sonnenhof/background.svg");
     out property <image> cover-placeholder: @image-url("assets/sonnenhof/cover-platzhalter.svg");
+    // Sperrbildschirm der Spielzeit (sonnenhof.css: .playtime-blocked-overlay, Maskottchen schlafend)
+    out property <color> overlay: #F6EBD9;
+    out property <color> rose: #E85A5A;
+    out property <image> mascot-sleeping: @image-url("assets/sonnenhof/maskottchen.svg");
 }
 
 // Bildzeichen der MuPiBox (24 × 24, wie in den Vorlagen des Forks)
@@ -73,6 +77,9 @@ global Icons {
     out property <string> up: "M 5.5 15 L 12 8.5 L 18.5 15";
     out property <string> down: "M 5.5 9 L 12 15.5 L 18.5 9";
     out property <string> check: "M 5 12.5 L 10 17.5 L 19 7";
+    // ionicons hourglass (vereinfacht), Uhr des Restzeit-Hinweises (Fork: Kreis r 9, Zeiger)
+    out property <string> hourglass: "M 6 2.5 L 18 2.5 L 18 6.5 C 18 9 14 10.6 14 12 C 14 13.4 18 15 18 17.5 L 18 21.5 L 6 21.5 L 6 17.5 C 6 15 10 13.4 10 12 C 10 10.6 6 9 6 6.5 Z";
+    out property <string> clock: "M 3 12 A 9 9 0 1 0 21 12 A 9 9 0 1 0 3 12 M 12 7 L 12 12 L 15 14";
 }
 
 // Ein Bildzeichen: Linien (stroke) oder gefüllt (solid)
@@ -1122,6 +1129,17 @@ export component AppWindow inherits Window {
     in property <string> ha-msg-title;
     in property <string> ha-msg-text;
     in-out property <int> ha-msg-seconds;
+    // Spielzeit: Sperrbildschirm (Tageslimit, Ruhezeit, „Ruhe sofort“) und Restzeit oben rechts
+    in property <bool> lock-visible;
+    in property <bool> lock-quiet;
+    in property <string> lock-heading;
+    in property <string> lock-sub;
+    in property <string> lock-clock;
+    in property <bool> lock-clock-hint;
+    in property <bool> chip-visible;
+    in property <int> chip-minutes;
+    // 0 normal, 1 bald (≤ 10 min), 2 gleich (< 5 min)
+    in property <int> chip-level;
     // Nachfrage vor dem Löschen: 0 keine, 1 WLAN vergessen, 2 Bluetooth-Gerät entfernen
     in-out property <int> confirm-kind;
     in-out property <int> confirm-index;
@@ -1823,6 +1841,178 @@ export component AppWindow inherits Window {
                         size: 26px;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Spielzeit: Restzeit oben rechts (playtime-chip, km-Runde 2: unter der Kopfzeile) ----------
+    if root.chip-visible && !root.lock-visible && root.screen < 4: Rectangle {
+        x: parent.width - self.width - 14px;
+        y: 74px;
+        height: 30px;
+        width: chiprow.preferred-width + 20px;
+        border-radius: 15px;
+        Rectangle {
+            y: 3px;
+            border-radius: 15px;
+            background: T.shadow;
+        }
+        Rectangle {
+            border-radius: 15px;
+            background: root.chip-level == 2 ? T.rose : root.chip-level == 1 ? T.apricot : T.btn;
+        }
+        chiprow := HorizontalLayout {
+            padding-left: 9px;
+            padding-right: 11px;
+            spacing: 6px;
+            alignment: center;
+            Glyph {
+                y: (parent.height - self.height) / 2;
+                d: Icons.clock;
+                size: 15px;
+                ink: root.chip-level == 2 ? #2a1520 : root.chip-level == 1 ? T.ink : T.on-btn;
+            }
+            Text {
+                text: root.chip-minutes + " min";
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+                color: root.chip-level == 2 ? #2a1520 : root.chip-level == 1 ? T.ink : T.on-btn;
+            }
+        }
+    }
+
+    // ---------- Spielzeit: Sperrbildschirm (playtime-blocked-overlay, km-Themes) ----------
+    // Links oben die Uhrzeit, rechts oben das WLAN-Zeichen (lange drücken: Einstellungen, die Sperre bleibt).
+    if root.lock-visible && root.screen < 4: Rectangle {
+        background: T.overlay;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: T.background;
+            image-fit: ImageFit.cover;
+        }
+        // (fängt jede Berührung ab)
+        TouchArea { }
+        VerticalLayout {
+            x: 26px;
+            y: 14px;
+            width: 360px;
+            height: 70px;
+            spacing: 6px;
+            alignment: start;
+            Text {
+                text: root.lock-clock;
+                font-size: 34px;
+                font-weight: 700;
+                color: T.on-band;
+            }
+            if root.lock-clock-hint: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Glyph {
+                    d: Icons.wifi;
+                    size: 18px;
+                    ink: T.on-band;
+                    opacity: 0.8;
+                }
+                Text {
+                    text: "Uhrzeit nicht abgeglichen";
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: T.on-band;
+                    opacity: 0.8;
+                }
+            }
+        }
+        StatusGroup {
+            x: parent.width - self.width - 18px;
+            y: 4px;
+            wifi: root.wifi;
+            hold => {
+                root.settings();
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 44px;
+            padding-left: 60px;
+            padding-right: 60px;
+            Rectangle {
+                width: 220px;
+                height: 220px;
+                y: (parent.height - self.height) / 2;
+                Image {
+                    width: 220px;
+                    height: 220px;
+                    source: T.mascot-sleeping;
+                }
+                // Abzeichen: Sanduhr beim Tageslimit, „Zzz“ bei Ruhezeit und „Ruhe sofort“
+                Rectangle {
+                    x: parent.width - self.width - 6px;
+                    y: 20px;
+                    width: 72px;
+                    height: 72px;
+                    border-radius: 24px;
+                    border-width: 5px;
+                    border-color: T.overlay;
+                    background: T.night-3;
+                    if root.lock-quiet: Text {
+                        text: "Zzz";
+                        font-size: 24px;
+                        font-weight: 700;
+                        color: T.moon;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if !root.lock-quiet: Glyph {
+                        d: Icons.hourglass;
+                        solid: true;
+                        size: 34px;
+                        ink: T.moon;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 14px;
+                max-width: 420px;
+                Text {
+                    text: root.lock-heading;
+                    font-size: 44px;
+                    font-weight: 600;
+                    color: T.on-band;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-height: 100px;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Glyph {
+                        y: (parent.height - self.height) / 2;
+                        d: Icons.music;
+                        size: 24px;
+                        line: 2;
+                        ink: T.apricot;
+                    }
+                    Text {
+                        text: root.lock-sub;
+                        font-size: 24px;
+                        font-weight: 500;
+                        color: T.lavender;
+                        vertical-alignment: center;
+                    }
+                    Glyph {
+                        y: (parent.height - self.height) / 2;
+                        d: Icons.music;
+                        size: 24px;
+                        line: 2;
+                        ink: T.apricot;
                     }
                 }
             }

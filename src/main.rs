@@ -19,6 +19,7 @@ mod media;
 mod mpv;
 mod net;
 mod player;
+mod playtime;
 mod remote;
 mod shots;
 mod sim;

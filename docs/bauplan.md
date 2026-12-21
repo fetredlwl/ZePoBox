@@ -346,13 +346,14 @@ Was genau fertig ist und was fehlt: [funktionsliste.md](funktionsliste.md). Inst
   Test-Box über den MupiHAT).
 - Spotify über Soloist, Podcasts, ARD Sounds, Radio.
 
-**Stufe 2 – Rund um die Box** ✅ bis auf Spielzeit-Regeln
+**Stufe 2 – Rund um die Box** ✅
 - Display-Einstellungen wie im Fork: Netzwerk (WLAN mit Bildschirmtastatur), Bluetooth, Neustart/Ausschalten,
   Eltern-WebApp (QR-Code mit Einmal-Anmeldung); „Hören mit“ Lautsprecher/Kopfhörer im Player.
 - Eltern-Seite im Aussehen der MuPiBox-App: Start, Spielzeit (Schlaftimer), Bibliothek (Link einfügen, ändern,
   löschen, abspielen), Spotify-Assistent, Lautstärke/Hörschutz, Bluetooth, WLAN, automatisch ausschalten,
   Passwort, Backup, Updates, Über die Box, Protokolle.
-- Offen: Tageslimits, Ruhezeiten, Sperrbildschirm.
+- Spielzeit wie im Fork (fertig 21.12.2026): Tageslimits, Ruhezeiten, Sofort-Aktionen, Sperrbildschirm und
+  Restzeit am Display.
 
 ### Updates
 - Das Paket liegt als Vorab-Release „dev“ auf GitHub (öffentliches Repository, Laden ohne Anmeldung).

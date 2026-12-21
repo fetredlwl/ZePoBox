@@ -10,7 +10,7 @@ use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
 use crate::AppWindow;
 use crate::ha::View;
-use crate::ui::{BtData, NetData, NowData, NowKind, NowState, Screen, StageData, UiMsg, WifiData, apply_now};
+use crate::ui::{BtData, LockView, NetData, NowData, NowKind, NowState, Screen, StageData, UiMsg, WifiData, apply_now};
 
 struct ShotPlatform {
     window: Rc<MinimalSoftwareWindow>,
@@ -39,6 +39,7 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
             // Jede Szene beginnt vom Grundzustand
             ui.set_ha_msg_visible(false);
             apply_now(&ui, UiMsg::Ha(View::Hidden));
+            apply_now(&ui, UiMsg::Playtime(LockView::default()));
             for msg in base().into_iter().chain(msgs) {
                 apply_now(&ui, msg);
             }
@@ -210,6 +211,29 @@ fn scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
             })],
         ),
         ("ha-nachricht", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player), UiMsg::HaMessage { title: "Abendessen".into(), text: "In fünf Minuten gibt es Essen!".into(), seconds: 30 }]),
+        ("spielzeit-rest", vec![UiMsg::Playtime(LockView { chip: Some(8), ..LockView::default() })]),
+        (
+            "spielzeit-limit",
+            vec![UiMsg::Playtime(LockView {
+                locked: true,
+                heading: "Heute war genug Musik".into(),
+                sub: "Morgen geht's weiter".into(),
+                clock: "18:42".into(),
+                ..LockView::default()
+            })],
+        ),
+        (
+            "spielzeit-ruhe",
+            vec![UiMsg::Playtime(LockView {
+                locked: true,
+                quiet: true,
+                heading: "Gute Nacht".into(),
+                sub: "Bald gibt es wieder Musik".into(),
+                clock: "19:31".into(),
+                clock_hint: true,
+                ..LockView::default()
+            })],
+        ),
         ("wlan", vec![UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi)]),
         ("wlan-loeschen", vec![UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi)]),
         ("wlan-passwort", vec![UiMsg::WifiForm { title: "Nachbar-WLAN".into(), ssid: "Nachbar-WLAN".into(), ask_ssid: false, secured: true }, UiMsg::Screen(Screen::WifiForm)]),

@@ -56,6 +56,23 @@ pub enum Remote {
     Control(Control, Reply),
     /// Ausgang (Kopfhörer) von Home Assistant gewechselt: neu nachsehen
     OutputChanged,
+    /// Spielzeit: Sofort-Aktion oder neue Regeln der Eltern (mit Antwort)
+    Playtime(PlaytimeCmd, Reply),
+}
+
+/// Was die Eltern an der Spielzeit ändern
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlaytimeCmd {
+    /// + N Minuten zum heutigen Limit
+    Bonus(u32),
+    /// N Minuten freie Wiedergabe („Sperren aufheben“)
+    Allow(u32),
+    /// N Minuten Stopp („Ruhe sofort“)
+    Quiet(u32),
+    /// „Ruhe beenden“ / „Aufhebung beenden“
+    Clear,
+    /// Neue Regeln (schon geprüft)
+    Rules(Box<crate::playtime::Rules>),
 }
 
 /// Zustand der Box für die Eltern-Seite
@@ -88,6 +105,8 @@ pub struct Snapshot {
     /// Künstler des Gespielten (aus der Medienliste)
     pub artist: String,
     pub display_on: bool,
+    /// Spielzeit: Zustand, Restzeit, Ruhezeit
+    pub playtime: crate::playtime::Status,
 }
 
 pub type Shared = Arc<RwLock<Snapshot>>;

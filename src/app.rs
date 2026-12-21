@@ -18,7 +18,8 @@ use crate::bt::Bt;
 use crate::config::{Config, PowerKind};
 use crate::net::Net;
 use crate::ha::Ha;
-use crate::remote::{Control, Remote, Shared, Snapshot};
+use crate::playtime::{self, Playtime};
+use crate::remote::{Control, PlaytimeCmd, Remote, Shared, Snapshot};
 use settings::{SettingsMsg, SettingsState};
 use crate::covers::{self, Covers};
 use crate::episodes::{self, Episode, Show};
@@ -28,7 +29,7 @@ use crate::player::{EngineEvent, EngineKind, MpvCmd, NowPlaying, SpotifyCmd, Spo
 use crate::soloist::{self, SpotifyHandle};
 use crate::state::{Resume, State};
 use crate::system;
-use crate::ui::{Command, NowData, NowKind, NowState, Screen, StageData, Ui, UiMsg};
+use crate::ui::{Command, LockView, NowData, NowKind, NowState, Screen, StageData, Ui, UiMsg};
 
 /// Die Lautstärke sinkt am Ende des Schlaftimers so lange bis auf null
 const FADE: Duration = Duration::from_secs(20);
@@ -121,6 +122,12 @@ pub struct App {
     ha: Arc<Ha>,
     /// Von Home Assistant gewünscht: die Folgen werden noch geladen, dann die neueste spielen
     pending_play: Option<String>,
+    /// Spielzeit (Tageslimit, Ruhezeiten, Sofort-Aktionen)
+    playtime: Playtime,
+    /// Spielzeit stoppt: leiser werden seit, von Lautstärke
+    pt_fade: Option<(Instant, u8)>,
+    /// Zuletzt ans Display geschickt
+    lock_view: LockView,
 }
 
 /// Verbindung zur Eltern-Seite
@@ -175,6 +182,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
         }));
     }
 
+    let playtime = Playtime::load(&config.playtime_file(), &config.playtime_state_file());
     let mut app = App {
         covers: Covers::new(config.cover_dir(), http.clone(), cover_tx),
         volume: config.volume.start,
@@ -213,6 +221,9 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
         last_volume_guard: Instant::now(),
         ha,
         pending_play: None,
+        playtime,
+        pt_fade: None,
+        lock_view: LockView::default(),
     };
     app.start().await;
 
@@ -234,6 +245,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
         }
     }
     app.save_progress(true);
+    app.save_playtime(true);
 }
 
 fn fmt_time(ms: u64) -> String {
@@ -567,6 +579,8 @@ impl App {
                     None => self.play_item(&id, true, Screen::Resume),
                 }
             }
+            Command::Say(_) | Command::Next | Command::Prev | Command::SeekBy(_) | Command::SeekTo(_) | Command::Track(_)
+                if self.playtime_refuses() => {}
             Command::Say(text) => {
                 self.speaking_until = Some(Instant::now() + SPEAKING);
                 self.ui.send(UiMsg::Speaking(text.clone()));
@@ -628,7 +642,7 @@ impl App {
                 }
             }
             Command::Volume(steps) => {
-                if self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some()) {
+                if self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some()) || self.pt_fade.is_some() {
                     return;
                 }
                 let v = i32::from(self.volume) + steps * i32::from(self.config.volume.step);
@@ -695,6 +709,7 @@ impl App {
             }
             Remote::TogglePlay => self.toggle_play(),
             Remote::Stop => self.stop_remote(),
+            Remote::Next | Remote::Prev if self.playtime_refuses() => {}
             Remote::Next => {
                 if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
                     self.spotify.send(SpotifyCmd::Next);
@@ -706,7 +721,7 @@ impl App {
                 }
             }
             Remote::Volume(v) => {
-                if self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some()) {
+                if self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some()) || self.pt_fade.is_some() {
                     return;
                 }
                 self.volume = v;
@@ -742,6 +757,10 @@ impl App {
                 let result = self.ha_control(c).await;
                 let _ = reply.send(result);
             }
+            Remote::Playtime(cmd, reply) => {
+                let result = self.playtime_cmd(cmd).await;
+                let _ = reply.send(result);
+            }
             Remote::OutputChanged => {
                 // kurz warten, bis PipeWire den Ausgang gewechselt hat
                 let (bt, tx) = (self.bt.clone(), self.internal.clone());
@@ -774,6 +793,9 @@ impl App {
     async fn ha_control(&mut self, c: Control) -> Result<(), String> {
         let playing = matches!(self.now.status, Status::Playing | Status::Loading);
         let spotify_list = self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify && c.list);
+        if matches!(c, Control::Play | Control::Next | Control::Previous | Control::Seek(_) | Control::Item(_)) && self.playtime_refuses() {
+            return Err("Playback is blocked right now (listening time used up or quiet time)".into());
+        }
         match c {
             Control::Play => match &self.current {
                 Some(_) if playing => Ok(()),
@@ -816,8 +838,8 @@ impl App {
                 Ok(())
             }
             Control::Volume(v) => {
-                if self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some()) {
-                    return Err("The sleep timer is fading out right now".into());
+                if self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some()) || self.pt_fade.is_some() {
+                    return Err("The box is fading out right now".into());
                 }
                 self.volume = v;
                 self.apply_volume().await;
@@ -967,6 +989,7 @@ impl App {
                 .to_string(),
             artist: self.current.as_ref().and_then(|c| self.media.item(&c.item)).map(|i| i.artist.clone()).unwrap_or_default(),
             display_on: self.display_on,
+            playtime: self.playtime.status(&chrono::Local::now()),
         };
         if let Ok(mut s) = self.shared.write() {
             *s = snapshot;
@@ -993,6 +1016,9 @@ impl App {
     /// Spielt einen Eintrag (Album, Playlist, Sender). `resume`: an der gemerkten Stelle weiter
     fn play_item(&mut self, id: &str, resume: bool, from: Screen) {
         let Some(item) = self.media.item(id).cloned() else { return };
+        if self.playtime_refuses() {
+            return;
+        }
         if self.current.as_ref().is_some_and(|c| c.item == item.id && c.episode.is_none()) && self.now.status != Status::Idle {
             // Läuft schon: nur zum Player
             self.player_back = from;
@@ -1023,6 +1049,9 @@ impl App {
     }
 
     fn play_episode(&mut self, item_id: &str, episode: Episode, show_title: String, from: Screen) {
+        if self.playtime_refuses() {
+            return;
+        }
         if self.current.as_ref().is_some_and(|c| c.item == item_id && c.episode.as_ref().is_some_and(|e| e.id == episode.id))
             && self.now.status != Status::Idle
         {
@@ -1084,6 +1113,9 @@ impl App {
     fn toggle_play(&mut self) {
         let Some(current) = self.current.clone() else { return };
         let playing = matches!(self.now.status, Status::Playing | Status::Loading);
+        if !playing && self.playtime_refuses() {
+            return;
+        }
         match (current.engine, playing) {
             (EngineKind::Spotify, true) => self.spotify.send(SpotifyCmd::Pause),
             (EngineKind::Spotify, false) => self.spotify.send(SpotifyCmd::Resume),
@@ -1118,6 +1150,7 @@ impl App {
                 if self.current.as_ref().is_some_and(|c| c.engine == kind) {
                     let was_playing = self.now.status == Status::Playing;
                     let track_changed = self.now.track_index != now.track_index;
+                    let next_track = self.now.track_index.is_some() && now.track_index.is_some() && track_changed;
                     self.now = now;
                     self.now_at = Instant::now();
                     if was_playing && self.now.status != Status::Playing || track_changed {
@@ -1127,10 +1160,15 @@ impl App {
                         self.last_playing = Instant::now();
                     }
                     self.push_now();
+                    // Nachlauf „Titel zu Ende“: der nächste Titel beginnt, jetzt ist Schluss
+                    if next_track && self.playtime.track_ended(false).is_some() {
+                        self.stop_remote();
+                    }
                 }
             }
             EngineEvent::Ended(kind) => {
                 if let Some(c) = self.current.clone().filter(|c| c.engine == kind) {
+                    self.playtime.track_ended(true);
                     // Zu Ende gehört: beim nächsten Mal von vorn
                     self.state.resume.remove(&c.item);
                     self.save_state();
@@ -1300,6 +1338,7 @@ impl App {
             self.speaking_until = None;
             self.ui.send(UiMsg::Speaking(String::new()));
         }
+        self.playtime_tick().await;
         let playing = matches!(self.now.status, Status::Playing | Status::Loading) && self.current.is_some();
         if self.now.status == Status::Playing {
             self.push_now();
@@ -1358,6 +1397,135 @@ impl App {
         self.publish();
     }
 
+    // ---------- Spielzeit ----------
+
+    /// Nichts Neues anfangen: Tageslimit oder Ruhezeit (auch im Nachlauf), „Ruhe sofort“
+    fn playtime_refuses(&self) -> bool {
+        self.playtime.blocks_new(chrono::Local::now().timestamp())
+    }
+
+    /// Was gerade läuft, für Zähler und Nachlauf
+    fn pt_playing(&self) -> playtime::Playing {
+        let Some(c) = &self.current else { return playtime::Playing::default() };
+        let spotify_show = self
+            .media
+            .item(&c.item)
+            .is_some_and(|i| matches!(&i.source, Source::Spotify { uri } if uri.starts_with("spotify:show:") || uri.starts_with("spotify:episode:")));
+        playtime::Playing { active: self.now.status == Status::Playing, live: c.live, episode: c.episode.is_some() || spotify_show, album: c.list }
+    }
+
+    async fn playtime_tick(&mut self) {
+        let now = chrono::Local::now();
+        self.playtime.clock_synced = playtime::clock_synced();
+        if let Some(playtime::Action::Stop { now: at_once }) = self.playtime.tick(&now, self.pt_playing()) {
+            self.playtime_stop(at_once).await;
+        }
+        // leiser werden wie im Fork (20 s), dann stoppen und die Lautstärke zurück
+        if let Some((start, from)) = self.pt_fade {
+            let t = start.elapsed().as_secs_f32() / FADE.as_secs_f32();
+            let still = self.current.is_some() && self.now.status == Status::Playing;
+            if t >= 1.0 || !still {
+                self.pt_fade = None;
+                self.stop_remote();
+                let (v, sim) = (from, self.config.simulate);
+                tokio::spawn(async move {
+                    // (einen Moment nach dem Stopp, damit nichts mehr in der alten Lautstärke spielt)
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    system::set_volume(v, sim).await;
+                });
+            } else {
+                system::set_volume((f32::from(from) * (1.0 - t)).round() as u8, self.config.simulate).await;
+            }
+        }
+        self.save_playtime(false);
+        self.push_lock(&now);
+    }
+
+    /// Die Spielzeit stoppt: ausblenden, außer sofort (der nächste Titel hatte schon begonnen) oder es spielt nichts
+    async fn playtime_stop(&mut self, at_once: bool) {
+        let playing = self.current.is_some() && matches!(self.now.status, Status::Playing | Status::Loading);
+        if at_once || !playing {
+            if let Some((_, from)) = self.pt_fade.take() {
+                system::set_volume(from, self.config.simulate).await;
+            }
+            self.stop_remote();
+        } else if self.pt_fade.is_none() {
+            self.pt_fade = Some((Instant::now(), self.volume));
+        }
+    }
+
+    fn save_playtime(&mut self, force: bool) {
+        if let Some(data) = self.playtime.checkpoint(chrono::Local::now().timestamp(), force)
+            && let Err(e) = crate::state::write_atomic(&self.config.playtime_state_file(), &data)
+        {
+            log::warn!("Spielzeit nicht gesichert: {e}");
+        }
+    }
+
+    /// Sperrbildschirm und Restzeit am Display (Texte wie im Fork, display-texts.json)
+    fn push_lock(&mut self, now: &chrono::DateTime<chrono::Local>) {
+        let st = self.playtime.status(now);
+        let locked = self.playtime.locked(now.timestamp());
+        let quiet = matches!(st.block_source.as_str(), "quiet" | "override");
+        let (heading, sub) = if !locked {
+            (String::new(), String::new())
+        } else if quiet {
+            // ein Zeitfenster mit Namen („Gute Nacht“) zeigt den Namen; „Ruhe sofort“ der Eltern die Ruhezeit
+            let label = if st.block_source == "quiet" { st.quiet_label.trim() } else { "" };
+            (if label.is_empty() { "Ruhezeit".to_string() } else { label.to_string() }, "Bald gibt es wieder Musik".to_string())
+        } else {
+            ("Heute war genug Musik".to_string(), "Morgen geht's weiter".to_string())
+        };
+        let view = LockView {
+            locked,
+            quiet: locked && quiet,
+            heading,
+            sub,
+            clock: if locked { now.format("%H:%M").to_string() } else { String::new() },
+            clock_hint: locked && !st.clock_synced,
+            chip: (st.limit_enabled && st.state == "normal").then(|| st.remaining_seconds.div_ceil(60) as u32),
+        };
+        if view != self.lock_view {
+            self.lock_view = view.clone();
+            self.ui.send(UiMsg::Playtime(view));
+        }
+    }
+
+    /// Sofort-Aktionen und neue Regeln der Eltern
+    async fn playtime_cmd(&mut self, cmd: PlaytimeCmd) -> Result<(), String> {
+        let now = chrono::Local::now();
+        match cmd {
+            PlaytimeCmd::Bonus(m) => self.playtime.add_bonus(&now, m.clamp(1, 1440)),
+            PlaytimeCmd::Allow(m) => {
+                self.playtime.allow_for(now.timestamp(), m.clamp(1, 1440));
+                if let Some((_, from)) = self.pt_fade.take() {
+                    system::set_volume(from, self.config.simulate).await;
+                }
+            }
+            PlaytimeCmd::Quiet(m) => self.playtime.block_for(now.timestamp(), m.clamp(1, 1440)),
+            PlaytimeCmd::Clear => self.playtime.clear_override(),
+            PlaytimeCmd::Rules(rules) => {
+                let text = serde_json::to_vec_pretty(&rules).map_err(|e| e.to_string())?;
+                crate::state::write_atomic(&self.config.playtime_file(), &text).map_err(|e| format!("Nicht gespeichert: {e}"))?;
+                self.playtime.set_rules(*rules);
+            }
+        }
+        self.save_playtime(true);
+        // (gleich auswerten, nicht erst in einer Sekunde)
+        self.playtime_tick_now().await;
+        Ok(())
+    }
+
+    /// Nach einer Änderung der Eltern sofort auswerten, ohne eine Sekunde zu zählen
+    async fn playtime_tick_now(&mut self) {
+        let now = chrono::Local::now();
+        if let Some(playtime::Action::Stop { now: at_once }) = self.playtime.evaluate(&now, self.pt_playing()) {
+            self.playtime_stop(at_once).await;
+        }
+        self.push_lock(&now);
+        self.publish();
+    }
+
     async fn shutdown(&mut self, why: &str, reboot: bool) {
         if self.shutting_down {
             return;
@@ -1365,6 +1533,7 @@ impl App {
         log::warn!("Ausschalten ({why})");
         self.shutting_down = true;
         self.save_progress(true);
+        self.save_playtime(true);
         self.mpv.send(MpvCmd::Stop);
         if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
             self.spotify.send(SpotifyCmd::Pause);
