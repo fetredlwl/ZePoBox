@@ -1683,6 +1683,56 @@ const DIAG_DETAIL = `
   <p class="help">Die Box nimmt über diesen Weg nichts an – keine Befehle, keinen Fernzugang. Ausschalten löscht noch nicht gesendete Berichte sofort.</p>
   <p class="help">Die Datei kannst du jederzeit selbst herunterladen und ansehen: genau so (unverschlüsselt) wird sie gesendet.</p>`
 const AMPEL = ['gruen', 'gelb', 'rot', 'grau']
+// Wo es hakt (Auswahl statt Freitext: es geht nichts Persönliches mit)
+const DIAG_BEREICHE = [
+  ['spotify', 'Spotify'],
+  ['hoerspiel', 'Hörspiele, Podcasts, ARD'],
+  ['radio', 'Radio'],
+  ['display', 'Display, Bedienung'],
+  ['ton', 'Ton, Lautstärke'],
+  ['bluetooth', 'Bluetooth-Kopfhörer'],
+  ['wlan', 'WLAN, Internet'],
+  ['sonstiges', 'Etwas anderes'],
+]
+
+// Akutes Problem: Diagnose einmal sofort senden (auch wenn das automatische Senden aus ist)
+function openProblemSheet() {
+  let wahl = ''
+  const liste = () =>
+    DIAG_BEREICHE.map(
+      ([v, t]) => `<button class="opt" role="option" aria-selected="${v === wahl}" data-b="${v}"><span>${esc(t)}</span>${v === wahl ? icon('check', 18) : ''}</button>`,
+    ).join('')
+  openSheet(
+    `<h2>Problem jetzt melden</h2>
+    <p class="help tight">Die Box sendet die Diagnose von gestern und heute <b>einmal</b> verschlüsselt an die Entwickler der ZePoBox – auch wenn „Fehlerberichte senden“ aus ist. Die Einstellung bleibt, wie sie ist. Am besten gleich melden, solange das Problem frisch ist.</p>
+    <p class="help tight"><b>Wo hakt es?</b></p>
+    <div class="opts" role="listbox" id="p-liste">${liste()}</div>
+    <div class="btns"><button class="btn primary" id="p-senden" disabled>${icon('share', 18)}Jetzt senden</button><button class="btn" id="p-abbr">Abbrechen</button></div>`,
+    (sheet, close) => {
+      const knopf = $('#p-senden', sheet)
+      const verbinden = () => {
+        for (const b of $$('[data-b]', sheet))
+          b.onclick = () => {
+            wahl = b.dataset.b
+            $('#p-liste', sheet).innerHTML = liste()
+            knopf.disabled = false
+            verbinden()
+          }
+      }
+      verbinden()
+      $('#p-abbr', sheet).onclick = close
+      knopf.onclick = async () => {
+        knopf.disabled = true
+        knopf.textContent = 'Wird gesendet …'
+        const r = await api('/api/diagnose/senden', { method: 'POST', body: { bereich: wahl } })
+        close()
+        if (r.ok) toast('Gesendet. Danke – damit lässt sich das Problem finden.')
+        else toast(errText(r), 'info')
+        if (currentId() === 'zustand') pageDiagnose($('#content'))
+      }
+    },
+  )
+}
 const tagText = (n) => (n === 0 ? 'Heute' : n === 1 ? 'Gestern' : `Vor ${n} Tagen`)
 
 async function pageDiagnose(main) {
@@ -1713,8 +1763,13 @@ async function pageDiagnose(main) {
     ? note('Die Empfangsstelle für Berichte ist noch nicht eingerichtet: Es wird nichts gesendet. Die Datei kannst du trotzdem herunterladen.', true)
     : d.senden
       ? note(d.zuletzt ? `Zuletzt gesendet: ${esc(d.zuletzt)}.` : 'Noch kein Bericht gesendet (der erste geht am Tag nach dem Einschalten).')
-      : note('Ausgeschaltet: Die Box sendet nichts.')
+      : note('Ausgeschaltet: Die Box sendet nichts von selbst. Nur wenn du oben „Problem jetzt melden“ tippst, geht einmal ein Bericht raus.')
+  const melden = d.empfang
+    ? card('Gerade ein Problem?', `<p class="help">Wenn gerade etwas nicht geht: hier melden. Die Box sendet dann einmal, was sie in den letzten Stunden mitgeschrieben hat – auch wenn das automatische Senden aus ist.</p>
+      <div class="btns"><button class="btn primary" id="diag-melden">${icon('share', 18)}Problem jetzt melden</button></div>`)
+    : ''
   main.innerHTML = `
+    ${melden}
     ${card('Zustand der Box', ampel || '<p class="help">Noch keine Messung. Gleich nochmal ansehen.</p>')}
     ${card('Was zuletzt gehakt hat', `${befunde}<small class="help">Die Box merkt sich 7 Tage. Bei Problemen hilft die Diagnose-Datei bei der Fehlersuche – sie enthält nichts Persönliches.</small>`)}
     ${card('Anonyme Fehlerberichte', `<p class="help">${DIAG_KURZ}</p>
@@ -1728,6 +1783,7 @@ async function pageDiagnose(main) {
   }
   $('[data-toggle="senden"]', main)?.addEventListener('change', (e) => setzen(e.target.checked))
   for (const b of $$('[data-diag]', main)) b.onclick = () => setzen(b.dataset.diag === '1')
+  $('#diag-melden', main)?.addEventListener('click', openProblemSheet)
   $('#diag-info').onclick = () => openSheet(`${DIAG_DETAIL}<div class="btns"><button class="btn primary" id="diag-ok">Verstanden</button></div>`, (sheet, close) => ($('#diag-ok', sheet).onclick = close))
 }
 

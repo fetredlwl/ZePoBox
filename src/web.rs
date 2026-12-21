@@ -479,6 +479,20 @@ async fn get_diagnose(State(web): Ctx, headers: HeaderMap) -> Response {
     Json(v).into_response()
 }
 
+/// Eltern melden ein akutes Problem: Diagnose einmal sofort senden (auch wenn das automatische Senden aus ist)
+async fn post_diagnose_senden(State(web): Ctx, headers: HeaderMap, Json(v): Json<Value>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let Ok(bereich) = serde_json::from_value::<crate::diagnose::ereignis::Bereich>(v["bereich"].clone()) else {
+        return bad("Bitte auswählen, wo es hakt.");
+    };
+    match crate::diagnose::problem_melden(bereich).await {
+        Ok(()) => ok(),
+        Err(text) => fail(StatusCode::SERVICE_UNAVAILABLE, text),
+    }
+}
+
 /// Diagnose-Datei (7 Tage) zum Herunterladen: genau das, was auch gesendet würde (unverschlüsselt)
 async fn get_diagnose_datei(State(web): Ctx, headers: HeaderMap) -> Response {
     if let Err(r) = guard(&web, &headers, false) {
@@ -1232,6 +1246,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/logs", get(get_logs))
         .route("/api/diagnose", get(get_diagnose))
         .route("/api/diagnose/datei", get(get_diagnose_datei))
+        .route("/api/diagnose/senden", post(post_diagnose_senden))
         .route("/api/backup", get(get_backup))
         .route("/api/restore", post(restore))
         .route("/api/ha", get(get_ha))

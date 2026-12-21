@@ -187,6 +187,9 @@ fn merkmale(z: &Zustand) -> Vec<&'static str> {
     m
 }
 
+/// Von Eltern gemeldet: Bericht, Lauf, Zeit, Bereich, Ereignisse der 5 Minuten davor
+type Gemeldet<'a> = (&'a str, u32, u64, super::ereignis::Bereich, Vec<(u64, Ereignis)>);
+
 fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
     let mut o = String::new();
     let zeilen: usize = berichte.iter().map(|b| b.zeilen.len()).sum();
@@ -231,6 +234,8 @@ fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
     let mut ws_ms = Vec::new();
     let mut meldungen: BTreeMap<String, usize> = BTreeMap::new();
     let mut befunde_je_version: BTreeMap<String, usize> = BTreeMap::new();
+    // Von Eltern gemeldet: (Bericht, Lauf, Zeit, Bereich, Ereignisse der 5 Minuten davor)
+    let mut gemeldet: Vec<Gemeldet> = Vec::new();
     for b in berichte {
         let mut je_lauf: HashMap<u32, Vec<(u64, Ereignis)>> = HashMap::new();
         let mut version = String::from("?");
@@ -265,6 +270,14 @@ fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
                 }
                 Inhalt::Zustand(zu) => alle_zustaende.push(zu.clone()),
                 _ => {}
+            }
+        }
+        for (lauf, liste) in &je_lauf {
+            for (t, e) in liste {
+                if let Ereignis::ProblemGemeldet { bereich } = e {
+                    let vorher = liste.iter().filter(|(te, _)| *te + 300_000 >= *t && te < t).cloned().collect();
+                    gemeldet.push((&b.name, *lauf, *t, *bereich, vorher));
+                }
             }
         }
         for z in &b.zeilen {
@@ -331,6 +344,24 @@ fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
     for (b, f) in &sortiert {
         let werte: Vec<String> = alle.iter().map(|m| prozent(f.iter().filter(|x| merkmale(&x.zustand).contains(m)).count(), f.len())).collect();
         let _ = writeln!(o, "| {} | {} |", name(*b), werte.join(" | "));
+    }
+
+    if !gemeldet.is_empty() {
+        let _ = writeln!(o, "\n## Von Eltern gemeldet (Problem jetzt melden)\n");
+        let mut je_bereich: BTreeMap<String, usize> = BTreeMap::new();
+        for g in &gemeldet {
+            *je_bereich.entry(name(&g.3)).or_default() += 1;
+        }
+        let _ = writeln!(o, "{}\n", je_bereich.iter().map(|(k, n)| format!("{k} ({n})")).collect::<Vec<_>>().join(", "));
+        for (bericht, lauf, t, bereich, vorher) in gemeldet.iter().take(10) {
+            let _ = writeln!(o, "### {} – {bericht} · Lauf {lauf}\n", name(bereich));
+            let _ = writeln!(o, "```");
+            for (te, e) in vorher {
+                let _ = writeln!(o, "{:>+9.1} s  {}", (*te as f64 - *t as f64) / 1000.0, kurz(e));
+            }
+            let _ = writeln!(o, "{:>+9.1} s  >>> gemeldet: {}", 0.0, name(bereich));
+            let _ = writeln!(o, "```\n");
+        }
     }
 
     let _ = writeln!(o, "\n## Abläufe vor den Befunden\n");
@@ -417,5 +448,22 @@ mod tests {
         assert!(o.contains("| SPOTIFY_ABSTURZ | 1 | SPEICHER 100 %"));
         assert!(o.contains("OOM_KILL anzahl=1"));
         assert!(o.contains("Code – / Signal 9: 1"));
+    }
+
+    #[test]
+    fn eltern_meldung_mit_ablauf() {
+        let text = [
+            r#"{"lauf":2,"t":0,"art":"kopf","v":1,"version":"c392d72","board":"pi3","display":"ws-43","mupihat":false}"#,
+            r#"{"lauf":2,"t":60000,"art":"ereignis","e":"WIEDERGABE_ANGEFORDERT","quelle":"spotify_album"}"#,
+            r#"{"lauf":2,"t":61000,"art":"ereignis","e":"MEHRFACH_GETIPPT","quelle":"spotify_album"}"#,
+            r#"{"lauf":2,"t":90000,"art":"ereignis","e":"PROBLEM_GEMELDET","bereich":"spotify"}"#,
+        ];
+        let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
+        let o = bericht(&[Bericht { name: "b.age".into(), zeilen, verworfen: 0 }], 0);
+        assert!(o.contains("## Von Eltern gemeldet"));
+        assert!(o.contains("spotify (1)"));
+        assert!(o.contains("-29.0 s  MEHRFACH_GETIPPT quelle=spotify_album"));
+        // ein unbekannter Bereich (freier Text) wird verworfen
+        assert!(pruefen(r#"{"lauf":2,"t":1,"art":"ereignis","e":"PROBLEM_GEMELDET","bereich":"Lea weint"}"#).is_none());
     }
 }

@@ -83,6 +83,20 @@ impl Quelle {
     }
 }
 
+/// Wo es hakt, wenn die Eltern ein Problem melden (Auswahl auf der Eltern-Seite, kein freier Text)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bereich {
+    Spotify,
+    Hoerspiel,
+    Radio,
+    Display,
+    Ton,
+    Bluetooth,
+    Wlan,
+    Sonstiges,
+}
+
 /// Warum die Wiedergabe endete oder wer bedient hat
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -297,6 +311,10 @@ pub enum Ereignis {
     Heilung { fuer: Befund, massnahme: Massnahme },
     HeilungErgebnis { fuer: Befund, massnahme: Massnahme, geholfen: bool, ms: u64 },
     UpdateGestartet,
+
+    // ----- Eltern -----
+    /// Die Eltern melden ein akutes Problem und senden die Diagnose einmal sofort
+    ProblemGemeldet { bereich: Bereich },
 }
 
 impl Ereignis {

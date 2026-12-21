@@ -463,6 +463,36 @@ pub fn datei_text() -> String {
     d.ablage.alles()
 }
 
+/// Mindestabstand zwischen zwei Meldungen „Problem jetzt senden“ (gegen doppeltes Tippen)
+const MELDEN_ABSTAND: Duration = Duration::from_secs(120);
+static ZULETZT_GEMELDET: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Eltern melden ein akutes Problem: vermerken und die Diagnose von gestern und heute einmal sofort senden
+/// (auch wenn das automatische Senden aus ist; die Eltern lösen es ausdrücklich aus)
+pub async fn problem_melden(bereich: ereignis::Bereich) -> Result<(), &'static str> {
+    let Some(d) = D.get() else { return Err("Die Diagnose läuft nicht.") };
+    {
+        let mut zuletzt = ZULETZT_GEMELDET.lock().unwrap_or_else(|e| e.into_inner());
+        if zuletzt.is_some_and(|z| z.elapsed() < MELDEN_ABSTAND) {
+            return Err("Gerade eben gesendet. Bitte zwei Minuten warten.");
+        }
+        *zuletzt = Some(Instant::now());
+    }
+    ereignis(Ereignis::ProblemGemeldet { bereich });
+    let text = tokio::task::spawn_blocking(|| {
+        schreiben();
+        D.get().map(|d| d.ablage.lesen(1) + &d.ablage.lesen(0)).unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
+    let r = senden::sofort(&d.ablage.dir, text).await;
+    if r.is_err() {
+        // (nichts gesendet: gleich nochmal versuchen dürfen)
+        *ZULETZT_GEMELDET.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    r
+}
+
 /// Eltern haben „Fehlerberichte senden“ geändert (aus: vorgemerkte Berichte sofort löschen)
 pub fn senden_einstellen(an: bool) {
     match (an, D.get()) {

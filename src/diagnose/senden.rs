@@ -111,6 +111,32 @@ pub async fn schleife(config: Config, dir: PathBuf) {
     }
 }
 
+/// Auf Wunsch der Eltern (akutes Problem): Diagnose von gestern und heute einmal sofort senden, auch wenn das
+/// automatische Senden aus ist. Nichts wird vorgemerkt oder wiederholt. Ergebnis: Text für die Eltern-Seite.
+pub async fn sofort(dir: &Path, text: String) -> Result<(), &'static str> {
+    if !bereit() {
+        return Err("Die Empfangsstelle für Berichte ist nicht eingerichtet.");
+    }
+    if text.trim().is_empty() {
+        return Err("Es gibt noch nichts zu senden.");
+    }
+    let daten = verschluesseln(kuerzen(&text).as_bytes(), SCHLUESSEL).map_err(|_| "Verschlüsseln ging nicht.")?;
+    let http = client().map_err(|_| "Senden ging nicht.")?;
+    match http.post(ZIEL).header("Content-Type", "application/octet-stream").body(daten).send().await {
+        Ok(r) if r.status().is_success() => {
+            let _ = std::fs::write(dir.join("gesendet.txt"), chrono::Local::now().format("%Y-%m-%d").to_string());
+            log::info!("Diagnose: auf Wunsch gesendet");
+            Ok(())
+        }
+        Ok(r) if r.status().as_u16() == 429 => Err("Heute wurden von diesem Anschluss schon genug Berichte gesendet. Bitte morgen nochmal."),
+        Ok(r) => {
+            log::info!("Diagnose: Empfangsstelle antwortet {}", r.status().as_u16());
+            Err("Die Empfangsstelle hat den Bericht nicht angenommen. Bitte später nochmal.")
+        }
+        Err(_) => Err("Keine Verbindung zur Empfangsstelle. Ist die Box im Internet?"),
+    }
+}
+
 /// Ohne Weiterleitungen, Cookies und Versionsangabe
 fn client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(30)).user_agent("ZePoBox-Diagnose").build()
