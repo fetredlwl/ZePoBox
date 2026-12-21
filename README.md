@@ -19,8 +19,11 @@ Eltern-Seite im Aussehen der MuPiBox-App (mit Suche nach Podcasts, ARD-Sendungen
 und Ersatz-Abspielern (kein Ton); die Eltern-Seite läuft auf http://localhost:8080 (der Anmelde-Link steht im
 Protokoll). `cargo run -- --screenshots bilder` zeichnet alle Seiten als PNG.
 
-**Auf einem Raspberry Pi** mit Raspberry Pi OS Lite (Trixie, 64 Bit), z. B. auf einer zweiten SD-Karte:
-Schritt für Schritt in [docs/sd-karte.md](docs/sd-karte.md). Kurz:
+**Auf einem Raspberry Pi**, z. B. auf einer zweiten SD-Karte: Schritt für Schritt in
+[docs/sd-karte.md](docs/sd-karte.md). Am einfachsten mit dem fertigen Abbild `zepobox-sd-karte.img.xz` aus der
+[Vorabversion „dev“](https://github.com/fetredlwl/ZePoBox/releases/tag/dev): im Raspberry Pi Imager unter
+„Eigenes Image verwenden“ auf die Karte schreiben; die Box fragt beim ersten Start am Display nach dem WLAN.
+Oder auf Raspberry Pi OS Lite (Trixie, 64 Bit) installieren:
 
 ```
 curl -fsSLO https://raw.githubusercontent.com/fetredlwl/ZePoBox/main/packaging/install.sh

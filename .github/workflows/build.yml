@@ -1,7 +1,8 @@
 name: Bauen
 
 # Baut die Box-Version (aarch64, für Raspberry Pi OS Trixie) direkt auf einem ARM-Rechner von GitHub,
-# prüft sie (Clippy, Tests, Display-Bilder) und legt sie als Vorabversion „dev“ ab.
+# prüft sie (Clippy, Tests, Display-Bilder) und legt sie als Vorabversion „dev“ ab, dazu ein fertiges
+# SD-Karten-Abbild (Raspberry Pi OS Lite mit der ZePoBox darauf).
 # Das Installationsskript lädt sie von dort (ohne Anmeldung, das Repository ist öffentlich).
 
 on:
@@ -77,7 +78,7 @@ jobs:
           path: zepobox-aarch64.tar.gz
 
       - name: Vorabversion „dev“ erneuern
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -86,3 +87,37 @@ jobs:
             --prerelease --target "$GITHUB_SHA" \
             --title "Entwicklungsstand" \
             --notes "Automatisch gebaut aus ${GITHUB_SHA::7}. Nur zum Testen."
+
+  abbild:
+    name: SD-Karten-Abbild
+    # Raspberry Pi OS Lite mit der ZePoBox darauf: im Imager unter „Eigenes Image“ auf die Karte schreiben
+    needs: box
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: zepobox-aarch64
+
+      - name: Werkzeuge
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zerofree cloud-guest-utils xz-utils
+
+      - name: Abbild bauen
+        run: sudo bash packaging/abbild.sh zepobox-aarch64.tar.gz zepobox-sd-karte.img
+
+      - name: Packen
+        run: |
+          xz -T0 -6 zepobox-sd-karte.img
+          sha256sum zepobox-sd-karte.img.xz > zepobox-sd-karte.img.xz.sha256
+          ls -l zepobox-sd-karte.img.xz
+          cat zepobox-sd-karte.img.xz.sha256
+
+      - name: An die Vorabversion „dev“ hängen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload dev zepobox-sd-karte.img.xz zepobox-sd-karte.img.xz.sha256 --clobber

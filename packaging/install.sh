@@ -10,6 +10,7 @@
 #   --import DATEI         Kacheln aus der data.json einer MuPiBox übernehmen
 #   --paket DATEI          eigenes Paket (zepobox-aarch64.tar.gz) statt des Entwicklungsstands von GitHub
 #   --update               wie bei der ersten Installation (Optionen aus /etc/zepobox/install.conf), ohne Fragen
+#   --abbild               für das fertige SD-Karten-Abbild (läuft in einer chroot-Umgebung: nichts starten, nur einschalten)
 #
 # Das Skript kann mehrmals laufen (z. B. für ein Update): es ändert nur, was noch fehlt.
 # Danach führt die Box am Display durch die Einrichtung; Spotify und Inhalte gehen auf dem Handy (QR-Code).
@@ -23,6 +24,7 @@ MUPIHAT=0
 IMPORT=""
 PAKET=""
 UPDATE=0
+ABBILD=0
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -31,15 +33,21 @@ while [ $# -gt 0 ]; do
 		--import) IMPORT="${2:-}"; shift 2 ;;
 		--paket) PAKET="${2:-}"; shift 2 ;;
 		--update) UPDATE=1; shift ;;
-		-h | --help) sed -n '2,16p' "$0"; exit 0 ;;
+		--abbild) ABBILD=1; shift ;;
+		-h | --help) sed -n '2,17p' "$0"; exit 0 ;;
 		*) echo "Unbekannte Option: $1" >&2; exit 2 ;;
 	esac
 done
 
 schritt() { echo; echo "== $*"; }
 warnung() { echo "!! $*" >&2; }
+# Dienste einschalten; auf der laufenden Box auch gleich starten (im Abbild läuft noch nichts)
+einschalten() {
+	if [ "${ABBILD}" = 1 ]; then systemctl enable "$@"; else systemctl enable --now "$@"; fi
+}
 
 [ "$(id -u)" = 0 ] || { echo "Bitte mit sudo starten." >&2; exit 1; }
+[ "${ABBILD}" = 0 ] || [ -n "${PAKET}" ] || { echo "--abbild braucht --paket" >&2; exit 2; }
 [ "$(uname -m)" = aarch64 ] || { echo "Nur für 64-Bit-Systeme (aarch64), hier: $(uname -m)" >&2; exit 1; }
 if ! grep -q 'VERSION_CODENAME=trixie' /etc/os-release; then
 	warnung "Gedacht für Raspberry Pi OS Trixie; dieses System ist ein anderes. Es geht trotzdem weiter."
@@ -76,8 +84,12 @@ if ! id zepobox >/dev/null 2>&1; then
 fi
 usermod -a -G audio,video,input,render,gpio,bluetooth,netdev,systemd-journal zepobox
 ZUID=$(id -u zepobox)
-# Eigenes PipeWire für zepobox, gleich beim Hochfahren (ohne Anmeldung)
-loginctl enable-linger zepobox
+# Eigenes PipeWire für zepobox, gleich beim Hochfahren (ohne Anmeldung). Im Abbild läuft logind
+# noch nicht: dann genügt die Datei, die loginctl sonst anlegt.
+if [ "${ABBILD}" = 1 ] || ! loginctl enable-linger zepobox 2>/dev/null; then
+	install -d -m 0755 /var/lib/systemd/linger
+	touch /var/lib/systemd/linger/zepobox
+fi
 install -d -o zepobox -g zepobox -m 0755 /var/lib/zepobox /var/cache/zepobox
 install -d -m 0755 /etc/zepobox /opt/zepobox
 printf 'DISPLAY_MODEL=%s\nMUPIHAT=%s\n' "${DISPLAY_MODEL}" "${MUPIHAT}" > "${INSTALL_CONF}"
@@ -92,7 +104,7 @@ wireplumber.profiles = {
 }
 EOF
 chown zepobox:zepobox /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf
-systemctl enable --now bluetooth.service NetworkManager.service 2>/dev/null || true
+einschalten bluetooth.service NetworkManager.service 2>/dev/null || true
 
 # ------------------------------------------------------------------------------------------------
 schritt "ZePoBox holen"
@@ -169,8 +181,10 @@ cat > /etc/udev/rules.d/90-zepobox-backlight.rules <<'EOF'
 # ZePoBox schaltet das Display-Licht (Gruppe video)
 SUBSYSTEM=="backlight", RUN+="/bin/sh -c 'chgrp video /sys%p/brightness /sys%p/bl_power; chmod g+w /sys%p/brightness /sys%p/bl_power'"
 EOF
-udevadm control --reload || true
-udevadm trigger --subsystem-match=backlight || true
+if [ "${ABBILD}" = 0 ]; then
+	udevadm control --reload || true
+	udevadm trigger --subsystem-match=backlight || true
+fi
 
 # ------------------------------------------------------------------------------------------------
 schritt "Boot-Einstellungen (${BOOT_CONFIG})"
@@ -214,14 +228,39 @@ rm -f "${NEU}"
 # ------------------------------------------------------------------------------------------------
 schritt "Dienst"
 sed "s/@UID@/${ZUID}/g" "${ARBEIT}/inhalt/zepobox.service" > /etc/systemd/system/zepobox.service
+# WLAN und Bluetooth beim Hochfahren freigeben: Ein noch gesperrter Funk (rfkill) ließe die Box
+# sonst ohne Netz, und am Display gäbe es keinen Weg, das zu lösen.
+cat > /etc/systemd/system/zepobox-funk.service <<'ENDE'
+[Unit]
+Description=ZePoBox: WLAN und Bluetooth freigeben
+After=systemd-rfkill.service
+Before=NetworkManager.service bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/rfkill unblock wifi
+ExecStart=/usr/sbin/rfkill unblock bluetooth
+
+[Install]
+WantedBy=multi-user.target
+ENDE
 systemctl daemon-reload
+systemctl enable zepobox-funk.service
 # Auf dem Handy reicht „http://zepobox.local“ (Avahi ist auf Raspberry Pi OS dabei)
-systemctl enable --now avahi-daemon.service 2>/dev/null || true
+einschalten avahi-daemon.service 2>/dev/null || true
 systemctl enable zepobox.service
 # Kein Anmeldebildschirm auf dem Display
-systemctl disable --now getty@tty1.service 2>/dev/null || true
+if [ "${ABBILD}" = 1 ]; then
+	systemctl disable getty@tty1.service 2>/dev/null || true
+else
+	systemctl disable --now getty@tty1.service 2>/dev/null || true
+fi
 
-if [ "${NEUSTART:-0}" = 1 ]; then
+if [ "${ABBILD}" = 1 ]; then
+	echo
+	echo "Fertig fürs Abbild."
+	exit 0
+elif [ "${NEUSTART:-0}" = 1 ]; then
 	echo
 	echo "Fertig. Die Boot-Einstellungen haben sich geändert: bitte neu starten (sudo reboot)."
 else

@@ -221,11 +221,15 @@ und im Neustart-Dialog. Die Seite „Ideen“ bleibt danach in der Bibliothek; d
 leer ist. Während der Einrichtung schaltet sich die Box nicht von selbst aus und das Display bleibt an. Der Stand steht
 in `setup.json` und übersteht Neustarts. Ausprobieren am PC: `ZEPOBOX_EINRICHTEN=1 cargo run`.
 
-**Teil 2 – fertiges SD-Karten-Image (offen):** GitHub Actions baut aus Raspberry Pi OS Lite ein Image mit der ZePoBox
-(`zepobox-<version>.img.xz`), gespielt mit dem Raspberry Pi Imager („Eigenes Image“). SSH aus, kein Standard-Passwort.
-Hardware erkennt die Box beim ersten Start selbst (Waveshare-Display im Image eingestellt, MupiHAT über I2C) und startet
-einmal neu. `install.sh` bleibt für vorhandene Karten und Updates. Auf der Box zu prüfen: stört die Display-Einstellung
-eine Box mit HDMI-Display, unter welcher I2C-Adresse meldet sich der MupiHAT.
+**Teil 2 – fertiges SD-Karten-Image (gebaut, auf der Box noch zu prüfen):** GitHub Actions baut bei jedem Stand auf
+`main` aus dem neuesten Raspberry Pi OS Lite (64 Bit, Prüfsumme geprüft) das Abbild `zepobox-sd-karte.img.xz` und hängt
+es an die Vorabversion „dev“ (`packaging/abbild.sh`, darin `install.sh --abbild` in einer chroot-Umgebung). Gespielt
+mit dem Raspberry Pi Imager („Eigenes Image“, Anpassung überspringen). Kein WLAN, kein Benutzer zum Anmelden, SSH aus;
+Hostname `zepobox`, Zeitzone Berlin, WLAN-Land DE; `zepobox-funk.service` gibt WLAN und Bluetooth beim Hochfahren frei.
+Kennungen (machine-id, SSH-Schlüssel) und alle Schlüssel der Box entstehen erst auf der Box. Eingestellt für die erste
+Box (Waveshare 4,3″ DSI, MupiHAT). `install.sh` bleibt für Weg B und Updates.
+**Noch offen:** Hardware beim ersten Start selbst erkennen (Display, MupiHAT über I2C) statt fest eingestellt; zu
+prüfen: stört die Display-Einstellung eine Box mit HDMI-Display, unter welcher I2C-Adresse meldet sich der MupiHAT.
 Dazu gehört das **Startbild beim Hochfahren** (bis das Programm läuft, sieht man heute Linux-Text): `quiet` und
 `logo.nologo` in `cmdline.txt`, dazu ein Startbild mit dem Namen der Box (Plymouth, vom Namen in `name.txt`
 erzeugt). Im Programm selbst zeigen Update, Neustart und Ausschalten den Namen schon.

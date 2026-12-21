@@ -3,16 +3,28 @@
 Diese Anleitung bringt die ZePoBox auf eine **zweite SD-Karte**. Die Karte mit der MuPiBox bleibt, wie sie ist:
 zum Zurückwechseln einfach die Karten wieder tauschen.
 
+Es gibt zwei Wege:
+
+- **Weg A – fertiges Abbild (empfohlen):** Die ZePoBox ist schon auf der Karte. Kein WLAN vorher eintragen, kein
+  SSH, keine Befehle: Die Box fragt beim ersten Start am Display nach dem WLAN. So lässt sich auch eine Karte für
+  jemand anderen beschreiben, dessen WLAN man nicht kennt.
+- **Weg B – Installation per SSH:** Raspberry Pi OS schreiben und die ZePoBox mit einem Befehl darauf installieren.
+  Gut zur Fehlersuche, weil man jede Meldung im SSH-Fenster sieht.
+
 Du brauchst:
 
 - eine freie microSD-Karte (mindestens 8 GB; alles darauf wird gelöscht),
 - einen PC mit SD-Kartenleser und dem [Raspberry Pi Imager](https://www.raspberrypi.com/software/),
-- das WLAN-Passwort,
+- das WLAN-Passwort (bei Weg A erst an der Box),
 - das Spotify-Konto der Box (mit Premium) und ein Handy im selben WLAN,
-- etwa 30–45 Minuten, in denen niemand mit der Box hören möchte.
+- etwa 20–45 Minuten, in denen niemand mit der Box hören möchte.
 
-> **Vorher prüfen:** Auf GitHub unter **Actions** muss der letzte Lauf grün sein. Erst dann gibt es das fertige Paket,
-> das die Installation lädt: <https://github.com/fetredlwl/ZePoBox/releases/tag/dev>
+> **Vorher prüfen:** Auf GitHub unter **Actions** muss der letzte Lauf grün sein – mit beiden Teilen, „Box“ und
+> „SD-Karten-Abbild“. Erst dann liegen das fertige Abbild und das Paket für die Installation hier:
+> <https://github.com/fetredlwl/ZePoBox/releases/tag/dev>
+
+Das Abbild ist für die erste Box eingerichtet: **Raspberry Pi 3 B+** (ein Pi Zero 2 W geht auch), **Waveshare
+4,3″-Display (DSI)** und **MupiHAT**.
 
 ## 1. Kacheln der MuPiBox sichern (freiwillig, empfohlen)
 
@@ -27,6 +39,23 @@ scp dietpi@mupibox.local:/home/dietpi/.mupibox/Sonos-Kids-Controller-master/serv
 Die Datei `data.json` liegt danach im aktuellen Ordner und bleibt auf deinem PC.
 
 ## 2. Karte beschreiben
+
+### Weg A: fertiges Abbild
+
+1. Auf <https://github.com/fetredlwl/ZePoBox/releases/tag/dev> unter **Assets** die Datei
+   **`zepobox-sd-karte.img.xz`** herunterladen (etwa 1 GB). Nicht entpacken, der Imager nimmt sie so.
+2. Raspberry Pi Imager starten.
+3. **Gerät:** Raspberry Pi 3. **Betriebssystem:** ganz unten **„Eigenes Image verwenden“** › die heruntergeladene
+   Datei. **Speicher:** die neue SD-Karte.
+4. **Anpassung überspringen.** Kein Hostname, kein Benutzer, kein WLAN, kein SSH: Das alles bringt die Box selbst
+   mit oder fragt es am Display ab.
+5. Schreiben lassen, Karte auswerfen. Weiter mit **3. Karten tauschen**, danach gleich **5. Einrichtungsassistent**
+   (Schritt 4 entfällt).
+
+Die Kacheln der MuPiBox (aus Schritt 1) übernimmst du bei Weg A später auf der Eltern-Seite: **Box einrichten ›
+Inhalte auf die Box bringen › Von einer MuPiBox übernehmen**, dort die `data.json` auswählen.
+
+### Weg B: Raspberry Pi OS mit Installation per SSH
 
 1. Raspberry Pi Imager starten.
 2. **Gerät:** Raspberry Pi 3. **Betriebssystem:** *Raspberry Pi OS (other)* › **Raspberry Pi OS Lite (64-bit)**.
@@ -44,9 +73,10 @@ Die Datei `data.json` liegt danach im aktuellen Ordner und bleibt auf deinem PC.
 1. MuPiBox ausschalten (in ihren Einstellungen **Ausschalten**), warten, bis sie aus ist, Strom abziehen.
 2. MuPiBox-Karte herausnehmen und **gut beschriftet beiseitelegen**.
 3. Neue Karte einstecken, Strom an. Der erste Start dauert 2–3 Minuten; das Display bleibt dabei schwarz oder zeigt
-   Text, das ist normal.
+   Text, das ist normal. Bei Weg A kann die Box dabei einmal von selbst neu starten; danach zeigt sie den
+   Einrichtungsassistenten.
 
-## 4. ZePoBox installieren
+## 4. ZePoBox installieren (nur Weg B)
 
 In PowerShell am PC (Benutzer aus Schritt 2):
 
@@ -89,8 +119,9 @@ du gerade bist; der Stand bleibt auch über einen Neustart erhalten.
 **Am Display:**
 
 1. **Willkommen:** „Los geht's“ antippen.
-2. **WLAN:** ist schon verbunden (aus dem Imager) – „Weiter“. Ohne WLAN: „WLAN wählen“ (Liste und
-   Bildschirmtastatur) oder **„WPS-Taste“** antippen und innerhalb von 2 Minuten die WPS-Taste am Router drücken.
+2. **WLAN:** Bei Weg A „WLAN wählen“, das eigene Netz antippen und das Passwort auf der Bildschirmtastatur
+   eingeben – oder **„WPS-Taste“** antippen und innerhalb von 2 Minuten die WPS-Taste am Router drücken.
+   Bei Weg B ist die Box schon verbunden (aus dem Imager): „Weiter“.
 3. **Name:** so heißt die Box in der Spotify-App, am Display und auf der Eltern-Seite (Vorgabe „ZePoBox“). Bei einem
    neuen Namen startet die Box einmal kurz neu („Bis gleich!“) und macht dann weiter.
 4. **Update:** sucht eine neuere Version. Gibt es eine, zeigt das Display **„… bekommt ein Update – bitte nicht
@@ -183,7 +214,9 @@ Einstellungen › Updates.
 |---|---|
 | `ssh: Could not resolve hostname zepobox.local` | 1–2 Minuten warten; sonst im Router nach dem Gerät „zepobox“ schauen und die IP-Adresse statt `zepobox.local` nehmen |
 | Install-Skript bricht beim Laden des Pakets ab | Auf GitHub unter Actions prüfen, ob der Lauf fertig und grün ist; dann das Skript noch einmal starten (es darf mehrmals laufen) |
-| Display bleibt schwarz | `sudo reboot`; hilft das nicht: `journalctl -u zepobox -n 50` |
+| Display bleibt schwarz | Strom kurz abziehen und wieder anstecken (Weg B: `sudo reboot`); hilft das nicht, Weg B nehmen und `journalctl -u zepobox -n 50` ansehen |
+| Weg A: Imager bietet „Eigenes Image“ nicht an | Imager aktualisieren (ab Version 2); die Datei muss auf `.img.xz` enden |
+| Weg A: Die Box findet kein WLAN | Router näher stellen oder „WPS-Taste“ probieren; ein Netz mit verstecktem Namen erscheint nicht in der Liste |
 | Home Assistant findet die Box nicht | In Home Assistant die Adresse der Box eintippen (steht auf der Eltern-Seite unter „Bereit unter …“, ohne `https://` und `:8443`) |
 | Home Assistant: „Kopplung nicht erlaubt“ | Auf der Eltern-Seite zuerst „Koppeln erlauben (60 s)“ tippen, dann innerhalb einer Minute in Home Assistant auf „Weiter“ |
 | Kein Ton | `wpctl status` zeigt die Ausgänge; mit MupiHAT muss beim Installieren `--mupihat` dabei gewesen sein |
