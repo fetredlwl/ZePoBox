@@ -108,7 +108,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends zerofree cloud-guest-utils xz-utils
 
       - name: Abbild bauen
-        run: sudo bash packaging/abbild.sh zepobox-aarch64.tar.gz zepobox-sd-karte.img
+        run: |
+          set -o pipefail
+          sudo --preserve-env=GITHUB_ACTIONS bash packaging/abbild.sh zepobox-aarch64.tar.gz zepobox-sd-karte.img 2>&1 | tee abbild.log
+
+      - name: Fehler zeigen
+        # (die letzten Zeilen als Hinweis in der Zusammenfassung – lesbar auch ohne Anmeldung)
+        if: failure()
+        run: |
+          msg=$(tail -n 40 abbild.log | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
+          echo "::error title=Abbild: letzte Zeilen::${msg:-kein Protokoll}"
 
       - name: Packen
         run: |
