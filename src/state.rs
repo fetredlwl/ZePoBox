@@ -15,6 +15,28 @@ use serde::{Deserialize, Serialize};
 pub struct State {
     /// Weiterhören je Kachel (Nummer der Kachel)
     pub resume: HashMap<String, Resume>,
+    /// Podcasts: wie weit jede Folge gehört ist (Schlüssel: `State::episode_key`)
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub episodes: HashMap<String, EpisodeMark>,
+    /// Podcasts: seit wann die Box sie kennt (Nummer der Kachel → Sekunden seit 1970); ältere Folgen sind nie „neu“
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub shows_since: HashMap<String, u64>,
+    /// Lautstärke vor dem Ausschalten (nur, wenn die Eltern keinen festen Startwert wollen)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<u8>,
+}
+
+/// Hörstand einer Folge
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct EpisodeMark {
+    #[serde(rename = "pos")]
+    pub position_ms: u64,
+    #[serde(rename = "len")]
+    pub duration_ms: u64,
+    pub done: bool,
+    #[serde(rename = "at")]
+    pub updated: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -54,6 +76,11 @@ impl State {
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let text = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
         write_atomic(path, &text)
+    }
+
+    /// Kurzer Schlüssel einer Folge (die Kennungen der Feeds sind oft lange Adressen)
+    pub fn episode_key(item: &str, episode: &str) -> String {
+        format!("{:016x}", crate::episodes::fnv1a(&format!("{item}\n{episode}")))
     }
 
     pub fn set_resume(&mut self, item: &str, mut resume: Resume) {

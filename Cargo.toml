@@ -16,6 +16,7 @@ env_logger = "0.11.13"
 futures-util = "0.3.34"
 getrandom = "0.3"
 # Cover verkleinern (das Display zeigt sie höchstens 400 Pixel groß)
+base64 = "0.23"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 hyper = { version = "1.13.1", features = ["server", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio", "service"] }

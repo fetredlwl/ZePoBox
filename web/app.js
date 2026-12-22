@@ -2,6 +2,7 @@
 // Karten, Zeilen, Schalter, Blätter von unten). Ohne Build-Schritt, ohne fremde Bibliotheken, nur Deutsch.
 import { icon } from './icons.js'
 import { suchePages } from './suche.js'
+import { mehrPages } from './mehr.js'
 
 const $ = (s, el = document) => el.querySelector(s)
 const $$ = (s, el = document) => [...el.querySelectorAll(s)]
@@ -63,6 +64,16 @@ async function api(path, opts = {}) {
 const errText = (r) => r.body?.error || 'Das hat nicht geklappt.'
 const suche = suchePages({ $, $$, esc, api, errText, toast, card: (...a) => card(...a), note: (...a) => note(...a), confirmSheet, go })
 
+const mehr = mehrPages({
+  $, $$, esc, api, errText, toast, confirmSheet, openSheet, go, every, loadSettings, saveSettings, app,
+  card: (...a) => card(...a),
+  note: (...a) => note(...a),
+  currentId: () => currentId(),
+  pages: () => PAGES,
+})
+// Adresse eines Covers für die Eltern-Seite: aus dem Internet oder ein eigenes Bild (liegt auf der Box)
+const coverSrc = (c) => (/^https?:\/\//.test(c || '') ? c : /^eigen:[0-9a-f]{16}\.(jpg|png)$/.test(c || '') ? `/api/cover/${c.slice(6)}` : '')
+
 /* ---------- Bereiche und Seiten ---------- */
 
 const AREAS = [
@@ -83,29 +94,34 @@ const PAGES = {
   inhalte: { parent: 'bibliothek', title: 'Inhalte auf die Box bringen', icon: 'bulb', sub: 'Ideen und Anleitung', render: pageContent },
   einrichten: { parent: 'start', title: 'Box einrichten', icon: 'check', render: pageSetup },
   aussehen: { parent: 'einstellungen', title: 'Aussehen', icon: 'pal', sub: 'Farben am Display', render: pageTheme },
-  display: { parent: 'einstellungen', title: 'Display & Bedienung', icon: 'display', sub: 'Helligkeit, abends dunkler, Rubriken', render: pageDisplay },
+  ansicht: { parent: 'einstellungen', title: 'Ansicht', icon: 'grid', sub: 'Bühne, Scrollleiste, Kopfzeile', render: mehr.pageView },
+  texte: { parent: 'einstellungen', title: 'Texte auf dem Display', icon: 'text', sub: 'Limit, Ruhezeit, QR-Code für Eltern', render: mehr.pageTexts },
+  display: { parent: 'einstellungen', title: 'Display & Bedienung', icon: 'display', sub: 'Helligkeit, Rubriken, Haltezeiten, Podcasts', render: pageDisplay },
+  displaylive: { parent: 'einstellungen', title: 'Display live', icon: 'eye', sub: 'Was die Box gerade zeigt', render: mehr.pageLive },
   suche: { parent: 'einstellungen', title: 'Suche am Display', icon: 'search', sub: 'Lupe, Wünsche, Songs, Playlists, Podcasts, Radio', render: suche.pageSearch },
   lautstaerke: { parent: 'einstellungen', title: 'Lautstärke', icon: 'vol', sub: 'Jetzt, Maximum (Hörschutz), beim Start', render: pageVolume },
   bluetooth: { parent: 'einstellungen', title: 'Bluetooth', icon: 'bt', sub: 'Kopfhörer koppeln', render: pageBt },
+  sprachausgabe: { parent: 'einstellungen', title: 'Sprachausgabe', icon: 'text', sub: 'Stimme, Ansagen, Durchsagen, Namen', render: mehr.pageSpeech },
   autoaus: { parent: 'einstellungen', title: 'Automatisch ausschalten', icon: 'moon', sub: 'Ohne Wiedergabe, Display', render: pageAutoOff },
   neustart: { parent: 'einstellungen', title: 'Neu starten & Ausschalten', icon: 'power', sub: 'Die ganze Box', render: pagePower },
   wlan: { parent: 'einstellungen', title: 'WLAN', icon: 'wifi', sub: 'Netze und Adresse der Box', render: pageWifi },
-  passwort: { parent: 'einstellungen', title: 'Passwort & Anmeldung', icon: 'lock', sub: 'Freiwillig, für den PC', render: pagePassword },
-  ueber: { parent: 'einstellungen', title: 'Über die Box', icon: 'info', sub: 'Name, Version, Lizenzen', render: pageAbout },
+  passwort: { parent: 'einstellungen', title: 'Passwort & Anmeldung', icon: 'lock', sub: 'Passwort, angemeldete Geräte', render: mehr.pageSecurity },
+  ueber: { parent: 'einstellungen', title: 'Über die Box', icon: 'info', sub: 'Name, Version, Adresse', render: pageAbout },
   updates: { parent: 'einstellungen', title: 'Updates', icon: 'sync', sub: 'Neue Version holen', render: pageUpdates },
-  backup: { parent: 'einstellungen', title: 'Backup', icon: 'save', sub: 'Sichern und zurückholen', render: pageBackup },
-  protokolle: { parent: 'einstellungen', title: 'Protokolle', icon: 'doc', sub: 'Was die Box zuletzt gemeldet hat', render: pageLogs },
+  backup: { parent: 'einstellungen', title: 'Backup', icon: 'save', sub: 'Sichern, zurückholen, zurücksetzen', render: pageBackup },
+  protokolle: { parent: 'einstellungen', title: 'Protokolle', icon: 'doc', sub: 'Was die Box zuletzt gemeldet hat', render: mehr.pageLogs },
+  rechtliches: { parent: 'einstellungen', title: 'Rechtliches', icon: 'doc', sub: 'Lizenzen, Datenschutz, Dienste', render: mehr.pageLegal },
   zustand: { parent: 'einstellungen', title: 'Zustand & Fehlerberichte', icon: 'pulse', sub: 'Wo es hakt, anonyme Berichte', render: pageDiagnose },
   homeassistant: { parent: 'einstellungen', title: 'Home Assistant', icon: 'home2', sub: 'Anzeigen und steuern in Home Assistant', render: pageHa },
 }
 const GROUPS = [
-  ['Display', ['aussehen', 'display', 'suche']],
-  ['Audio', ['lautstaerke', 'bluetooth']],
+  ['Display', ['aussehen', 'ansicht', 'texte', 'display', 'suche', 'displaylive']],
+  ['Audio', ['lautstaerke', 'bluetooth', 'sprachausgabe']],
   ['Strom', ['autoaus', 'neustart']],
   ['Netzwerk', ['wlan']],
   ['Dienste', ['homeassistant']],
   ['Sicherheit', ['passwort']],
-  ['System', ['zustand', 'ueber', 'updates', 'backup', 'protokolle']],
+  ['System', ['zustand', 'ueber', 'updates', 'backup', 'protokolle', 'rechtliches']],
 ]
 
 const currentId = () => {
@@ -388,7 +404,7 @@ function nowCard(s) {
       ? `<div class="now-progress"><div class="track"><i data-pct="${Math.min(100, (s.position_ms / s.duration_ms) * 100)}"></i></div>
          <div class="range-ends"><span>${fmtTime(s.position_ms)}</span><span>${fmtTime(s.duration_ms)}</span></div></div>`
       : ''
-  return card('', `<div class="now-track"><div class="now-cover">${s.cover ? `<img src="${esc(s.cover)}" alt="" referrerpolicy="no-referrer">` : icon('music', 36)}</div>
+  return card('', `<div class="now-track"><div class="now-cover">${coverSrc(s.cover) ? `<img src="${esc(coverSrc(s.cover))}" alt="" referrerpolicy="no-referrer">` : icon('music', 36)}</div>
       <div class="now-text"><span class="now-label"><span class="dot"></span>${esc(label)}${s.live ? ' · Live' : ''}</span>
       <span class="now-title">${esc(s.album)}</span><span class="now-meta">${esc(s.track)}</span></div></div>
     ${progress}
@@ -530,12 +546,15 @@ function wireQuick(main) {
         : confirmSheet('Ruhe sofort', 'Die Box hält jetzt an und nimmt eine Stunde lang nichts Neues an (Pause, Stopp und Lautstärke gehen weiter).', 'Ruhe sofort', () => act('quiet', 60, 'Ruhe für eine Stunde'), false)
   const say = $('#q-say', main)
   if (say)
-    say.onclick = () =>
+    say.onclick = async () => {
+      const templates = (await loadSettings().catch(() => null))?.speech?.templates || []
       openSheet(
         `<h2>Durchsage</h2><p class="help tight">Die Box sagt den Text laut (z. B. „Abendessen ist fertig!“).</p>
         <div class="field"><label for="say-text">Text</label><textarea class="input say" id="say-text" maxlength="300" rows="3"></textarea></div>
+        ${templates.length ? `<div class="pills">${templates.map((x, i) => `<button type="button" data-tpl="${i}">${esc(x)}</button>`).join('')}</div>` : ''}
         <div class="btns"><button class="btn primary" id="say-go">Sagen</button></div>`,
         (sheet, close) => {
+          for (const b of $$('[data-tpl]', sheet)) b.onclick = () => ($('#say-text', sheet).value = templates[Number(b.dataset.tpl)])
           $('#say-go', sheet).onclick = async () => {
             const r = await api('/api/announce', { method: 'POST', body: { text: $('#say-text', sheet).value } })
             if (!r.ok) return toast(errText(r), 'info')
@@ -544,6 +563,7 @@ function wireQuick(main) {
           }
         },
       )
+    }
 }
 
 async function pageStart() {
@@ -987,7 +1007,8 @@ async function pageLibrary(main) {
 }
 
 function coverTile(i) {
-  const img = i.cover && /^https?:\/\//.test(i.cover) ? `<img src="${esc(i.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''
+  const src = coverSrc(i.cover)
+  const img = src ? `<img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''
   return `<button class="cover-tile" data-item="${esc(i.id)}"><span class="cover-img"><span class="cover-ph">${icon(i.source.kind === 'radio' ? 'wifi' : 'music', 28)}</span>${img}<span class="cover-badge">${esc(KINDS[i.source.kind] || '')}</span></span>
     <b>${esc(i.title)}</b><small>${esc(i.artist || 'ohne Künstler')}</small></button>`
 }
@@ -998,7 +1019,45 @@ function itemForm(i) {
     <div class="field"><label for="f-artist">Künstler <small>(Einträge mit gleichem Künstler stehen am Display zusammen)</small></label>
       <input class="input" id="f-artist" maxlength="200" list="artists" value="${esc(i.artist || '')}"><datalist id="artists">${artists.map((a) => `<option value="${esc(a)}">`).join('')}</datalist></div>
     <div class="field"><label>Reiter am Display</label><div class="seg" id="f-cat">${CATS.map(([id, name]) => `<button type="button" data-v="${id}" aria-pressed="${id === i.category}">${name}</button>`).join('')}</div></div>
-    <div class="field"><label for="f-cover">Cover (Internet-Adresse, leer: von der Quelle)</label><input class="input" id="f-cover" maxlength="2000" value="${esc(i.cover || '')}" placeholder="https://…"></div>`
+    ${coverField('f-cover', 'Cover', 'leer: von der Quelle', i.cover)}
+    <details class="help more"><summary>Mehr Einstellungen</summary>${optionFields(i)}</details>`
+}
+// Cover: Internet-Adresse oder ein eigenes Bild vom Handy
+const coverField = (id, label, hint, value) => `<div class="field"><label for="${id}">${label} <small>(${hint})</small></label>
+    <div class="field-pick"><span class="hit-cover" data-cover-show="${id}">${icon('image', 20)}${coverSrc(value) ? `<img src="${esc(coverSrc(value))}" alt="" referrerpolicy="no-referrer">` : ''}</span><input class="input" id="${id}" maxlength="2000" value="${esc(value || '')}" placeholder="https://…">
+    <label class="btn">Bild wählen<input type="file" accept="image/*" data-cover-file="${id}" hidden></label></div></div>`
+const SORTINGS = [['', 'Standard'], ['new', 'Neueste zuerst'], ['old', 'Älteste zuerst'], ['az', 'A–Z'], ['za', 'Z–A']]
+const PICKS = [['', 'Alle'], ['newest', 'Nur die neuesten …'], ['oldest', 'Nur die ältesten …'], ['span', 'Von … bis …']]
+const hasEpisodes = (i) => i.source.kind === 'podcast' || i.source.kind === 'ard'
+// Reihenfolge, Zufall, Auswahl der Folgen, Bild des Künstlers (wie „Inhalte verwalten“ im Fork)
+function optionFields(i) {
+  const o = i.options || {}
+  const [kind, rest = ''] = (o.pick || '').split(':')
+  const [a, b] = kind === 'span' ? rest.split('-').map((n) => Number(n) + 1) : [rest || 10, '']
+  return `${i.source.kind === 'radio' ? '' : `<div class="field"><label for="f-sort">${hasEpisodes(i) ? 'Reihenfolge der Folgen' : 'Reihenfolge der Alben dieses Künstlers'}</label><select class="input" id="f-sort">${SORTINGS.map(([v, l]) => `<option value="${v}" ${v === (o.sorting || '') ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`}
+    ${hasEpisodes(i) ? `<div class="field"><label for="f-pick">Welche Folgen das Display zeigt</label><select class="input" id="f-pick">${PICKS.map(([v, l]) => `<option value="${v}" ${v === kind ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <div class="rule-times" id="f-pick-nums" ${kind ? '' : 'hidden'}><input class="input" id="f-pick-a" type="number" min="1" max="9999" value="${esc(a)}" aria-label="Anzahl bzw. von"><input class="input" id="f-pick-b" type="number" min="1" max="9999" value="${esc(b)}" aria-label="bis" ${kind === 'span' ? '' : 'hidden'}></div>
+      <small>Gezählt wird ab der neuesten Folge (1 = die neueste).</small></div>` : ''}
+    ${i.source.kind === 'spotify' ? mehr.sw('f-shuffle', 'Titel in zufälliger Reihenfolge', 'Für Musik; Hörspiele besser ohne.', !!o.shuffle) : ''}
+    ${coverField('f-artist-cover', 'Bild des Künstlers', 'leer: das Cover des ersten Eintrags', o.artist_cover)}`
+}
+function readOptions(s, i) {
+  const o = { ...(i.options || {}) }
+  const num = (id) => Math.min(9999, Math.max(1, Math.floor(Number($(id, s).value)) || 1))
+  if ($('#f-sort', s)) o.sorting = $('#f-sort', s).value
+  if ($('#f-shuffle', s)) o.shuffle = $('#f-shuffle', s).checked
+  const kind = $('#f-pick', s)?.value
+  if (kind !== undefined) o.pick = !kind ? '' : kind === 'span' ? `span:${num('#f-pick-a') - 1}-${num('#f-pick-b') - 1}` : `${kind}:${num('#f-pick-a')}`
+  o.artist_cover = $('#f-artist-cover', s).value.trim()
+  return o
+}
+// ein eigenes Bild an die Box schicken; sie verkleinert es
+async function uploadCover(file) {
+  if (file.size > 11 * 1024 * 1024) return toast('Das Bild ist zu groß (höchstens 11 MB).', 'info')
+  const res = await fetch('/api/cover', { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF': app.csrf, 'Content-Type': 'application/octet-stream' }, body: file }).catch(() => null)
+  const body = await res?.json().catch(() => null)
+  if (!res?.ok) return toast(body?.error || 'Das Bild ließ sich nicht hochladen.', 'info')
+  return body.cover
 }
 function readForm(s, i) {
   return {
@@ -1007,9 +1066,31 @@ function readForm(s, i) {
     artist: $('#f-artist', s).value.trim(),
     category: $('#f-cat [aria-pressed="true"]', s)?.dataset.v || i.category,
     cover: $('#f-cover', s).value.trim(),
+    options: readOptions(s, i),
   }
 }
 function wireSeg(s) {
+  for (const f of $$('[data-cover-file]', s)) {
+    const input = $(`#${f.dataset.coverFile}`, s)
+    const show = () => {
+      const src = coverSrc(input.value.trim())
+      $(`[data-cover-show="${input.id}"]`, s).innerHTML = icon('image', 20) + (src ? `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer">` : '')
+    }
+    input.onchange = show
+    f.onchange = async () => {
+      const cover = f.files?.[0] && (await uploadCover(f.files[0]))
+      if (!cover) return
+      input.value = cover
+      show()
+      toast('Bild geladen – jetzt speichern')
+    }
+  }
+  const pick = $('#f-pick', s)
+  if (pick)
+    pick.onchange = () => {
+      $('#f-pick-nums', s).hidden = !pick.value
+      $('#f-pick-b', s).hidden = pick.value !== 'span'
+    }
   for (const b of $$('#f-cat button', s)) b.onclick = () => $$('#f-cat button', s).forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
 }
 
@@ -1048,6 +1129,8 @@ const ADD_MODES = [
   ['ard', 'ARD Audiothek'],
   ['radio', 'Radio'],
 ]
+// Suchen in (nur Spotify)
+const ONLY = [['', 'Alles'], ['artist', 'Künstler'], ['album', 'Alben'], ['playlist', 'Playlists'], ['show', 'Podcasts'], ['track', 'Titel']]
 const ADD_HELP = {
   link: 'Link einfügen: Spotify (Album, Playlist, Hörbuch), ARD Audiothek (Sendung), Podcast-Feed oder Radio-Stream.',
   spotify: 'Sucht bei Spotify: Künstler, Hörspiele und Alben, Playlists und Podcasts.',
@@ -1062,6 +1145,7 @@ function openAddSheet(main, kind = '', after = null) {
   let mode = 'link'
   let hits = []
   let kids = true
+  let only = ''
   // Spotify-Suche eingerichtet? (wird beim ersten Wechsel auf „Spotify“ gefragt)
   let spotifySearch = null
   // (Vorschläge nur einmal je Art laden, solange das Blatt offen ist)
@@ -1071,6 +1155,7 @@ function openAddSheet(main, kind = '', after = null) {
     <p class="help tight" id="a-help"></p>
     <div class="field" id="a-field"><label for="a-link" id="a-label">Link</label><input class="input" id="a-link" maxlength="2000" autocomplete="off" enterkeyhint="search"></div>
     <div class="pills" role="tablist" id="a-kids" hidden><button role="tab" data-kids="1" aria-selected="true">Für Kinder</button><button role="tab" data-kids="0" aria-selected="false">Alles</button></div>
+    <div class="pills" role="tablist" id="a-only" hidden>${ONLY.map(([v, l]) => `<button role="tab" data-only="${v}" aria-selected="${v === ''}">${l}</button>`).join('')}</div>
     <div class="btns" id="a-btns"><button class="btn primary" id="a-check">Prüfen</button></div><div id="a-hits" class="hits"></div><div id="a-more"></div>`, (s, close) => {
     const showForm = (item, chosen) => {
       $('#a-hits', s).innerHTML = ''
@@ -1143,6 +1228,7 @@ function openAddSheet(main, kind = '', after = null) {
       $('#a-hits', s).innerHTML = ''
       $('#a-more', s).innerHTML = ''
       $('#a-kids', s).hidden = m !== 'podcast' && m !== 'radio'
+      $('#a-only', s).hidden = m !== 'spotify'
       $('#a-field', s).hidden = false
       $('#a-btns', s).hidden = false
       if (m === 'spotify') spotifyMode()
@@ -1156,6 +1242,7 @@ function openAddSheet(main, kind = '', after = null) {
         spotifySearch = r.ok && !!r.body.search
       }
       if (mode !== 'spotify' || spotifySearch) return
+      $('#a-only', s).hidden = true
       $('#a-field', s).hidden = true
       $('#a-btns', s).hidden = true
       $('#a-help', s).innerHTML = `Für die Suche braucht die Box einmal eine eigene „App“ bei Spotify. Ohne sie geht es auch: unter „Link“ einen Spotify-Link einfügen.`
@@ -1181,6 +1268,12 @@ function openAddSheet(main, kind = '', after = null) {
         for (const x of $$('[data-kids]', s)) x.setAttribute('aria-selected', String(x === b))
         if ($('#a-link', s).value.trim()) run()
       }
+    for (const b of $$('[data-only]', s))
+      b.onclick = () => {
+        only = b.dataset.only
+        for (const x of $$('[data-only]', s)) x.setAttribute('aria-selected', String(x === b))
+        if ($('#a-link', s).value.trim()) run()
+      }
     setMode(ADD_HELP[kind] ? kind : 'link')
     const run = async () => {
       const btn = $('#a-check', s)
@@ -1192,7 +1285,7 @@ function openAddSheet(main, kind = '', after = null) {
       const r =
         mode === 'link'
           ? await api('/api/media/resolve', { method: 'POST', body: { link: value } })
-          : await api('/api/media/search', { method: 'POST', body: { kind: mode, q: value, kids } })
+          : await api('/api/media/search', { method: 'POST', body: { kind: mode, q: value, kids, only: mode === 'spotify' ? only : '' } })
       btn.disabled = false
       btn.textContent = label
       if (!r.ok) return toast(errText(r), 'info')
@@ -1404,7 +1497,7 @@ function spotifyAbosHtml(sp) {
     (abos.length
       ? abos
           .map(
-            (a, i) => `<div class="row"><span class="lbl"><b>${esc(a.name || 'Künstler')}</b><small>${esc(catName(a.category))} · Folge ${a.from}${a.to ? `–${a.to}` : ' bis zur neuesten'}</small></span>
+            (a, i) => `<div class="row"><span class="lbl"><b>${esc(a.name || 'Künstler')}</b><small>${esc(catName(a.category))} · Folge ${a.from}${a.to ? `–${a.to}` : ' bis zur neuesten'}${a.out?.length ? ` · ${a.out.length} ausgeschlossen` : ''}</small></span>
             <button class="btn" data-abo-edit="${i}">Ändern</button><button class="btn" data-abo-del="${i}">Entfernen</button></div>`,
           )
           .join('')
@@ -1475,13 +1568,14 @@ async function openAboSheet(abo, after) {
     $('#abo-range', s).innerHTML = albums.length
       ? `<div class="field"><label for="abo-from">Ab Folge</label><select class="input" id="abo-from">${opts(a.from, false)}</select></div>
          <div class="field"><label for="abo-to">Bis Folge</label><select class="input" id="abo-to">${opts(a.to, true)}</select></div>
-         <p class="help">${albums.length} Alben bei Spotify.</p>`
+         <p class="help">${albums.length} Alben bei Spotify.</p>
+         <details class="help more"><summary>Einzelne Alben ein- oder ausschließen</summary><div class="rows abo-albums">${albums.map(([n, title, id]) => mehr.sw(`al-${id}`, `${n} · ${title}`, '', !(a.out || []).includes(id))).join('')}</div></details>`
       : `${r.ok ? '' : note(esc(errText(r)), true)}<div class="field"><label for="abo-from">Ab Folge (Nummer)</label><input class="input" id="abo-from" type="number" min="1" value="${a.from}"></div>
          <div class="field"><label for="abo-to">Bis Folge (0 = bis zur neuesten)</label><input class="input" id="abo-to" type="number" min="0" value="${a.to}"></div>`
     $('#abo-save', s).onclick = async () => {
       const body = {
         action: 'abo',
-        abo: { id: a.id, name: a.name || '', category: $('#f-cat [aria-pressed="true"]', s)?.dataset.v || 'audiobook', from: Number($('#abo-from', s).value) || 1, to: Number($('#abo-to', s).value) || 0 },
+        abo: { id: a.id, name: a.name || '', category: $('#f-cat [aria-pressed="true"]', s)?.dataset.v || 'audiobook', from: Number($('#abo-from', s).value) || 1, to: Number($('#abo-to', s).value) || 0, out: albums.length ? albums.filter(([, , id]) => !$(`#al-${id}`, s).checked).map(([, , id]) => id) : a.out || [] },
       }
       const res = await api('/api/spotify/sync/action', { method: 'POST', body })
       if (!res.ok) return toast(errText(res), 'info')
@@ -1662,7 +1756,9 @@ async function pageContent(main) {
 /* ---------- Einstellungen ---------- */
 
 async function pageSettings(main) {
-  main.innerHTML = GROUPS.map(([title, ids]) => card(title, `<div class="navlist">${ids.map(navRow).join('')}</div>`, 'nav-card')).join('')
+  main.innerHTML = `<div class="search">${icon('search')}<input class="input" id="set-q" type="search" placeholder="Einstellung suchen" aria-label="Einstellung suchen" autocomplete="off"></div>
+    <div id="set-hits"></div><div id="set-all" class="stack">${GROUPS.map(([title, ids]) => card(title, `<div class="navlist">${ids.map((id) => navRow(id)).join('')}</div>`, 'nav-card')).join('')}</div>`
+  mehr.wireFind(main)
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
 }
 
@@ -1684,7 +1780,9 @@ async function pageVolume(main) {
   const s = (await loadSnap()) || { volume: st.volume_start }
   main.innerHTML = card('', `${slider('vol', 'Lautstärke jetzt', s.volume, 0, st.volume_max, 5)}
     ${slider('volMax', 'Maximum (Hörschutz)', st.volume_max, 10, 100, 5)}<small class="help">Gilt für Display, Eltern-Seite und Bluetooth-Kopfhörer.</small>
-    ${slider('volStart', 'Lautstärke beim Einschalten', st.volume_start, 0, 100, 5)}`)
+    ${mehr.sw('vol-fixed', 'Beim Start auf festen Wert setzen', 'Aus: Die Box ist nach dem Einschalten so laut wie vor dem Ausschalten.', st.volume_fixed_start)}
+    ${st.volume_fixed_start ? slider('volStart', 'Lautstärke beim Einschalten', st.volume_start, 0, 100, 5) : ''}`)
+  $('#vol-fixed', main).onchange = async (e) => (await saveSettings({ volume_fixed_start: e.target.checked })) && pageVolume(main)
   const pct = (v) => `${v} %`
   wireSlider(main, 'vol', pct, (v) => api('/api/control', { method: 'POST', body: { action: 'volume', value: v } }))
   wireSlider(main, 'volMax', pct, async (v) => (await saveSettings({ volume_max: v })) && pageVolume(main))
@@ -1818,12 +1916,17 @@ async function pageAutoOff(main) {
   const pick = (list, v) => Math.max(0, list.findIndex((x) => x >= v))
   main.innerHTML = card('', `${slider('idle', 'Box aus, wenn nichts läuft und niemand drückt, nach', pick(IDLE, st.idle_off_minutes), 0, IDLE.length - 1, 1, (i) => never(IDLE[i]))}
     ${slider('disp', 'Display dunkel ohne Berührung nach', pick(DISPLAY, st.display_off_minutes), 0, DISPLAY.length - 1, 1, (i) => never(DISPLAY[i]))}
+    ${slider('hold', 'Ein-/Aus-Taster: so lange drücken, bis die Box ausgeht', st.button_hold, 1, 5, 1, (v) => `${v} s`)}
     <small class="help">Den Schlaftimer stellst du unter „Spielzeit“ oder auf der Startseite.</small>`)
   wireSlider(main, 'idle', (i) => never(IDLE[i]), (i) => saveSettings({ idle_off_minutes: IDLE[i] }))
+  wireSlider(main, 'hold', (v) => `${v} s`, (v) => saveSettings({ button_hold: v }))
   wireSlider(main, 'disp', (i) => never(DISPLAY[i]), (i) => saveSettings({ display_off_minutes: DISPLAY[i] }))
 }
 
-// Display & Bedienung (wie im Fork): Helligkeit, abends dunkler, Rubriken ausblenden
+const EP_DAYS = [['1 Monat', 30], ['3 Monate', 90], ['6 Monate', 180], ['1 Jahr', 365], ['Unbegrenzt', 0]]
+const tenths = (v) => `${(v / 10).toLocaleString('de-DE')} s`
+
+// Display & Bedienung (wie im Fork): Helligkeit, abends dunkler, Rubriken, Haltezeiten, Podcasts
 async function pageDisplay(main) {
   const st = await loadSettings()
   const d = { brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40, hidden: [], ...st.display }
@@ -1841,7 +1944,23 @@ async function pageDisplay(main) {
       <div class="field"><label for="night-to">Bis</label><select class="input" id="night-to">${hours(d.night_to)}</select></div>
       ${slider('nightBright', 'Helligkeit am Abend', d.night_brightness, 10, 100, 5)}`) +
     card('Rubriken am Display', `${CATS.map(([id, name]) => `<div class="row"><span class="lbl"><b>${name}</b><small>${d.hidden.includes(id) ? 'ausgeblendet' : 'wird gezeigt'}</small></span><label class="switch"><input type="checkbox" data-cat="${id}" ${d.hidden.includes(id) ? '' : 'checked'} aria-label="${name} zeigen"><span></span></label></div>`).join('')}
-      <small class="help">Ausgeblendete Rubriken sieht das Kind nicht mehr; die Einträge bleiben in der Bibliothek. Eine Rubrik bleibt immer.</small>`)
+      <small class="help">Ausgeblendete Rubriken sieht das Kind nicht mehr; die Einträge bleiben in der Bibliothek. Eine Rubrik bleibt immer.</small>`) +
+    card('Haltezeiten & Fortsetzen', `${slider('resume', 'Einträge unter „Weiterhören“', d.resume_count, 1, 99, 1, (v) => String(v))}
+      ${slider('listHold', 'Haltezeit für die Titelliste', d.list_hold, 5, 50, 5, tenths)}<small class="help">So lange das Cover im Player gedrückt halten, bis die Titelliste aufgeht.</small>
+      ${slider('setHold', 'Haltezeit für den Einstellungszugang', d.settings_hold, 10, 100, 10, tenths)}<small class="help">So lange das WLAN-Zeichen oben rechts drücken, bis die Einstellungen aufgehen.</small>`) +
+    card('Podcasts', `<p class="help">Wo eine Folge aufgehört wurde, was neu ist und wie weit gehört.</p>
+      ${mehr.sw('ep-resume', 'An der letzten Stelle weiterhören', '', d.episode_resume)}
+      <div class="field"><label for="ep-days">Stelle merken für</label><select class="input" id="ep-days">${EP_DAYS.map(([l, v]) => `<option value="${v}" ${v === d.episode_days ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      ${mehr.sw('ep-new', 'Neue Folgen markieren', 'Ein Punkt auf dem Podcast und der neuen Folge. Weg, sobald die Folge angespielt wurde oder die Zeit um ist.', d.episode_new)}
+      <div class="field"><label>Als neu markieren für</label>${mehr.seg('ep-new-days', [3, 7, 14].map((n) => [n, `${n} Tage`]), d.episode_new_days)}</div>
+      ${mehr.sw('ep-progress', 'Hörstand auf dem Display zeigen', 'Ein Balken bei angefangenen Folgen, ein Haken bei zu Ende gehörten.', d.episode_progress)}`) +
+    card('Spotify', mehr.sw('stall', 'Hängenden Titel neu laden', 'Bleibt ein Spotify-Titel beim Start bei 0:00 stehen, lädt die Box ihn von selbst neu.', d.stall_retry))
+  wireSlider(main, 'resume', (v) => String(v), (v) => save({ resume_count: v }))
+  wireSlider(main, 'listHold', tenths, (v) => save({ list_hold: v }))
+  wireSlider(main, 'setHold', tenths, (v) => save({ settings_hold: v }))
+  for (const [id, key] of [['ep-resume', 'episode_resume'], ['ep-new', 'episode_new'], ['ep-progress', 'episode_progress'], ['stall', 'stall_retry']]) $(`#${id}`, main).onchange = (e) => save({ [key]: e.target.checked })
+  $('#ep-days', main).onchange = (e) => save({ episode_days: Number(e.target.value) })
+  mehr.onSeg(main, 'ep-new-days', (v) => save({ episode_new_days: Number(v) }))
   const pct = (v) => `${v} %`
   wireSlider(main, 'bright', pct, (v) => save({ brightness: v }))
   wireSlider(main, 'nightBright', pct, (v) => save({ night_brightness: v }))
@@ -1902,11 +2021,14 @@ async function pagePower(main) {
 async function pageBt(main) {
   const r = await api('/api/bt')
   if (!r.ok) throw new Error(errText(r))
+  btAuto = (await loadSettings()).bt_auto
   drawBt(main, r.body, [])
 }
+let btAuto = false
 function drawBt(main, bt, found, scanning = false) {
   main.innerHTML = `${card('', `<div class="row"><span class="lbl"><b>Bluetooth</b><small>Für Kopfhörer und Lautsprecher</small></span>
-      <label class="switch"><input type="checkbox" id="bt-on" ${bt.powered ? 'checked' : ''} aria-label="Bluetooth"><span></span></label></div>`)}
+      <label class="switch"><input type="checkbox" id="bt-on" ${bt.powered ? 'checked' : ''} aria-label="Bluetooth"><span></span></label></div>
+      ${bt.powered ? mehr.sw('bt-auto', 'Automatisch verbinden', 'Ist kein Gerät verbunden, versucht die Box es alle 30 Sekunden mit den gekoppelten.', btAuto) : ''}`)}
     ${bt.powered ? card('Gekoppelte Geräte', bt.paired.length ? `<div class="rows">${bt.paired.map((d) => `<div class="entry"><span class="avatar">${icon('phones', 18)}</span>
         <span class="lbl"><b>${esc(d.name)}</b><small>${d.connected ? 'verbunden' : 'nicht verbunden'}</small></span>
         <button class="btn" data-bt="${d.connected ? 'disconnect' : 'connect'}" data-mac="${esc(d.mac)}">${d.connected ? 'Trennen' : 'Verbinden'}</button>
@@ -1915,6 +2037,10 @@ function drawBt(main, bt, found, scanning = false) {
         <div class="btns"><button class="btn primary" id="bt-scan" ${scanning ? 'disabled' : ''}>${icon('search', 18)}${scanning ? 'Suche …' : 'Suchen'}</button></div>
         ${found.length ? `<div class="rows">${found.map((d) => `<div class="entry"><span class="avatar">${icon('bt', 18)}</span><span class="lbl"><b>${esc(d.name)}</b><small>${esc(d.mac)}</small></span>
           <button class="btn primary" data-bt="pair" data-mac="${esc(d.mac)}">Koppeln</button></div>`).join('')}</div>` : ''}`) : ''}`
+  $('#bt-auto', main)?.addEventListener('change', async (e) => {
+    const saved = await saveSettings({ bt_auto: e.target.checked })
+    if (saved) btAuto = saved.bt_auto
+  })
   $('#bt-on').onchange = async (e) => {
     const r = await api('/api/bt', { method: 'POST', body: { action: e.target.checked ? 'on' : 'off' } })
     if (r.ok) drawBt(main, r.body, [])
@@ -2000,36 +2126,6 @@ async function wifiConnect(main, body) {
   pageWifi(main)
 }
 
-async function pagePassword(main) {
-  const s = await api('/api/session')
-  app.hasPassword = !!s.body?.hasPassword
-  main.innerHTML = `${card('', `<p class="help">Ohne Passwort meldest du dich mit dem QR-Code am Display an (lange auf das WLAN-Zeichen drücken › „Eltern-WebApp“). Mit Passwort geht es auch am PC ohne Kamera.</p>
-      <div class="field"><label for="pw1">${app.hasPassword ? 'Neues Passwort' : 'Passwort (mindestens 6 Zeichen)'}</label><input class="input" id="pw1" type="password" autocomplete="new-password" maxlength="200"></div>
-      <div class="field"><label for="pw2">Noch einmal</label><input class="input" id="pw2" type="password" autocomplete="new-password" maxlength="200"></div>
-      <div class="btns"><button class="btn primary" id="pw-save">${app.hasPassword ? 'Passwort ändern' : 'Passwort festlegen'}</button>${app.hasPassword ? '<button class="btn danger" id="pw-del">Passwort entfernen</button>' : ''}</div>`)}
-    ${card('Angemeldete Geräte', `<p class="help">Handys und PCs bleiben 180 Tage angemeldet. Ein geändertes Passwort meldet alle anderen ab.</p><div class="btns"><button class="btn" id="others">Alle anderen abmelden</button></div>`)}`
-  $('#pw-save').onclick = async () => {
-    const a = $('#pw1').value
-    if (a.length < 6) return toast('Mindestens 6 Zeichen', 'info')
-    if (a !== $('#pw2').value) return toast('Die beiden Passwörter sind verschieden.', 'info')
-    const r = await api('/api/password', { method: 'POST', body: { password: a } })
-    if (!r.ok) return toast(errText(r), 'info')
-    toast('Passwort gespeichert')
-    pagePassword(main)
-  }
-  $('#pw-del')?.addEventListener('click', () =>
-    confirmSheet('Passwort entfernen', 'Danach geht die Anmeldung nur noch mit dem QR-Code am Display.', 'Entfernen', async () => {
-      const r = await api('/api/password', { method: 'POST', body: { password: '' } })
-      if (r.ok) toast('Passwort entfernt')
-      pagePassword(main)
-    }),
-  )
-  $('#others').onclick = async () => {
-    const r = await api('/api/logout-others', { method: 'POST' })
-    if (r.ok) toast('Alle anderen Geräte sind abgemeldet')
-  }
-}
-
 async function pageAbout(main) {
   const r = await api('/api/info')
   if (!r.ok) throw new Error(errText(r))
@@ -2038,8 +2134,8 @@ async function pageAbout(main) {
       <div class="field"><label for="box-name">Name</label><input class="input" id="box-name" maxlength="30" value="${esc(i.name)}" autocomplete="off"></div>
       <div class="btns"><button class="btn primary" id="name-save">Speichern</button></div>`)}
     ${card('', kv([['Version', `${i.version} (${i.build})`], ['Adresse', i.ip], ['WLAN', i.ssid], ['Name im Netz', `${i.host}.local`], ['Angemeldete Geräte', String(i.sessions)]]))}
-    ${card('Lizenzen', `<p class="help">ZePoBox ist freie Software: eigener Code unter MIT, das Box-Programm mit der Oberfläche Slint unter GPLv3. Aufbau und Aussehen folgen der MuPiBox (MIT, Copyright MuPiBox.de). Schriften Fredoka und Nunito Sans: SIL Open Font License. Spotify-Wiedergabe mit Spotify Soloist (wird von Spotify selbst geladen).</p>
-      <p class="help"><a href="https://github.com/fetredlwl/ZePoBox" target="_blank" rel="noopener noreferrer">Quelltext auf GitHub</a></p>`)}`
+    ${card('', `<div class="navlist">${navRow('rechtliches')}</div>`, 'nav-card')}`
+  for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
   $('#name-save').onclick = async () => {
     const name = $('#box-name').value.trim()
     if (!name) return toast('Der Name braucht mindestens ein Zeichen.', 'info')
@@ -2081,11 +2177,25 @@ async function pageBackup(main) {
       <div class="btns"><a class="btn primary" href="/api/backup" download>${icon('download', 18)}Backup herunterladen</a></div>`)}
     ${card('Zurückholen', `<p class="help">Ersetzt Einträge und Einstellungen der Box durch die aus dem Backup.</p>
       <div class="field"><input class="input" type="file" id="file" accept="application/json,.json"></div>
-      <div class="btns"><button class="btn danger" id="restore">Backup einspielen</button></div>`)}`
+      <div class="btns"><button class="btn danger" id="restore">Backup einspielen</button></div>`)}
+    ${card('Zurücksetzen', `<p class="help">Spotify, WLAN, Name, Passwort und Spielzeit bleiben, wie sie sind. Am besten vorher ein Backup herunterladen.</p>
+      <div class="btns"><button class="btn danger" data-reset="settings">Einstellungen zurücksetzen</button><button class="btn danger" data-reset="library">Bibliothek leeren</button></div>`)}`
+  const RESET = {
+    settings: ['Einstellungen zurücksetzen', 'Aussehen, Display, Suche, Lautstärke, Sprachausgabe und Ausschaltzeiten auf den Stand ab Werk?', 'Zurücksetzen', 'Einstellungen zurückgesetzt'],
+    library: ['Bibliothek leeren', 'Alle Einträge von der Box nehmen? Das lässt sich nur mit einem Backup zurückholen. Einträge aus Smart-Sync und Künstler-Abos kommen erst über Spotify › „Zurückholen“ wieder.', 'Alles löschen', 'Bibliothek geleert'],
+  }
+  for (const b of $$('[data-reset]', main))
+    b.onclick = () => {
+      const [title, text, yes, done] = RESET[b.dataset.reset]
+      confirmSheet(title, text, yes, async () => {
+        const r = await api('/api/reset', { method: 'POST', body: { what: b.dataset.reset } })
+        toast(r.ok ? done : errText(r), r.ok ? 'ok' : 'info')
+      })
+    }
   $('#restore').onclick = async () => {
     const f = $('#file').files?.[0]
     if (!f) return toast('Bitte erst eine Datei wählen.', 'info')
-    if (f.size > 2 * 1024 * 1024) return toast('Die Datei ist zu groß.', 'info')
+    if (f.size > 30 * 1024 * 1024) return toast('Die Datei ist zu groß.', 'info')
     let data
     try {
       data = JSON.parse(await f.text())
@@ -2214,11 +2324,5 @@ async function pageDiagnose(main) {
   $('#diag-info').onclick = () => openSheet(`${DIAG_DETAIL}<div class="btns"><button class="btn primary" id="diag-ok">Verstanden</button></div>`, (sheet, close) => ($('#diag-ok', sheet).onclick = close))
 }
 
-async function pageLogs(main) {
-  const r = await api('/api/logs')
-  main.innerHTML = card('', `<div class="btns"><button class="btn" id="lreload">${icon('sync', 18)}Neu laden</button></div>
-    <pre class="input mono log-box">${esc(typeof r.body === 'string' ? r.body : errText(r))}</pre>`)
-  $('#lreload').onclick = () => pageLogs(main)
-}
 
 boot()

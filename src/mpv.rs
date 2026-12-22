@@ -205,6 +205,7 @@ mod real {
                         now.position_ms = ms;
                     }
                     Some(MpvCmd::SeekTo(_)) => {}
+                    Some(MpvCmd::Duck(on)) => out.push(json!({"command": ["set_property", "volume", if on { 35 } else { 100 }]})),
                     Some(MpvCmd::Stop) => {
                         out.push(json!({"command": ["stop"]}));
                         now.status = Status::Idle;

@@ -11,7 +11,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::{AppWindow, BtRow, Key, KeyRow, NetRow, StageItem, T, TrackRow};
+use crate::{AppWindow, BtRow, Key, KeyRow, NetRow, Opt, StageItem, T, TrackRow};
 
 /// Was die Oberfläche dem Kern meldet
 #[derive(Debug, Clone)]
@@ -166,6 +166,8 @@ pub struct StageData {
     /// Folge: so weit gehört (0…1), oder ganz
     pub progress: f32,
     pub done: bool,
+    /// Podcast mit neuer Folge bzw. neue Folge: roter Punkt
+    pub fresh: bool,
     /// Zweite Zeile unter dem Namen (Suche)
     pub sub: String,
     pub mark: Mark,
@@ -294,6 +296,7 @@ pub struct LoginLink {
 pub enum UiMsg {
     /// Theme des Displays (Kennung aus src/themes.rs)
     Theme(&'static str),
+    Look(Box<Look>),
     /// Gezeigte Reiter (0 Hörspiele, 1 Musik, 2 Sonstiges) und der gewählte
     Categories { icons: Vec<i32>, active: usize },
     /// Bühne der Startseite; `reset`: wieder beim ersten Cover anfangen
@@ -363,6 +366,23 @@ pub struct LockView {
     pub clock_hint: bool,
     /// Restzeit in Minuten (None: kein Hinweis)
     pub chip: Option<u32>,
+}
+
+/// Aussehen und Bedienung, wie die Eltern es eingestellt haben
+#[derive(Debug, Clone)]
+pub struct Look {
+    pub stage: bool,
+    pub auto_read: bool,
+    /// 0 wie im Theme, 1 durchgehend, 2 keine
+    pub scrollbar: i32,
+    pub header_band: bool,
+    pub player_panel: bool,
+    pub list_hold: std::time::Duration,
+    pub settings_hold: std::time::Duration,
+    pub parents_title: String,
+    pub parents_hint: String,
+    pub parents_countdown: String,
+    pub parents_close: String,
 }
 
 #[derive(Clone)]
@@ -562,6 +582,7 @@ fn stage(items: Vec<StageData>) -> ModelRc<StageItem> {
                     round: d.round,
                     progress: d.progress,
                     done: d.done,
+                    fresh: d.fresh,
                     sub: d.sub.into(),
                     mark: d.mark as i32,
                     dim: d.dim,
@@ -576,9 +597,25 @@ fn stage(items: Vec<StageData>) -> ModelRc<StageItem> {
     )
 }
 
+/// Farb-Themes ohne Band hinter der Kopfzeile: die Schrift dort nimmt die Farbe für den Hintergrund (km-noband)
+fn apply_band(w: &AppWindow) {
+    let t = w.global::<T>();
+    let theme = w.global::<Opt>().get_theme();
+    let c = &crate::themes::find(&theme).colors;
+    let col = slint::Color::from_argb_encoded;
+    let plain = t.get_legacy() && !w.global::<Opt>().get_band();
+    t.set_on_band(col(if plain { c.on_bg } else { c.on_band }));
+    t.set_on_band_2(col(if plain { c.on_bg } else { c.on_band_2 }));
+    let o = w.global::<Opt>();
+    o.set_panel_ink(col(c.on_band_2));
+    o.set_panel_btn_ink(col(c.on_band));
+    o.set_light(crate::themes::find(&theme).light);
+}
+
 /// Farben und Bilder eines Themes setzen
 fn apply_theme(w: &AppWindow, id: &str) {
     let theme = crate::themes::find(id);
+    w.global::<Opt>().set_theme(theme.id.into());
     let c = &theme.colors;
     let t = w.global::<T>();
     let col = slint::Color::from_argb_encoded;
@@ -792,7 +829,27 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_setup_name(name.into());
             w.set_form_focus(2);
         }
-        UiMsg::Theme(id) => apply_theme(w, id),
+        UiMsg::Theme(id) => {
+            apply_theme(w, id);
+            apply_band(w);
+        }
+        UiMsg::Look(l) => {
+            let o = w.global::<Opt>();
+            o.set_stage(l.stage);
+            o.set_auto_read(l.auto_read);
+            o.set_scrollbar(l.scrollbar);
+            o.set_band(l.header_band);
+            o.set_panel(l.player_panel);
+            o.set_list_hold(l.list_hold.as_millis() as i64);
+            o.set_settings_hold(l.settings_hold.as_millis() as i64);
+            let (before, after) = l.parents_countdown.split_once("{s}").unwrap_or((l.parents_countdown.as_str(), ""));
+            o.set_parents_before(before.into());
+            o.set_parents_after(after.into());
+            o.set_parents_title(l.parents_title.into());
+            o.set_parents_hint(l.parents_hint.into());
+            o.set_parents_close(l.parents_close.into());
+            apply_band(w);
+        }
         UiMsg::SearchOn { search, sort } => {
             w.set_search_on(search);
             w.set_sort_on(sort);

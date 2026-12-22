@@ -31,6 +31,8 @@ pub enum Remote {
     /// Eintrag der Medienliste spielen (an der gemerkten Stelle weiter)
     Play(String),
     TogglePlay,
+    /// Durchsage: dieser Text wird vorgelesen (mit Gong, die Musik wartet)
+    Say(String),
     Stop,
     Next,
     Prev,

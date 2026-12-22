@@ -83,6 +83,8 @@ pub fn field(text: &str, key: &str) -> Option<String> {
 pub struct Bt {
     simulated: bool,
     sim: std::sync::Arc<std::sync::Mutex<SimBt>>,
+    /// Von Hand getrennt: dann nicht von selbst wieder verbinden
+    parted: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct SimBt {
@@ -104,7 +106,15 @@ async fn run(args: &[&str], timeout: Duration) -> anyhow::Result<String> {
 impl Bt {
     pub fn new(simulated: bool) -> Bt {
         let sim = SimBt { powered: true, paired: vec![Device { mac: "00:11:22:33:44:55".into(), name: "Beispiel-Kopfhörer".into(), connected: false }] };
-        Bt { simulated, sim: std::sync::Arc::new(std::sync::Mutex::new(sim)) }
+        Bt { simulated, sim: std::sync::Arc::new(std::sync::Mutex::new(sim)), parted: Default::default() }
+    }
+
+    pub fn parted(&self) -> bool {
+        self.parted.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn set_parted(&self, on: bool) {
+        self.parted.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub async fn status(&self) -> BtStatus {
@@ -175,6 +185,7 @@ impl Bt {
 
     pub async fn connect(&self, mac: &str) -> anyhow::Result<()> {
         anyhow::ensure!(valid_mac(mac), "keine Bluetooth-Adresse");
+        self.set_parted(false);
         if self.simulated {
             tokio::time::sleep(Duration::from_millis(1500)).await;
             for d in &mut self.sim.lock().expect("sim").paired {
@@ -191,6 +202,7 @@ impl Bt {
 
     pub async fn disconnect(&self, mac: &str) -> anyhow::Result<()> {
         anyhow::ensure!(valid_mac(mac), "keine Bluetooth-Adresse");
+        self.set_parted(true);
         if self.simulated {
             for d in &mut self.sim.lock().expect("sim").paired {
                 d.connected = false;

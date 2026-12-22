@@ -37,42 +37,6 @@ pub fn parse_volume(text: &str) -> Option<u8> {
 }
 
 /// Liest einen Namen vor (Tipp auf den Namen unter dem Cover, wie bei der MuPiBox).
-/// Mit pico2wave (klingt freundlicher), sonst espeak-ng; fehlt beides, bleibt es still.
-/// Es spricht gerade jemand (Ansagen laufen nacheinander, nie durcheinander)
-static SPEAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-pub fn speaking() -> bool {
-    SPEAKING.try_lock().is_err()
-}
-
-/// Ein Text, der mit „-“ beginnt, wäre für pico2wave und espeak-ng eine Option (z. B. „-w Datei“ schriebe eine Datei)
-fn speakable(text: &str) -> &str {
-    text.trim_start_matches(|c: char| c == '-' || c.is_whitespace())
-}
-
-pub async fn say(text: &str, simulated: bool) {
-    let _turn = SPEAKING.lock().await;
-    let text = speakable(text);
-    if text.is_empty() {
-        return;
-    }
-    if simulated {
-        log::info!("Vorlesen: {} Zeichen (Ersatz)", text.chars().count());
-        return;
-    }
-    let wav = std::env::temp_dir().join("zepobox-sprache.wav");
-    let wav_arg = wav.to_string_lossy().to_string();
-    let pico = Command::new("pico2wave").args(["-l", "de-DE", "-w", &wav_arg, text]).status().await;
-    if pico.is_ok_and(|s| s.success()) {
-        let _ = Command::new("pw-play").arg(&wav_arg).status().await;
-        let _ = tokio::fs::remove_file(&wav).await;
-        return;
-    }
-    if let Err(e) = Command::new("espeak-ng").args(["-v", "de", text]).status().await {
-        log::info!("Nichts zum Vorlesen da (pico2wave, espeak-ng): {e}");
-    }
-}
-
 /// Box aus. Danach trennt die Hardware den Strom (MupiHAT über gpio-poweroff, später der Selbsthalte-Schalter).
 pub async fn power_off(config: &PowerConfig) {
     match config.kind {
@@ -137,6 +101,13 @@ pub fn set_backlight(on: bool, percent: u8, simulated: bool) {
     }
 }
 
+/// So viele Sekunden muss der Taster gehalten werden (0: wie in config.toml); ändern die Eltern es, gilt es sofort
+static BUTTON_HOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_button_hold(seconds: u32) {
+    BUTTON_HOLD.store(seconds, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Wartet auf einen langen Druck des Ein-/Aus-Tasters (MupiHAT: GPIO 17, gedrückt = 0) und meldet ihn.
 /// Nutzt gpiomon/gpioget aus libgpiod 2 (Raspberry Pi OS Trixie).
 pub async fn watch_power_button(config: PowerConfig, on_hold: impl Fn() + Send + 'static) {
@@ -145,7 +116,6 @@ pub async fn watch_power_button(config: PowerConfig, on_hold: impl Fn() + Send +
         return;
     }
     let pin = pin.to_string();
-    let hold = Duration::from_secs(u64::from(config.button_hold_seconds.max(1)));
     loop {
         let waited = Command::new("gpiomon")
             .args(["--chip", "gpiochip0", "--num-events=1", "--edges=falling", "--quiet", &pin])
@@ -165,6 +135,8 @@ pub async fn watch_power_button(config: PowerConfig, on_hold: impl Fn() + Send +
             }
         }
         // Gedrückt halten?
+        let set = BUTTON_HOLD.load(std::sync::atomic::Ordering::Relaxed);
+        let hold = Duration::from_secs(u64::from(if set > 0 { set } else { config.button_hold_seconds }.max(1)));
         let start = tokio::time::Instant::now();
         let mut held = true;
         while start.elapsed() < hold {
@@ -195,12 +167,6 @@ mod tests {
         assert_eq!(brightness_value(0, 50), 1);
     }
 
-    #[test]
-    fn spoken_text_is_never_an_option() {
-        assert_eq!(speakable("-w /var/lib/zepobox/media.json"), "w /var/lib/zepobox/media.json");
-        assert_eq!(speakable(" --stdin"), "stdin");
-        assert_eq!(speakable("Gute Nacht - schlaf gut"), "Gute Nacht - schlaf gut");
-    }
 
     #[test]
     fn volume_from_wpctl() {

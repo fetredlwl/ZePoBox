@@ -384,24 +384,10 @@ async fn screenshot(State(ha): Ctx, headers: HeaderMap) -> Response {
     if let Err(e) = allowed(&ha, &headers, "read") {
         return e.into_response();
     }
-    let mut last = ha.shot.lock().await;
-    let png = match last.as_ref() {
-        Some((at, png)) if at.elapsed() < Duration::from_secs(2) => Ok(png.clone()),
-        _ => ha.ui.screenshot_png().await.map(Arc::new),
-    };
-    match png {
-        Ok(png) => {
-            *last = Some((Instant::now(), png.clone()));
-            ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")], png.to_vec()).into_response()
-        }
-        Err(secret) => {
-            *last = None;
-            if secret {
-                ApiError::new(409, "provider_unavailable", "The display shows a code or a login link").into_response()
-            } else {
-                ApiError::new(503, "temporarily_unavailable", "No picture of the display").into_response()
-            }
-        }
+    match ha.picture().await {
+        Ok(png) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")], png.to_vec()).into_response(),
+        Err(true) => ApiError::new(409, "provider_unavailable", "The display shows a code or a login link").into_response(),
+        Err(false) => ApiError::new(503, "temporarily_unavailable", "No picture of the display").into_response(),
     }
 }
 
@@ -647,12 +633,11 @@ async fn speak(State(ha): Ctx, headers: HeaderMap, bytes: Bytes) -> Answer {
     if text.chars().count() > 300 {
         return Err(ApiError::new(400, "invalid_value", "text is longer than 300 characters"));
     }
-    if crate::system::speaking() {
+    if crate::sprache::speaking() {
         return Err(ApiError::new(409, "provider_unavailable", "The box is speaking already"));
     }
     log::info!("Home Assistant „{}“: Ansage ({} Zeichen)", client.client_name, text.chars().count());
-    let simulated = ha.config.simulate;
-    tokio::spawn(async move { crate::system::say(&text, simulated).await });
+    let _ = ha.remote.send(Remote::Say(text));
     accepted()
 }
 

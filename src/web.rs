@@ -29,6 +29,7 @@ use crate::net::{self, Net};
 use crate::remote::{PlaytimeCmd, Remote, Shared};
 use crate::state::{self, State as BoxState};
 
+mod mehr;
 mod suche;
 
 const COOKIE: &str = "zepobox";
@@ -99,7 +100,9 @@ fn session_cookie(token: &str) -> HeaderValue {
     HeaderValue::from_str(&format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE}")).expect("Cookie")
 }
 
-fn logged_in(token: String, web: &Web) -> Response {
+fn logged_in(token: String, web: &Web, headers: &HeaderMap) -> Response {
+    let agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    web.auth.set_device(&token, agent);
     let body = Json(json!({ "ok": true, "csrf": auth::csrf_of(&token), "hasPassword": web.auth.has_password() }));
     let mut res = body.into_response();
     res.headers_mut().insert(header::SET_COOKIE, session_cookie(&token));
@@ -109,7 +112,16 @@ fn logged_in(token: String, web: &Web) -> Response {
 async fn session(State(web): Ctx, headers: HeaderMap) -> Response {
     match cookie_token(&headers).filter(|t| web.auth.check(t)) {
         Some(token) => Json(json!({ "loggedIn": true, "csrf": auth::csrf_of(&token), "hasPassword": web.auth.has_password() })).into_response(),
-        None => Json(json!({ "loggedIn": false, "hasPassword": web.auth.has_password() })).into_response(),
+        // („Anmeldung verlangen“ ist aus: jeder im Heimnetz bekommt eine Sitzung)
+        None => match web.auth.guest() {
+            Some(token) => {
+                let body = json!({ "loggedIn": true, "guest": true, "csrf": auth::csrf_of(&token), "hasPassword": web.auth.has_password() });
+                let mut res = Json(body).into_response();
+                res.headers_mut().insert(header::SET_COOKIE, session_cookie(&token));
+                res
+            }
+            None => Json(json!({ "loggedIn": false, "hasPassword": web.auth.has_password() })).into_response(),
+        },
     }
 }
 
@@ -118,14 +130,14 @@ struct LinkBody {
     token: String,
 }
 
-async fn login_link(State(web): Ctx, Json(b): Json<LinkBody>) -> Response {
+async fn login_link(State(web): Ctx, headers: HeaderMap, Json(b): Json<LinkBody>) -> Response {
     if b.token.len() != 64 {
         return fail(StatusCode::UNAUTHORIZED, "Der Link ist abgelaufen.");
     }
     match web.auth.redeem(&b.token) {
         Some(token) => {
             let _ = web.remote.send(Remote::LinkUsed);
-            logged_in(token, &web)
+            logged_in(token, &web, &headers)
         }
         None => fail(StatusCode::UNAUTHORIZED, "Der Link ist abgelaufen. Am Display einen neuen QR-Code öffnen."),
     }
@@ -137,14 +149,14 @@ struct CodeBody {
 }
 
 /// Anmelden mit dem Code vom Display (Handy ohne QR-Scanner)
-async fn login_code(State(web): Ctx, Json(b): Json<CodeBody>) -> Response {
+async fn login_code(State(web): Ctx, headers: HeaderMap, Json(b): Json<CodeBody>) -> Response {
     if b.code.len() > 20 {
         return fail(StatusCode::UNAUTHORIZED, "Der Code stimmt nicht.");
     }
     match web.auth.login_code(&b.code) {
         Ok(token) => {
             let _ = web.remote.send(Remote::LinkUsed);
-            logged_in(token, &web)
+            logged_in(token, &web, &headers)
         }
         Err(LoginError::Wait(s)) => fail(StatusCode::TOO_MANY_REQUESTS, &format!("Zu viele Versuche. Bitte {s} Sekunden warten.")),
         Err(_) => fail(StatusCode::UNAUTHORIZED, "Der Code stimmt nicht oder ist abgelaufen. Am Display steht der aktuelle."),
@@ -156,14 +168,14 @@ struct PasswordBody {
     password: String,
 }
 
-async fn login_password(State(web): Ctx, Json(b): Json<PasswordBody>) -> Response {
+async fn login_password(State(web): Ctx, headers: HeaderMap, Json(b): Json<PasswordBody>) -> Response {
     if b.password.len() > 200 {
         return fail(StatusCode::UNAUTHORIZED, "Das Passwort stimmt nicht.");
     }
     let auth = web.auth.clone();
     let result = tokio::task::spawn_blocking(move || auth.login(&b.password)).await;
     match result {
-        Ok(Ok(token)) => logged_in(token, &web),
+        Ok(Ok(token)) => logged_in(token, &web, &headers),
         Ok(Err(LoginError::Wrong)) => fail(StatusCode::UNAUTHORIZED, "Das Passwort stimmt nicht."),
         Ok(Err(LoginError::NoPassword)) => fail(StatusCode::UNAUTHORIZED, "Es gibt noch kein Passwort. Bitte über den QR-Code am Display anmelden."),
         Ok(Err(LoginError::Wait(s))) => fail(StatusCode::TOO_MANY_REQUESTS, &format!("Zu viele Versuche. Bitte {s} Sekunden warten.")),
@@ -299,8 +311,15 @@ pub fn check_item(item: &MediaItem, allow_local: bool) -> Result<(), String> {
         return Err("Unbekannte Herkunft".into());
     }
     let local = |p: &str| allow_local && is_local_example(p);
-    if !item.cover.is_empty() && !is_web_url(&item.cover) && !local(&item.cover) {
+    let own = |c: &str| crate::covers::own_name(c).is_some();
+    if !item.cover.is_empty() && !is_web_url(&item.cover) && !local(&item.cover) && !own(&item.cover) {
         return Err("Das Cover muss eine Internet-Adresse sein (https://…).".into());
+    }
+    if !item.options.artist_cover.is_empty() && !is_web_url(&item.options.artist_cover) && !local(&item.options.artist_cover) && !own(&item.options.artist_cover) {
+        return Err("Das Bild des Künstlers muss eine Internet-Adresse sein (https://…).".into());
+    }
+    if !item.options.valid() {
+        return Err(format!("Die Auswahl der Folgen von „{}“ passt nicht.", item.title));
     }
     let source_ok = match &item.source {
         Source::Spotify { uri } => valid_spotify_uri(uri),
@@ -374,6 +393,7 @@ async fn put_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<PutMediaBo
     if let Err(e) = state::write_atomic(&path, &text) {
         return internal(e);
     }
+    mehr::sweep_covers(&web.config.own_cover_dir(), &list);
     let _ = web.remote.send(Remote::Reload);
     Json(json!({ "ok": true, "version": media_version(&path) })).into_response()
 }
@@ -402,6 +422,9 @@ struct SearchBody {
     /// Nur Inhalte für Kinder (Vorgabe, wie in der MuPiBox)
     #[serde(default = "yes")]
     kids: bool,
+    /// Nur bei Spotify: `artist`, `album`, `playlist`, `show` oder `track` (leer: alles)
+    #[serde(default)]
+    only: String,
 }
 
 fn yes() -> bool {
@@ -437,7 +460,7 @@ async fn search_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<SearchB
         if term.chars().count() < 2 {
             return bad("Bitte mindestens zwei Buchstaben eingeben.");
         }
-        crate::spotify_search::search(&web.http, &keys, &term).await
+        crate::spotify_search::search(&web.http, &keys, &term, &b.only).await
     } else {
         crate::search::search(&web.http, b.kind, &b.q, b.kids).await
     };
@@ -629,12 +652,16 @@ async fn announce(State(web): Ctx, headers: HeaderMap, Json(b): Json<AnnounceBod
     if text.chars().count() > 300 {
         return bad("Höchstens 300 Zeichen.");
     }
-    if crate::system::speaking() {
+    let mut config = web.config.clone();
+    config.apply_parent_settings();
+    if !config.speech.on || !config.speech.parents {
+        return fail(StatusCode::CONFLICT, "Durchsagen sind ausgeschaltet (Einstellungen › Sprachausgabe).");
+    }
+    if crate::sprache::speaking() {
         return fail(StatusCode::CONFLICT, "Die Box spricht gerade. Gleich noch einmal versuchen.");
     }
     log::info!("Eltern-Seite: Durchsage ({} Zeichen)", text.chars().count());
-    let simulated = web.config.simulate;
-    tokio::spawn(async move { crate::system::say(&text, simulated).await });
+    let _ = web.remote.send(Remote::Say(text));
     ok()
 }
 
@@ -1121,18 +1148,6 @@ async fn start_update(State(web): Ctx, headers: HeaderMap) -> Response {
     }
 }
 
-async fn get_logs(State(web): Ctx, headers: HeaderMap) -> Response {
-    if let Err(r) = guard(&web, &headers, false) {
-        return r;
-    }
-    let out = tokio::process::Command::new("journalctl").args(["-u", "zepobox", "-n", "300", "--no-pager", "-o", "short-iso"]).output().await;
-    let text = match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
-        Err(_) => "Kein Protokoll (journalctl fehlt).".into(),
-    };
-    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
-}
-
 async fn get_backup(State(web): Ctx, headers: HeaderMap) -> Response {
     if let Err(r) = guard(&web, &headers, false) {
         return r;
@@ -1144,7 +1159,7 @@ async fn get_backup(State(web): Ctx, headers: HeaderMap) -> Response {
     let playtime = crate::playtime::Rules::load(&web.config.playtime_file());
     // (Smart-Sync und Künstler-Abos ja, Zugangsdaten nie)
     let sync = crate::spotify_sync::SyncSettings::load(&web.config.spotify.sync_file);
-    let body = json!({ "format": "zepobox-backup-1", "media": media, "settings": ParentSettings::from_config(&config), "state": state, "playtime": playtime, "spotifySync": sync, "suche": web.suche.backup() });
+    let body = json!({ "format": "zepobox-backup-1", "media": media, "settings": ParentSettings::from_config(&config), "state": state, "playtime": playtime, "spotifySync": sync, "suche": web.suche.backup(), "covers": mehr::backup_covers(&web.config.own_cover_dir()) });
     let name = format!("zepobox-backup-{}.json", chrono_day());
     (
         [
@@ -1189,6 +1204,8 @@ struct Backup {
     spotify_sync: Option<crate::spotify_sync::SyncSettings>,
     #[serde(default)]
     suche: Option<Value>,
+    #[serde(default)]
+    covers: std::collections::HashMap<String, String>,
 }
 
 async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> Response {
@@ -1205,6 +1222,9 @@ async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> 
         Ok(p) => p,
         Err(e) => return bad(&e),
     };
+    if let Err(e) = mehr::restore_covers(&web.config.own_cover_dir(), &b.covers) {
+        return bad(e);
+    }
     let _lock = web.media_lock.lock().await;
     let media = serde_json::to_vec_pretty(&b.media).unwrap_or_default();
     let settings = serde_json::to_vec_pretty(&b.settings.clamped()).unwrap_or_default();
@@ -1405,6 +1425,7 @@ asset!(index_html, "index.html", "text/html; charset=utf-8");
 asset!(app_js, "app.js", "text/javascript; charset=utf-8");
 asset!(icons_js, "icons.js", "text/javascript; charset=utf-8");
 asset!(suche_js, "suche.js", "text/javascript; charset=utf-8");
+asset!(mehr_js, "mehr.js", "text/javascript; charset=utf-8");
 asset!(app_css, "app.css", "text/css; charset=utf-8");
 asset!(tokens_css, "tokens.css", "text/css; charset=utf-8");
 asset!(fonts_css, "fonts.css", "text/css; charset=utf-8");
@@ -1569,6 +1590,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/app.js", get(app_js))
         .route("/icons.js", get(icons_js))
         .route("/suche.js", get(suche_js))
+        .route("/mehr.js", get(mehr_js))
         .route("/app.css", get(app_css))
         .route("/tokens.css", get(tokens_css))
         .route("/fonts.css", get(fonts_css))
@@ -1623,12 +1645,19 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/info", get(get_info))
         .route("/api/name", post(set_name))
         .route("/api/update", get(get_update).post(start_update))
-        .route("/api/logs", get(get_logs))
+        .route("/api/logs", get(mehr::get_logs).post(mehr::set_debug))
+        .route("/api/speech", get(mehr::get_speech).post(mehr::speech_action))
+        .route("/api/cover", post(mehr::put_cover).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
+        .route("/api/cover/{name}", get(mehr::get_cover))
+        .route("/api/display/bild", get(mehr::display_picture))
+        .route("/api/sessions", get(mehr::get_sessions).post(mehr::end_session))
+        .route("/api/login-required", post(mehr::set_login_required))
+        .route("/api/reset", post(mehr::reset))
         .route("/api/diagnose", get(get_diagnose))
         .route("/api/diagnose/datei", get(get_diagnose_datei))
         .route("/api/diagnose/senden", post(post_diagnose_senden))
         .route("/api/backup", get(get_backup))
-        .route("/api/restore", post(restore))
+        .route("/api/restore", post(restore).layer(DefaultBodyLimit::max(32 * 1024 * 1024)))
         .route("/api/ha", get(get_ha))
         .route("/api/ha/enabled", post(set_ha))
         .route("/api/ha/pairing", post(ha_pair_open).delete(ha_pair_end))
@@ -1661,7 +1690,7 @@ mod tests {
     use super::*;
 
     fn item(source: Source) -> MediaItem {
-        MediaItem { id: "a1".into(), artist: String::new(), title: "Titel".into(), category: "audiobook".into(), cover: String::new(), source, sync: String::new(), kid: None }
+        MediaItem { id: "a1".into(), artist: String::new(), title: "Titel".into(), category: "audiobook".into(), cover: String::new(), options: Default::default(), source, sync: String::new(), kid: None }
     }
 
     #[test]
@@ -1805,6 +1834,82 @@ mod tests {
         (status, headers, String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// Angemeldet: Sitzung und CSRF-Token
+    fn log_in(b: &Box_) -> (String, String) {
+        let session = b.auth.redeem(&b.auth.magic_link()).unwrap();
+        let csrf = auth::csrf_of(&session);
+        (session, csrf)
+    }
+
+    #[tokio::test]
+    async fn speech_covers_devices_and_reset() {
+        let b = test_box("mehr");
+        let (session, csrf) = log_in(&b);
+        let get = |path: &str| req("GET", path, Some(&session), None, None);
+        let post = |path: &str, body: &str| req("POST", path, Some(&session), Some(&csrf), Some(body));
+        // jede Änderung braucht das CSRF-Token
+        for (path, body) in [("/api/speech", r#"{"action":"try","text":"x"}"#), ("/api/cover", "x"), ("/api/logs", r#"{"an":true}"#), ("/api/sessions", r#"{"id":"x"}"#), ("/api/login-required", r#"{"required":false,"confirmed":true}"#), ("/api/reset", r#"{"what":"library"}"#)] {
+            assert_eq!(send(&b, req("POST", path, Some(&session), None, Some(body))).await.0, StatusCode::FORBIDDEN, "{path}");
+        }
+        // Stimmen
+        assert!(send(&b, get("/api/speech")).await.2.contains("thorsten-medium"));
+        assert_eq!(send(&b, post("/api/speech", r#"{"action":"load","voice":"../boese"}"#)).await.0, StatusCode::CONFLICT);
+        assert_eq!(send(&b, post("/api/speech", r#"{"action":"try","text":"x","voice":"kerstin-medium"}"#)).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post("/api/speech", r#"{"action":"remove","voice":"kerstin-medium"}"#)).await.0, StatusCode::NOT_FOUND);
+        // eigenes Cover: hochladen, ansehen, im Eintrag nutzen, im Backup
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(500, 500, image::Rgb([200, 90, 20]))).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut r = post("/api/cover", "");
+        *r.body_mut() = Body::from(png.into_inner());
+        let (status, _, body) = send(&b, r).await;
+        assert_eq!(status, StatusCode::OK);
+        let cover = serde_json::from_str::<Value>(&body).unwrap()["cover"].as_str().unwrap().to_string();
+        assert!(crate::covers::own_name(&cover).is_some());
+        let (status, headers, _) = send(&b, get(&format!("/api/cover/{}", &cover[6..]))).await;
+        assert_eq!((status, headers[header::CONTENT_TYPE].to_str().unwrap()), (StatusCode::OK, "image/jpeg"));
+        assert_eq!(send(&b, get("/api/cover/..%2Fauth.json")).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(send(&b, post("/api/cover", "kein Bild")).await.0, StatusCode::BAD_REQUEST);
+        let list = |cover: &str, pick: &str| format!(r#"{{"items":[{{"id":"a1","artist":"","title":"Titel","category":"music","cover":"{cover}","options":{{"pick":"{pick}"}},"source":{{"kind":"podcast","feed":"https://example.org/feed"}}}}]}}"#);
+        let put = |body: &str| req("PUT", "/api/media", Some(&session), Some(&csrf), Some(body));
+        assert_eq!(send(&b, put(&list(&cover, "newest:5"))).await.0, StatusCode::OK);
+        assert_eq!(send(&b, put(&list("eigen:../auth.json", ""))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, put(&list("", "egal:5"))).await.0, StatusCode::BAD_REQUEST);
+        let (_, _, backup) = send(&b, get("/api/backup")).await;
+        assert!(backup.contains(&cover[6..]));
+        std::fs::remove_dir_all(b.dir.join("cover")).unwrap();
+        assert_eq!(send(&b, post("/api/restore", &backup)).await.0, StatusCode::OK);
+        assert!(b.dir.join("cover").join(&cover[6..]).exists());
+        // Geräte: ein anderes abmelden
+        let (other, _) = log_in(&b);
+        let (_, _, body) = send(&b, get("/api/sessions")).await;
+        let devices: Value = serde_json::from_str(&body).unwrap();
+        let id = devices["devices"].as_array().unwrap().iter().find(|d| d["current"] == false).unwrap()["id"].as_str().unwrap().to_string();
+        assert_eq!(send(&b, post("/api/sessions", &format!(r#"{{"id":"{id}"}}"#))).await.0, StatusCode::OK);
+        assert!(!b.auth.check(&other));
+        // „Anmeldung verlangen“ aus: nur nach „Verstanden“; ein Gast kann die Seite nutzen, bis es wieder an ist
+        assert_eq!(send(&b, post("/api/login-required", r#"{"required":false}"#)).await.0, StatusCode::BAD_REQUEST);
+        assert!(send(&b, req("GET", "/api/session", None, None, None)).await.2.contains("\"loggedIn\":false"));
+        assert_eq!(send(&b, post("/api/login-required", r#"{"required":false,"confirmed":true}"#)).await.0, StatusCode::OK);
+        let (_, headers, _) = send(&b, req("GET", "/api/session", None, None, None)).await;
+        let cookie = headers[header::SET_COOKIE].to_str().unwrap();
+        let guest = cookie.strip_prefix("zepobox=").unwrap()[..64].to_string();
+        assert_eq!(send(&b, req("GET", "/api/state", Some(&guest), None, None)).await.0, StatusCode::OK);
+        assert_eq!(send(&b, post("/api/login-required", r#"{"required":true}"#)).await.0, StatusCode::OK);
+        assert_eq!(send(&b, req("GET", "/api/state", Some(&guest), None, None)).await.0, StatusCode::UNAUTHORIZED);
+        // Zurücksetzen
+        assert_eq!(send(&b, post("/api/reset", r#"{"what":"alles"}"#)).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post("/api/reset", r#"{"what":"library"}"#)).await.0, StatusCode::OK);
+        assert!(!send(&b, get("/api/media")).await.2.contains("Titel"));
+        let set = r#"{"volume_max":40,"diagnose_gefragt":true,"display":{"scrollbar":"full","resume_count":0,"episode_new_days":5},"speech":{"voice":"boese","level":3}}"#;
+        let (_, _, body) = send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(set))).await;
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((&v["display"]["resume_count"], &v["display"]["episode_new_days"], &v["speech"]["voice"], &v["speech"]["level"]), (&json!(1), &json!(7), &json!(""), &json!(100)));
+        assert_eq!(send(&b, post("/api/reset", r#"{"what":"settings"}"#)).await.0, StatusCode::OK);
+        let v: Value = serde_json::from_str(&send(&b, get("/api/settings")).await.2).unwrap();
+        assert_eq!((&v["volume_max"], &v["display"]["scrollbar"], &v["diagnose_gefragt"]), (&json!(70), &json!("standard"), &json!(true)));
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
     #[tokio::test]
     async fn page_is_locked_until_login() {
         let b = test_box("locked");
@@ -1815,7 +1920,7 @@ mod tests {
         assert!(headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-ancestors 'none'"));
         assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         // Alles andere nur angemeldet
-        for (method, path) in [("GET", "/api/state"), ("GET", "/api/media"), ("GET", "/api/backup"), ("GET", "/api/logs"), ("GET", "/api/wifi"), ("GET", "/api/info"), ("GET", "/api/suche"), ("GET", "/api/suche/playlists")] {
+        for (method, path) in [("GET", "/api/state"), ("GET", "/api/media"), ("GET", "/api/backup"), ("GET", "/api/logs"), ("GET", "/api/wifi"), ("GET", "/api/info"), ("GET", "/api/suche"), ("GET", "/api/suche/playlists"), ("GET", "/api/speech"), ("GET", "/api/display/bild"), ("GET", "/api/sessions"), ("GET", "/api/cover/0123456789abcdef.jpg")] {
             assert_eq!(send(&b, req(method, path, None, None, None)).await.0, StatusCode::UNAUTHORIZED, "{path}");
         }
         let fake = "ab".repeat(32);

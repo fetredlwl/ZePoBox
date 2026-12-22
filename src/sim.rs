@@ -23,7 +23,7 @@ pub fn spawn_spotify(events: Events) -> SpotifyHandle {
             tokio::select! {
                 cmd = rx.recv() => match cmd {
                     None => return,
-                    Some(SpotifyCmd::Play { uri: _, track, position_ms }) => {
+                    Some(SpotifyCmd::Play { uri: _, track, position_ms, shuffle: _ }) => {
                         let track = track.min(SIM_TRACKS - 1);
                         now = NowPlaying {
                             status: Status::Playing,
@@ -104,6 +104,7 @@ pub fn spawn_mpv(events: Events) -> MpvHandle {
                         now.position_ms = now.position_ms.saturating_add_signed(ms).min(now.duration_ms);
                     }
                     Some(MpvCmd::SeekTo(ms)) if now.duration_ms > 0 => now.position_ms = ms.min(now.duration_ms),
+                    Some(MpvCmd::Duck(on)) => log::debug!("Musik leiser: {on}"),
                     Some(MpvCmd::Stop) => now.status = Status::Idle,
                     Some(_) => {}
                 },

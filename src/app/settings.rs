@@ -17,6 +17,8 @@ pub enum SettingsMsg {
     Connected { ssid: String, result: Result<(), String> },
     Forgot,
     Bt(BtStatus),
+    /// Ein Versuch, von selbst zu verbinden, ist zu Ende
+    BtAuto(BtStatus),
     Found(Result<Vec<Device>, String>),
     Paired { result: Result<(), String> },
     Output(Result<bool, String>),
@@ -51,6 +53,9 @@ pub struct SettingsState {
     pub not_found: bool,
     pub last_net_check: Option<Instant>,
     pub last_bt_check: Option<Instant>,
+    /// Bluetooth von selbst verbinden: letzter Versuch, und ob einer läuft
+    pub last_bt_auto: Option<Instant>,
+    pub bt_auto_runs: bool,
     /// WPS läuft: seit wann, und wie man es abbricht
     pub wps: Option<(Instant, tokio::sync::oneshot::Sender<()>)>,
 }
@@ -405,6 +410,9 @@ impl App {
     // ---------- Ergebnisse ----------
 
     pub(super) async fn on_settings(&mut self, msg: SettingsMsg) {
+        if matches!(msg, SettingsMsg::BtAuto(_)) {
+            self.settings.bt_auto_runs = false;
+        }
         match msg {
             SettingsMsg::Net(status) => {
                 let on = !status.ssid.is_empty();
@@ -469,7 +477,7 @@ impl App {
                 self.refresh_net();
                 self.load_networks(false);
             }
-            SettingsMsg::Bt(status) => {
+            SettingsMsg::Bt(status) | SettingsMsg::BtAuto(status) => {
                 let was_connected = self.settings.bt.paired.iter().any(|d| d.connected);
                 let connected = status.paired.iter().any(|d| d.connected);
                 self.settings.bt = status;
@@ -523,8 +531,34 @@ impl App {
         }
     }
 
+    /// „Automatisch verbinden“: ist kein Gerät verbunden, alle 30 s die gekoppelten der Reihe nach versuchen
+    pub(super) fn bt_auto(&mut self) {
+        let s = &self.settings;
+        let busy = s.switching || s.scanning || s.pairing.is_some() || s.bt_auto_runs || self.bt.parted();
+        if !self.config.bt_auto || busy || !s.bt.powered || s.bt.paired.is_empty() || s.bt.paired.iter().any(|d| d.connected) {
+            return;
+        }
+        if s.last_bt_auto.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        self.settings.last_bt_auto = Some(Instant::now());
+        self.settings.bt_auto_runs = true;
+        let (bt, paired) = (self.bt.clone(), self.settings.bt.paired.clone());
+        self.spawn_settings(async move {
+            // (das zuletzt gekoppelte zuerst; ist keins an, ist das kein Fehler)
+            for d in paired.iter().rev() {
+                if bt.connect(&d.mac).await.is_ok() {
+                    log::info!("Bluetooth von selbst verbunden");
+                    break;
+                }
+            }
+            SettingsMsg::BtAuto(bt.status().await)
+        });
+    }
+
     /// Ab und zu nachsehen: WLAN (für das Zeichen oben) und Bluetooth (Kopfhörer an oder aus?)
     pub(super) fn settings_tick(&mut self) {
+        self.bt_auto();
         if let Some((since, _)) = &self.settings.wps {
             let left = crate::wps::WAIT.saturating_sub(since.elapsed()).as_secs().max(1);
             self.ui.send(UiMsg::Wps(left as u32));

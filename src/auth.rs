@@ -32,6 +32,9 @@ struct Stored {
     password: String,
     #[serde(default)]
     sessions: Vec<StoredSession>,
+    /// „Anmeldung verlangen“ ist aus: jeder im Heimnetz kommt ohne Anmeldung herein
+    #[serde(default)]
+    open: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,12 +43,42 @@ struct StoredSession {
     hash: String,
     created: u64,
     last_used: u64,
+    /// Art des Geräts, z. B. „iPhone · Safari“ (nur zur Anzeige)
+    #[serde(default)]
+    device: String,
+}
+
+/// Ein angemeldetes Gerät für die Eltern-Seite
+#[derive(Debug, Serialize)]
+pub struct DeviceInfo {
+    /// Anfang des Hashs (zum Abmelden; mit ihm kann sich niemand anmelden)
+    pub id: String,
+    pub device: String,
+    pub created: u64,
+    pub last_used: u64,
+    pub current: bool,
+}
+
+/// Aus der Kennung des Browsers eine kurze Bezeichnung
+pub fn device_name(agent: &str) -> String {
+    let find = |list: &[(&str, &'static str)]| list.iter().find(|(k, _)| agent.contains(k)).map(|(_, n)| *n);
+    let system = find(&[("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("Windows", "Windows-PC"), ("CrOS", "Chromebook"), ("Macintosh", "Mac"), ("Linux", "Linux-PC")]);
+    let browser = find(&[("Edg", "Edge"), ("OPR/", "Opera"), ("SamsungBrowser", "Samsung-Browser"), ("Firefox/", "Firefox"), ("FxiOS", "Firefox"), ("CriOS", "Chrome"), ("Chrome/", "Chrome"), ("Safari/", "Safari")]);
+    match (system, browser) {
+        (Some(s), Some(b)) => format!("{s} · {b}"),
+        (Some(one), None) | (None, Some(one)) => one.to_string(),
+        (None, None) => String::new(),
+    }
 }
 
 #[derive(Default)]
 struct Inner {
     stored: Stored,
     magic: Option<Magic>,
+    /// Letzte Benutzung (genau; gespeichert wird sie nur einmal am Tag)
+    seen: std::collections::HashMap<String, u64>,
+    /// Sitzungen ohne Anmeldung (nur solange „Anmeldung verlangen“ aus ist, nur im Speicher)
+    guests: Vec<String>,
     failures: u32,
     blocked_until: Option<Instant>,
 }
@@ -180,7 +213,7 @@ impl Auth {
         inner.stored.sessions.retain(|s| now.saturating_sub(s.last_used) < SESSION_DAYS * 86400);
         inner.stored.sessions.sort_by_key(|s| std::cmp::Reverse(s.last_used));
         inner.stored.sessions.truncate(MAX_SESSIONS - 1);
-        inner.stored.sessions.push(StoredSession { hash: sha256_hex(&token), created: now, last_used: now });
+        inner.stored.sessions.push(StoredSession { hash: sha256_hex(&token), created: now, last_used: now, device: String::new() });
         let stored = inner.stored.clone();
         drop(inner);
         self.save(&stored);
@@ -254,12 +287,19 @@ impl Auth {
         let hash = sha256_hex(token);
         let now = now_secs();
         let mut inner = self.lock();
+        if inner.stored.open && inner.guests.iter().any(|g| same(g, &hash)) {
+            return true;
+        }
         let Some(session) = inner.stored.sessions.iter_mut().find(|s| same(&s.hash, &hash)) else { return false };
         if now.saturating_sub(session.last_used) >= SESSION_DAYS * 86400 {
             return false;
         }
-        if now.saturating_sub(session.last_used) > 86400 {
+        let old = now.saturating_sub(session.last_used) > 86400;
+        if old {
             session.last_used = now;
+        }
+        inner.seen.insert(hash, now);
+        if old {
             let stored = inner.stored.clone();
             drop(inner);
             self.save(&stored);
@@ -305,6 +345,84 @@ impl Auth {
         let stored = inner.stored.clone();
         drop(inner);
         self.save(&stored);
+    }
+
+    /// Das Gerät zu einer neuen Sitzung (aus der Kennung des Browsers)
+    pub fn set_device(&self, token: &str, agent: &str) {
+        let (hash, device) = (sha256_hex(token), device_name(agent));
+        let mut inner = self.lock();
+        let Some(s) = inner.stored.sessions.iter_mut().find(|s| same(&s.hash, &hash)) else { return };
+        if device.is_empty() || s.device == device {
+            return;
+        }
+        s.device = device;
+        let stored = inner.stored.clone();
+        drop(inner);
+        self.save(&stored);
+    }
+
+    /// Angemeldete Geräte, das zuletzt benutzte zuerst
+    pub fn devices(&self, token: &str) -> Vec<DeviceInfo> {
+        let own = sha256_hex(token);
+        let now = now_secs();
+        let inner = self.lock();
+        let mut list: Vec<DeviceInfo> = inner
+            .stored
+            .sessions
+            .iter()
+            .filter(|s| now.saturating_sub(s.last_used) < SESSION_DAYS * 86400)
+            .map(|s| DeviceInfo {
+                id: s.hash[..16.min(s.hash.len())].to_string(),
+                device: s.device.clone(),
+                created: s.created,
+                last_used: inner.seen.get(&s.hash).copied().unwrap_or(0).max(s.last_used),
+                current: same(&s.hash, &own),
+            })
+            .collect();
+        list.sort_by_key(|d| (!d.current, std::cmp::Reverse(d.last_used)));
+        list
+    }
+
+    /// Ein anderes Gerät abmelden
+    pub fn logout_device(&self, id: &str) -> bool {
+        let mut inner = self.lock();
+        let before = inner.stored.sessions.len();
+        inner.stored.sessions.retain(|s| id.len() != 16 || !s.hash.starts_with(id));
+        if inner.stored.sessions.len() == before {
+            return false;
+        }
+        let stored = inner.stored.clone();
+        drop(inner);
+        self.save(&stored);
+        true
+    }
+
+    /// Ohne Anmeldung offen („Anmeldung verlangen“ aus)?
+    pub fn is_open(&self) -> bool {
+        self.lock().stored.open
+    }
+
+    pub fn set_open(&self, open: bool) {
+        let mut inner = self.lock();
+        inner.stored.open = open;
+        inner.guests.clear();
+        let stored = inner.stored.clone();
+        drop(inner);
+        self.save(&stored);
+    }
+
+    /// Sitzung ohne Anmeldung (nur, wenn die Eltern das so eingestellt haben)
+    pub fn guest(&self) -> Option<String> {
+        let mut inner = self.lock();
+        if !inner.stored.open {
+            return None;
+        }
+        let token = random_token();
+        if inner.guests.len() >= MAX_SESSIONS {
+            inner.guests.remove(0);
+        }
+        inner.guests.push(sha256_hex(&token));
+        Some(token)
     }
 
     pub fn session_count(&self) -> usize {
@@ -355,6 +473,29 @@ mod tests {
             let _ = auth.login_code(wrong);
         }
         assert!(matches!(auth.login_code(&code), Err(LoginError::Wait(_))));
+    }
+
+    #[test]
+    fn devices_and_open_door() {
+        assert_eq!(device_name("Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) Version/19.0 Mobile/15E148 Safari/604.1"), "iPhone · Safari");
+        assert_eq!(device_name("Mozilla/5.0 (Windows NT 10.0; Win64) Chrome/140.0 Safari/537.36 Edg/140.0"), "Windows-PC · Edge");
+        assert_eq!(device_name("curl/8"), "");
+        let auth = Auth::load(None);
+        let a = auth.redeem(&auth.magic_link()).unwrap();
+        let b = auth.redeem(&auth.magic_link()).unwrap();
+        auth.set_device(&b, "Mozilla/5.0 (Linux; Android 16) Chrome/140.0 Mobile Safari/537.36");
+        let list = auth.devices(&a);
+        assert_eq!((list.len(), list[0].current, list[1].device.as_str()), (2, true, "Android · Chrome"));
+        assert!(!auth.logout_device("") && !auth.logout_device("abc"));
+        assert!(auth.logout_device(&list[1].id));
+        assert!(auth.check(&a) && !auth.check(&b));
+        // ohne Anmeldung: nur, solange die Eltern es so eingestellt haben
+        assert!(auth.guest().is_none());
+        auth.set_open(true);
+        let g = auth.guest().unwrap();
+        assert!(auth.check(&g));
+        auth.set_open(false);
+        assert!(!auth.check(&g) && auth.check(&a));
     }
 
     #[test]

@@ -43,6 +43,63 @@ pub struct MediaItem {
     /// Vom Kind über die Suche am Display geholt (suche.rs): nur solche Einträge darf es selbst entfernen
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kid: Option<Kid>,
+    /// Was die Eltern dazu eingestellt haben (Reihenfolge, Auswahl der Folgen, Zufall)
+    #[serde(default, skip_serializing_if = "Options::is_default")]
+    pub options: Options,
+}
+
+/// Einstellungen eines Eintrags („Inhalte verwalten“ im Fork: sorting, episodePick, shuffle, artistcover)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Options {
+    /// Bild des Künstlers auf der Startseite (leer: Cover des ersten Eintrags)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub artist_cover: String,
+    /// Folgen bzw. Alben des Künstlers: `new` neueste zuerst, `old` älteste zuerst, `az`, `za` (leer: Standard)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sorting: String,
+    /// Titel in zufälliger Reihenfolge (nur Spotify)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shuffle: bool,
+    /// Welche Folgen das Display zeigt: `newest:N`, `oldest:N` oder `span:A-B` (0 = die neueste); leer: alle
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pick: String,
+}
+
+impl Options {
+    pub fn is_default(&self) -> bool {
+        *self == Options::default()
+    }
+
+    /// Auswahl gelesen: (erste, letzte) Nummer von `total` Folgen, neueste zuerst; None: unverständlich
+    fn parse_pick(&self) -> Option<(char, usize, usize)> {
+        let (kind, rest) = self.pick.split_once(':')?;
+        let num = |s: &str| s.parse::<usize>().ok().filter(|n| *n <= 99_999);
+        match kind {
+            "newest" => Some(('n', num(rest)?, 0)),
+            "oldest" => Some(('o', num(rest)?, 0)),
+            "span" => {
+                let (a, b) = rest.split_once('-')?;
+                let (a, b) = (num(a)?, num(b)?);
+                Some(('s', a.min(b), a.max(b)))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn pick_range(&self, total: usize) -> std::ops::Range<usize> {
+        match self.parse_pick() {
+            Some(('n', n, _)) => 0..n.min(total),
+            Some(('o', n, _)) => total.saturating_sub(n)..total,
+            Some(('s', a, b)) => a.min(total)..(b + 1).min(total),
+            _ => 0..total,
+        }
+    }
+
+    /// Von der Eltern-Seite: nur, was die Box versteht
+    pub fn valid(&self) -> bool {
+        ["", "new", "old", "az", "za"].contains(&self.sorting.as_str()) && (self.pick.is_empty() || self.parse_pick().is_some())
+    }
 }
 
 /// Vom Kind geholt: wann, und woher
@@ -160,23 +217,48 @@ impl MediaList {
                 out.push(Artist { name: item.artist.clone(), items: vec![item.id.clone()], standalone: false });
             }
         }
+        // Reihenfolge der Alben: bestimmt der erste Eintrag des Künstlers, der eine eingestellt hat
+        for a in out.iter_mut().filter(|a| a.items.len() > 1) {
+            let sorting = a.items.iter().filter_map(|id| self.item(id)).map(|i| i.options.sorting.as_str()).find(|s| !s.is_empty()).unwrap_or_default();
+            if matches!(sorting, "az" | "za") {
+                a.items.sort_by_cached_key(|id| self.item(id).map(|i| sort_key(&i.title)).unwrap_or_default());
+            }
+            if matches!(sorting, "za" | "new") {
+                a.items.reverse();
+            }
+        }
         out.sort_by_cached_key(|a| sort_key(&a.name));
         out
     }
 }
 
-/// A bis Z wie ein Kind sucht: ohne Groß/klein, Umlaute bei ihrem Grundbuchstaben
+/// A bis Z wie ein Kind sucht: ohne Groß/klein, Umlaute bei ihrem Grundbuchstaben, „Folge 2“ vor „Folge 10“
 pub fn sort_key(name: &str) -> String {
-    name.to_lowercase()
-        .chars()
-        .map(|c| match c {
+    let mut out = String::new();
+    let mut digits = String::new();
+    let flush = |digits: &mut String, out: &mut String| {
+        if !digits.is_empty() {
+            let n = digits.trim_start_matches('0');
+            out.push_str(&format!("{n:0>12}"));
+            digits.clear();
+        }
+    };
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+            continue;
+        }
+        flush(&mut digits, &mut out);
+        out.push(match c {
             'ä' => 'a',
             'ö' => 'o',
             'ü' => 'u',
             'ß' => 's',
             c => c,
-        })
-        .collect()
+        });
+    }
+    flush(&mut digits, &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -206,5 +288,34 @@ mod tests {
         assert_eq!(artists[0].name, "Äffchen");
         assert_eq!(artists[1].items, vec!["1", "2"]);
         assert!(list.artists("other")[0].standalone);
+    }
+
+    #[test]
+    fn order_and_choice_of_the_parents() {
+        let mut names = vec!["Folge 10", "folge 2", "Äpfel", "Folge 1"];
+        names.sort_by_cached_key(|n| sort_key(n));
+        assert_eq!(names, ["Äpfel", "Folge 1", "folge 2", "Folge 10"]);
+
+        let pick = |p: &str| Options { pick: p.into(), ..Options::default() };
+        assert_eq!(pick("").pick_range(5), 0..5);
+        assert_eq!(pick("newest:2").pick_range(5), 0..2);
+        assert_eq!(pick("newest:9").pick_range(5), 0..5);
+        assert_eq!(pick("oldest:2").pick_range(5), 3..5);
+        assert_eq!(pick("span:3-1").pick_range(5), 1..4);
+        assert_eq!(pick("span:7-9").pick_range(5), 5..5);
+        assert!(!pick("alles").valid() && !pick("span:1").valid() && pick("oldest:3").valid());
+        assert!(!Options { sorting: "quer".into(), ..Options::default() }.valid());
+
+        let entry = |id: &str, title: &str, sorting: &str| {
+            format!(r#"{{"id":"{id}","artist":"A","title":"{title}","category":"music","options":{{"sorting":"{sorting}"}},"source":{{"kind":"spotify","uri":"spotify:album:{id}"}}}}"#)
+        };
+        let list = |s: &str| -> Vec<String> {
+            let text = format!(r#"{{"items":[{},{},{}]}}"#, entry("1", "Folge 2", s), entry("2", "Folge 10", ""), entry("3", "Folge 1", ""));
+            serde_json::from_str::<MediaList>(&text).unwrap().artists("music")[0].items.clone()
+        };
+        assert_eq!(list(""), ["1", "2", "3"]);
+        assert_eq!(list("az"), ["3", "1", "2"]);
+        assert_eq!(list("za"), ["2", "1", "3"]);
+        assert_eq!(list("new"), ["3", "2", "1"]);
     }
 }

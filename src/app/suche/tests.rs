@@ -3,9 +3,9 @@
 use super::*;
 use crate::config::{ParentSettings, SearchConfig};
 
-struct Play {
-    app: App,
-    inbox: Inbox,
+pub(in crate::app) struct Play {
+    pub(in crate::app) app: App,
+    pub(in crate::app) inbox: Inbox,
     dir: PathBuf,
 }
 
@@ -21,7 +21,7 @@ const MEDIA: &str = r#"{"items":[
   {"id":"a3","artist":"Tilo","title":"Der Drache","category":"audiobook","cover":"","source":{"kind":"spotify","uri":"spotify:album:Eltern3"}},
   {"id":"r1","artist":"","title":"Beispielfunk","category":"other","cover":"","source":{"kind":"radio","stream":"https://radio.example/1"}}]}"#;
 
-fn play(name: &str, search: SearchConfig) -> Play {
+pub(in crate::app) fn play(name: &str, search: SearchConfig) -> Play {
     let dir = std::env::temp_dir().join(format!("zepobox-app-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

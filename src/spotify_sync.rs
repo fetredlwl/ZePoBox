@@ -39,6 +39,9 @@ pub struct Abo {
     pub from: u32,
     /// Folge bis (0 = bis zur neuesten)
     pub to: u32,
+    /// Alben, die nicht mitkommen (Spotify-Nummern)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub out: Vec<String>,
     /// Vom Kind über die Suche am Display geholt („Alles von … holen“, freigegebener Wunsch)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kid: Option<Kid>,
@@ -46,7 +49,7 @@ pub struct Abo {
 
 impl Default for Abo {
     fn default() -> Self {
-        Abo { id: String::new(), name: String::new(), category: "audiobook".into(), from: 1, to: 0, kid: None }
+        Abo { id: String::new(), name: String::new(), category: "audiobook".into(), from: 1, to: 0, out: Vec::new(), kid: None }
     }
 }
 
@@ -96,6 +99,8 @@ impl SyncSettings {
                 a.category = "audiobook".into();
             }
             a.from = a.from.max(1);
+            a.out.retain(|id| valid_spotify_id(id));
+            a.out.truncate(500);
         }
         self.hidden.truncate(5000);
         self
@@ -186,6 +191,9 @@ pub fn wanted_from_albums(albums: &[Value], abo: &Abo) -> Vec<Wanted> {
             continue;
         }
         let uri = text(&a["uri"], 80);
+        if uri.rsplit(':').next().is_some_and(|id| abo.out.iter().any(|o| o == id)) {
+            continue;
+        }
         if !crate::web::valid_spotify_uri(&uri) || !seen.insert(uri.clone()) {
             continue;
         }
@@ -263,6 +271,7 @@ pub fn apply(list: &mut MediaList, wanted: &[Wanted], keep: &HashSet<String>, se
             source: Source::Spotify { uri: w.uri.clone() },
             sync: MARK.into(),
             kid: None,
+            options: Default::default(),
         });
         known.push(w.uri.clone());
         changes.added += 1;
@@ -519,7 +528,7 @@ pub async fn run(web: std::sync::Arc<crate::web::Web>) {
 }
 
 /// Für die Eltern-Seite: die Alben eines Künstlers mit ihrer Nummer, älteste zuerst (zum Wählen von–bis)
-pub async fn artist_albums(http: &reqwest::Client, keys: &crate::spotify_search::Keys, id: &str) -> Result<Vec<(u32, String)>, String> {
+pub async fn artist_albums(http: &reqwest::Client, keys: &crate::spotify_search::Keys, id: &str) -> Result<Vec<(u32, String, String)>, String> {
     if !valid_spotify_id(id) {
         return Err("Unbekannter Künstler".into());
     }
@@ -530,7 +539,7 @@ pub async fn artist_albums(http: &reqwest::Client, keys: &crate::spotify_search:
         Fail::Other(t) => t,
     })?;
     let abo = Abo { id: id.into(), ..Abo::default() };
-    Ok(wanted_from_albums(&albums, &abo).into_iter().enumerate().map(|(i, w)| (i as u32 + 1, w.title)).collect())
+    Ok(wanted_from_albums(&albums, &abo).into_iter().enumerate().map(|(i, w)| (i as u32 + 1, w.title, w.uri.rsplit(':').next().unwrap_or_default().to_string())).collect())
 }
 
 #[cfg(test)]
@@ -571,16 +580,18 @@ mod tests {
     #[test]
     fn artist_range_oldest_first() {
         let albums = vec![album("C", "Drei", "2003-01-01"), album("A", "Eins", "2001-01-01"), album("B", "Zwei", "2002-05-01")];
-        let abo = Abo { id: "art".into(), name: "Reihe".into(), category: "audiobook".into(), from: 2, to: 3, kid: None };
+        let abo = Abo { id: "art".into(), name: "Reihe".into(), category: "audiobook".into(), from: 2, to: 3, ..Abo::default() };
         let w = wanted_from_albums(&albums, &abo);
         assert_eq!(w.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), ["Zwei", "Drei"]);
         assert_eq!(w[0].artist, "Reihe");
+        let without = Abo { from: 1, to: 0, out: vec!["A2".into()], ..abo.clone() };
+        assert!(wanted_from_albums(&albums, &without).iter().all(|w| w.uri != "spotify:album:A2"), "einzelne Alben ausgeschlossen");
         let all = Abo { from: 1, to: 0, ..abo };
         assert_eq!(wanted_from_albums(&albums, &all).len(), 3);
     }
 
     fn manual(id: &str, uri: &str) -> MediaItem {
-        MediaItem { id: id.into(), artist: String::new(), title: "Von Hand".into(), category: "music".into(), cover: String::new(), source: Source::Spotify { uri: uri.into() }, sync: String::new(), kid: None }
+        MediaItem { id: id.into(), artist: String::new(), title: "Von Hand".into(), category: "music".into(), cover: String::new(), options: Default::default(), source: Source::Spotify { uri: uri.into() }, sync: String::new(), kid: None }
     }
 
     fn want(uri: &str) -> Wanted {

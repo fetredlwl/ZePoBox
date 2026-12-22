@@ -27,6 +27,9 @@ pub struct Episode {
     pub title: String,
     /// Tag der Veröffentlichung, schon zum Anzeigen (z. B. „12.03.2026“), oder leer
     pub date: String,
+    /// Veröffentlicht (Sekunden seit 1970), 0 = unbekannt
+    #[serde(default)]
+    pub published: u64,
     /// Länge in Sekunden (0 = unbekannt)
     pub duration: u64,
     pub url: String,
@@ -128,6 +131,7 @@ pub fn parse_rss(bytes: &[u8]) -> anyhow::Result<Show> {
             id: item.guid().map(|g| g.value().to_string()).unwrap_or_else(|| url.clone()),
             title: item.title().unwrap_or("Folge").trim().to_string(),
             date: item.pub_date().map(rfc2822_day).unwrap_or_default(),
+            published: item.pub_date().and_then(|d| chrono::DateTime::parse_from_rfc2822(d.trim()).ok()).map_or(0, |d| d.timestamp().max(0) as u64),
             duration: itunes.and_then(|i| i.duration()).map(parse_duration).unwrap_or(0),
             image: itunes.and_then(|i| i.image()).map(str::to_string).unwrap_or_else(|| channel_image.clone()),
             url,
@@ -267,6 +271,7 @@ async fn fetch_ard(client: &reqwest::Client, show_id: &str) -> anyhow::Result<Sh
             id: format!("ard:{id}"),
             title: item.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Folge".into()),
             date: item.publish_date.as_deref().map(iso_day).unwrap_or_default(),
+            published: item.publish_date.as_deref().and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok()).map_or(0, |d| d.timestamp().max(0) as u64),
             duration: item.duration.unwrap_or(0.0).max(0.0) as u64,
             url: audio.url.clone().unwrap_or_default(),
             image: if image.is_empty() { show_image.clone() } else { image },
@@ -287,6 +292,7 @@ mod tests {
         assert_eq!(show.episodes.len(), 3);
         assert_eq!(show.episodes[0].date, "05.12.2026");
         assert_eq!(show.episodes[0].duration, 25 * 60 + 30);
+        assert!(show.episodes[0].published > 1_796_000_000, "{}", show.episodes[0].published);
         assert_eq!(show.episodes[1].duration, 3723);
     }
 

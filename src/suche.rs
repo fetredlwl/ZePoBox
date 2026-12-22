@@ -709,7 +709,7 @@ impl Suche {
             }
             // (Playlists, Podcasts und Sender stehen für sich allein auf der Startseite)
             let artist = if matches!(ding.art, Art::Album | Art::Track) { ding.artist.clone() } else { String::new() };
-            media.items.push(MediaItem { id, artist, title: ding.name.clone(), category: category.into(), cover: ding.cover.clone(), source: ding.source(), sync: String::new(), kid: Some(kid) });
+            media.items.push(MediaItem { id, artist, title: ding.name.clone(), category: category.into(), cover: ding.cover.clone(), source: ding.source(), sync: String::new(), kid: Some(kid), options: Default::default() });
             Ok(Put::Added)
         })
         .await
@@ -1605,6 +1605,7 @@ pub fn valid(d: &Ding) -> bool {
         source: d.source(),
         sync: String::new(),
         kid: None,
+        options: Default::default(),
     };
     crate::web::check_item(&item, false).is_ok()
 }

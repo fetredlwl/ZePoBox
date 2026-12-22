@@ -35,6 +35,7 @@ mod spotify_api;
 mod spotify_konto;
 mod spotify_search;
 mod spotify_sync;
+mod sprache;
 mod state;
 mod suche;
 mod system;
@@ -48,7 +49,11 @@ use std::path::PathBuf;
 slint::include_modules!();
 
 fn main() -> anyhow::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).format_timestamp_secs().init();
+    // (ausführlich nur auf Wunsch: Eltern-Seite › Protokolle schaltet es bis zum nächsten Neustart ein)
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,zepobox=debug")).format_timestamp_secs().init();
+    if std::env::var_os("RUST_LOG").is_none() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
     log::info!("ZePoBox {}", env!("CARGO_PKG_VERSION"));
     #[cfg(target_os = "linux")]
     anzeige_schalter(std::path::Path::new("/boot/firmware/zepobox-anzeige.txt"));

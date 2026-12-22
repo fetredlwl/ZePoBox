@@ -35,6 +35,10 @@ pub struct Config {
     pub display: DisplayConfig,
     /// Suche am Display (Eltern-Seite › Suche am Display)
     pub search: SearchConfig,
+    /// Ansagen und Durchsagen (Eltern-Seite › Sprachausgabe)
+    pub speech: SpeechConfig,
+    /// Bekannte Bluetooth-Kopfhörer von selbst verbinden
+    pub bt_auto: bool,
 }
 
 /// Suche am Display und was das Kind darf (wie „Suche am Display“ im Fork; ab Werk alles aus)
@@ -109,11 +113,205 @@ pub struct DisplayConfig {
     pub hidden: Vec<String>,
     /// Spotify-Titel, die bei 0:00 stehen bleiben, von selbst neu laden
     pub stall_retry: bool,
+    /// Bühne (großes Cover in der Mitte); aus: drei gleich große Cover nebeneinander
+    pub stage: bool,
+    /// Auf der Bühne den Namen vorlesen, sobald ein Cover in der Mitte steht
+    pub auto_read: bool,
+    /// Leiste unter den Covern: `standard`, `full` (durchgehend, dicker) oder `hide`
+    pub scrollbar: String,
+    /// Farb-Themes: Band hinter der Kopfzeile, Fläche hinter den Knöpfen des Players
+    pub header_band: bool,
+    pub player_panel: bool,
+    /// Höchstens so viele Einträge unter „Weiterhören“ (1–99)
+    pub resume_count: u8,
+    /// So lange drücken: Cover im Player → Titelliste, WLAN-Zeichen → Einstellungen (in Zehntelsekunden)
+    pub list_hold: u8,
+    pub settings_hold: u8,
+    /// Podcasts: an der letzten Stelle weiter, so viele Tage gemerkt (0 = unbegrenzt)
+    pub episode_resume: bool,
+    pub episode_days: u16,
+    /// Neue Folgen markieren, so viele Tage lang (3, 7 oder 14)
+    pub episode_new: bool,
+    pub episode_new_days: u8,
+    /// Balken und Haken an den Folgen
+    pub episode_progress: bool,
+    pub texts: DisplayTexts,
+}
+
+/// Eigene Texte auf dem Display (leer: der Text ab Werk, siehe `DisplayTexts::shown`)
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DisplayTexts {
+    pub blocked_heading: String,
+    pub blocked_sub: String,
+    pub quiet_sub: String,
+    pub parents_title: String,
+    pub parents_hint: String,
+    /// `{s}` = Sekunden
+    pub parents_countdown: String,
+    pub parents_close: String,
+}
+
+impl DisplayTexts {
+    pub fn standard() -> DisplayTexts {
+        DisplayTexts {
+            blocked_heading: "Heute war genug Musik".into(),
+            blocked_sub: "Morgen geht's weiter".into(),
+            quiet_sub: "Bald gibt es wieder Musik".into(),
+            parents_title: "Eltern-Setup".into(),
+            parents_hint: "Mit der Handy-Kamera scannen. Ohne Kamera: im Browser öffnen und den Code eingeben:".into(),
+            parents_countdown: "Verschwindet in {s} Sek".into(),
+            parents_close: "Schließen".into(),
+        }
+    }
+
+    fn each(&mut self) -> [&mut String; 7] {
+        [
+            &mut self.blocked_heading,
+            &mut self.blocked_sub,
+            &mut self.quiet_sub,
+            &mut self.parents_title,
+            &mut self.parents_hint,
+            &mut self.parents_countdown,
+            &mut self.parents_close,
+        ]
+    }
+
+    fn cleaned(mut self) -> DisplayTexts {
+        for t in self.each() {
+            *t = t.chars().filter(|c| !c.is_control()).take(120).collect::<String>().trim().to_string();
+        }
+        self
+    }
+
+    /// Was am Display steht: eigene Texte, sonst die ab Werk
+    pub fn shown(&self) -> DisplayTexts {
+        let mut out = self.clone();
+        let mut standard = DisplayTexts::standard();
+        for (t, s) in out.each().into_iter().zip(standard.each()) {
+            if t.is_empty() {
+                std::mem::swap(t, s);
+            }
+        }
+        out
+    }
+}
+
+/// Automatische Ansagen (wie „Sprachausgabe“ im Fork)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SpeechConfig {
+    /// Die Box spricht (Ansagen, Durchsagen, vorgelesene Namen)
+    pub on: bool,
+    /// Stimme von Piper (Kennung aus sprache.rs); leer: die eingebaute
+    pub voice: String,
+    /// Durchsagen vom Handy erlauben
+    pub parents: bool,
+    /// Für Ansagen die Wiedergabe anhalten (sonst wird sie nur leiser)
+    pub announce_pause: bool,
+    /// Vorlagen für Durchsagen
+    pub templates: Vec<String>,
+    /// Restzeit ansagen, so viele Minuten vorher (2, 5, 10 oder 15)
+    pub rest: bool,
+    pub rest_minutes: u8,
+    pub bedtime: bool,
+    pub sleep_end: bool,
+    /// Lautstärke der Ansagen in Prozent der Musik (40, 70 oder 100)
+    pub level: u8,
+    /// Vor Durchsagen ein Gong
+    pub gong: bool,
+    /// Vorgelesene Namen: Musik so lange `duck` (leiser), `pause` (anhalten) oder `over` (wie sie ist)
+    pub names_music: String,
+    /// Eigene Texte (leer: ab Werk); `{min}` bzw. `{name}` setzt die Box ein
+    pub text_rest: String,
+    pub text_bedtime: String,
+    pub text_sleep: String,
+}
+
+impl Default for SpeechConfig {
+    fn default() -> Self {
+        SpeechConfig {
+            on: true,
+            voice: String::new(),
+            parents: true,
+            announce_pause: true,
+            templates: ["Essen ist fertig!", "Zähne putzen!", "Bitte einmal kommen!"].map(String::from).to_vec(),
+            rest: false,
+            rest_minutes: 5,
+            bedtime: false,
+            sleep_end: false,
+            level: 100,
+            gong: true,
+            names_music: "duck".into(),
+            text_rest: String::new(),
+            text_bedtime: String::new(),
+            text_sleep: String::new(),
+        }
+    }
+}
+
+impl SpeechConfig {
+    pub const REST: &str = "Noch {min} Minuten, dann ist für heute Schluss.";
+    pub const BEDTIME: &str = "Gute Nacht! Jetzt ist {name}.";
+    pub const SLEEP: &str = "Gleich ist Schluss. Schlaf gut!";
+
+    pub fn clamped(mut self) -> SpeechConfig {
+        if ![2, 5, 10, 15].contains(&self.rest_minutes) {
+            self.rest_minutes = 5;
+        }
+        if ![40, 70, 100].contains(&self.level) {
+            self.level = 100;
+        }
+        if !["duck", "pause", "over"].contains(&self.names_music.as_str()) {
+            self.names_music = "duck".into();
+        }
+        if crate::sprache::voice(&self.voice).is_none() {
+            self.voice.clear();
+        }
+        self.templates = self.templates.iter().map(|t| crate::ha::clean_text(t, 300, false)).filter(|t| !t.is_empty()).take(20).collect();
+        for t in [&mut self.text_rest, &mut self.text_bedtime, &mut self.text_sleep] {
+            *t = t.chars().filter(|c| !c.is_control()).take(300).collect::<String>().trim().to_string();
+        }
+        self
+    }
+
+    fn or<'a>(own: &'a str, standard: &'a str) -> &'a str {
+        if own.is_empty() { standard } else { own }
+    }
+
+    pub fn rest_text(&self, minutes: u64) -> String {
+        Self::or(&self.text_rest, Self::REST).replace("{min}", &minutes.to_string())
+    }
+
+    pub fn bedtime_text(&self, name: &str) -> String {
+        Self::or(&self.text_bedtime, Self::BEDTIME).replace("{name}", if name.is_empty() { "Ruhezeit" } else { name })
+    }
+
+    pub fn sleep_text(&self) -> String {
+        Self::or(&self.text_sleep, Self::SLEEP).to_string()
+    }
 }
 
 impl Default for DisplayConfig {
     fn default() -> Self {
-        DisplayConfig { brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40, hidden: Vec::new(), stall_retry: true }
+        DisplayConfig { brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40,
+            hidden: Vec::new(),
+            stall_retry: true,
+            stage: true,
+            auto_read: false,
+            scrollbar: "standard".into(),
+            header_band: true,
+            player_panel: true,
+            resume_count: 9,
+            list_hold: 25,
+            settings_hold: 30,
+            episode_resume: true,
+            episode_days: 180,
+            episode_new: true,
+            episode_new_days: 7,
+            episode_progress: true,
+            texts: DisplayTexts::default(),
+        }
     }
 }
 
@@ -123,6 +321,17 @@ impl DisplayConfig {
         self.night_brightness = self.night_brightness.clamp(10, 100);
         self.night_from = self.night_from.min(23);
         self.night_to = self.night_to.min(23);
+        if !["standard", "full", "hide"].contains(&self.scrollbar.as_str()) {
+            self.scrollbar = "standard".into();
+        }
+        self.resume_count = self.resume_count.clamp(1, 99);
+        self.list_hold = self.list_hold.clamp(5, 50);
+        self.settings_hold = self.settings_hold.clamp(10, 100);
+        self.episode_days = self.episode_days.min(3650);
+        if ![3, 7, 14].contains(&self.episode_new_days) {
+            self.episode_new_days = 7;
+        }
+        self.texts = self.texts.cleaned();
         self.hidden.retain(|c| crate::media::CATEGORIES.contains(&c.as_str()));
         self.hidden.sort();
         self.hidden.dedup();
@@ -186,6 +395,12 @@ pub struct ParentSettings {
     pub display: DisplayConfig,
     /// Suche am Display
     pub search: SearchConfig,
+    pub volume_fixed_start: bool,
+    pub speech: SpeechConfig,
+    /// Bluetooth-Kopfhörer beim Einschalten von selbst verbinden
+    pub bt_auto: bool,
+    /// So lange den Ein-/Aus-Taster halten (1–5 s)
+    pub button_hold: u32,
 }
 
 impl Default for ParentSettings {
@@ -206,6 +421,10 @@ impl ParentSettings {
             diagnose_gefragt: c.diagnose.gefragt,
             display: c.display.clone(),
             search: c.search.clone(),
+            volume_fixed_start: c.volume.fixed_start,
+            speech: c.speech.clone(),
+            bt_auto: c.bt_auto,
+            button_hold: c.power.button_hold_seconds,
         }
     }
 
@@ -220,6 +439,8 @@ impl ParentSettings {
         }
         self.display = self.display.clamped();
         self.search = self.search.clamped();
+        self.speech = self.speech.clamped();
+        self.button_hold = self.button_hold.clamp(1, 5);
         self
     }
 }
@@ -229,6 +450,8 @@ impl ParentSettings {
 pub struct VolumeConfig {
     /// Lautstärke beim Einschalten, in Prozent
     pub start: u8,
+    /// Beim Einschalten immer `start`; sonst bleibt die Lautstärke von vor dem Ausschalten
+    pub fixed_start: bool,
     /// Höchstlautstärke (Hörschutz), in Prozent
     pub max: u8,
     /// Schritt der Plus-/Minus-Knöpfe, in Prozent
@@ -316,13 +539,15 @@ impl Default for Config {
             diagnose: DiagnoseConfig::default(),
             display: DisplayConfig::default(),
             search: SearchConfig::default(),
+            speech: SpeechConfig::default(),
+            bt_auto: false,
         }
     }
 }
 
 impl Default for VolumeConfig {
     fn default() -> Self {
-        VolumeConfig { start: 30, max: 70, step: 5 }
+        VolumeConfig { start: 30, fixed_start: true, max: 70, step: 5 }
     }
 }
 
@@ -410,6 +635,12 @@ impl Config {
                 self.diagnose = DiagnoseConfig { senden: p.diagnose_senden, gefragt: p.diagnose_gefragt };
                 self.display = p.display;
                 self.search = p.search;
+                self.volume.fixed_start = p.volume_fixed_start;
+                self.speech = p.speech;
+                self.bt_auto = p.bt_auto;
+                self.power.button_hold_seconds = p.button_hold;
+                crate::system::set_button_hold(p.button_hold);
+                crate::sprache::configure(self.voice_dir(), &self.speech.voice, self.speech.level);
                 crate::soloist::set_stall_retry(self.display.stall_retry);
             }
             Err(e) => log::warn!("settings.json unlesbar: {e}"),
@@ -456,6 +687,11 @@ impl Config {
         self.data_dir.join("playtime-state.json")
     }
 
+    /// Piper und seine Stimmen (Eltern-Seite › Sprachausgabe)
+    pub fn voice_dir(&self) -> PathBuf {
+        self.data_dir.join("stimmen")
+    }
+
     pub fn soloist_data_dir(&self) -> PathBuf {
         self.data_dir.join("soloist-data")
     }
@@ -467,6 +703,11 @@ impl Config {
     /// Gibt es die Datei, ist das eingebaute WLAN aus, solange ein USB-Stick steckt (net::onboard_plan)
     pub fn onboard_wifi_off_file(&self) -> PathBuf {
         self.data_dir.join("wlan-eingebaut-aus")
+    }
+
+    /// Eigene Cover der Eltern
+    pub fn own_cover_dir(&self) -> PathBuf {
+        self.data_dir.join("cover")
     }
 
     pub fn cover_dir(&self) -> PathBuf {

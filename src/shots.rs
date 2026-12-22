@@ -10,6 +10,7 @@ use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
 use crate::AppWindow;
 use crate::ha::View;
+use crate::config::DisplayConfig;
 use crate::ui::{BtData, LockView, Mark, NetData, NowData, NowKind, NowState, Screen, SearchView, SetupData, StageData, Tile, UiMsg, WifiData, apply_now};
 
 struct ShotPlatform {
@@ -123,8 +124,16 @@ fn now(kind: &str) -> NowData {
     n
 }
 
+/// Aussehen ab Werk, einzelnes geändert
+fn look(change: impl FnOnce(&mut DisplayConfig)) -> UiMsg {
+    let mut d = DisplayConfig::default();
+    change(&mut d);
+    UiMsg::Look(Box::new(crate::app::look(&d, true)))
+}
+
 fn base() -> Vec<UiMsg> {
     vec![
+        look(|_| {}),
         UiMsg::SearchOn { search: false, sort: false },
         UiMsg::Sorting(false),
         UiMsg::Toast(String::new()),
@@ -265,11 +274,18 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
     );
     episodes[0].progress = 0.4;
     episodes[1].done = true;
+    let mut fresh = home();
+    fresh[0].fresh = true;
+    fresh[1].fresh = true;
     let mut resume = albums.clone();
     resume[0].progress = 0.3;
     let mut list: Vec<(String, Vec<UiMsg>)> = vec![
         ("start", vec![]),
         ("start-musik", vec![UiMsg::Categories { icons: vec![0, 1, 2], active: 1 }, UiMsg::Home { items: stage(&[("Morgenlied", 3), ("Regentanz", 4), ("Sonnenstrahl", 5)], true), reset: true }]),
+        ("start-drei-cover", vec![look(|d| d.stage = false), UiMsg::Now(now("spotify"))]),
+        ("start-breite-leiste", vec![look(|d| d.scrollbar = "full".into())]),
+        ("start-ohne-leiste", vec![look(|d| d.scrollbar = "hide".into())]),
+        ("start-neue-folge", vec![UiMsg::Home { items: fresh, reset: true }]),
         ("start-laeuft", vec![UiMsg::Now(now("spotify"))]),
         ("start-vorlesen", vec![UiMsg::Speaking("Lumi".into())]),
         ("albumliste", vec![UiMsg::List { title: "Lumi".into(), items: albums, loading: false, reset: true }, UiMsg::Screen(Screen::List)]),
@@ -350,6 +366,10 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
     .chain(search_scenes())
     .map(|(name, msgs)| (name.to_string(), msgs))
     .collect();
+    // Farb-Theme ohne Kopfband und ohne Fläche im Player
+    let plain = || look(|d| (d.header_band, d.player_panel) = (false, false));
+    list.push(("ohne-band-start".into(), vec![UiMsg::Theme("dark"), plain(), UiMsg::Now(now("spotify"))]));
+    list.push(("ohne-flaeche-player".into(), vec![UiMsg::Theme("dark"), plain(), UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]));
     // die anderen Themes: Startseite und Player, bei einigen auch Titelliste und Sperrbildschirm
     for t in &crate::themes::THEMES[1..] {
         let id = t.id;

@@ -67,6 +67,7 @@ jobs:
           node --check web/app.js
           node --check web/icons.js
           node --check web/suche.js
+          node --check web/mehr.js
           node --check tests/e2e/eltern.mjs
           for f in packaging/*.sh; do bash -n "$f"; done
 

@@ -104,6 +104,7 @@ pub fn convert(data: &str) -> anyhow::Result<(MediaList, BTreeMap<&'static str, 
             source,
             sync: String::new(),
             kid: None,
+            options: Default::default(),
         });
     }
     Ok((MediaList { items, ..MediaList::default() }, skipped))

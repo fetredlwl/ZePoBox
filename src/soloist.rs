@@ -433,6 +433,10 @@ struct Session {
     events: Events,
     logged_in: bool,
     volume: u8,
+    /// Leiser wegen einer Ansage: Lautstärke davor
+    duck_from: Option<u8>,
+    /// Zufällige Reihenfolge (Eintrag mit „Zufall“)
+    shuffle: bool,
     now: NowPlaying,
     position_anchor: (u64, u64, f64),
     resume: Option<PendingResume>,
@@ -465,6 +469,8 @@ impl Session {
             events,
             logged_in: false,
             volume: 100,
+            duck_from: None,
+            shuffle: false,
             now: NowPlaying::default(),
             position_anchor: (0, 0, 0.0),
             resume: None,
@@ -525,7 +531,7 @@ impl Session {
         log::warn!("Spotify: ein Titel steht bei 0:00, lade ihn neu (Versuch {})", h.versuche);
         let Some(uri) = self.context_uri.clone() else { return vec![] };
         let track = self.now.track_index.unwrap_or(0);
-        self.on_command(SpotifyCmd::Play { uri, track, position_ms: 0 })
+        self.on_command(SpotifyCmd::Play { uri, track, position_ms: 0, shuffle: self.shuffle })
     }
 
     fn needs_tick(&self) -> bool {
@@ -548,16 +554,18 @@ impl Session {
             return vec![];
         }
         match command {
-            SpotifyCmd::Play { uri, track, position_ms } => {
-                self.warte = Some((now_ms(), SpotifyCmd::Play { uri: uri.clone(), track, position_ms }, 0));
+            SpotifyCmd::Play { uri, track, position_ms, shuffle } => {
+                self.warte = Some((now_ms(), SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle }, 0));
+                self.shuffle = shuffle;
                 let mut out = vec![
-                    cmd_with("set_shuffle", "enabled", json!(false)),
+                    cmd_with("set_shuffle", "enabled", json!(shuffle)),
                     cmd_with("set_repeat_track", "enabled", json!(false)),
                     cmd_with("set_repeat_context", "enabled", json!(false)),
                 ];
                 let is_list = uri.starts_with("spotify:album:") || uri.starts_with("spotify:playlist:");
                 if (track > 0 && is_list) || position_ms > 0 {
-                    let restore = if self.volume == 0 { 100 } else { self.volume };
+                    let volume = self.duck_from.take().unwrap_or(self.volume);
+                    let restore = if volume == 0 { 100 } else { volume };
                     self.resume = Some(PendingResume {
                         skips_left: if is_list { track } else { 0 },
                         position_ms,
@@ -587,8 +595,17 @@ impl Session {
             SpotifyCmd::Track(n) => {
                 // (wie Weiterhören: vom Anfang des Albums n Titel weiter, leise bis dahin)
                 let Some(uri) = self.context_uri.clone() else { return vec![] };
-                self.on_command(SpotifyCmd::Play { uri, track: n, position_ms: 0 })
+                self.on_command(SpotifyCmd::Play { uri, track: n, position_ms: 0, shuffle: false })
             }
+            SpotifyCmd::Duck(true) => {
+                // (beim Weiterhören ist es ohnehin noch still)
+                if self.resume.is_some() || self.duck_from.is_some() || self.volume < 30 {
+                    return vec![];
+                }
+                self.duck_from = Some(self.volume);
+                vec![cmd_with("set_volume", "volume", json!(u32::from(self.volume) * 35 / 100))]
+            }
+            SpotifyCmd::Duck(false) => self.duck_from.take().map(|v| cmd_with("set_volume", "volume", json!(v))).into_iter().collect(),
             SpotifyCmd::Restart => vec![],
         }
     }
@@ -854,7 +871,7 @@ mod tests {
     #[test]
     fn a_track_standing_at_the_start_is_loaded_again() {
         let (mut s, _rx) = session();
-        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0 });
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
         let state = |pos: u64, speed: f64| {
             json!({ "type": "playback_state", "status": "playing", "item": { "decorations": { "identity": { "name": "Folge 1" } } },
                     "position": { "position_ms": pos, "timestamp_ms": now_ms(), "speed": speed } })
@@ -885,7 +902,7 @@ mod tests {
     #[test]
     fn resume_skips_then_seeks_and_restores_volume() {
         let (mut s, _rx) = session();
-        let out = s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 2, position_ms: 42_000 });
+        let out = s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 2, position_ms: 42_000, shuffle: false });
         assert_eq!(names(&out), ["set_shuffle", "set_repeat_track", "set_repeat_context", "set_volume", "play"]);
         assert_eq!(out[3]["volume"], 0);
         let track = r#"{"type":"track_changed","item":{"uri":"spotify:track:t","entity_type":"track","decorations":{"identity":{"name":"Titel"}}}}"#;
@@ -901,7 +918,7 @@ mod tests {
     #[test]
     fn plain_play_needs_no_resume() {
         let (mut s, _rx) = session();
-        let out = s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0 });
+        let out = s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
         assert_eq!(names(&out).last().unwrap(), "play");
         assert!(s.resume.is_none());
     }
@@ -938,7 +955,7 @@ mod tests {
     #[test]
     fn ohne_antwort_erst_wiederholen_dann_neu_starten() {
         let (mut s, _rx) = session();
-        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0 });
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
         assert!(s.needs_tick());
         assert!(s.on_tick().is_empty(), "noch keine 10 s");
         // 10 s ohne Antwort
@@ -956,7 +973,7 @@ mod tests {
     #[test]
     fn antwort_beendet_das_warten() {
         let (mut s, _rx) = session();
-        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0 });
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
         s.on_message(r#"{"type":"playback_changed","status":"playing"}"#);
         assert!(s.warte.is_none());
     }
@@ -965,7 +982,7 @@ mod tests {
     fn wunsch_nach_neustart_wird_nachgeholt() {
         let (tx, _rx) = unbounded_channel();
         let mut s = Session::new(tx);
-        s.nachholen = Some(SpotifyCmd::Play { uri: "spotify:playlist:beispiel".into(), track: 0, position_ms: 0 });
+        s.nachholen = Some(SpotifyCmd::Play { uri: "spotify:playlist:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
         let out = s.on_message(r#"{"type":"auth_state","logged_in":true}"#);
         assert_eq!(names(&out).first().unwrap(), "get_state");
         assert_eq!(names(&out).last().unwrap(), "play");
@@ -977,7 +994,7 @@ mod tests {
         let (tx, mut rx) = unbounded_channel();
         let mut s = Session::new(tx);
         s.on_message(r#"{"type":"auth_state","logged_in":false}"#);
-        assert!(s.on_command(SpotifyCmd::Play { uri: "spotify:album:x".into(), track: 0, position_ms: 0 }).is_empty());
+        assert!(s.on_command(SpotifyCmd::Play { uri: "spotify:album:x".into(), track: 0, position_ms: 0, shuffle: false }).is_empty());
         let mut saw = false;
         while let Ok(e) = rx.try_recv() {
             saw |= matches!(e, EngineEvent::Spotify(SpotifyState::NotPaired));

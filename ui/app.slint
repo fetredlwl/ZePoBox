@@ -12,6 +12,8 @@ export struct StageItem {
     round: bool,
     progress: float,
     done: bool,
+    // neue Folge: roter Punkt
+    fresh: bool,
     // Suche: zweite Zeile, Zeichen in der Ecke (1 plus, 2 Haken, 3 Stern), grau
     sub: string,
     mark: int,
@@ -74,6 +76,29 @@ export global T {
     in-out property <color> overlay: #F6EBD9;
     in-out property <color> rose: #E85A5A;
     in-out property <image> mascot-sleeping: @image-url("assets/sonnenhof/maskottchen.svg");
+}
+
+// Aussehen und Bedienung, wie die Eltern es eingestellt haben (Eltern-Seite › Ansicht, Bedienung, Texte)
+export global Opt {
+    in-out property <string> theme;
+    in-out property <bool> light;
+    // Bühne; aus: drei gleich große Cover nebeneinander
+    in-out property <bool> stage: true;
+    in-out property <bool> auto-read;
+    // Leiste unter den Covern: 0 wie im Theme, 1 durchgehend, 2 keine
+    in-out property <int> scrollbar;
+    // Farb-Themes: Band hinter der Kopfzeile, Fläche hinter den Knöpfen des Players
+    in-out property <bool> band: true;
+    in-out property <bool> panel: true;
+    in-out property <color> panel-ink;
+    in-out property <color> panel-btn-ink;
+    in-out property <duration> list-hold: 2.5s;
+    in-out property <duration> settings-hold: 3s;
+    in-out property <string> parents-title: "Eltern-Setup";
+    in-out property <string> parents-hint;
+    in-out property <string> parents-before;
+    in-out property <string> parents-after;
+    in-out property <string> parents-close: "Schließen";
 }
 
 // Bildzeichen der MuPiBox (24 × 24, wie in den Vorlagen des Forks)
@@ -212,7 +237,7 @@ component StatusGroup inherits Rectangle {
     }
     touch := TouchArea { }
     Timer {
-        interval: 3s;
+        interval: Opt.settings-hold;
         running: touch.pressed;
         triggered => {
             root.hold();
@@ -675,8 +700,25 @@ component Stage inherits Rectangle {
     property <float> shown: 0;
     property <float> drag: 0;
     property <int> last: Math.max(0, root.items.length - 1);
-    property <int> current: Math.max(0, Math.min(root.index, root.last));
-    property <float> pos: Math.max(-0.4, Math.min(root.shown - root.drag, root.last + 0.4));
+    // drei Cover nebeneinander (Bühne aus); beim Sortieren immer die Bühne
+    property <bool> flat: !Opt.stage && !root.sorting;
+    property <int> first-mid: root.last >= 2 ? 1 : 0;
+    property <int> last-mid: Math.max(root.first-mid, root.last - 1);
+    property <int> current: root.flat ? Math.max(root.first-mid, Math.min(root.index, root.last-mid)) : Math.max(0, Math.min(root.index, root.last));
+    property <float> pos: root.flat ? (root.last < 2 ? root.last / 2 : Math.max(0.8, Math.min(root.shown - root.drag, root.last - 0.8))) : Math.max(-0.4, Math.min(root.shown - root.drag, root.last + 0.4));
+    property <length> step: root.flat ? 262px : 180px;
+    // Namen vorlesen, sobald nach dem Wischen ein Cover stehen bleibt
+    property <int> wait;
+    Timer {
+        interval: 100ms;
+        running: root.wait > 0;
+        triggered => {
+            root.wait -= 1;
+            if root.wait == 0 && root.items.length > 0 {
+                root.say(root.items[root.current].name);
+            }
+        }
+    }
     // Mitte der Covers: 18 px unter der Kopfzeile + halbe Größe
     property <length> center-y: 18px + 140px;
     public function jump(i: int) {
@@ -685,7 +727,11 @@ component Stage inherits Rectangle {
         root.drag = 0;
     }
     function go(i: int) {
-        root.index = Math.max(0, Math.min(i, root.last));
+        let to = root.flat ? Math.max(root.first-mid, Math.min(i, root.last-mid)) : Math.max(0, Math.min(i, root.last));
+        if to != root.current && Opt.auto-read && !root.flat && !root.sorting {
+            root.wait = 8;
+        }
+        root.index = to;
     }
     // 320 ms mit sanftem Ende: jeder Schritt holt ein Fünftel auf
     Timer {
@@ -699,10 +745,10 @@ component Stage inherits Rectangle {
         handle-swipe-left: true;
         handle-swipe-right: true;
         moved => {
-            root.drag = (self.current-position.x - self.pressed-position.x) / 180px;
+            root.drag = (self.current-position.x - self.pressed-position.x) / root.step;
         }
         swiped => {
-            let moved-by = Math.round((self.current-position.x - self.pressed-position.x) / 180px);
+            let moved-by = Math.round((self.current-position.x - self.pressed-position.x) / root.step);
             root.shown = root.pos;
             root.drag = 0;
             root.go(root.current - moved-by);
@@ -715,9 +761,9 @@ component Stage inherits Rectangle {
             property <float> off: i - root.pos;
             property <float> a: Math.min(Math.abs(self.off), 3);
             // Abstand, Größe und Deckkraft 0, 1, 2 und 3 Plätze neben der Mitte (250/420/560, 65/45/35 %, 60/30/0 %)
-            property <float> offset: self.a <= 1 ? 250 * self.a : self.a <= 2 ? 250 + 170 * (self.a - 1) : 420 + 140 * (self.a - 2);
-            property <float> s: self.a <= 1 ? 1 - 0.35 * self.a : self.a <= 2 ? 0.65 - 0.2 * (self.a - 1) : 0.45 - 0.1 * (self.a - 2);
-            property <float> fade: self.a <= 1 ? 1 - 0.4 * self.a : self.a <= 2 ? 0.6 - 0.3 * (self.a - 1) : 0.3 - 0.3 * (self.a - 2);
+            property <float> offset: root.flat ? 262 * self.a : self.a <= 1 ? 250 * self.a : self.a <= 2 ? 250 + 170 * (self.a - 1) : 420 + 140 * (self.a - 2);
+            property <float> s: root.flat ? 0.83 : self.a <= 1 ? 1 - 0.35 * self.a : self.a <= 2 ? 0.65 - 0.2 * (self.a - 1) : 0.45 - 0.1 * (self.a - 2);
+            property <float> fade: root.flat ? 1 : self.a <= 1 ? 1 - 0.4 * self.a : self.a <= 2 ? 0.6 - 0.3 * (self.a - 1) : 0.3 - 0.3 * (self.a - 2);
             visible: self.a < 3;
             z: 10 - self.a * 2;
             width: 280px * self.s;
@@ -732,6 +778,44 @@ component Stage inherits Rectangle {
                 height: self.width;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
+            }
+            // Podcast mit neuer Folge, neue Folge: roter Punkt
+            if item.fresh: Rectangle {
+                x: (item.round ? 30px : 10px) * parent.s;
+                y: self.x;
+                width: 26px * parent.s;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: #e5484d;
+                border-width: 3px * parent.s;
+                border-color: white;
+            }
+            // drei nebeneinander: jeder Name unter seinem Cover (antippen: vorlesen)
+            if root.flat: PressButton {
+                property <bool> reading: root.speaking != "" && root.speaking == item.name;
+                x: (parent.width - self.width) / 2;
+                y: parent.height + 14px;
+                width: 244px;
+                height: 62px;
+                fill: self.reading ? T.moon : T.cream;
+                shadow: 4px;
+                radius: 20px;
+                pressed-scale: 0.96;
+                clicked => {
+                    root.say(item.name);
+                }
+                Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    text: item.name;
+                    font-size: 19px;
+                    font-weight: 600;
+                    color: T.ink;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
             if item.mark > 0: MarkBadge {
                 mark: item.mark;
@@ -750,9 +834,10 @@ component Stage inherits Rectangle {
                 clicked => {
                     if was-held {
                         was-held = false;
-                    } else if i != root.current {
+                    } else if i != root.current && !root.flat {
                         root.go(i);
                     } else if !root.sorting {
+                        root.wait = 0;
                         root.open(i);
                     }
                 }
@@ -794,7 +879,7 @@ component Stage inherits Rectangle {
         }
     }
     // der Name: 440 breit, unten 8 px über dem Ende der Bühne, eine oder zwei Zeilen
-    if root.items.length > 0: namebar := PressButton {
+    if root.items.length > 0 && !root.flat: namebar := PressButton {
         property <string> name: root.items[root.current].name;
         property <string> sub: root.items[root.current].sub;
         property <bool> reading: root.speaking != "" && root.speaking == self.name;
@@ -841,23 +926,24 @@ component Stage inherits Rectangle {
         }
     }
     // die Leiste: 200 × 8 bei 378, der Griff zeigt die Stelle in der ganzen Liste
-    if root.items.length > 1: Rectangle {
+    if root.items.length > 1 && Opt.scrollbar != 2: Rectangle {
+        property <bool> full: Opt.scrollbar == 1;
         property <float> w: Math.max(0.12, 1 / root.items.length);
-        width: 200px;
-        height: 8px;
+        width: self.full ? root.width - 48px : 200px;
+        height: self.full ? 12px : 8px;
         x: (root.width - self.width) / 2;
         y: 378px;
-        border-radius: 4px;
+        border-radius: self.height / 2;
         background: T.night-3;
         Rectangle {
             x: parent.width * (root.current / Math.max(1, root.last)) * (1 - parent.w);
             width: parent.width * parent.w;
-            border-radius: 4px;
+            border-radius: parent.height / 2;
             background: T.lavender;
         }
         TouchArea {
-            y: -4px;
-            height: 26px;
+            y: -6px;
+            height: 30px;
             moved => {
                 let f = (self.mouse-x / self.width - parent.w / 2) / Math.max(0.01, 1 - parent.w);
                 root.go(Math.round(Math.max(0, Math.min(1, f)) * root.last));
@@ -1489,6 +1575,8 @@ export component AppWindow inherits Window {
     in property <image> now-cover;
     in property <bool> now-has-cover;
     in property <float> now-progress;
+    // helles Farb-Theme ohne Fläche im Player: die Knöpfe in der Farbe des Bandes (km-nopanel.km-light)
+    property <bool> plain-keys: T.legacy && Opt.light && !Opt.panel;
     in property <string> now-position;
     in property <string> now-duration;
     in property <bool> now-live;
@@ -1649,7 +1737,7 @@ export component AppWindow inherits Window {
         image-fit: ImageFit.cover;
     }
     // alte Themes: die Leiste unter der Kopfzeile auf jeder Seite (km-round2.scss: body.km.km-legacy .km-bar)
-    if T.legacy && (root.screen < 4 || root.screen == 9): Rectangle {
+    if T.legacy && Opt.band && (root.screen < 4 || root.screen == 9): Rectangle {
         x: 0;
         y: 0;
         width: 100%;
@@ -2146,7 +2234,7 @@ export component AppWindow inherits Window {
             }
         }
         // alte Themes: Fläche hinter den Knöpfen (km-round2.scss: .kp-panel)
-        if T.legacy: Rectangle {
+        if T.legacy && Opt.panel: Rectangle {
             x: 368px;
             y: 72px + 40px;
             width: parent.width - 368px - 14px;
@@ -2178,6 +2266,15 @@ export component AppWindow inherits Window {
                 height: 100%;
                 source: root.now-has-cover ? root.now-cover : T.cover-placeholder;
                 image-fit: ImageFit.cover;
+            }
+            // lange drücken: Titelliste
+            cover-touch := TouchArea { }
+            Timer {
+                interval: Opt.list-hold;
+                running: cover-touch.pressed && root.now-counter != "";
+                triggered => {
+                    root.track-list-open = true;
+                }
             }
         }
         // der Titelknopf wie ein Griff unter dem Cover: 160 × 48 bei x 112 / y 420
@@ -2224,7 +2321,7 @@ export component AppWindow inherits Window {
                         y: 10px;
                         height: 12px;
                         border-radius: 6px;
-                        background: T.range-track;
+                        background: root.plain-keys ? T.band.with-alpha(0.3) : T.range-track;
                     }
                     Rectangle {
                         x: 0;
@@ -2256,7 +2353,7 @@ export component AppWindow inherits Window {
                         text: root.now-position;
                         font-size: 14px;
                         font-weight: 500;
-                        color: T.on-band-2;
+                        color: T.legacy ? (Opt.panel ? Opt.panel-ink : T.on-bg) : T.on-band-2;
                     }
                     Text {
                         horizontal-stretch: 1;
@@ -2264,7 +2361,7 @@ export component AppWindow inherits Window {
                         text: root.now-duration;
                         font-size: 14px;
                         font-weight: 500;
-                        color: T.on-band-2;
+                        color: T.legacy ? (Opt.panel ? Opt.panel-ink : T.on-bg) : T.on-band-2;
                     }
                 }
             }
@@ -2305,14 +2402,14 @@ export component AppWindow inherits Window {
                     PressButton {
                         width: 76px;
                         height: 76px;
-                        fill: T.btn;
+                        fill: root.plain-keys ? T.band : T.btn;
                         shadow: 5px;
                         clicked => {
                             root.volume-step(-1);
                         }
                         Glyph {
                             d: Icons.speaker;
-                            ink: T.on-btn;
+                            ink: root.plain-keys ? Opt.panel-btn-ink : T.on-btn;
                             size: 30px;
                             solid: true;
                             x: (parent.width - self.width) / 2;
@@ -2320,7 +2417,7 @@ export component AppWindow inherits Window {
                         }
                         Glyph {
                             d: Icons.minus-sign;
-                            ink: T.on-btn;
+                            ink: root.plain-keys ? Opt.panel-btn-ink : T.on-btn;
                             size: 30px;
                             line: 2.4;
                             x: (parent.width - self.width) / 2;
@@ -2333,15 +2430,22 @@ export component AppWindow inherits Window {
                     PressButton {
                         width: 116px;
                         height: 116px;
-                        fill: T.apricot;
+                        fill: root.plain-keys ? T.btn : T.apricot;
                         shadow: 5px;
-                        shadow-color: T.apricot-shadow;
+                        shadow-color: root.plain-keys ? T.shadow : T.apricot-shadow;
                         clicked => {
                             root.toggle-play();
                         }
+                        if root.plain-keys: Rectangle {
+                            width: 116px;
+                            height: 116px;
+                            border-radius: 58px;
+                            border-width: 5px;
+                            border-color: T.band;
+                        }
                         Glyph {
                             d: root.now-state == 0 ? Icons.pause : Icons.play;
-                            ink: T.ink;
+                            ink: root.plain-keys ? T.on-btn : T.ink;
                             size: 46px;
                             solid: true;
                             x: (parent.width - self.width) / 2;
@@ -2354,14 +2458,14 @@ export component AppWindow inherits Window {
                     PressButton {
                         width: 76px;
                         height: 76px;
-                        fill: T.btn;
+                        fill: root.plain-keys ? T.band : T.btn;
                         shadow: 5px;
                         clicked => {
                             root.volume-step(1);
                         }
                         Glyph {
                             d: Icons.speaker;
-                            ink: T.on-btn;
+                            ink: root.plain-keys ? Opt.panel-btn-ink : T.on-btn;
                             size: 30px;
                             solid: true;
                             x: (parent.width - self.width) / 2;
@@ -2369,7 +2473,7 @@ export component AppWindow inherits Window {
                         }
                         Glyph {
                             d: Icons.plus-sign;
-                            ink: T.on-btn;
+                            ink: root.plain-keys ? Opt.panel-btn-ink : T.on-btn;
                             size: 30px;
                             line: 2.4;
                             x: (parent.width - self.width) / 2;
@@ -2386,7 +2490,7 @@ export component AppWindow inherits Window {
                 PressButton {
                     width: 96px;
                     height: 72px;
-                    fill: T.btn;
+                    fill: root.plain-keys ? T.band : T.btn;
                     shadow: 5px;
                     enabled: root.now-can-skip;
                     clicked => {
@@ -2394,7 +2498,7 @@ export component AppWindow inherits Window {
                     }
                     Glyph {
                         d: Icons.prev;
-                        ink: T.on-btn;
+                        ink: root.plain-keys ? Opt.panel-btn-ink : T.on-btn;
                         size: 30px;
                         solid: true;
                         x: (parent.width - self.width) / 2;
@@ -2404,7 +2508,7 @@ export component AppWindow inherits Window {
                 PressButton {
                     width: 96px;
                     height: 72px;
-                    fill: T.btn;
+                    fill: root.plain-keys ? T.band : T.btn;
                     shadow: 5px;
                     enabled: root.now-can-skip;
                     clicked => {
@@ -2412,7 +2516,7 @@ export component AppWindow inherits Window {
                     }
                     Glyph {
                         d: Icons.next;
-                        ink: T.on-btn;
+                        ink: root.plain-keys ? Opt.panel-btn-ink : T.on-btn;
                         size: 30px;
                         solid: true;
                         x: (parent.width - self.width) / 2;
@@ -3971,13 +4075,13 @@ export component AppWindow inherits Window {
                 height: parent.height - 56px;
                 spacing: 8px;
                 Text {
-                    text: "Eltern-Setup";
+                    text: Opt.parents-title;
                     font-size: 30px;
                     font-weight: 600;
                     color: T.ink;
                 }
                 Text {
-                    text: "Mit der Handy-Kamera scannen. Ohne Kamera: im Browser öffnen und den Code eingeben:";
+                    text: Opt.parents-hint;
                     font-size: 17px;
                     font-weight: 500;
                     color: T.ink;
@@ -4007,7 +4111,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 Text {
-                    text: "Verschwindet in " + root.parents-seconds + " Sek";
+                    text: Opt.parents-before + root.parents-seconds + Opt.parents-after;
                     font-size: 16px;
                     font-weight: 500;
                     color: T.ink;
@@ -4026,7 +4130,7 @@ export component AppWindow inherits Window {
                     Text {
                         width: parent.width;
                         height: parent.height;
-                        text: "Schließen";
+                        text: Opt.parents-close;
                         font-size: 22px;
                         font-weight: 600;
                         color: T.cream;

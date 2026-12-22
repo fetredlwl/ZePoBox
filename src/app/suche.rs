@@ -1196,6 +1196,7 @@ impl App {
                     source: d.source(),
                     sync: String::new(),
                     kid: None,
+                    options: Default::default(),
                 });
                 self.play_item(&id, false, Screen::Search);
             }
@@ -1283,4 +1284,4 @@ fn wished(name: &str, playlist: Option<&str>, r: Wished) -> Result<String, Fehle
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

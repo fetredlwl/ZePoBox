@@ -43,7 +43,11 @@ einer echten Box prüfen lässt, steht in einer festen Liste (Ebene 7).
 | Netz | eingebautes WLAN nur aus, solange ein USB-Stick steckt |
 | Diagnose | Format jeder Zeile, keine Namen/Inhalte, Verschlüsselung, Auswertung |
 | Konfiguration | Teil-Dateien behalten Vorgaben, eigener Datenordner nimmt die Spotify-Dateien mit, Anzeige-Schalter nur erlaubte Schlüssel |
-| Cover | große Bilder werden klein gerechnet |
+| Cover | große Bilder werden klein gerechnet, eigene Cover nur mit gültigem Namen |
+| Suche am Display | Wünsche brauchen eine Freigabe, Vorrat, Playlists und Songs, Sortieren, ausgeschaltet heißt aus |
+| Ansagen | Musik leiser/angehalten/unverändert, mehrere Ansagen nacheinander, nichts startet gegen den Willen des Kindes |
+| Podcasts | neue Folgen, Stelle merken mit Frist, Hörstand, Auswahl und Reihenfolge |
+| Bluetooth | verbindet von selbst, aber nicht nach Trennen von Hand |
 
 ### Ebene 3: Schnittstellen der Eltern-Seite
 
@@ -59,6 +63,8 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 - **Spotify:** Verbinden nur mit Zugangsdaten und Heimnetz-Adresse; Abbruch, fehlender Code, fremder `state`
   abgewiesen; neue Client ID trennt das Konto; Smart-Sync-Einstellungen begrenzt; Künstler-Abos geprüft.
 - **Spielzeit, Verlauf, Einstellungen, Themes, Backup/Einspielen, Home Assistant:** je eigene Tests.
+- **Sprachausgabe, eigene Cover, Geräteliste, „Anmeldung verlangen“, Zurücksetzen:** unbekannte Stimmen und
+  Pfade abgewiesen, ohne „Verstanden“ bleibt die Anmeldung an, wieder an heißt: Gäste sind sofort draußen.
 
 ### Ebene 5: Eltern-Seite im Browser
 
@@ -68,7 +74,8 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 2. Anmelden mit dem Einmal-Link, neue Box landet in der Einrichtung;
 3. **jede Seite** aus `PAGES` öffnen: zeigt Inhalt, keine Fehlermeldung, kein JavaScript-Fehler, keine Antwort 5xx;
 4. Abläufe: Eintrag umbenennen und zurück (Speichern mit Stand), Helligkeit speichern, +15 min, Durchsage,
-   Spotify-Einrichtung sichtbar;
+   Spotify-Einrichtung sichtbar, Wünsche freigeben/ablehnen/widerrufen, Ansicht, Displaytexte, Stimme laden,
+   eigenes Cover, Auswahl der Folgen, Suche in den Einstellungen, Geräteliste;
 5. Schutz: ohne CSRF 403, zu groß abgewiesen, ohne Anmeldung 401, fremder Host 421;
 6. Abmelden, danach gilt die Sitzung nicht mehr.
 
@@ -87,6 +94,8 @@ Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als B
 | Podcasts, ARD, Radio | je ein Eintrag spielt, Folgenliste, Fortschritt |
 | Spielzeit | Limit 1 Minute → Sperrbildschirm, +15 min hebt auf, Ruhezeit |
 | Eltern-Seite | QR-Code, 6-stelliger Code, Durchsage, Backup herunterladen und einspielen |
+| Sprachausgabe | Stimme laden und anhören, Durchsage bei laufender Musik (leiser bzw. Pause und weiter), Restzeit-Ansage |
+| Eigene Cover | Foto vom Handy hochladen, erscheint am Display |
 | Update | Update auf der Eltern-Seite, Box startet bei geänderten Boot-Einstellungen selbst neu |
 | Strom | Ausschalten am MupiHAT-Taster, automatisch aus ohne Wiedergabe |
 | Home Assistant | koppeln, steuern, Ansage, Kamera zeigt nie Codes |

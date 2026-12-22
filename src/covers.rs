@@ -10,8 +10,20 @@ use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc::UnboundedSender;
 
+/// So beginnt die Cover-Angabe eines eigenen Bildes (`eigen:<16 Zeichen>.jpg`)
+pub const OWN: &str = "eigen:";
+
+/// Dateiname eines eigenen Bildes; None: keine solche Angabe (oder keine gültige)
+pub fn own_name(source: &str) -> Option<&str> {
+    let name = source.strip_prefix(OWN)?;
+    let (hash, ext) = name.split_once('.')?;
+    (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) && matches!(ext, "jpg" | "png")).then_some(name)
+}
+
 pub struct Covers {
     dir: PathBuf,
+    /// Eigene Bilder der Eltern (dauerhaft)
+    own: PathBuf,
     http: reqwest::Client,
     ready: HashMap<String, PathBuf>,
     loading: HashSet<String>,
@@ -19,14 +31,18 @@ pub struct Covers {
 }
 
 impl Covers {
-    pub fn new(dir: PathBuf, http: reqwest::Client, done: UnboundedSender<(String, Option<PathBuf>)>) -> Covers {
-        Covers { dir, http, ready: HashMap::new(), loading: HashSet::new(), done }
+    pub fn new(dir: PathBuf, own: PathBuf, http: reqwest::Client, done: UnboundedSender<(String, Option<PathBuf>)>) -> Covers {
+        Covers { dir, own, http, ready: HashMap::new(), loading: HashSet::new(), done }
     }
 
     /// Die Datei zum Cover, wenn sie schon da ist; sonst wird sie geladen und später gemeldet
     pub fn get(&mut self, source: &str) -> Option<PathBuf> {
         if source.is_empty() {
             return None;
+        }
+        if source.starts_with(OWN) {
+            let path = self.own.join(own_name(source)?);
+            return path.exists().then_some(path);
         }
         if !source.starts_with("http://") && !source.starts_with("https://") {
             let path = Path::new(source);
@@ -117,6 +133,14 @@ pub async fn spotify_cover(http: &reqwest::Client, uri: &str) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_pictures() {
+        assert_eq!(own_name("eigen:0123456789abcdef.jpg"), Some("0123456789abcdef.jpg"));
+        for bad in ["0123456789abcdef.jpg", "eigen:../../etc/passwd", "eigen:0123456789abcdef.svg", "eigen:0123456789ABCDEF.jpg", "eigen:0123.jpg", "eigen:"] {
+            assert_eq!(own_name(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn big_covers_get_small() {

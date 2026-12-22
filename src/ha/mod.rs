@@ -207,6 +207,21 @@ pub async fn local_ips() -> Vec<Ipv4Addr> {
 }
 
 impl Ha {
+    /// Bild vom Display (für Home Assistant und die Eltern-Seite), höchstens alle 2 s ein neues.
+    /// Err(true): es zeigt gerade etwas Geheimes, Err(false): ging nicht
+    pub async fn picture(&self) -> Result<Arc<Vec<u8>>, bool> {
+        let mut last = self.shot.lock().await;
+        if let Some((at, png)) = last.as_ref()
+            && at.elapsed() < Duration::from_secs(2)
+        {
+            return Ok(png.clone());
+        }
+        *last = None;
+        let png = Arc::new(self.ui.screenshot_png().await?);
+        *last = Some((Instant::now(), png.clone()));
+        Ok(png)
+    }
+
     pub fn new(config: Config, shared: Shared, remote: UnboundedSender<Remote>, bt: Bt, http: reqwest::Client, ui: Ui, suche: Arc<Suche>) -> Arc<Ha> {
         let dir = config.data_dir.join("ha");
         let _ = std::fs::create_dir_all(&dir);

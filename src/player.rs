@@ -64,7 +64,7 @@ pub type Events = UnboundedSender<EngineEvent>;
 #[derive(Debug, Clone)]
 pub enum SpotifyCmd {
     /// Ab Titel `track` (0 = erster) an Stelle `position_ms`
-    Play { uri: String, track: u32, position_ms: u64 },
+    Play { uri: String, track: u32, position_ms: u64, shuffle: bool },
     Pause,
     Resume,
     Next,
@@ -73,6 +73,8 @@ pub enum SpotifyCmd {
     Seek(u64),
     /// Titel Nummer n des Albums / der Playlist (0 = der erste)
     Track(u32),
+    /// Während einer Ansage leiser (true), danach zurück
+    Duck(bool),
     /// Soloist neu starten (neuer Schlüssel aus der Eltern-Seite)
     Restart,
 }
@@ -86,6 +88,8 @@ pub enum MpvCmd {
     SeekBy(i64),
     /// An diese Stelle (Millisekunden)
     SeekTo(u64),
+    /// Während einer Ansage leiser (true), danach zurück
+    Duck(bool),
     Stop,
 }
 

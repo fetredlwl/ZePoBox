@@ -83,6 +83,7 @@ nm() { timeout 10 nmcli "$@" 2>&1; }
 	echo
 	echo "== ZePoBox (nur Anzeige und WLAN)"
 	journalctl -b -u zepobox.service --no-pager -o short-monotonic 2>/dev/null \
+		| grep -v 'soloist: ' \
 		| grep -iE 'zepobox [0-9]|wlan|wps|nmcli|empfänger|anzeige|display|slint|egl|gbm|drm|kms|render|femtovg|panic|backlight' | tail -n 80
 
 	echo

@@ -85,10 +85,15 @@ pub async fn catalog(http: &reqwest::Client, keys: &Keys, path: &str) -> Result<
 }
 
 /// Suchen: Künstler, Alben (Hörspiele), Playlists und Podcasts. Spotify gibt je Art höchstens 10 heraus.
-pub async fn search(http: &reqwest::Client, keys: &Keys, term: &str) -> Result<Vec<Hit>, String> {
-    let query = spotify_api::query(&[("q", term), ("type", "artist,album,playlist,show"), ("market", "DE"), ("limit", "10")]);
+pub async fn search(http: &reqwest::Client, keys: &Keys, term: &str, only: &str) -> Result<Vec<Hit>, String> {
+    // (nur eine Art: mehr Treffer davon, wie „Suchen in“ im Fork)
+    let (kinds, wide) = match only {
+        "artist" | "album" | "playlist" | "show" | "track" => (only, true),
+        _ => ("artist,album,playlist,show", false),
+    };
+    let query = spotify_api::query(&[("q", term), ("type", kinds), ("market", "DE"), ("limit", "10")]);
     match catalog(http, keys, &format!("/search?{query}")).await {
-        Ok(v) => Ok(hits(&v)),
+        Ok(v) => Ok(hits(&v, wide)),
         Err(ApiError::Forbidden) => Err("Spotify lässt die Suche mit diesem Konto nicht zu. Hat das Konto Spotify Premium?".into()),
         Err(e @ (ApiError::Blocked(_) | ApiError::Offline)) => Err(e.text()),
         Err(e) => {
@@ -105,7 +110,7 @@ pub fn forget_token() {
 /// Prüfen, ob Client ID und Secret gehen (einmal anmelden und kurz suchen)
 pub async fn check(http: &reqwest::Client, keys: &Keys) -> Result<(), String> {
     *TOKEN.lock().expect("token") = None;
-    search(http, keys, "Hörspiel").await.map(|_| ())
+    search(http, keys, "Hörspiel", "").await.map(|_| ())
 }
 
 /// Ein mittelgroßes Bild (Spotify schickt 640, 300 und 64 Pixel, das größte zuerst)
@@ -132,10 +137,10 @@ fn hit(item: &Value, sub: String, category: &str) -> Option<Hit> {
 }
 
 /// Antwort von `/v1/search` → Treffer: erst die drei passendsten Künstler, dann Alben, Playlists, Podcasts
-pub fn hits(v: &Value) -> Vec<Hit> {
+pub fn hits(v: &Value, wide: bool) -> Vec<Hit> {
     let items = |kind: &str| v[kind]["items"].as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();
-    for a in items("artists").iter().take(3) {
+    for a in items("artists").iter().take(if wide { 10 } else { 3 }) {
         out.extend(hit(a, "Künstler – alle Alben".into(), "audiobook"));
     }
     for a in items("albums") {
@@ -145,6 +150,13 @@ pub fn hits(v: &Value) -> Vec<Hit> {
             sub = if sub.is_empty() { year } else { format!("{sub} · {year}") };
         }
         out.extend(hit(&a, sub, "audiobook"));
+    }
+    for t in items("tracks").iter().filter(|t| t.is_object()) {
+        let mut h = hit(t, names(&t["artists"]), "music");
+        if let Some(h) = &mut h {
+            h.cover = cover(&t["album"]["images"]);
+        }
+        out.extend(h);
     }
     // (Playlists kommen manchmal als null)
     for p in items("playlists").iter().filter(|p| p.is_object()) {
@@ -178,7 +190,7 @@ mod tests {
           "playlists":{"items":[null,{"name":"Gute Nacht","uri":"spotify:playlist:c3","owner":{"display_name":"Jemand"},"images":[{"url":"http://unsicher.example/x"}]}]},
           "shows":{"items":[{"name":"Wissen fuer Kinder","uri":"spotify:show:d4","images":[{"url":"https://i.example/s"}]}]}
         }"#;
-        let hits = hits(&serde_json::from_slice(body).unwrap());
+        let hits = hits(&serde_json::from_slice(body).unwrap(), false);
         let titles: Vec<&str> = hits.iter().map(|h| h.title.as_str()).collect();
         assert_eq!(titles, ["Erfundene Bande", "Folge 1: Der Test", "Gute Nacht", "Wissen fuer Kinder"]);
         assert_eq!(hits[0].cover, "https://i.example/300");

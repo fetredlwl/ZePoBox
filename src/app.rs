@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+mod ansagen;
+mod folgen;
 mod settings;
 mod suche;
 mod wizard;
@@ -34,7 +36,7 @@ use crate::player::{EngineEvent, EngineKind, MpvCmd, NowPlaying, SpotifyCmd, Spo
 use crate::soloist::{self, SpotifyHandle};
 use crate::state::{Resume, State};
 use crate::system;
-use crate::ui::{Command, LockView, NowData, NowKind, NowState, Screen, StageData, Ui, UiMsg};
+use crate::ui::{Command, LockView, Look, NowData, NowKind, NowState, Screen, StageData, Ui, UiMsg};
 
 /// Die Lautstärke sinkt am Ende des Schlaftimers so lange bis auf null
 const FADE: Duration = Duration::from_secs(20);
@@ -81,11 +83,35 @@ enum Internal {
     Update(Option<bool>),
     /// Der Update-Dienst ist fertig, ohne dass die Box neu gestartet hat (true: mit Fehler)
     UpdateEnded(bool),
+    /// Eine Ansage ist zu Ende gesprochen
+    Spoken,
 }
 
 struct Sleep {
     until: Instant,
     fade_from: Option<(Instant, u8)>,
+}
+
+/// Einstellungen der Eltern, wie das Display sie braucht
+pub fn look(d: &crate::config::DisplayConfig, speech: bool) -> Look {
+    let texts = d.texts.shown();
+    Look {
+        stage: d.stage,
+        auto_read: d.auto_read && speech,
+        scrollbar: match d.scrollbar.as_str() {
+            "full" => 1,
+            "hide" => 2,
+            _ => 0,
+        },
+        header_band: d.header_band,
+        player_panel: d.player_panel,
+        list_hold: Duration::from_millis(u64::from(d.list_hold) * 100),
+        settings_hold: Duration::from_millis(u64::from(d.settings_hold) * 100),
+        parents_title: texts.parents_title,
+        parents_hint: texts.parents_hint,
+        parents_countdown: texts.parents_countdown,
+        parents_close: texts.parents_close,
+    }
 }
 
 pub struct App {
@@ -122,6 +148,7 @@ pub struct App {
     volume: u8,
     sleep: Option<Sleep>,
     speaking_until: Option<Instant>,
+    speech: ansagen::Speech,
     /// Letzte Berührung (für Display aus)
     last_touch: Instant,
     /// Zuletzt etwas gespielt (für Ausschalten ohne Wiedergabe)
@@ -212,8 +239,8 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
     let playtime = Playtime::load(&config.playtime_file(), &config.playtime_state_file());
     let history_file = config.history_file();
     let app = App {
-        covers: Covers::new(config.cover_dir(), http.clone(), cover_tx),
-        volume: config.volume.start,
+        covers: Covers::new(config.cover_dir(), config.own_cover_dir(), http.clone(), cover_tx),
+        volume: if config.volume.fixed_start { config.volume.start } else { state.volume.unwrap_or(config.volume.start).min(config.volume.max) },
         config,
         media,
         state,
@@ -239,6 +266,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         now_at: Instant::now(),
         sleep: None,
         speaking_until: None,
+        speech: ansagen::Speech::default(),
         last_touch: Instant::now(),
         last_playing: Instant::now(),
         display_on: true,
@@ -330,7 +358,7 @@ impl App {
         system::set_backlight(true, self.brightness, self.config.simulate);
         self.ui.send(UiMsg::Volume(self.volume));
         self.ui.send(UiMsg::BoxName(self.config.device_name.clone()));
-        self.ui.send(UiMsg::Theme(crate::themes::find(&self.config.theme).id));
+        self.push_look();
         self.build_home();
         self.push_categories();
         self.push_home(true);
@@ -342,6 +370,12 @@ impl App {
         self.search_reload();
         self.wizard_start();
         self.publish();
+    }
+
+    /// Theme und Einstellungen der Eltern für das Display
+    fn push_look(&self) {
+        self.ui.send(UiMsg::Theme(crate::themes::find(&self.config.theme).id));
+        self.ui.send(UiMsg::Look(Box::new(look(&self.config.display, self.config.speech.on))));
     }
 
     fn go(&mut self, screen: Screen) {
@@ -371,6 +405,10 @@ impl App {
     }
 
     fn artist_cover(&self, artist: &Artist) -> String {
+        let own = artist.items.iter().filter_map(|id| self.media.item(id)).map(|i| i.options.artist_cover.clone()).find(|c| !c.is_empty());
+        if let Some(own) = own {
+            return own;
+        }
         artist
             .items
             .iter()
@@ -386,7 +424,7 @@ impl App {
             .iter()
             .map(|a| {
                 let source = self.artist_cover(a);
-                StageData { name: a.name.clone(), cover: self.covers.get(&source), round: true, ..StageData::default() }
+                StageData { name: a.name.clone(), cover: self.covers.get(&source), round: true, fresh: self.has_new_episode(&a.items), ..StageData::default() }
             })
             .collect();
         self.ui.send(UiMsg::Home { items, reset });
@@ -399,9 +437,7 @@ impl App {
         for id in &artist.items {
             let Some(item) = self.media.item(id) else { continue };
             if item.source.has_episodes() {
-                if let Some(Some(show)) = self.shows.get(id) {
-                    entries.extend((0..show.episodes.len()).map(|i| Entry::Episode(id.clone(), i)));
-                }
+                entries.extend(self.shown_episodes(id).into_iter().map(|i| Entry::Episode(id.clone(), i)));
             } else {
                 entries.push(Entry::Item(id.clone()));
             }
@@ -425,17 +461,6 @@ impl App {
         self.go(Screen::List);
     }
 
-    fn episode_progress(&self, item: &str, episode: &Episode) -> (f32, bool) {
-        let Some(r) = self.state.resume.get(item).filter(|r| r.episode.as_deref() == Some(episode.id.as_str())) else {
-            return (0.0, false);
-        };
-        let total = if r.duration_ms > 0 { r.duration_ms } else { episode.duration * 1000 };
-        if total == 0 {
-            return (0.0, false);
-        }
-        ((r.position_ms as f32 / total as f32).clamp(0.02, 1.0), false)
-    }
-
     fn push_list(&mut self, reset: bool) {
         let Some(list) = &self.list else { return };
         let title = list.artist.name.clone();
@@ -456,7 +481,7 @@ impl App {
                     let fallback = self.media.item(id).map(|item| self.item_cover(item)).unwrap_or_default();
                     let source = [episode.image.clone(), show.image.clone(), fallback].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
                     let (progress, done) = self.episode_progress(id, &episode);
-                    items.push(StageData { name: episode.title.clone(), cover: self.covers.get(&source), progress, done, ..StageData::default() });
+                    items.push(StageData { name: episode.title.clone(), cover: self.covers.get(&source), progress, done, fresh: self.episode_is_new(id, &episode), ..StageData::default() });
                 }
             }
         }
@@ -482,7 +507,7 @@ impl App {
         let mut entries: Vec<(&String, &Resume)> =
             self.state.resume.iter().filter(|(id, _)| self.media.item(id).is_some_and(|i| !matches!(i.source, Source::Radio { .. }))).collect();
         entries.sort_by_key(|a| std::cmp::Reverse(a.1.updated));
-        self.resume_page = entries.into_iter().map(|(id, _)| id.clone()).collect();
+        self.resume_page = entries.into_iter().take(usize::from(self.config.display.resume_count)).map(|(id, _)| id.clone()).collect();
     }
 
     fn push_resume(&mut self) {
@@ -652,7 +677,7 @@ impl App {
                         let episode = Episode {
                             id: episode_id,
                             title: r.episode_title.clone(),
-                            date: String::new(),
+                            date: String::new(), published: 0,
                             duration: r.duration_ms / 1000,
                             url: r.episode_url.clone(),
                             image: r.episode_image.clone(),
@@ -669,10 +694,12 @@ impl App {
             Command::Say(_) | Command::Next | Command::Prev | Command::SeekBy(_) | Command::SeekTo(_) | Command::Track(_)
                 if self.playtime_refuses() => {}
             Command::Say(text) => {
+                if !self.config.speech.on {
+                    return;
+                }
                 self.speaking_until = Some(Instant::now() + SPEAKING);
                 self.ui.send(UiMsg::Speaking(text.clone()));
-                let simulated = self.config.simulate;
-                tokio::spawn(async move { system::say(&text, simulated).await });
+                self.speak(ansagen::Kind::Name, text);
             }
             Command::Back if self.setup_back() => {}
             Command::Back => match self.screen {
@@ -810,6 +837,7 @@ impl App {
                 }
             }
             Remote::TogglePlay => self.toggle_play(),
+            Remote::Say(text) => self.speak(ansagen::Kind::Parents, text),
             Remote::Stop => self.stop_remote(),
             Remote::Next | Remote::Prev if self.playtime_refuses() => {}
             Remote::Next => {
@@ -991,6 +1019,7 @@ impl App {
                     id: episode_id,
                     title: r.episode_title.clone(),
                     date: String::new(),
+                    published: 0,
                     duration: r.duration_ms / 1000,
                     url: r.episode_url.clone(),
                     image: r.episode_image.clone(),
@@ -999,7 +1028,7 @@ impl App {
                 return Ok(());
             }
             if let Some(Some(show)) = self.shows.get(id).cloned()
-                && let Some(newest) = show.episodes.first().cloned()
+                && let Some(newest) = self.newest_shown(id)
             {
                 self.play_episode(id, newest, show.title.clone(), Screen::Home);
                 return Ok(());
@@ -1021,7 +1050,7 @@ impl App {
     async fn reload(&mut self) {
         let tab = self.categories().get(self.category).copied();
         self.config.apply_parent_settings();
-        self.ui.send(UiMsg::Theme(crate::themes::find(&self.config.theme).id));
+        self.push_look();
         self.apply_volume().await;
         match MediaList::load(&self.config.media_file()) {
             Ok(media) => self.media = MediaList { extra: std::mem::take(&mut self.media.extra), ..media },
@@ -1185,7 +1214,10 @@ impl App {
                 self.mpv.send(MpvCmd::Stop);
                 let list = uri.starts_with("spotify:album:") || uri.starts_with("spotify:playlist:");
                 let r = if resume { self.state.resume.get(&item.id).cloned().unwrap_or_default() } else { Resume::default() };
-                self.spotify.send(SpotifyCmd::Play { uri: uri.clone(), track: if list { r.track } else { 0 }, position_ms: r.position_ms });
+                // (in zufälliger Reihenfolge gibt es keine Stelle, an der es weitergeht)
+                let shuffle = list && item.options.shuffle;
+                let (track, position_ms) = if shuffle { (0, 0) } else { (if list { r.track } else { 0 }, r.position_ms) };
+                self.spotify.send(SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle });
                 self.begin(Current { item: item.id.clone(), engine: EngineKind::Spotify, episode: None, show_title: String::new(), live: false, list }, from);
             }
             Source::Radio { stream } => {
@@ -1212,14 +1244,8 @@ impl App {
         }
         self.save_progress(true);
         self.pause_spotify_if_current();
-        // eine angefangene Folge läuft weiter (3 Sekunden vorher, damit man wieder hineinfindet)
-        let start_ms = self
-            .state
-            .resume
-            .get(item_id)
-            .filter(|r| r.episode.as_deref() == Some(episode.id.as_str()))
-            .map(|r| r.position_ms.saturating_sub(3000))
-            .unwrap_or(0);
+        // eine angefangene Folge läuft weiter
+        let start_ms = self.episode_start(item_id, &episode.id);
         self.mpv.send(MpvCmd::Play { url: episode.url.clone(), title: episode.title.clone(), subtitle: show_title.clone(), start_ms, live: false });
         self.begin(
             Current { item: item_id.to_string(), engine: EngineKind::Mpv, episode: Some(episode), show_title, live: false, list: false },
@@ -1260,6 +1286,7 @@ impl App {
         if let Some((title, artist)) = self.history_names(&current) {
             self.history.started(&today(), &current.item, &title, &artist);
         }
+        self.speech_leaves_music();
         self.current = Some(current);
         self.now = NowPlaying { status: Status::Loading, ..NowPlaying::default() };
         self.now_at = Instant::now();
@@ -1293,6 +1320,7 @@ impl App {
         if !playing && self.playtime_refuses() {
             return;
         }
+        self.speech_leaves_music();
         match (current.engine, playing) {
             (EngineKind::Spotify, true) => self.spotify.send(SpotifyCmd::Pause),
             (EngineKind::Spotify, false) => self.spotify.send(SpotifyCmd::Resume),
@@ -1354,6 +1382,9 @@ impl App {
                     self.playtime.track_ended(true);
                     // Zu Ende gehört: beim nächsten Mal von vorn
                     self.state.resume.remove(&c.item);
+                    if let Some(e) = &c.episode {
+                        self.mark_episode(&c.item, &e.id, 0, self.now.duration_ms, true);
+                    }
                     self.save_state();
                     self.now.status = Status::Idle;
                     self.push_now();
@@ -1380,6 +1411,7 @@ impl App {
         match msg {
             // (kommen in der Hauptschleife zu on_settings bzw. setup_update_result)
             Internal::Settings(_) | Internal::Search(_) | Internal::Update(_) | Internal::UpdateEnded(_) => {}
+            Internal::Spoken => self.spoken(),
             Internal::ShowLoaded { item, result } => {
                 match result {
                     Ok(show) => {
@@ -1387,9 +1419,12 @@ impl App {
                             self.item_covers.insert(item.clone(), show.image.clone());
                             self.push_home(false);
                         }
-                        let newest = show.episodes.first().cloned();
+                        let first = item.clone();
                         let title = show.title.clone();
                         self.shows.insert(item.clone(), Some(show));
+                        self.show_seen(&item);
+                        self.push_home(false);
+                        let newest = self.newest_shown(&first);
                         if self.pending_play.as_deref() == Some(item.as_str()) {
                             self.pending_play = None;
                             if let Some(e) = newest {
@@ -1496,8 +1531,19 @@ impl App {
             updated: 0,
         };
         let item = c.item.clone();
+        if let Some(e) = &episode {
+            self.mark_episode(&item, &e.id, resume.position_ms, resume.duration_ms, false);
+        }
         self.state.set_resume(&item, resume);
         if write {
+            self.save_state();
+        }
+    }
+
+    /// Lautstärke merken, wenn die Box nicht immer gleich laut beginnen soll
+    fn keep_volume(&mut self) {
+        if !self.config.volume.fixed_start && self.state.volume != Some(self.volume) && self.last_save.elapsed() >= Duration::from_secs(10) {
+            self.state.volume = Some(self.volume);
             self.save_state();
         }
     }
@@ -1613,6 +1659,8 @@ impl App {
             return;
         }
 
+        self.speech_tick();
+        self.keep_volume();
         self.settings_tick();
         // Hörschutz für Kopfhörer, die ihre Lautstärke selbst an der Box stellen (absolute Lautstärke)
         if self.settings.bt.paired.iter().any(|d| d.connected) && self.last_volume_guard.elapsed() >= Duration::from_secs(3) {
@@ -1724,9 +1772,10 @@ impl App {
         } else if quiet {
             // ein Zeitfenster mit Namen („Gute Nacht“) zeigt den Namen; „Ruhe sofort“ der Eltern die Ruhezeit
             let label = if st.block_source == "quiet" { st.quiet_label.trim() } else { "" };
-            (if label.is_empty() { "Ruhezeit".to_string() } else { label.to_string() }, "Bald gibt es wieder Musik".to_string())
+            (if label.is_empty() { "Ruhezeit".to_string() } else { label.to_string() }, self.config.display.texts.shown().quiet_sub)
         } else {
-            ("Heute war genug Musik".to_string(), "Morgen geht's weiter".to_string())
+            let texts = self.config.display.texts.shown();
+            (texts.blocked_heading, texts.blocked_sub)
         };
         let view = LockView {
             locked,
