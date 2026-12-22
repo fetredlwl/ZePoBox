@@ -209,10 +209,85 @@ pub fn parse_device(text: &str) -> (String, String, String) {
     (conn, ip, gw)
 }
 
+/// WLAN-Wächter (wie `wifi_monitor.sh` der MuPiBox): entscheidet, wann neu verbunden wird. Reine Logik.
+#[derive(Debug)]
+struct Waechter {
+    netz: String,
+    schlecht: u32,
+    /// So viele schlechte Prüfungen hintereinander, bis neu verbunden wird; verdoppelt sich, wenn es nichts nützt
+    schwelle: u32,
+    /// Es wurde neu verbunden, das Ergebnis steht aus
+    offen: bool,
+    gemeldet: bool,
+}
+
+const WAECHTER_TAKT: Duration = Duration::from_secs(10);
+const WAECHTER_SCHWELLE: u32 = 3;
+const WAECHTER_HOECHSTENS: u32 = 30;
+
+#[derive(Debug, Default, PartialEq)]
+struct WaechterTat {
+    verbinden: bool,
+    /// Hat das letzte Neuverbinden geholfen? (für die Diagnose; „nein“ nur einmal je Störung)
+    geholfen: Option<bool>,
+}
+
+impl Waechter {
+    fn new() -> Waechter {
+        Waechter { netz: String::new(), schlecht: 0, schwelle: WAECHTER_SCHWELLE, offen: false, gemeldet: false }
+    }
+
+    /// Alle 10 Sekunden: `netz` ist der Router (leer: gerade keiner), `gut`: er antwortet
+    fn pruefe(&mut self, netz: &str, gut: bool) -> WaechterTat {
+        let neu = !netz.is_empty() && netz != self.netz;
+        let geholfen = (self.offen && gut).then_some(true);
+        if neu || gut {
+            *self = Waechter { netz: if netz.is_empty() { self.netz.clone() } else { netz.into() }, ..Waechter::new() };
+            if gut {
+                return WaechterTat { verbinden: false, geholfen };
+            }
+        }
+        self.schlecht += 1;
+        if self.schlecht < self.schwelle {
+            return WaechterTat::default();
+        }
+        let geholfen = (self.offen && !self.gemeldet).then_some(false);
+        self.gemeldet |= geholfen.is_some();
+        self.schlecht = 0;
+        self.schwelle = (self.schwelle * 2).min(WAECHTER_HOECHSTENS);
+        self.offen = true;
+        WaechterTat { verbinden: true, geholfen }
+    }
+}
+
+/// Standard-Weg ins Netz aus /proc/net/route: Empfänger und Router (der mit der kleinsten Metrik)
+pub fn parse_route(text: &str) -> Option<(String, std::net::Ipv4Addr)> {
+    text.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let (gw, metrik) = (u32::from_str_radix(f.get(2)?, 16).ok()?, f.get(6)?.parse::<u32>().ok()?);
+            (f[1] == "00000000" && gw != 0).then(|| (metrik, f[0].to_string(), std::net::Ipv4Addr::from(gw.to_le_bytes())))
+        })
+        .min_by_key(|(metrik, ..)| *metrik)
+        .map(|(_, dev, gw)| (dev, gw))
+}
+
+/// Kennt der Kernel die Hardware-Adresse des Routers noch? (/proc/net/arp, Bit 2 = „vollständig“)
+pub fn parse_arp(text: &str, gateway: std::net::Ipv4Addr, dev: &str) -> bool {
+    let gateway = gateway.to_string();
+    text.lines().skip(1).any(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        f.len() >= 6 && f[0] == gateway && f[5] == dev && u32::from_str_radix(f[2].trim_start_matches("0x"), 16).is_ok_and(|flags| flags & 2 != 0)
+    })
+}
+
 /// Netzwerk der Box (am PC: erfundene Beispielnetze)
 #[derive(Clone)]
 pub struct Net {
     simulated: bool,
+    /// Gerade verbindet oder vergisst jemand ein Netz: der Wächter hält sich raus
+    beschaeftigt: std::sync::Arc<std::sync::atomic::AtomicU32>,
     sim: std::sync::Arc<std::sync::Mutex<SimNet>>,
 }
 
@@ -245,7 +320,7 @@ pub fn hostname() -> String {
 impl Net {
     pub fn new(simulated: bool) -> Net {
         let sim = SimNet { current: "Beispiel-WLAN".into(), saved: vec!["Beispiel-WLAN".into()] };
-        Net { simulated, sim: std::sync::Arc::new(std::sync::Mutex::new(sim)) }
+        Net { simulated, beschaeftigt: Default::default(), sim: std::sync::Arc::new(std::sync::Mutex::new(sim)) }
     }
 
     /// Alle WLAN-Empfänger, der beste zuerst (siehe `parse_devices`)
@@ -278,6 +353,78 @@ impl Net {
             self.apply_onboard(flag.exists()).await;
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
+    }
+
+    /// Solange der Rückgabewert lebt, verbindet der Wächter nicht neu
+    pub fn in_arbeit(&self) -> InArbeit {
+        self.beschaeftigt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        InArbeit(self.beschaeftigt.clone())
+    }
+
+    /// WLAN-Wächter: Hängt das WLAN (verbunden, aber der Router antwortet nicht mehr) oder kam es nach einer
+    /// Störung nicht zurück, verbindet die Box neu. Geprüft wird alle 10 Sekunden, ohne fremde Programme: ein
+    /// kleines Paket an den Router, danach muss der Kernel dessen Adresse noch kennen.
+    pub async fn waechter(self) {
+        if self.simulated {
+            return;
+        }
+        let mut waechter = Waechter::new();
+        loop {
+            let route = std::fs::read_to_string("/proc/net/route").ok().as_deref().and_then(parse_route);
+            if let Some((_, gw)) = &route
+                && let Ok(socket) = tokio::net::UdpSocket::bind("0.0.0.0:0").await
+            {
+                let _ = socket.send_to(&[0], (*gw, 9)).await;
+            }
+            tokio::time::sleep(WAECHTER_TAKT).await;
+            if self.beschaeftigt.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                waechter = Waechter::new();
+                continue;
+            }
+            let (netz, gut) = match &route {
+                // (Netzwerkkabel: das WLAN ist gerade nicht wichtig)
+                Some((dev, _)) if !std::path::Path::new(&format!("/sys/class/net/{dev}/phy80211")).exists() => {
+                    waechter = Waechter::new();
+                    continue;
+                }
+                Some((dev, gw)) => (gw.to_string(), std::fs::read_to_string("/proc/net/arp").is_ok_and(|t| parse_arp(&t, *gw, dev))),
+                None => (String::new(), false),
+            };
+            let tat = waechter.pruefe(&netz, gut);
+            if let Some(geholfen) = tat.geholfen {
+                log::info!("WLAN-Wächter: neu verbinden hat {}", if geholfen { "geholfen" } else { "nicht geholfen" });
+                crate::diagnose::ereignis(crate::diagnose::ereignis::Ereignis::WlanWaechter { geholfen });
+            }
+            if tat.verbinden && !self.neu_verbinden().await {
+                waechter = Waechter::new();
+            }
+        }
+    }
+
+    /// Dasselbe gespeicherte Netz neu verbinden. false: gerade gibt es nichts zu tun (kein Empfänger, kein
+    /// gespeichertes Netz, oder NetworkManager ist schon dabei)
+    async fn neu_verbinden(&self) -> bool {
+        let Some(dev) = Self::wifi_devices().await.into_iter().find(Device::usable) else { return false };
+        if dev.state.starts_with("connecting") {
+            return false;
+        }
+        let gespeichert = run(&["-t", "-f", "NAME,TYPE", "connection", "show"], Duration::from_secs(5)).await.unwrap_or_default();
+        if parse_connections(&gespeichert).is_empty() {
+            return false;
+        }
+        let text = run(&["-t", "-f", "GENERAL.CONNECTION", "device", "show", &dev.name], Duration::from_secs(5)).await.unwrap_or_default();
+        let (conn, ..) = parse_device(&text);
+        log::warn!("WLAN-Wächter: der Router antwortet nicht, verbinde neu ({})", dev.name);
+        let ergebnis = if conn.is_empty() {
+            run(&["--wait", "40", "device", "connect", &dev.name], Duration::from_secs(45)).await
+        } else {
+            run(&["--wait", "40", "connection", "up", "id", &conn, "ifname", &dev.name], Duration::from_secs(45)).await
+        };
+        if ergebnis.is_err() {
+            // (die Meldung könnte den Namen des Netzes enthalten)
+            log::warn!("WLAN-Wächter: neu verbinden ging nicht");
+        }
+        true
     }
 
     /// Gibt es einen eingebauten Empfänger und einen USB-Stick? (die Eltern-Seite zeigt den Schalter nur dann)
@@ -420,6 +567,7 @@ impl Net {
     /// Mit einem Netz verbinden (neu, oder ein gespeichertes mit neuem Passwort)
     pub async fn connect(&self, ssid: &str, password: &str, secured: bool, saved: Option<&str>) -> anyhow::Result<()> {
         let start = std::time::Instant::now();
+        let _in_arbeit = self.in_arbeit();
         let result = self.try_connect(ssid, password, secured, saved).await;
         // (für die Diagnose nur, woran es lag – nie Name oder Passwort)
         let ergebnis = match &result {
@@ -479,6 +627,7 @@ impl Net {
     }
 
     pub async fn forget(&self, connection: &str) -> anyhow::Result<()> {
+        let _in_arbeit = self.in_arbeit();
         if self.simulated {
             let mut sim = self.sim.lock().expect("sim");
             sim.saved.retain(|s| s != connection);
@@ -491,9 +640,65 @@ impl Net {
     }
 }
 
+/// Hält den WLAN-Wächter zurück, solange es lebt
+pub struct InArbeit(std::sync::Arc<std::sync::atomic::AtomicU32>);
+
+impl Drop for InArbeit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waechter_wartet_immer_laenger() {
+        let mut w = Waechter::new();
+        assert_eq!(w.pruefe("192.168.1.1", true), WaechterTat::default());
+        // drei schlechte Prüfungen, dann neu verbinden; danach nach 6, 12, 24, 30, 30
+        let mut abstaende = vec![];
+        let mut n = 0;
+        let mut nein = 0;
+        while abstaende.len() < 6 {
+            n += 1;
+            let tat = w.pruefe("192.168.1.1", false);
+            nein += u32::from(tat.geholfen == Some(false));
+            if tat.verbinden {
+                abstaende.push(n);
+                n = 0;
+            }
+        }
+        assert_eq!(abstaende, [3, 6, 12, 24, 30, 30]);
+        assert_eq!(nein, 1, "je Störung nur einmal melden");
+        // Der Router ist wieder da: geholfen, und alles von vorn
+        assert_eq!(w.pruefe("192.168.1.1", true), WaechterTat { verbinden: false, geholfen: Some(true) });
+        assert_eq!(w.pruefe("192.168.1.1", true), WaechterTat::default());
+        assert!(!w.pruefe("", false).verbinden);
+        assert!(!w.pruefe("", false).verbinden);
+        assert!(w.pruefe("", false).verbinden, "ohne Router genauso");
+        // Ein anderes Netz: von vorn zählen
+        assert!(!w.pruefe("10.0.0.1", false).verbinden);
+        assert_eq!((w.schlecht, w.schwelle), (1, WAECHTER_SCHWELLE));
+    }
+
+    #[test]
+    fn router_aus_dem_kernel() {
+        let route = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+            wlan0\t00000000\t0100A8C0\t0003\t0\t0\t601\t00000000\t0\t0\t0\n\
+            wlan1\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
+            wlan1\t0001A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n";
+        let (dev, gw) = parse_route(route).unwrap();
+        assert_eq!((dev.as_str(), gw.to_string().as_str()), ("wlan1", "192.168.1.1"));
+        assert!(parse_route("Iface\tDestination\n").is_none());
+        let arp = "IP address       HW type     Flags       HW address            Mask     Device\n\
+            192.168.1.1      0x1         0x2         02:00:00:00:00:01     *        wlan1\n\
+            192.168.1.9      0x1         0x0         00:00:00:00:00:00     *        wlan1\n";
+        assert!(parse_arp(arp, gw, "wlan1"));
+        assert!(!parse_arp(arp, gw, "wlan0"));
+        assert!(!parse_arp(arp, "192.168.1.9".parse().unwrap(), "wlan1"));
+    }
 
     #[test]
     fn onboard_off_only_with_stick() {

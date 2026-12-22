@@ -586,7 +586,7 @@ component SortBar inherits Rectangle {
             }
             Text {
                 horizontal-stretch: 1;
-                text: "Cover an seinen Platz schieben";
+                text: "Cover an seinen Platz ziehen";
                 font-size: 20px;
                 font-weight: 600;
                 color: T.on-pill;
@@ -679,7 +679,7 @@ component Stage inherits Rectangle {
     in property <string> speaking;
     // die Liste hat sich geändert: ohne Fahrt an die neue Stelle
     in property <int> jump-count;
-    // lange drücken: sortieren (Pfeile links und rechts vom Cover in der Mitte)
+    // lange drücken: sortieren. Die Cover wackeln und lassen sich an ihren Platz ziehen (swiper.component, dragStart)
     in property <bool> sortable;
     in property <bool> sorting;
     callback open(int);
@@ -697,11 +697,52 @@ component Stage inherits Rectangle {
     changed current => {
         root.seen(root.current);
     }
+    changed sorting => {
+        root.drag-index = -1;
+    }
+    // Das Cover am Finger: seine Stelle, der Finger, wo es angefasst wurde. Gilt, bis die neue Liste da ist
+    // (`jump-count`): So springt nach dem Loslassen nichts zurück.
+    property <int> drag-index: -1;
+    property <int> drag-jump;
+    property <length> finger-x;
+    property <length> finger-y;
+    property <length> grab-x;
+    property <length> grab-y;
+    property <duration> edge-tick;
+    property <bool> dragging: root.sorting && root.drag-index >= 0 && root.drag-jump == root.jump-count;
+    // Dorthin käme es jetzt
+    property <int> target: Math.max(0, Math.min(root.last, Math.round(root.pos + (root.finger-x - root.grab-x - root.width / 2) / root.step)));
+    function drop() {
+        if root.dragging {
+            let from = root.drag-index;
+            let to = root.target;
+            if from == to {
+                root.drag-index = -1;
+            } else {
+                // (in der Mitte bleibt, was nach dem Umsortieren dort steht)
+                let mid = Math.round(root.pos);
+                root.index = mid == to ? from : from < to && mid >= from && mid < to ? mid + 1 : from > to && mid > to && mid <= from ? mid - 1 : mid;
+                root.shift(from, to);
+            }
+        }
+    }
+    // Am Rand läuft die Liste mit: So kommt ein Cover in einem Zug auch weit weg
+    Timer {
+        interval: 16ms;
+        running: root.dragging && root.last > 2 && (root.finger-x < 70px || root.finger-x > root.width - 70px);
+        triggered => {
+            // (nach der Uhr, 3,3 Cover je Sekunde: gleich schnell, auch wenn ein Bild länger braucht)
+            let now = animation-tick();
+            let part = Math.min(120, (now - root.edge-tick) / 1ms) * 0.0033;
+            root.edge-tick = now;
+            root.shown = Math.max(0.8, Math.min(root.last - 0.8, root.shown + (root.finger-x < 70px ? -part : part)));
+        }
+    }
     property <float> shown: 0;
     property <float> drag: 0;
     property <int> last: Math.max(0, root.items.length - 1);
-    // drei Cover nebeneinander (Bühne aus); beim Sortieren immer die Bühne
-    property <bool> flat: !Opt.stage && !root.sorting;
+    // drei Cover nebeneinander (Bühne aus); beim Sortieren immer
+    property <bool> flat: !Opt.stage || root.sorting;
     property <int> first-mid: root.last >= 2 ? 1 : 0;
     property <int> last-mid: Math.max(root.first-mid, root.last - 1);
     property <int> current: root.flat ? Math.max(root.first-mid, Math.min(root.index, root.last-mid)) : Math.max(0, Math.min(root.index, root.last));
@@ -736,12 +777,14 @@ component Stage inherits Rectangle {
     // 320 ms mit sanftem Ende: jeder Schritt holt ein Fünftel auf
     Timer {
         interval: 16ms;
-        running: !swipe.swiping && Math.abs(root.shown - root.current) > 0.001;
+        running: !swipe.swiping && !root.dragging && Math.abs(root.shown - root.current) > 0.001;
         triggered => {
             root.shown = Math.abs(root.current - root.shown) < 0.004 ? root.current : root.shown + (root.current - root.shown) * 0.2;
         }
     }
     swipe := SwipeGestureHandler {
+        // (beim Sortieren gehört der Finger dem Cover; blättern mit der Leiste oder am Rand)
+        enabled: !root.sorting;
         handle-swipe-left: true;
         handle-swipe-right: true;
         moved => {
@@ -757,27 +800,54 @@ component Stage inherits Rectangle {
             root.shown = root.pos;
             root.drag = 0;
         }
-        for item[i] in root.items: Rectangle {
-            property <float> off: i - root.pos;
+        for item[i] in root.items: cell := Rectangle {
+            property <bool> carried: root.dragging && i == root.drag-index;
+            // die anderen rücken zur Seite
+            property <float> room: !root.dragging || self.carried ? 0 : i > root.drag-index && i <= root.target ? -1 : i < root.drag-index && i >= root.target ? 1 : 0;
+            animate room {
+                duration: 160ms;
+                easing: ease-out;
+            }
+            property <float> off: i - root.pos + self.room;
             property <float> a: Math.min(Math.abs(self.off), 3);
             // Abstand, Größe und Deckkraft 0, 1, 2 und 3 Plätze neben der Mitte (250/420/560, 65/45/35 %, 60/30/0 %)
             property <float> offset: root.flat ? 262 * self.a : self.a <= 1 ? 250 * self.a : self.a <= 2 ? 250 + 170 * (self.a - 1) : 420 + 140 * (self.a - 2);
             property <float> s: root.flat ? 0.83 : self.a <= 1 ? 1 - 0.35 * self.a : self.a <= 2 ? 0.65 - 0.2 * (self.a - 1) : 0.45 - 0.1 * (self.a - 2);
             property <float> fade: root.flat ? 1 : self.a <= 1 ? 1 - 0.4 * self.a : self.a <= 2 ? 0.6 - 0.3 * (self.a - 1) : 0.3 - 0.3 * (self.a - 2);
-            visible: self.a < 3;
-            z: 10 - self.a * 2;
+            visible: self.a < 3 || self.carried;
+            z: self.carried ? 30 : 10 - self.a * 2;
             width: 280px * self.s;
             height: self.width;
-            x: root.width / 2 + (self.off < 0 ? -1 : 1) * self.offset * 1px - self.width / 2;
-            y: root.center-y - self.height / 2;
-            opacity: self.fade * (item.dim ? 0.45 : 1);
+            x: self.carried ? root.finger-x - root.grab-x - self.width / 2 : root.width / 2 + (self.off < 0 ? -1 : 1) * self.offset * 1px - self.width / 2;
+            y: self.carried ? root.finger-y - root.grab-y - self.height / 2 : root.center-y - self.height / 2;
+            opacity: self.carried ? 0.92 : self.fade * (item.dim ? 0.45 : 1);
             card := StageCard {
                 item: item;
-                s: parent.s * (tap.pressed ? 0.95 : 1);
-                width: parent.width * (tap.pressed ? 0.95 : 1);
+                property <float> size: parent.carried ? 1.06 : tap.pressed ? 0.95 : 1;
+                s: parent.s * self.size;
+                width: parent.width * self.size;
                 height: self.width;
+                // (mupi-wiggle: 1,4° hin und her, 0,28 s; nicht alle im Takt)
+                transform-rotation: root.sorting && !parent.carried ? 1.4deg * Math.sin(animation-tick() / 560ms * 360deg + i * 100deg) : 0deg;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
+            }
+            // Zeichen zum Verschieben (mupi-move)
+            if root.sorting && root.last > 0: Rectangle {
+                width: 56px;
+                height: 56px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 28px;
+                background: #0000008c;
+                Glyph {
+                    d: "M 12 3 L 12 21 M 3 12 L 21 12 M 9 6 L 12 3 L 15 6 M 9 18 L 12 21 L 15 18 M 6 9 L 3 12 L 6 15 M 18 9 L 21 12 L 18 15";
+                    ink: white;
+                    size: 34px;
+                    line: 2;
+                    x: 11px;
+                    y: 11px;
+                }
             }
             // Podcast mit neuer Folge, neue Folge: roter Punkt
             if item.fresh: Rectangle {
@@ -829,6 +899,24 @@ component Stage inherits Rectangle {
                 pointer-event(e) => {
                     if e.kind == PointerEventKind.down {
                         was-held = false;
+                    } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                        root.drop();
+                    }
+                }
+                moved => {
+                    if root.sorting && root.last > 0 {
+                        // (auch gleich nach dem langen Drücken, ohne den Finger zu heben)
+                        if !root.dragging {
+                            root.grab-x = self.mouse-x - cell.width / 2;
+                            root.grab-y = self.mouse-y - cell.height / 2;
+                            root.finger-x = cell.x + self.mouse-x;
+                            root.finger-y = cell.y + self.mouse-y;
+                            root.drag-jump = root.jump-count;
+                            root.drag-index = i;
+                        } else {
+                            root.finger-x = cell.x + self.mouse-x;
+                            root.finger-y = cell.y + self.mouse-y;
+                        }
                     }
                 }
                 clicked => {
@@ -850,31 +938,6 @@ component Stage inherits Rectangle {
                     root.go(i);
                     root.held();
                 }
-            }
-        }
-    }
-    if root.sorting && root.items.length > 1: Rectangle {
-        z: 50;
-        y: 126px;
-        height: 64px;
-        for dir[k] in [-1, 1]: PressButton {
-            property <int> to: root.current + dir;
-            width: 64px;
-            height: 64px;
-            x: k == 0 ? root.width / 2 - 224px : root.width / 2 + 160px;
-            fill: T.apricot;
-            shadow: 5px;
-            enabled: self.to >= 0 && self.to <= root.last;
-            clicked => {
-                root.shift(root.current, self.to);
-            }
-            Glyph {
-                d: k == 0 ? "M 15 5 L 8 12 L 15 19" : "M 9 5 L 16 12 L 9 19";
-                ink: T.ink;
-                size: 34px;
-                line: 3;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
             }
         }
     }
@@ -926,7 +989,7 @@ component Stage inherits Rectangle {
         }
     }
     // die Leiste: 200 × 8 bei 378, der Griff zeigt die Stelle in der ganzen Liste
-    if root.items.length > 1 && Opt.scrollbar != 2: Rectangle {
+    if root.items.length > 1 && (Opt.scrollbar != 2 || root.sorting): Rectangle {
         property <bool> full: Opt.scrollbar == 1;
         property <float> w: Math.max(0.12, 1 / root.items.length);
         width: self.full ? root.width - 48px : 200px;
@@ -1598,6 +1661,9 @@ export component AppWindow inherits Window {
     in property <string> box-name: "ZePoBox";
     // Das Update läuft: Hinweis über allem, bis die Box neu startet
     in property <bool> updating;
+    // Fertig gemaltes Bild mit dem Namen der Box (Ausschalten, Neustart, Update)
+    in property <image> picture;
+    in property <bool> picture-on;
 
     callback category-chosen(int);
     callback home-open(int);
@@ -4608,6 +4674,18 @@ export component AppWindow inherits Window {
                 horizontal-alignment: center;
             }
         }
+    }
+
+    // ---------- Bild mit dem Namen der Box (über „Update läuft“ und „Tschüss“) ----------
+    if root.picture-on && (root.updating || root.goodbye): Rectangle {
+        background: black;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.picture;
+            image-fit: ImageFit.cover;
+        }
+        TouchArea { }
     }
 
     // ---------- Display aus: schwarz, die erste Berührung weckt nur ----------

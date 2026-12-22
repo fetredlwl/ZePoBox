@@ -195,6 +195,9 @@ impl App {
         log::info!("Neuer Name der Box");
         self.config.device_name = name;
         self.ui.send(UiMsg::BoxName(self.config.device_name.clone()));
+        // (der Name steht auch im Startbild)
+        self.pictures.name = self.config.device_name.clone();
+        self.prepare_picture(Duration::ZERO);
         Ok(true)
     }
 
@@ -218,6 +221,9 @@ impl App {
         self.ui.send(UiMsg::Popup(None));
         self.ui.send(UiMsg::Updating(true));
         self.set_display(true);
+        // (steht auch im Bildspeicher: Während das neue Programm startet, bleibt es am Display)
+        let (pictures, ui) = (self.pictures.clone(), self.ui.clone());
+        tokio::task::spawn_blocking(move || ui.send(UiMsg::Picture(pictures.zeigen(crate::bilder::Anlass::Update))));
         let (tx, simulated) = (self.internal.clone(), self.config.simulate);
         tokio::spawn(async move {
             let failed = watch_update(simulated).await;
@@ -232,6 +238,7 @@ impl App {
         }
         self.wizard.updating = false;
         self.ui.send(UiMsg::Updating(false));
+        self.ui.send(UiMsg::Picture(None));
         if self.setup_active() && self.wizard.setup.step == Step::Update && self.wizard.update == UpdateState::Running {
             self.wizard.update = if failed { UpdateState::Failed } else { UpdateState::Current };
             self.push_setup();
@@ -366,11 +373,21 @@ impl App {
 
     /// Neuer Name: die Box startet einmal neu (systemd startet den Dienst sofort wieder)
     async fn restart_for_name(&mut self) {
+        self.restart_app("Die Box übernimmt den neuen Namen …").await;
+    }
+
+    /// Nur das Programm neu starten (Eltern-Seite › Neu starten & Ausschalten)
+    pub(super) async fn restart_app(&mut self, text: &str) {
+        if self.config.simulate {
+            log::warn!("Programm würde jetzt neu starten (Ersatz)");
+            return;
+        }
+        self.show_picture(crate::bilder::Anlass::Neustart).await;
         self.ui.send(UiMsg::Goodbye(true, true));
-        self.ui.send(UiMsg::Busy("Die Box übernimmt den neuen Namen …".into()));
+        self.ui.send(UiMsg::Busy(text.into()));
         self.save_progress(true);
         tokio::time::sleep(Duration::from_secs(1)).await;
-        log::info!("Neustart für den neuen Namen");
+        log::info!("Programm startet neu");
         crate::diagnose::beenden(crate::diagnose::ereignis::Grund::Neustart);
         std::process::exit(0);
     }

@@ -160,6 +160,10 @@ pub struct App {
     brightness: u8,
     last_save: Instant,
     shutting_down: bool,
+    /// Start-, Wartungs- und Tschüss-Bilder
+    pictures: crate::bilder::Bilder,
+    /// Ausschalten oder neu starten, sobald das Betriebssystem fertig aktualisiert ist: (warum, neu starten, zuletzt nachgesehen)
+    shutdown_later: Option<(String, bool, Instant)>,
     net: Net,
     bt: Bt,
     auth: Auth,
@@ -242,6 +246,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
 
     let playtime = Playtime::load(&config.playtime_file(), &config.playtime_state_file());
     let history_file = config.history_file();
+    let pictures = crate::bilder::Bilder::neu(config.bilder_dir(), &config.display.start_picture, &config.display.maintenance_picture, &config.device_name, config.simulate);
     let app = App {
         covers: Covers::new(config.cover_dir(), config.own_cover_dir(), http.clone(), cover_tx),
         muted: false,
@@ -278,6 +283,8 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         brightness: 100,
         last_save: Instant::now(),
         shutting_down: false,
+        pictures,
+        shutdown_later: None,
         net,
         bt,
         auth,
@@ -366,6 +373,7 @@ impl App {
         self.ui.send(UiMsg::Volume(self.volume));
         self.ui.send(UiMsg::BoxName(self.config.device_name.clone()));
         self.push_look();
+        self.start_category();
         self.build_home();
         self.push_categories();
         self.push_home(true);
@@ -377,6 +385,34 @@ impl App {
         self.search_reload();
         self.wizard_start();
         self.publish();
+        // (erst wenn die Startseite steht und die Box Zeit hat)
+        self.prepare_picture(Duration::from_secs(if self.config.simulate { 1 } else { 20 }));
+    }
+
+    /// Das Bild für das nächste Hochfahren malen (im Hintergrund)
+    fn prepare_picture(&self, wait: Duration) {
+        let pictures = self.pictures.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let _ = tokio::task::spawn_blocking(move || pictures.vorbereiten()).await;
+        });
+    }
+
+    /// Bild mit dem Namen der Box über alles legen; es bleibt auch stehen, wenn das Programm gleich endet.
+    /// Dauert das Malen zu lange, steht so lange die schlichte Seite da.
+    async fn show_picture(&self, anlass: crate::bilder::Anlass) {
+        let pictures = self.pictures.clone();
+        let mut malen = tokio::task::spawn_blocking(move || pictures.zeigen(anlass));
+        if let Ok(Ok(bild)) = tokio::time::timeout(Duration::from_millis(600), &mut malen).await {
+            self.ui.send(UiMsg::Picture(bild));
+            return;
+        }
+        let ui = self.ui.clone();
+        tokio::spawn(async move {
+            if let Ok(bild) = malen.await {
+                ui.send(UiMsg::Picture(bild));
+            }
+        });
     }
 
     /// Theme und Einstellungen der Eltern für das Display
@@ -391,6 +427,11 @@ impl App {
     }
 
     // ---------- Startseite ----------
+
+    /// „Startet mit“ (ist der Reiter nicht da: der erste)
+    fn start_category(&mut self) {
+        self.category = self.categories().iter().position(|c| *c == self.config.display.start_category).unwrap_or(0);
+    }
 
     fn build_home(&mut self) {
         let categories = self.categories();
@@ -889,7 +930,14 @@ impl App {
                 diagnose::ereignis(diagnose::ereignis::Ereignis::UpdateGestartet);
                 self.update_started()
             }
-            Remote::RestartSpotify => self.spotify.send(SpotifyCmd::Restart),
+            Remote::RestartSpotify(grund) => {
+                if grund == diagnose::ereignis::Neustart::Eltern && self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
+                    self.stop_remote();
+                }
+                self.spotify.send(SpotifyCmd::Restart(grund));
+            }
+            Remote::StartPicture => self.prepare_picture(Duration::ZERO),
+            Remote::RestartApp => self.restart_app("Die Box startet neu …").await,
             Remote::RestoreState(state) => {
                 // (der Kern schreibt state.json selbst, sonst überschriebe er das Backup beim nächsten Sichern)
                 self.state = *state;
@@ -1074,6 +1122,11 @@ impl App {
     async fn reload(&mut self) {
         let tab = self.categories().get(self.category).copied();
         self.config.apply_parent_settings();
+        let d = &self.config.display;
+        if (&self.pictures.start, &self.pictures.wartung) != (&d.start_picture, &d.maintenance_picture) {
+            (self.pictures.start, self.pictures.wartung) = (d.start_picture.clone(), d.maintenance_picture.clone());
+            self.prepare_picture(Duration::ZERO);
+        }
         self.push_look();
         self.apply_volume().await;
         match MediaList::load(&self.config.media_file()) {
@@ -1619,6 +1672,18 @@ impl App {
         if self.shutting_down {
             return;
         }
+        // Ausschalten wartet auf die Aktualisierung des Betriebssystems: alle 10 Sekunden nachsehen
+        if let Some((why, reboot, checked)) = self.shutdown_later.clone()
+            && checked.elapsed() >= Duration::from_secs(10)
+        {
+            self.shutdown_later = None;
+            if crate::system_update::laeuft(self.config.simulate).await {
+                self.shutdown_later = Some((why, reboot, Instant::now()));
+            } else {
+                self.shutdown(&why, reboot).await;
+                return;
+            }
+        }
         self.update_brightness();
         self.search_tick();
         if self.speaking_until.is_some_and(|t| Instant::now() >= t) {
@@ -1854,7 +1919,15 @@ impl App {
     }
 
     async fn shutdown(&mut self, why: &str, reboot: bool) {
-        if self.shutting_down {
+        if self.shutting_down || self.shutdown_later.is_some() {
+            return;
+        }
+        // Mitten in einer Aktualisierung des Betriebssystems ginge die SD-Karte kaputt: erst fertig werden lassen
+        if crate::system_update::laeuft(self.config.simulate).await {
+            log::warn!("Ausschalten ({why}) wartet, bis das Betriebssystem aktualisiert ist");
+            self.stop_remote();
+            self.popup("Die Box aktualisiert gerade ihr Betriebssystem.\nDanach geht sie von selbst aus.");
+            self.shutdown_later = Some((why.to_string(), reboot, Instant::now()));
             return;
         }
         log::warn!("Ausschalten ({why})");
@@ -1872,6 +1945,7 @@ impl App {
         }
         self.set_display(true);
         self.ui.send(UiMsg::Popup(None));
+        self.show_picture(if reboot { crate::bilder::Anlass::Neustart } else { crate::bilder::Anlass::Aus }).await;
         self.ui.send(UiMsg::Goodbye(true, reboot));
         tokio::time::sleep(Duration::from_secs(2)).await;
         if reboot {
@@ -1887,6 +1961,7 @@ impl App {
             self.now = NowPlaying::default();
             self.push_now();
             self.ui.send(UiMsg::Goodbye(false, false));
+            self.ui.send(UiMsg::Picture(None));
             self.ui.send(UiMsg::Parents(None));
             self.go(Screen::Home);
             system::set_volume(self.volume, true).await;

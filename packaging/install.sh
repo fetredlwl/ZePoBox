@@ -39,6 +39,8 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+# 16-mal dieselbe Zahl, mit Komma (alle Farben der Textkonsole gleich)
+gleich() { printf "$1%.0s," 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; printf '%s' "$1"; }
 schritt() { echo; echo "== $*"; }
 warnung() { echo "!! $*" >&2; }
 # Dienste einschalten; auf der laufenden Box auch gleich starten (im Abbild läuft noch nichts)
@@ -124,6 +126,10 @@ mv -f /opt/zepobox/zepobox.neu /opt/zepobox/zepobox
 install -m 0644 "${ARBEIT}/inhalt/config.example.toml" "${ARBEIT}/inhalt/media.example.json" /opt/zepobox/
 install -m 0755 "${ARBEIT}/inhalt/update.sh" /opt/zepobox/update.sh
 install -m 0644 "${ARBEIT}/inhalt/zepobox-update.service" /etc/systemd/system/zepobox-update.service
+if [ -f "${ARBEIT}/inhalt/system-update.sh" ]; then
+	install -m 0755 "${ARBEIT}/inhalt/system-update.sh" /opt/zepobox/system-update.sh
+	install -m 0644 "${ARBEIT}/inhalt/zepobox-system-update.service" /etc/systemd/system/zepobox-system-update.service
+fi
 if [ -f "${ARBEIT}/inhalt/VERSION" ]; then install -m 0644 "${ARBEIT}/inhalt/VERSION" /opt/zepobox/VERSION; fi
 echo "Version: $(cat /opt/zepobox/VERSION 2>/dev/null || echo unbekannt)"
 
@@ -158,8 +164,9 @@ polkit.addRule(function (action, subject) {
 	if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0) {
 		return polkit.Result.YES;
 	}
-	// Das Update starten (nur diesen einen Dienst, nur starten)
-	if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("unit") == "zepobox-update.service" && action.lookup("verb") == "start") {
+	// Das Update der ZePoBox und das des Betriebssystems starten (nur diese beiden Dienste, nur starten)
+	if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("verb") == "start" &&
+		(action.lookup("unit") == "zepobox-update.service" || action.lookup("unit") == "zepobox-system-update.service")) {
 		return polkit.Result.YES;
 	}
 	return polkit.Result.NOT_HANDLED;
@@ -257,7 +264,9 @@ if [ -f "${CMDLINE}" ]; then
 		esac
 		NEUE_ZEILE="${NEUE_ZEILE:+${NEUE_ZEILE} }${wort}"
 	done
+	# (die leere Konsole ist himmelblau statt schwarz: das Startbild kommt einen Augenblick später)
 	for wort in console=tty3 quiet loglevel=3 logo.nologo vt.global_cursor_default=0 consoleblank=0 \
+		vt.default_red="$(gleich 155)" vt.default_grn="$(gleich 216)" vt.default_blu="$(gleich 238)" \
 		systemd.show_status=false rd.systemd.show_status=false udev.log_level=3 rd.udev.log_level=3; do
 		schluessel=${wort%%=*}
 		case " ${NEUE_ZEILE} " in
@@ -308,6 +317,15 @@ ExecStart=/usr/sbin/rfkill unblock bluetooth
 [Install]
 WantedBy=multi-user.target
 ENDE
+# Startbild: so früh wie möglich beim Hochfahren (das erste malt das Programm hier, danach immer das für das nächste Mal)
+if [ -f "${ARBEIT}/inhalt/startbild.sh" ]; then
+	install -m 0755 "${ARBEIT}/inhalt/startbild.sh" /opt/zepobox/startbild.sh
+	install -m 0644 "${ARBEIT}/inhalt/zepobox-startbild.service" /etc/systemd/system/zepobox-startbild.service
+	if [ ! -f /var/lib/zepobox/bilder/naechstes ]; then
+		runuser -u zepobox -- /opt/zepobox/zepobox --startbilder /var/lib/zepobox/bilder || warnung "Startbild ließ sich nicht malen"
+	fi
+	systemctl enable zepobox-startbild.service
+fi
 systemctl daemon-reload
 systemctl enable zepobox-funk.service
 # Auf dem Handy reicht „http://zepobox.local“ (Avahi ist auf Raspberry Pi OS dabei)

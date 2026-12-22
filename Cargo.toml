@@ -23,6 +23,8 @@ hyper-util = { version = "0.1.22", features = ["tokio", "service"] }
 log = "0.4.35"
 png = "0.18.1"
 qrcodegen = "1.8"
+# Start- und Wartungsbilder malen (Slint bringt es ohnehin mit)
+resvg = { version = "0.49", default-features = false, features = ["text", "raster-images"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pem", "crypto"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "native-tls"] }
 rpassword = "7.5.5"

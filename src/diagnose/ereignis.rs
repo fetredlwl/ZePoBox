@@ -154,6 +154,18 @@ pub enum Laden {
 pub enum Neustart {
     NeuerSchluessel,
     KeineAntwort,
+    /// Antwortet gar nicht mehr oder ein Titel steht mitten im Lied
+    Haengt,
+    /// „Spotify neu starten“ auf der Eltern-Seite
+    Eltern,
+}
+
+/// Wie Soloist hängt: sagt nichts mehr, oder meldet „spielt“ und kommt nicht voran
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Haengt {
+    Stumm,
+    Steht,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -449,6 +461,7 @@ pub enum Ereignis {
     SoloistAnderesGeraet,
     SoloistKeineAntwort { versuch: u8 },
     SoloistWeiterhoerenHing,
+    SoloistHaengt { wie: Haengt },
     /// Meldung von Soloist oder mpv: bekannt (muster) oder als Abdruck (nur Wörter aus der Wortliste)
     Meldung {
         von: Herkunft,
@@ -479,6 +492,10 @@ pub enum Ereignis {
     Ausgang { ausgang: Ausgang },
     WlanVerbinden { ergebnis: WlanErgebnis, ms: u64 },
     Wps { ergebnis: WpsErgebnis },
+    /// Der WLAN-Wächter hat neu verbunden (der Router antwortete nicht mehr)
+    WlanWaechter { geholfen: bool },
+    /// Das Betriebssystem wurde aktualisiert
+    SystemUpdate { geklappt: bool },
     /// Ein Dienst im Internet antwortete nicht wie erwartet
     DienstFehler {
         dienst: Dienst,
@@ -529,6 +546,7 @@ pub enum Befund {
     SpotifyAbgelaufen,
     SpotifyErneuernFehler,
     SpotifyWeiterhoerenHing,
+    SpotifyHaengt,
     MpvAbsturz,
     Panik,
     UnsauberBeendet,

@@ -277,7 +277,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
                         Ereignis::Meldung { von, muster, abdruck } => {
                             *meldungen.entry(format!("{} · {} · {}", name(von), name(muster), abdruck.clone().unwrap_or_default())).or_default() += 1;
                         }
-                        Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } => {
+                        Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::WlanWaechter { .. } | Ereignis::SystemUpdate { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } => {
                             *stoerungen.entry(kurz(e)).or_default() += 1;
                         }
                         Ereignis::WlanVerbinden { ergebnis, .. } => *stoerungen.entry(format!("WLAN_VERBINDEN {}", name(ergebnis))).or_default() += 1,

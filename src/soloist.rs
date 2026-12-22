@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::diagnose::{self, ereignis::Ereignis as D};
+use crate::diagnose::{self, ereignis::{Ereignis as D, Haengt}};
 use crate::player::{EngineEvent, EngineKind, Events, NowPlaying, SpotifyCmd, SpotifyState, Status, now_ms};
 
 /// Exit-Code von Soloist, wenn der Build abgelaufen ist
@@ -25,6 +25,16 @@ const REFRESH_AFTER_DAYS: u64 = 30;
 const ANTWORT_MAX_MS: u64 = 10_000;
 /// Nach einem Neustart wegen „keine Antwort“ den Wunsch nur so lange noch nachholen
 const NACHHOLEN_MAX: Duration = Duration::from_secs(60);
+/// Von selbst weiterspielen nach einem Neustart höchstens einmal in dieser Zeit (sonst hinge es im Kreis)
+const WEITER_ABSTAND: Duration = Duration::from_secs(300);
+/// Wächter: so lange darf Soloist schweigen, bis die Box nachfragt (beim Spielen, sonst), und so lange auf Antwort warten
+const STILL_SPIELT: Duration = Duration::from_secs(10);
+const STILL_SONST: Duration = Duration::from_secs(60);
+const STUMM_MAX: Duration = Duration::from_secs(20);
+/// Rückgabe von `run_once`: die Box hat Soloist selbst beendet, gleich wieder starten
+const EXIT_GEWOLLT: i32 = -1;
+/// Lief Soloist so lange, zählt der nächste Absturz wieder als der erste
+const LIEF_GUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -71,8 +81,9 @@ async fn supervise(settings: Settings, events: Events, http: reqwest::Client, mu
     let mut backoff = Duration::from_secs(2);
     let mut refreshed = false;
     let mut ohne_schluessel = false;
-    // Nach einem Neustart wegen „keine Antwort“: den Abspiel-Wunsch nachholen
+    // Nach einem Neustart: den Abspiel-Wunsch nachholen
     let mut nachholen: Option<(SpotifyCmd, std::time::Instant)> = None;
+    let mut zuletzt_nachgeholt: Option<std::time::Instant> = None;
     loop {
         // Schlüssel
         let key = match std::fs::read_to_string(&settings.key_file) {
@@ -120,12 +131,32 @@ async fn supervise(settings: Settings, events: Events, http: reqwest::Client, mu
 
         // Starten und verbinden
         let wunsch = nachholen.take().filter(|(_, at)| at.elapsed() < NACHHOLEN_MAX).map(|(c, _)| c);
-        match run_once(&settings, &key, &events, &mut rx, wunsch, &mut nachholen).await {
+        if wunsch.is_some() {
+            zuletzt_nachgeholt = Some(std::time::Instant::now());
+        }
+        let start = std::time::Instant::now();
+        let ergebnis = run_once(&settings, &key, &events, &mut rx, wunsch, &mut nachholen).await;
+        if nachholen.is_some() && zuletzt_nachgeholt.is_some_and(|t| t.elapsed() < WEITER_ABSTAND) {
+            // Es hing gleich wieder: nicht im Kreis neu starten, sondern sagen, dass es nicht geht
+            nachholen = None;
+            let _ = events.send(EngineEvent::Now(EngineKind::Spotify, NowPlaying::default()));
+            error(&events, "Spotify hängt trotz Neustart");
+        }
+        if start.elapsed() >= LIEF_GUT {
+            backoff = Duration::from_secs(2);
+        }
+        match ergebnis {
             Ok(Some(EXIT_EXPIRED)) => {
                 diagnose::ereignis(D::SoloistAbgelaufen);
                 log::warn!("Soloist-Build abgelaufen, hole einen neuen");
                 let _ = std::fs::remove_file(&settings.binary);
                 backoff = Duration::from_secs(2);
+                continue;
+            }
+            Ok(Some(EXIT_GEWOLLT)) => {
+                if rx.is_closed() || wait_or_drain(&mut rx, &events, Duration::from_secs(1), "Spotify startet neu", &mut nachholen).await {
+                    return;
+                }
                 continue;
             }
             Ok(code) => log::warn!("Soloist beendet (Code {code:?})"),
@@ -158,7 +189,7 @@ async fn wait_or_drain(rx: &mut UnboundedReceiver<SpotifyCmd>, events: &Events, 
                 match cmd {
                     None => return true,
                     Some(SpotifyCmd::Play { .. }) => error(events, why),
-                    Some(SpotifyCmd::Restart) => return false,
+                    Some(SpotifyCmd::Restart(_)) => return false,
                     Some(_) => {}
                 }
             }
@@ -311,7 +342,11 @@ async fn run_once(
             Err(e) => {
                 log::warn!("Soloist-Verbindung: {e}");
                 tokio::select! {
-                    status = child.wait() => return Ok(beendet(status?, start)),
+                    status = child.wait() => {
+                        let code = beendet(status?, start);
+                        session.nach_absturz(code, nachholen);
+                        return Ok(code);
+                    }
                     _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
                 }
             }
@@ -322,7 +357,9 @@ async fn run_once(
             tokio::select! {
                 status = child.wait() => {
                     state(events, SpotifyState::Starting);
-                    return Ok(beendet(status?, start));
+                    let code = beendet(status?, start);
+                    session.nach_absturz(code, nachholen);
+                    return Ok(code);
                 }
                 msg = stream.next() => match msg {
                     Some(Ok(Message::Text(text))) => {
@@ -332,7 +369,8 @@ async fn run_once(
                     }
                     Some(Ok(Message::Close(_))) => { diagnose::ereignis(D::SoloistWsGetrennt { wie: crate::diagnose::ereignis::WsEnde::Close }); break; }
                     None => { diagnose::ereignis(D::SoloistWsGetrennt { wie: crate::diagnose::ereignis::WsEnde::Ende }); break; }
-                    Some(Ok(_)) => {}
+                    // (Pong auf die Nachfrage des Wächters)
+                    Some(Ok(_)) => session.lebt(),
                     Some(Err(e)) => {
                         log::warn!("Soloist-Verbindung: {e}");
                         diagnose::ereignis(D::SoloistWsGetrennt { wie: crate::diagnose::ereignis::WsEnde::Fehler });
@@ -341,12 +379,12 @@ async fn run_once(
                 },
                 cmd = rx.recv() => match cmd {
                     None => { let _ = child.kill().await; return Ok(Some(0)); }
-                    Some(SpotifyCmd::Restart) => {
-                        log::info!("Soloist startet neu (neuer Schlüssel)");
-                        diagnose::ereignis(D::SoloistNeustart { grund: crate::diagnose::ereignis::Neustart::NeuerSchluessel });
+                    Some(SpotifyCmd::Restart(grund)) => {
+                        log::info!("Soloist startet neu ({grund:?})");
+                        diagnose::ereignis(D::SoloistNeustart { grund });
                         let _ = child.kill().await;
                         state(events, SpotifyState::Starting);
-                        return Ok(Some(0));
+                        return Ok(Some(EXIT_GEWOLLT));
                     }
                     Some(cmd) => {
                         for out in session.on_command(cmd) {
@@ -358,6 +396,31 @@ async fn run_once(
                     for out in session.on_tick() {
                         sink.send(Message::text(out.to_string())).await?;
                     }
+                    if std::mem::take(&mut session.ping) {
+                        sink.send(Message::Ping(Default::default())).await?;
+                    }
+                    // Mitten im Lied stehen geblieben: ohne Internet hilft kein Neustart, dann nur abwarten
+                    if let Some(stufe) = session.steht_faellig.take() {
+                        if !spotify_erreichbar().await {
+                            session.steht = None;
+                        } else if stufe == 0 {
+                            log::warn!("Spotify: ein Titel steht mitten im Lied, lade ihn neu");
+                            for out in session.neu_laden() {
+                                sink.send(Message::text(out.to_string())).await?;
+                            }
+                        } else {
+                            session.tot = Some(Haengt::Steht);
+                        }
+                    }
+                    if let Some(wie) = session.tot.take() {
+                        log::warn!("Soloist hängt ({wie:?}), starte neu");
+                        diagnose::ereignis(D::SoloistHaengt { wie });
+                        diagnose::ereignis(D::SoloistNeustart { grund: crate::diagnose::ereignis::Neustart::Haengt });
+                        *nachholen = session.weiter().map(|c| (c, std::time::Instant::now()));
+                        let _ = child.kill().await;
+                        state(events, SpotifyState::Starting);
+                        return Ok(Some(EXIT_GEWOLLT));
+                    }
                     if let Some(cmd) = session.neustart.take() {
                         // Soloist antwortet nicht mehr: neu starten und den Wunsch danach nachholen
                         log::warn!("Soloist antwortet nicht, starte neu");
@@ -365,13 +428,19 @@ async fn run_once(
                         *nachholen = Some((cmd, std::time::Instant::now()));
                         let _ = child.kill().await;
                         state(events, SpotifyState::Starting);
-                        return Ok(Some(0));
+                        return Ok(Some(EXIT_GEWOLLT));
                     }
                 }
             }
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+/// Ist Spotify im Internet erreichbar? (sonst liegt es nicht an Soloist)
+async fn spotify_erreichbar() -> bool {
+    let verbinden = tokio::net::TcpStream::connect(("api.spotify.com", 443));
+    matches!(tokio::time::timeout(Duration::from_secs(4), verbinden).await, Ok(Ok(_)))
 }
 
 fn forward_output(child: &mut Child) {
@@ -451,6 +520,17 @@ struct Session {
     /// Nach dem Anmelden nachholen (aus einem Neustart wegen „keine Antwort“)
     nachholen: Option<SpotifyCmd>,
     haenger: Option<Haenger>,
+    /// Wächter: letzte Nachricht von Soloist, und seit wann eine Nachfrage offen ist
+    letzte: Instant,
+    gefragt: Option<Instant>,
+    /// Soloist hat schon einmal auf eine Nachfrage geantwortet (erst dann heißt Schweigen „hängt“)
+    antwortet: bool,
+    ping: bool,
+    tot: Option<Haengt>,
+    /// Mitten im Lied stehen geblieben: (Stelle, wie oft hintereinander gesehen)
+    steht: Option<(u64, u8)>,
+    steht_versuche: u8,
+    steht_faellig: Option<u8>,
 }
 
 fn cmd(name: &str) -> Value {
@@ -480,6 +560,100 @@ impl Session {
             neustart: None,
             nachholen: None,
             haenger: None,
+            letzte: Instant::now(),
+            gefragt: None,
+            antwortet: false,
+            ping: false,
+            tot: None,
+            steht: None,
+            steht_versuche: 0,
+            steht_faellig: None,
+        }
+    }
+
+    /// Soloist hat sich gemeldet
+    fn lebt(&mut self) {
+        self.letzte = Instant::now();
+        if self.gefragt.take().is_some() {
+            self.antwortet = true;
+        }
+    }
+
+    fn spielt(&self) -> bool {
+        matches!(self.now.status, Status::Playing | Status::Loading)
+    }
+
+    /// Wächter: Schweigt Soloist, fragt die Box nach; kommt auch dann nichts, hängt er
+    fn waechter(&mut self) -> Vec<Value> {
+        if !self.logged_in {
+            return vec![];
+        }
+        if let Some(seit) = self.gefragt {
+            if seit.elapsed() >= STUMM_MAX {
+                self.gefragt = None;
+                self.letzte = Instant::now();
+                if self.antwortet {
+                    self.tot = Some(Haengt::Stumm);
+                }
+            }
+            return vec![];
+        }
+        if self.letzte.elapsed() < if self.spielt() { STILL_SPIELT } else { STILL_SONST } {
+            return vec![];
+        }
+        self.gefragt = Some(Instant::now());
+        self.ping = true;
+        vec![cmd("get_state")]
+    }
+
+    /// Antwort auf die Nachfrage des Wächters: „spielt“, kommt aber nicht voran?
+    /// (Am Anfang eines Titels kümmert sich `haenger` darum.)
+    fn steht_pruefen(&mut self) {
+        let stelle = self.position_anchor.0;
+        let still = self.position_anchor.2 <= 0.0 && self.spielt() && self.resume.is_none() && self.warte.is_none();
+        if !still || (self.now.status == Status::Playing && stelle <= HAENGT_ANFANG_MS) {
+            // (nur wenn es wirklich läuft, zählen die Versuche von vorn)
+            if self.position_anchor.2 > 0.0 {
+                self.steht_versuche = 0;
+            }
+            self.steht = None;
+            return;
+        }
+        let gesehen = match self.steht {
+            Some((s, n)) if s == stelle => n + 1,
+            _ => 1,
+        };
+        self.steht = Some((stelle, gesehen));
+        if gesehen >= 3 && self.steht_versuche < 2 && NEU_LADEN.load(Ordering::Relaxed) {
+            self.steht = None;
+            self.steht_faellig = Some(self.steht_versuche);
+            self.steht_versuche += 1;
+        }
+    }
+
+    /// Womit es nach einem Neustart weitergeht: dasselbe Album, derselbe Titel, dieselbe Stelle
+    fn weiter(&self) -> Option<SpotifyCmd> {
+        if let Some((_, befehl, _)) = &self.warte {
+            return Some(befehl.clone());
+        }
+        let uri = self.context_uri.clone().filter(|_| self.spielt())?;
+        let (track, position_ms) = match &self.resume {
+            Some(r) => (self.now.track_index.unwrap_or(0) + r.skips_left, r.position_ms),
+            // (bei Zufall stimmt die Nummer nach dem Neustart nicht mehr)
+            None if self.shuffle => (0, 0),
+            None => (self.now.track_index.unwrap_or(0), self.stelle()),
+        };
+        Some(SpotifyCmd::Play { uri, track, position_ms, shuffle: self.shuffle })
+    }
+
+    fn neu_laden(&mut self) -> Vec<Value> {
+        self.weiter().map(|c| self.on_command(c)).unwrap_or_default()
+    }
+
+    /// Soloist ist von selbst ausgegangen, während er spielte: nach dem Neustart weiterspielen
+    fn nach_absturz(&self, code: Option<i32>, nachholen: &mut Option<(SpotifyCmd, Instant)>) {
+        if code != Some(0) {
+            *nachholen = self.weiter().map(|c| (c, Instant::now()));
         }
     }
 
@@ -535,7 +709,7 @@ impl Session {
     }
 
     fn needs_tick(&self) -> bool {
-        self.resume.is_some() || self.warte.is_some() || self.haenger.as_ref().is_some_and(|h| !h.gefragt)
+        self.logged_in || self.resume.is_some() || self.warte.is_some() || self.haenger.as_ref().is_some_and(|h| !h.gefragt)
     }
 
     /// Soloist hat geantwortet: nicht mehr warten
@@ -606,7 +780,7 @@ impl Session {
                 vec![cmd_with("set_volume", "volume", json!(u32::from(self.volume) * 35 / 100))]
             }
             SpotifyCmd::Duck(false) => self.duck_from.take().map(|v| cmd_with("set_volume", "volume", json!(v))).into_iter().collect(),
-            SpotifyCmd::Restart => vec![],
+            SpotifyCmd::Restart(_) => vec![],
         }
     }
 
@@ -639,6 +813,7 @@ impl Session {
             }
         }
         out.extend(self.haenger_tick());
+        out.extend(self.waechter());
         out
     }
 
@@ -648,6 +823,8 @@ impl Session {
             return vec![];
         };
         let kind = v["type"].as_str().unwrap_or("");
+        let nachgefragt = self.gefragt.is_some();
+        self.lebt();
         let mut out = Vec::new();
         match kind {
             "auth_state" => {
@@ -681,6 +858,9 @@ impl Session {
                 self.emit();
                 self.haenger_pruefen();
                 out.extend(self.haenger_antwort());
+                if nachgefragt {
+                    self.steht_pruefen();
+                }
             }
             "track_changed" => {
                 self.antwort();
@@ -967,7 +1147,83 @@ mod tests {
         s.warte.as_mut().unwrap().0 -= ANTWORT_MAX_MS;
         s.on_tick();
         assert!(matches!(s.neustart, Some(SpotifyCmd::Play { .. })));
-        assert!(!s.needs_tick());
+        assert!(s.warte.is_none());
+    }
+
+    /// Als wäre so viel Zeit vergangen
+    fn vor(d: Duration) -> Instant {
+        Instant::now().checked_sub(d).unwrap()
+    }
+
+    #[test]
+    fn schweigt_soloist_startet_er_neu_und_spielt_weiter() {
+        let (mut s, _rx) = session();
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
+        let state = json!({ "type": "playback_state", "status": "playing", "item": { "decorations": { "identity": { "name": "Folge 1" } } },
+            "position": { "position_ms": 61_000, "timestamp_ms": now_ms(), "speed": 1.0 } }).to_string();
+        s.on_message(&state);
+        assert!(s.on_tick().is_empty(), "eben erst gemeldet");
+        // Hat er noch nie auf eine Nachfrage geantwortet, gilt Schweigen nicht als hängen
+        s.letzte = vor(STILL_SPIELT);
+        assert_eq!(names(&s.on_tick()), ["get_state"]);
+        assert!(std::mem::take(&mut s.ping));
+        s.gefragt = Some(vor(STUMM_MAX));
+        s.on_tick();
+        assert!(s.tot.is_none() && s.gefragt.is_none());
+        // Er antwortet (ein Pong genügt) und schweigt danach
+        s.letzte = vor(STILL_SPIELT);
+        s.on_tick();
+        s.lebt();
+        assert!(s.antwortet);
+        s.letzte = vor(STILL_SPIELT);
+        s.on_tick();
+        assert!(s.tot.is_none());
+        s.gefragt = Some(vor(STUMM_MAX));
+        s.on_tick();
+        assert_eq!(s.tot, Some(Haengt::Stumm));
+        s.now.track_index = Some(2);
+        let Some(SpotifyCmd::Play { uri, track, position_ms, .. }) = s.weiter() else { panic!() };
+        assert_eq!((uri.as_str(), track), ("spotify:album:beispiel", 2));
+        assert!((61_000..63_000).contains(&position_ms));
+        // Pausiert: neu starten ja, aber nichts von selbst abspielen
+        s.on_message(r#"{"type":"playback_changed","status":"paused"}"#);
+        assert!(s.weiter().is_none());
+        s.letzte = vor(STILL_SPIELT);
+        assert!(s.on_tick().is_empty(), "ohne Ton reicht es, seltener zu fragen");
+    }
+
+    #[test]
+    fn steht_mitten_im_lied() {
+        let (mut s, _rx) = session();
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
+        let antwort = |s: &mut Session, pos: u64, speed: f64| {
+            s.letzte = vor(STILL_SPIELT);
+            s.on_tick();
+            let state = json!({ "type": "playback_state", "status": "playing", "item": { "decorations": { "identity": { "name": "Folge 1" } } },
+                "position": { "position_ms": pos, "timestamp_ms": now_ms(), "speed": speed } });
+            s.on_message(&state.to_string());
+            s.steht_faellig.take()
+        };
+        assert_eq!(antwort(&mut s, 50_000, 0.0), None);
+        assert_eq!(antwort(&mut s, 50_000, 0.0), None);
+        assert_eq!(antwort(&mut s, 50_000, 0.0), Some(0), "erst neu laden");
+        let out = s.neu_laden();
+        assert_eq!(names(&out).last().unwrap(), "play");
+        s.warte = None;
+        s.resume = None;
+        for _ in 0..2 {
+            assert_eq!(antwort(&mut s, 50_000, 0.0), None);
+        }
+        assert_eq!(antwort(&mut s, 50_000, 0.0), Some(1), "dann neu starten");
+        for _ in 0..4 {
+            assert_eq!(antwort(&mut s, 50_000, 0.0), None, "dann ist Schluss");
+        }
+        assert_eq!(antwort(&mut s, 58_000, 1.0), None);
+        assert_eq!(s.steht_versuche, 0);
+        // Er läuft und meldet immer denselben alten Stand: kein Hänger
+        for _ in 0..5 {
+            assert_eq!(antwort(&mut s, 58_000, 1.0), None);
+        }
     }
 
     #[test]

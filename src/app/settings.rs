@@ -273,6 +273,7 @@ impl App {
         self.ui.send(UiMsg::Wps(crate::wps::WAIT.as_secs() as u32));
         let (net, tx, simulated) = (self.net.clone(), self.internal.clone(), self.config.simulate);
         tokio::spawn(async move {
+            let _in_arbeit = net.in_arbeit();
             // (alle Empfänger, der beste zuerst; der erste, den wpa_supplicant kennt, wartet auf den Router)
             let ifaces: Vec<String> = if simulated {
                 vec!["wlan0".to_string()]

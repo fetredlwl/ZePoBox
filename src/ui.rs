@@ -312,6 +312,8 @@ pub enum UiMsg {
     DisplayOff(bool),
     /// „Tschüss!“: an, und ob die Box nur neu startet
     Goodbye(bool, bool),
+    /// Bild über allem beim Ausschalten, Neustart und Update (None: weg)
+    Picture(Option<crate::bilder::Bild>),
     /// Name der Box (Update-, Neustart- und Ausschaltbild, Dialoge)
     BoxName(String),
     /// „Update läuft – bitte nicht ausschalten“
@@ -720,6 +722,10 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
         UiMsg::Goodbye(on, reboot) => {
             w.set_goodbye_reboot(reboot);
             w.set_goodbye(on);
+        }
+        UiMsg::Picture(bild) => {
+            w.set_picture_on(bild.is_some());
+            w.set_picture(bild.map(|b| Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&b.rgba, b.breite, b.hoehe))).unwrap_or_default());
         }
         UiMsg::BoxName(name) => w.set_box_name(name.into()),
         UiMsg::Updating(on) => w.set_updating(on),

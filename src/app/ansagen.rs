@@ -179,6 +179,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn starts_with_the_chosen_category() {
+        let mut p = play("startet-mit", SearchConfig::default());
+        let app = &mut p.app;
+        let da = app.categories();
+        assert!(da.len() > 1, "{da:?}");
+        for (i, c) in da.iter().enumerate() {
+            app.config.display.start_category = c.to_string();
+            app.start_category();
+            assert_eq!(app.category, i);
+        }
+        // Reiter ausgeblendet oder leer: der erste
+        app.config.display.start_category = "gibtesnicht".into();
+        app.start_category();
+        assert_eq!(app.category, 0);
+    }
+
+    #[tokio::test]
     async fn muted_until_someone_turns_it_up() {
         let mut p = play("stumm", SearchConfig::default());
         let app = &mut p.app;

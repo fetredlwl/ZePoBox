@@ -174,6 +174,9 @@ Seit Format 2 dazu: `ANZEIGE_FEHLER` (der Kernel meldet Fehler am Display), `WLA
 `DIENST_GESTOERT` (derselbe Dienst versagt dreimal in 30 Minuten, obwohl das Internet geht), `ANSAGE_STUMM`,
 `SEITE_FEHLER`, `UPDATE_FEHLER`.
 
+Dazu `SPOTIFY_HAENGT` (Soloist antwortet nicht oder ein Titel steht; die Box startet ihn neu und spielt weiter) und die
+Ereignisse `wlanwaechter` (neu verbunden, geholfen ja/nein) und `systemupdate` (geklappt ja/nein).
+
 Nach demselben Muster, später: Podcasts/ARD/Radio (mpv: Start, Puffern, Abbruch, HTTP-Klasse), Bluetooth (Trennung,
 Lautstärke gekappt), WLAN (Abbrüche, Signal), Oberfläche (hängt, Startzeit), Updates, Home Assistant.
 

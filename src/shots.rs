@@ -81,6 +81,10 @@ fn render(window: &MinimalSoftwareWindow, w: u32, h: u32, path: &PathBuf) -> any
     Ok(())
 }
 
+fn picture(scene: &str, anlass: crate::bilder::Anlass) -> UiMsg {
+    UiMsg::Picture(crate::bilder::malen(scene, None, "Lumis Box", anlass, 800, 480))
+}
+
 fn cover(n: usize) -> Option<PathBuf> {
     Some(PathBuf::from(format!("fixtures/covers/cover-{n}.svg")))
 }
@@ -146,6 +150,7 @@ fn base() -> Vec<UiMsg> {
         UiMsg::DisplayOff(false),
         UiMsg::Goodbye(false, false),
         UiMsg::Updating(false),
+        UiMsg::Picture(None),
         UiMsg::Parents(None),
         UiMsg::Busy(String::new()),
         UiMsg::Wps(0),
@@ -296,9 +301,10 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("titelliste", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
         ("player-radio", vec![UiMsg::Now(now("radio")), UiMsg::Screen(Screen::Player)]),
         ("hinweis", vec![UiMsg::Popup(Some("Spotify ist mit keinem Konto verbunden.\nEltern: in der Spotify-App das Gerät „ZePoBox“ wählen.".into()))]),
-        ("tschuess", vec![UiMsg::Goodbye(true, false)]),
-        ("neustart", vec![UiMsg::Goodbye(true, true)]),
-        ("update-laeuft", vec![UiMsg::Updating(true)]),
+        ("tschuess", vec![UiMsg::Goodbye(true, false), picture("mond", crate::bilder::Anlass::Aus)]),
+        ("neustart", vec![UiMsg::Goodbye(true, true), picture("eisenbahn", crate::bilder::Anlass::Neustart)]),
+        ("update-laeuft", vec![UiMsg::Updating(true), picture("burg", crate::bilder::Anlass::Update)]),
+        ("update-laeuft-ohne-bild", vec![UiMsg::Updating(true)]),
         ("hoeren-mit-kopfhoerer", vec![UiMsg::Output { field: true, state: 1 }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
         ("einstellungen", vec![UiMsg::SettingsTitle("Einstellungen: zepobox - 192.168.178.42".into()), UiMsg::Screen(Screen::Settings)]),
         ("ausschalten", vec![UiMsg::Screen(Screen::Settings)]),
@@ -382,4 +388,70 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
         }
     }
     list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::{PointerEventButton, WindowEvent};
+    use slint::LogicalPosition;
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    /// Eine Weile vergehen lassen, wie auf der Box Bild für Bild
+    fn frames(window: &MinimalSoftwareWindow, buffer: &mut [Rgb8Pixel], millis: u64) {
+        let end = Instant::now() + Duration::from_millis(millis);
+        while Instant::now() < end {
+            slint::platform::update_timers_and_animations();
+            window.request_redraw();
+            window.draw_if_needed(|r| {
+                r.render(buffer, 800);
+            });
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    /// Ein Finger zieht Cover an ihren Platz: um einen Platz, an den Rand (die Liste läuft mit), und ohne Ziel zurück
+    #[test]
+    fn sort_by_dragging() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(ShotPlatform { window: window.clone() })).unwrap();
+        let ui = AppWindow::new().unwrap();
+        window.set_size(PhysicalSize::new(800, 480));
+        ui.show().unwrap();
+        for msg in base().into_iter().chain([UiMsg::SearchOn { search: false, sort: true }, UiMsg::Sorting(true)]) {
+            apply_now(&ui, msg);
+        }
+        let moves: Rc<RefCell<Vec<(i32, i32)>>> = Rc::default();
+        let (seen, weak) = (moves.clone(), ui.as_weak());
+        let names = Rc::new(RefCell::new(home()));
+        ui.on_sort_move(move |from, to| {
+            seen.borrow_mut().push((from, to));
+            let mut names = names.borrow_mut();
+            let item = names.remove(from as usize);
+            names.insert(to as usize, item);
+            apply_now(&weak.unwrap(), UiMsg::Home { items: names.clone(), reset: false });
+        });
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 700);
+        let button = PointerEventButton::Left;
+        let mut drag = |from: f32, to: f32, wait: u64| {
+            window.dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(from, 230.0), button });
+            for step in 1..=10 {
+                window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(from + (to - from) * step as f32 / 10.0, 235.0) });
+                frames(&window, &mut buffer, 16);
+            }
+            frames(&window, &mut buffer, wait);
+            window.dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(to, 235.0), button });
+            frames(&window, &mut buffer, 500);
+        };
+        // (drei Cover in der Mitte: 138, 400 und 662; das mittlere ist das zweite)
+        drag(400.0, 662.0, 0);
+        assert_eq!(moves.borrow().as_slice(), [(1, 2)], "ein Platz nach rechts");
+        drag(400.0, 420.0, 0);
+        assert_eq!(moves.borrow().len(), 1, "kaum bewegt: bleibt");
+        drag(400.0, 790.0, 1800);
+        let last = moves.borrow().last().copied().unwrap();
+        assert_eq!(last.1, 5, "am Rand läuft die Liste bis zum Ende: {last:?}");
+    }
 }

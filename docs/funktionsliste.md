@@ -29,9 +29,13 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | „Hören mit“: Lautsprecher oder Kopfhörer | ✅ | Feld im Player wie im Fork; mit Kopfhörer gilt der Hörschutz (Maximum) alle 3 s |
 | Eltern-WebApp: Adresse und QR-Code am Display | ✅ | QR-Code öffnet die Eltern-Seite mit Einmal-Anmeldung (besser als Abtippen); für Handys ohne QR-Scanner Adresse und 6-stelliger Code (gilt einmal, 3 Minuten, Bremse wie beim Passwort) |
 | Popups nur bei echtem Problem (R1), ein Zurück (R4) | ✅ | |
-| Name der Box: einmal vergeben, überall genutzt (Spotify, Display bei Update/Neustart/Ausschalten, Eltern-Seite, Home Assistant) | ✅ | wie im Fork; änderbar unter Einstellungen › Über die Box; Startbild beim Hochfahren kommt mit dem SD-Karten-Image |
+| Name der Box: einmal vergeben, überall genutzt (Spotify, Display bei Update/Neustart/Ausschalten, Eltern-Seite, Home Assistant) | ✅ | wie im Fork; änderbar unter Einstellungen › Über die Box; steht auch in den Startbildern |
+| Start- und Wartungsbilder | ✅ | 24 eigene Szenen im Stil der MuPiBox (gezeichnet von `tools/startbilder.py`), ab Werk jedes Mal eine andere; dazu Update, Neustart und Ausschalten; eigenes Foto möglich. Das Bild fürs nächste Hochfahren malt die Box vorher; auf der Box noch zu prüfen |
+| „Startet mit“: Reiter nach dem Einschalten | ✅ | wie im Fork |
+| Spotify hängt: die Box startet es neu und spielt an derselben Stelle weiter | ✅ | höchstens alle 5 Minuten; auf der Box noch zu prüfen |
+| WLAN-Wächter, Betriebssystem aktualisieren | ✅ | wie im Fork; auf der Box noch zu prüfen |
 | Einrichtungsassistent einer neuen Box: Willkommen, WLAN, Name, Update, Handy (QR-Code), Fertig | ✅ | neu (gibt es im Fork nicht): keine Installationsdatei, kein SSH; Stand bleibt über Neustarts erhalten |
-| Sortieren durch langes Drücken (R18) | ✅ | wie im Fork ein Schalter, ab Werk aus; einfacher: Pfeile links/rechts statt Ziehen |
+| Sortieren durch langes Drücken (R18) | ✅ | wie im Fork ein Schalter, ab Werk aus; Ziehen mit dem Finger oder Pfeile links/rechts |
 | Spielzeit: Sperrbildschirm, Restzeit-Chip | ✅ | wie im Fork (km-Theme): schlafendes Maskottchen, Sanduhr bzw. „Zzz“, Uhrzeit links oben (mit „Uhrzeit nicht abgeglichen“), WLAN-Zeichen hält zu den Einstellungen; Restzeit oben rechts ab 10 min farbig |
 | Suche am Display (Spotify, Podcasts, ARD, Radio, Wünsche, Playlists) | ✅ | wie im Fork: ab Werk aus, die Eltern schalten jeden Teil einzeln ein; Wünsche aus Spotify erst nach Freigabe, „Vorrat“ sofort; eigene Playlists und einzelne Songs |
 | Themes | ✅ | 19 Themes: Sonnenhof (ab Werk), die 17 Farb-Themes der MuPiBox im km-Aufbau (Blau, Schokolade, Kino, Signalgelb, Dunkel, Dunkelrot, Tiefblau, Grün, Hell, Mint, Orange, Rosa, Lila, Rot, Vintage, Holz, Weihnachten; ohne Hintergrundbild, mit Leiste oben und Fläche hinter den Player-Knöpfen wie im Fork) und die Weltkugel mit eigenem Hintergrundbild (das Foto im Fork darf nicht weitergegeben werden). Bild-Themes mit Figuren (Dinoland, Weltraum …) und Themes mit geschützten Figuren (Spider-Man, Pikachu …) bewusst nicht |

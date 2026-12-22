@@ -578,6 +578,11 @@ a.btn { text-decoration: none; color: inherit; }
 .theme-tile .tl small { color: var(--mp-muted); font-size: 12px; }
 .theme-tile .tick { position: absolute; top: 12px; right: 12px; width: 24px; height: 24px; border-radius: 12px; background: var(--mp-primary); color: var(--mp-on-primary); display: grid; place-items: center; }
 
+/* Start- und Wartungsbilder */
+.boot-preview { display: block; width: 100%; aspect-ratio: 5 / 3; border-radius: 16px; object-fit: cover; background: var(--mp-primary-soft); margin-bottom: 12px; }
+.theme-tile .tp .boot-mix { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; position: absolute; inset: 0; }
+.theme-tile .tp .boot-mix img { position: static; min-height: 0; }
+
 /* Zustand & Fehlerberichte */
 .diag-dot { width: 14px; height: 14px; border-radius: 50%; flex: none; }
 .diag-dot.gruen { background: var(--mp-success); }

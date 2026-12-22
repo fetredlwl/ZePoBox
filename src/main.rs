@@ -11,6 +11,7 @@
 
 mod app;
 mod auth;
+mod bilder;
 mod bt;
 mod config;
 mod cover_suche;
@@ -41,6 +42,7 @@ mod sprache;
 mod state;
 mod suche;
 mod system;
+mod system_update;
 mod themes;
 mod ui;
 mod web;
@@ -62,6 +64,10 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--screenshots") {
         let dir = std::env::args().nth(2).unwrap_or_else(|| "screenshots".into());
         return shots::run(std::path::Path::new(&dir), &std::env::args().skip(3).collect::<Vec<_>>());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--startbilder") {
+        let dir = std::env::args().nth(2).ok_or_else(|| anyhow::anyhow!("Aufruf: zepobox --startbilder ORDNER"))?;
+        return bilder::fuer_neue_karte(std::path::Path::new(&dir));
     }
     if std::env::args().nth(1).as_deref() == Some("--import-mupibox") {
         let input = std::env::args().nth(2).ok_or_else(|| anyhow::anyhow!("Aufruf: zepobox --import-mupibox data.json [media.json]"))?;
@@ -111,6 +117,7 @@ fn main() -> anyhow::Result<()> {
     let (remote_tx, remote_rx) = tokio::sync::mpsc::unbounded_channel();
     let net = net::Net::new(config.simulate);
     runtime.spawn(net.clone().onboard_guard(config.onboard_wifi_off_file()));
+    runtime.spawn(net.clone().waechter());
     let bt = bt::Bt::new(config.simulate);
     // Suche am Display: Vorrat, Wünsche, Playlists des Kindes (von Display und Eltern-Seite gemeinsam benutzt)
     let media_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));

@@ -1,0 +1,16 @@
+# Zeigt das Startbild so früh wie möglich (hält das Hochfahren nicht auf).
+
+[Unit]
+Description=ZePoBox: Startbild
+DefaultDependencies=no
+RequiresMountsFor=/var/lib/zepobox
+After=systemd-remount-fs.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/bin/sh /opt/zepobox/startbild.sh
+
+[Install]
+WantedBy=sysinit.target

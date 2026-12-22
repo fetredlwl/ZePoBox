@@ -22,6 +22,7 @@ pub fn befund_text(b: Befund) -> (&'static str, &'static str) {
         Befund::SpotifyBefehlOhneAntwort => ("Spotify reagierte nicht", "Ein Abspiel-Befehl blieb ohne Antwort; die Box hat es erneut versucht."),
         Befund::SpotifyAbgelaufen => ("Spotify-Player abgelaufen", "Die Box lädt von selbst einen neuen Spotify-Player."),
         Befund::SpotifyErneuernFehler => ("Spotify-Player ließ sich nicht erneuern", "Die Box versucht es später noch einmal."),
+        Befund::SpotifyHaengt => ("Spotify hing", "Die Box hat den Spotify-Player neu gestartet und an derselben Stelle weitergespielt."),
         Befund::SpotifyWeiterhoerenHing => ("Weiterhören bei Spotify hing", "Die Box hat ab der aktuellen Stelle weitergespielt."),
         Befund::MpvAbsturz => ("Podcast-/Radio-Player abgestürzt", "Er wurde neu gestartet."),
         Befund::Panik => ("Programmfehler", "Ein Teil der ZePoBox ist auf einen Fehler gelaufen. Die Stelle ist im Bericht vermerkt."),

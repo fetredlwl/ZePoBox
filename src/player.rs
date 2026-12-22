@@ -75,8 +75,8 @@ pub enum SpotifyCmd {
     Track(u32),
     /// Während einer Ansage leiser (true), danach zurück
     Duck(bool),
-    /// Soloist neu starten (neuer Schlüssel aus der Eltern-Seite)
-    Restart,
+    /// Soloist neu starten (neuer Schlüssel, oder die Eltern wollen es)
+    Restart(crate::diagnose::ereignis::Neustart),
 }
 
 #[derive(Debug, Clone)]

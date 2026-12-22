@@ -238,7 +238,7 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
       ) +
       card(
         'Startseite',
-        sw('sort_start', 'Kind darf die Startseite sortieren', 'Lange auf ein Cover drücken, dann mit den Pfeilen an seinen Platz schieben. „A–Z“ sortiert wieder alphabetisch. Neues kommt nach vorne.'),
+        sw('sort_start', 'Kind darf die Startseite sortieren', 'Lange auf ein Cover drücken, dann an seinen Platz ziehen. „A–Z“ sortiert wieder alphabetisch. Neues kommt nach vorne.'),
       ) +
       card(
         'Hintergrund-Abfragen',

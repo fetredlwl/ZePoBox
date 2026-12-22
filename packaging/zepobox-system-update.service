@@ -1,0 +1,15 @@
+# Aktualisiert die Pakete des Betriebssystems. Läuft einmal und endet.
+# Der Benutzer zepobox darf genau diesen Dienst starten (polkit-Regel aus install.sh), sonst nichts.
+
+[Unit]
+Description=ZePoBox: Betriebssystem aktualisieren
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/zepobox/system-update.sh
+TimeoutStartSec=2h
+# Die Musik soll dabei weiterlaufen
+Nice=15
+IOSchedulingClass=idle

@@ -104,6 +104,7 @@ const PAGES = {
   einrichten: { parent: 'start', title: 'Box einrichten', icon: 'check', render: pageSetup },
   aussehen: { parent: 'einstellungen', title: 'Aussehen', icon: 'pal', sub: 'Farben am Display', render: pageTheme },
   ansicht: { parent: 'einstellungen', title: 'Ansicht', icon: 'grid', sub: 'Bühne, Scrollleiste, Kopfzeile', render: mehr.pageView },
+  startbilder: { parent: 'einstellungen', title: 'Start- und Wartungsbilder', icon: 'image', sub: 'Beim Hochfahren, Update und Ausschalten', render: mehr.pageBoot },
   texte: { parent: 'einstellungen', title: 'Texte auf dem Display', icon: 'text', sub: 'Limit, Ruhezeit, QR-Code für Eltern', render: mehr.pageTexts },
   display: { parent: 'einstellungen', title: 'Display & Bedienung', icon: 'display', sub: 'Helligkeit, Rubriken, Haltezeiten, Podcasts', render: pageDisplay },
   displaylive: { parent: 'einstellungen', title: 'Display live', icon: 'eye', sub: 'Was die Box gerade zeigt', render: mehr.pageLive },
@@ -112,7 +113,7 @@ const PAGES = {
   bluetooth: { parent: 'einstellungen', title: 'Bluetooth', icon: 'bt', sub: 'Kopfhörer koppeln', render: pageBt },
   sprachausgabe: { parent: 'einstellungen', title: 'Sprachausgabe', icon: 'text', sub: 'Stimme, Ansagen, Durchsagen, Namen', render: mehr.pageSpeech },
   autoaus: { parent: 'einstellungen', title: 'Automatisch ausschalten', icon: 'moon', sub: 'Ohne Wiedergabe, Display', render: pageAutoOff },
-  neustart: { parent: 'einstellungen', title: 'Neu starten & Ausschalten', icon: 'power', sub: 'Die ganze Box', render: pagePower },
+  neustart: { parent: 'einstellungen', title: 'Neu starten & Ausschalten', icon: 'power', sub: 'Die Box, Spotify oder nur das Display', render: pagePower },
   wlan: { parent: 'einstellungen', title: 'WLAN', icon: 'wifi', sub: 'Netze und Adresse der Box', render: pageWifi },
   passwort: { parent: 'einstellungen', title: 'Passwort & Anmeldung', icon: 'lock', sub: 'Passwort, angemeldete Geräte', render: mehr.pageSecurity },
   https: { parent: 'einstellungen', title: 'Verschlüsselung (HTTPS)', icon: 'lock', sub: 'Zertifikat, sichere Verbindung', render: pageHttps },
@@ -125,7 +126,7 @@ const PAGES = {
   homeassistant: { parent: 'einstellungen', title: 'Home Assistant', icon: 'home2', sub: 'Anzeigen und steuern in Home Assistant', render: pageHa },
 }
 const GROUPS = [
-  ['Display', ['aussehen', 'ansicht', 'texte', 'display', 'suche', 'displaylive']],
+  ['Display', ['aussehen', 'ansicht', 'startbilder', 'texte', 'display', 'suche', 'displaylive']],
   ['Audio', ['lautstaerke', 'bluetooth', 'sprachausgabe']],
   ['Strom', ['autoaus', 'neustart']],
   ['Netzwerk', ['wlan']],
@@ -2024,7 +2025,8 @@ async function pageDisplay(main) {
       <div class="field"><label for="night-to">Bis</label><select class="input" id="night-to">${hours(d.night_to)}</select></div>
       ${slider('nightBright', 'Helligkeit am Abend', d.night_brightness, 10, 100, 5)}`) +
     card('Rubriken am Display', `${CATS.map(([id, name]) => `<div class="row"><span class="lbl"><b>${name}</b><small>${d.hidden.includes(id) ? 'ausgeblendet' : 'wird gezeigt'}</small></span><label class="switch"><input type="checkbox" data-cat="${id}" ${d.hidden.includes(id) ? '' : 'checked'} aria-label="${name} zeigen"><span></span></label></div>`).join('')}
-      <small class="help">Ausgeblendete Rubriken sieht das Kind nicht mehr; die Einträge bleiben in der Bibliothek. Eine Rubrik bleibt immer.</small>`) +
+      <small class="help">Ausgeblendete Rubriken sieht das Kind nicht mehr; die Einträge bleiben in der Bibliothek. Eine Rubrik bleibt immer.</small>
+      <div id="start-cat-box"></div>`) +
     card('Haltezeiten & Fortsetzen', `${slider('resume', 'Einträge unter „Weiterhören“', d.resume_count, 1, 99, 1, (v) => String(v))}
       ${slider('listHold', 'Haltezeit für die Titelliste', d.list_hold, 5, 50, 5, tenths)}<small class="help">So lange das Cover im Player gedrückt halten, bis die Titelliste aufgeht.</small>
       ${slider('setHold', 'Haltezeit für den Einstellungszugang', d.settings_hold, 10, 100, 10, tenths)}<small class="help">So lange das WLAN-Zeichen oben rechts drücken, bis die Einstellungen aufgehen.</small>`) +
@@ -2047,6 +2049,15 @@ async function pageDisplay(main) {
   $('#night-on').onchange = (e) => save({ night_dim: e.target.checked })
   $('#night-from').onchange = (e) => save({ night_from: Number(e.target.value) })
   $('#night-to').onchange = (e) => save({ night_to: Number(e.target.value) })
+  // „Startet mit“: nur sichtbare Rubriken; bei einer einzigen gibt es nichts zu wählen
+  const drawStart = () => {
+    const shown = CATS.filter(([id]) => !d.hidden.includes(id))
+    const now = shown.some(([id]) => id === d.start_category) ? d.start_category : shown[0][0]
+    $('#start-cat-box').innerHTML = shown.length < 2 ? '' : `<div class="field"><label for="start-cat">Startet mit</label><select class="input" id="start-cat">${shown.map(([id, name]) => `<option value="${id}" ${id === now ? 'selected' : ''}>${name}</option>`).join('')}</select><small class="help">Diese Rubrik ist offen, wenn das Display startet.</small></div>`
+    const el = $('#start-cat')
+    if (el) el.onchange = () => save({ start_category: el.value })
+  }
+  drawStart()
   const boxes = $$('[data-cat]', main)
   for (const el of boxes)
     el.onchange = async () => {
@@ -2056,6 +2067,7 @@ async function pageDisplay(main) {
         return toast('Eine Rubrik muss bleiben.', 'info')
       }
       await save({ hidden })
+      drawStart()
       el.closest('.row').querySelector('small').textContent = el.checked ? 'wird gezeigt' : 'ausgeblendet'
     }
 }
@@ -2094,6 +2106,18 @@ async function pageTheme(main) {
 async function pagePower(main) {
   main.innerHTML = card('', `<p class="help">Die ganze Box. Was gerade läuft, merkt sie sich.</p>
     <div class="btns"><button class="btn primary" id="reboot">${icon('sync', 18)}Neu starten</button><button class="btn danger" id="off">${icon('power', 18)}Ausschalten</button></div>`)
+    + card('Display & Dienste', `<div class="rows">
+      <div class="entry"><span class="lbl"><b>Spotify neu starten</b><small>Wenn Spotify hängt. Was über Spotify läuft, hört auf; in etwa zehn Sekunden ist es wieder bereit.</small></span><button class="btn" id="re-spotify">Starten</button></div>
+      <div class="entry"><span class="lbl"><b>Display und Player neu starten</b><small>Nur das Programm, nicht die ganze Box. Dauert ein paar Sekunden.</small></span><button class="btn" id="re-app">Starten</button></div></div>`)
+  $('#re-spotify').onclick = async () => {
+    const r = await api('/api/control', { method: 'POST', body: { action: 'restart_spotify' } })
+    toast(r.ok ? 'Spotify startet neu' : errText(r), r.ok ? 'ok' : 'info')
+  }
+  $('#re-app').onclick = () =>
+    confirmSheet('Display und Player neu starten', 'Was gerade läuft, hört kurz auf. Diese Seite ist ein paar Sekunden nicht erreichbar.', 'Neu starten', async () => {
+      const r = await api('/api/control', { method: 'POST', body: { action: 'restart_app' } })
+      toast(r.ok ? 'Startet neu' : errText(r), r.ok ? 'ok' : 'info')
+    }, false)
   $('#reboot').onclick = () => confirmSheet('Neu starten', 'Die Box jetzt neu starten?', 'Neu starten', () => api('/api/control', { method: 'POST', body: { action: 'reboot' } }), false)
   $('#off').onclick = () => confirmSheet('Ausschalten', 'Die Box jetzt ausschalten? Einschalten geht dann nur an der Box.', 'Ausschalten', () => api('/api/control', { method: 'POST', body: { action: 'poweroff' } }))
 }
@@ -2243,15 +2267,52 @@ async function pageAbout(main) {
   }
 }
 
+// Betriebssystem (Pakete von Raspberry Pi OS), Karte unter „Updates“
+async function systemUpdateCard(box) {
+  const r = await api('/api/system-update')
+  if (!box.isConnected) return
+  if (!r.ok) {
+    box.innerHTML = ''
+    return
+  }
+  const s = r.body
+  const busy = s.zustand === 'laeuft'
+  const text = {
+    laeuft: note('Wird gerade aktualisiert. Bitte die Box nicht vom Strom trennen. Du kannst die Seite verlassen.'),
+    fertig: note('Das Betriebssystem ist aktualisiert. Starte die Box jetzt einmal neu.'),
+    fehler: note('Das hat nicht geklappt. Woran es lag, steht in der Ausgabe. Du kannst es einfach noch einmal versuchen.', true),
+    fehlt: note('Dafür braucht die Box erst die neueste ZePoBox-Version.'),
+  }
+  box.innerHTML = card('Betriebssystem', `<p class="help">Aktualisiert die Pakete des Systems (apt). Dauert auf älteren Raspberry Pis bis zu 30 Minuten; die Box läuft dabei weiter. Danach neu starten.</p>
+    ${text[s.zustand] || ''}
+    ${s.ausgabe.length ? `<pre class="log-box" id="sys-log">${esc(s.ausgabe.join('\n'))}</pre>` : ''}
+    <div class="btns">${s.zustand === 'fertig' ? `<button class="btn primary" id="sys-reboot">${icon('sync', 18)}Box neu starten</button>` : ''}<button class="btn" id="sys-go" ${busy || s.zustand === 'fehlt' ? 'disabled' : ''}>${icon('download', 18)}${busy ? 'Läuft …' : 'Betriebssystem aktualisieren'}</button></div>`)
+  const log = $('#sys-log', box)
+  if (log) log.scrollTop = log.scrollHeight
+  $('#sys-reboot', box)?.addEventListener('click', () => confirmSheet('Neu starten', 'Die Box jetzt neu starten?', 'Neu starten', () => api('/api/control', { method: 'POST', body: { action: 'reboot' } }), false))
+  $('#sys-go', box).onclick = () =>
+    confirmSheet('Betriebssystem aktualisieren', 'Das dauert einige Minuten. Bitte die Box solange nicht vom Strom trennen.', 'Aktualisieren', async () => {
+      const r = await api('/api/system-update', { method: 'POST' })
+      if (!r.ok) return toast(errText(r), 'info')
+      systemUpdateCard(box)
+    }, false)
+  if (busy) setTimeout(() => box.isConnected && systemUpdateCard(box), 3000)
+}
+
 async function pageUpdates(main) {
+  main.innerHTML = '<div id="upd-box"></div><div id="sys-box"></div>'
+  systemUpdateCard($('#sys-box', main))
+  await zepoboxUpdateCard($('#upd-box', main))
+}
+async function zepoboxUpdateCard(main) {
   main.innerHTML = card('', '<p class="help">Frage GitHub nach einer neuen Version …</p>')
   const r = await api('/api/update')
   if (!r.ok) throw new Error(errText(r))
   const u = r.body
-  main.innerHTML = card('', `${kv([['Installiert', u.installed], ['Neueste', u.latest || '–'], ['Erschienen', u.published ? new Date(u.published).toLocaleString('de-DE') : '–']])}
+  main.innerHTML = card('ZePoBox', `${kv([['Installiert', u.installed], ['Neueste', u.latest || '–'], ['Erschienen', u.published ? new Date(u.published).toLocaleString('de-DE') : '–']])}
     ${!u.reachable ? note('GitHub ist gerade nicht erreichbar. Ist die Box online?', true) : !u.latest ? note('Es gibt noch keine veröffentlichte Version.') : u.broken ? note('Diese Version lief auf deiner Box nicht. Sie ist von selbst zur vorigen zurückgekehrt. Am besten auf die nächste Version warten.', true) : u.available ? note('Eine neue Version ist da.') : note('Die Box ist auf dem neuesten Stand.')}
     <div class="btns">${u.available ? `<button class="btn primary" id="upd">${icon('download', 18)}Jetzt aktualisieren</button>` : ''}<button class="btn" id="chk">Nochmal prüfen</button></div>`)
-  $('#chk').onclick = () => pageUpdates(main)
+  $('#chk').onclick = () => zepoboxUpdateCard(main)
   $('#upd')?.addEventListener('click', () =>
     confirmSheet('Aktualisieren', 'Die Box lädt die neue Version und startet das Programm neu. Was gerade läuft, hört kurz auf.', 'Aktualisieren', async () => {
       const r = await api('/api/update', { method: 'POST' })

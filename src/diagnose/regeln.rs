@@ -129,7 +129,7 @@ impl Beobachter {
             Ereignis::SoloistAnmeldung { angemeldet } => {
                 if *angemeldet {
                     self.war_angemeldet = true;
-                    self.heilung_geklappt(&mut r, t, |b| b == Befund::SpotifyAbsturz || b == Befund::SpotifyWsAbbruch);
+                    self.heilung_geklappt(&mut r, t, |b| matches!(b, Befund::SpotifyAbsturz | Befund::SpotifyWsAbbruch | Befund::SpotifyHaengt));
                 } else if self.war_angemeldet {
                     self.war_angemeldet = false;
                     self.melde(&mut r, Befund::SpotifyNichtAngemeldet, None, t, z);
@@ -146,6 +146,11 @@ impl Beobachter {
                     self.heilung_ergebnis(&mut r, t, false);
                     self.heile(&mut r, t, Befund::SpotifyBefehlOhneAntwort, Massnahme::SoloistNeustart);
                 }
+            }
+            Ereignis::SoloistHaengt { .. } => {
+                let q = self.laeuft.map(|(_, q)| q).filter(|q| q.spotify());
+                self.melde(&mut r, Befund::SpotifyHaengt, q, t, z);
+                self.heile(&mut r, t, Befund::SpotifyHaengt, Massnahme::SoloistNeustart);
             }
             Ereignis::SoloistWeiterhoerenHing => self.melde(&mut r, Befund::SpotifyWeiterhoerenHing, None, t, z),
             Ereignis::SoloistLaden { ergebnis } if *ergebnis != super::ereignis::Laden::Ok => {
@@ -369,7 +374,7 @@ pub fn ursache(b: Befund, t: u64, letzte: &VecDeque<(u64, Ereignis)>, z: &Zustan
     }
     match b {
         Befund::TonStumm => return (Ursache::TonAusgang, Sicher::Mittel),
-        Befund::SpotifyBefehlOhneAntwort => return (Ursache::SoloistHaengt, Sicher::Mittel),
+        Befund::SpotifyBefehlOhneAntwort | Befund::SpotifyHaengt => return (Ursache::SoloistHaengt, Sicher::Mittel),
         Befund::StoppUnerwartet | Befund::StartOhneTon if gab(60_000, &|e| matches!(e, Ereignis::SoloistEnde { .. } | Ereignis::SoloistWsGetrennt { .. })) => {
             return (Ursache::SoloistFehler, Sicher::Mittel);
         }
@@ -413,6 +418,17 @@ mod tests {
         let r = b.tick(603_100, &z);
         assert_eq!(befunde(&r), vec![Befund::StoppUnerwartet]);
         assert_eq!(r.befunde[0].ursache, Ursache::Unklar);
+    }
+
+    #[test]
+    fn haengender_player_wird_befund_und_heilung() {
+        use crate::diagnose::ereignis::Haengt;
+        let (mut b, z) = (Beobachter::default(), z());
+        let r = b.ereignis(50_000, &Ereignis::SoloistHaengt { wie: Haengt::Stumm }, &z);
+        assert_eq!((r.befunde[0].b, r.befunde[0].ursache), (Befund::SpotifyHaengt, Ursache::SoloistHaengt));
+        assert_eq!(r.ereignisse, vec![Ereignis::Heilung { fuer: Befund::SpotifyHaengt, massnahme: Massnahme::SoloistNeustart }]);
+        let r = b.ereignis(58_000, &Ereignis::SoloistAnmeldung { angemeldet: true }, &z);
+        assert!(matches!(r.ereignisse[..], [Ereignis::HeilungErgebnis { geholfen: true, .. }]));
     }
 
     #[test]

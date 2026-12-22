@@ -11,16 +11,11 @@ Was die ZePoBox schon kann, steht in der [Funktionsliste](funktionsliste.md).
 | **Eigenes Theme** mit eigenem Hintergrundbild (abdunkeln, Schrift hell/dunkel, Akzentfarbe, Schriftart, Schriftgröße) | 19 feste Themes | mittel |
 | **67 Themes**, darunter die Kinderwelten (Weltraum, Unterwasser, Feuerwehr, Pferdehof …) | 19 Themes: Sonnenhof, Weltkugel und die Farb-Themes. Bilder des Forks nur, soweit sie weitergegeben werden dürfen | groß |
 | Theme **coverflow** (schräge Cover, Vollbild per Wischgeste, Namen ein/aus) | Bühne oder drei gleich große Cover | mittel |
-| **Start- und Wartungsbilder**: 15 Startbilder oder zufällig, Wartungsbild, eigenes Foto, Vorschau | beim Hochfahren bleibt das Display dunkel, bis die Startseite kommt | mittel, nur auf der Box zu prüfen |
-| **„Startet mit“**: welcher Reiter nach dem Einschalten offen ist | immer der erste sichtbare | klein |
-| **Betriebssystem aktualisieren** auf der Seite Updates | neue Pakete nur mit einer neuen SD-Karte | mittel |
 | **Update-Kanäle** (Stabil, Beta, Entwicklung) | nur der Entwicklungsstand | klein |
 | **Backup vor jedem Update** von selbst (die drei neuesten bleiben) | das vorige Programm kommt von selbst zurück, wenn das neue nicht läuft; Einstellungen sichert man von Hand | klein |
 | **Neuigkeiten**: was eine Version bringt | nur Kennung und Datum der Version | klein |
 | **Support-Infos** zum Kopieren (ohne Passwörter und Konten) | Diagnose-Datei und Protokolle zum Herunterladen | klein |
-| **WLAN-Wächter**: verbindet neu, wenn das WLAN hängt | macht NetworkManager; ob das reicht, zeigt die Diagnose | klein |
 | **Stromsparen des USB-WLAN-Sticks** aus/an, Treiber wählen | Vorgabe des Systems | klein |
-| **Sortieren durch Ziehen** am Display | Pfeile links/rechts (einfacher zu treffen) | – |
 | **Ein-/Ausschalter**: LED-Pin und LED-Helligkeit | nur die Haltezeit des Tasters | klein |
 
 ## 2. Entfällt (entschieden am 20.12.2026)
@@ -56,6 +51,12 @@ Rückkehr zur vorigen Version nach einem missglückten Update.
 
 | Datum | Neu in der ZePoBox |
 |---|---|
+| 22.12.2026 | Start- und Wartungsbilder: 24 eigene Szenen mit dem Namen der Box, zufällig (bis alle dran waren) oder fest, eigenes Foto, Vorschau; auch bei Update, Neustart und Ausschalten |
+| 22.12.2026 | „Startet mit“: welcher Reiter nach dem Einschalten offen ist |
+| 22.12.2026 | Betriebssystem aktualisieren (Seite Updates) |
+| 22.12.2026 | WLAN-Wächter: verbindet neu, wenn das WLAN hängt |
+| 22.12.2026 | Spotify repariert sich, wenn es hängt, und spielt an derselben Stelle weiter; „Spotify neu starten“ und „Display und Player neu starten“ von Hand |
+| 22.12.2026 | Sortieren durch Ziehen am Display (die Pfeile gibt es weiter) |
 | 22.12.2026 | Speicherplatz der SD-Karte unter „Über die Box“, mit Hinweis, wenn die Box nicht die ganze Karte nutzt |
 | 22.12.2026 | Verschlüsselung (HTTPS) samt Zertifikat der Box und eigenem Zertifikat; Spotify-Anmeldung direkt über die Box; Stimme von Google; Probe und Durchsage melden, wenn Google nicht erreichbar ist |
 | 22.12.2026 | Cover suchen, eigene Cover, Ansicht, Texte auf dem Display, Podcast-Hörstand, Protokolle, Display live, Geräteliste |

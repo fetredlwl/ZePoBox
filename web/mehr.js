@@ -408,28 +408,128 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       card('Unabhängigkeit', '<p class="help">ZePoBox ist ein unabhängiges Projekt. Es ist nicht mit Spotify, der ARD, Apple oder anderen hier genannten Anbietern verbunden und wird von ihnen weder unterstützt noch autorisiert. Alle genannten Marken gehören ihren jeweiligen Inhabern.</p>')
   }
 
+  /* ---------- Start- und Wartungsbilder ---------- */
+
+  const ANLASS = [['start', 'Start'], ['update', 'Update'], ['neustart', 'Neustart'], ['aus', 'Aus']]
+  // Foto im Browser verkleinern: weniger zu übertragen, und die Drehung aus dem Handy stimmt
+  async function shrinkPhoto(file) {
+    try {
+      const img = await createImageBitmap(file)
+      const f = Math.min(1, 1600 / Math.max(img.width, img.height))
+      const c = document.createElement('canvas')
+      c.width = Math.round(img.width * f)
+      c.height = Math.round(img.height * f)
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
+      return (await new Promise((done) => c.toBlob(done, 'image/jpeg', 0.9))) || file
+    } catch {
+      return file
+    }
+  }
+  async function pageBoot(main) {
+    const [st, r] = [await loadSettings(), await api('/api/bilder')]
+    if (!r.ok) throw new Error(errText(r))
+    const scenes = r.body.szenen
+    const d = { start_picture: 'zufall', maintenance_picture: 'gleich', ...st.display }
+    let photo = r.body.foto
+    let stamp = Date.now()
+    let kind = 'start'
+    const src = (id) => (id === 'eigenes' ? `/api/bilder/eigenes.jpg?t=${stamp}` : `/api/bilder/${id}.svg`)
+    const save = async (change) => {
+      const saved = await saveSettings({ display: { ...d, ...change } })
+      if (saved) Object.assign(d, saved.display)
+      draw()
+    }
+    // Was die Vorschau zeigt: bei „zufällig“ irgendeine Szene
+    let sample = scenes[Math.floor(Math.random() * scenes.length)].id
+    const shownScene = () => {
+      const m = d.maintenance_picture
+      if (kind !== 'start' && m !== 'gleich' && (m !== 'eigenes' || photo)) return m
+      if (d.start_picture === 'zufall' || (d.start_picture === 'eigenes' && !photo)) return sample
+      return d.start_picture
+    }
+    const tile = (id, name, inner) => `<button class="theme-tile" data-pic="${id}" aria-pressed="${d.start_picture === id}"><span class="tp">${inner}</span><span class="tl"><b>${esc(name)}</b></span>${d.start_picture === id ? `<span class="tick">${icon('check', 16)}</span>` : ''}</button>`
+    function draw() {
+      main.innerHTML =
+        card(
+          'Vorschau',
+          `<img class="boot-preview" id="boot-img" src="/api/bilder-vorschau?bild=${shownScene()}&anlass=${kind}&t=${stamp}" alt="So sieht es am Display aus">
+          ${seg('boot-kind', ANLASS, kind)}
+          <small class="help">Der Name der Box steht mit im Bild. Ändern: Einstellungen › Über die Box.</small>`,
+        ) +
+        card(
+          'Startbild',
+          `<p class="help">Zu sehen, während die Box hochfährt. „Zufällig“ zeigt jedes Mal ein anderes, bis alle dran waren.</p>
+          <div class="themes">${tile('zufall', 'Zufällig', `<span class="boot-mix">${scenes.slice(0, 4).map((s) => `<img src="${src(s.id)}" alt="" loading="lazy">`).join('')}</span>`)}
+          ${photo ? tile('eigenes', 'Eigenes Foto', `<img src="${src('eigenes')}" alt="" loading="lazy">`) : ''}
+          ${scenes.map((s) => tile(s.id, s.name, `<img src="${src(s.id)}" alt="" loading="lazy">`)).join('')}</div>
+          <div class="btns"><label class="btn">${icon('image', 18)}${photo ? 'Anderes Foto' : 'Eigenes Foto'}<input type="file" accept="image/*" id="boot-file" hidden></label>${photo ? `<button class="btn danger" id="boot-del">Foto löschen</button>` : ''}</div>`,
+        ) +
+        card(
+          'Wartungsbild',
+          `<p class="help">Bei Update, Neustart und beim Ausschalten.</p>
+          <div class="field"><label for="boot-maint">Bild</label><select class="input" id="boot-maint">${[['gleich', 'Wie das Startbild'], ...(photo ? [['eigenes', 'Eigenes Foto']] : []), ...scenes.map((s) => [s.id, s.name])].map(([v, l]) => `<option value="${v}" ${v === d.maintenance_picture ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`,
+        )
+      onSeg(main, 'boot-kind', (v) => {
+        kind = v
+        draw()
+      })
+      for (const el of $$('[data-pic]', main))
+        el.onclick = () => {
+          if (el.dataset.pic === 'zufall') sample = scenes[Math.floor(Math.random() * scenes.length)].id
+          kind = 'start'
+          save({ start_picture: el.dataset.pic })
+        }
+      $('#boot-maint', main).onchange = (e) => {
+        if (kind === 'start') kind = 'update'
+        save({ maintenance_picture: e.target.value })
+      }
+      $('#boot-file', main).onchange = async (e) => {
+        const file = e.target.files?.[0]
+        if (!file) return
+        toast('Foto wird übertragen …', 'info')
+        const res = await fetch('/api/bilder-foto', { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF': app.csrf }, body: await shrinkPhoto(file) }).catch(() => null)
+        if (!res?.ok) return toast((await res?.json().catch(() => null))?.error || 'Das hat nicht geklappt.', 'info')
+        photo = true
+        stamp = Date.now()
+        kind = 'start'
+        save({ start_picture: 'eigenes' })
+      }
+      $('#boot-del', main)?.addEventListener('click', async () => {
+        const res = await api('/api/bilder-foto', { method: 'DELETE' })
+        if (!res.ok) return toast(errText(res), 'info')
+        photo = false
+        const change = {}
+        if (d.start_picture === 'eigenes') change.start_picture = 'zufall'
+        if (d.maintenance_picture === 'eigenes') change.maintenance_picture = 'gleich'
+        save(change)
+      })
+    }
+    draw()
+  }
+
   /* ---------- Suche in den Einstellungen ---------- */
 
   // Was auf den Seiten steht (Wort für die Suche → Seite)
   const FIND = {
     aussehen: 'Theme|Farben|Hintergrund',
     ansicht: 'Cover-Flow|Bühne|Drei Cover nebeneinander|Scrollleiste|Kopfzeile|Player-Fläche',
+    startbilder: 'Startbild|Bootscreen|Wartungsbild|Bild beim Ausschalten|Eigenes Foto|Zufälliges Bild',
     texte: 'Limit erreicht|Ruhezeit-Text|QR-Code für Eltern|Countdown',
-    display: 'Helligkeit|Abends dunkler|Rubriken ausblenden|Weiterhören: Anzahl der Einträge|Haltezeit Titelliste|Haltezeit Einstellungen|Podcasts weiterhören|Neue Folgen markieren|Hörstand zeigen|Hängenden Titel neu laden',
+    display: 'Helligkeit|Abends dunkler|Rubriken ausblenden|Startet mit|Weiterhören: Anzahl der Einträge|Haltezeit Titelliste|Haltezeit Einstellungen|Podcasts weiterhören|Neue Folgen markieren|Hörstand zeigen|Hängenden Titel neu laden',
     displaylive: 'Bild vom Display|Screenshot',
     suche: 'Lupe|Wünsche aus Spotify|Einzelne Songs|Playlists anlegen|Podcasts für Kinder|Radio für Kinder|Startseite sortieren',
     lautstaerke: 'Maximum (Hörschutz)|Beim Start auf festen Wert setzen|Lautstärke beim Einschalten',
     bluetooth: 'Kopfhörer koppeln|Automatisch verbinden',
     sprachausgabe: 'Stimme|Google|Restzeit ansagen|Ruhezeit ansagen|Ende des Schlaftimers ansagen|Durchsagen und Vorlagen|Gong|Namen vorlesen',
     autoaus: 'Ausschalten nach|Display aus nach|Taster gedrückt halten',
-    neustart: 'Neu starten|Ausschalten',
+    neustart: 'Neu starten|Ausschalten|Spotify neu starten|Display neu starten',
     wlan: 'Netz hinzufügen|Netzname (SSID)|WPS|Gespeicherte Netze|Eingebautes WLAN',
     homeassistant: 'Koppeln|Schlüssel',
     https: 'Zertifikat|SSL|Nur sichere Verbindung|Adresse für Links',
     passwort: 'Passwort ändern|Anmeldung verlangen|Angemeldete Geräte|Alle anderen abmelden',
     zustand: 'Temperatur|Unterspannung|SD-Karte|Fehlerberichte|Problem melden|Diagnose-Datei',
     ueber: 'Name der Box|Version|IP-Adresse|Speicherplatz',
-    updates: 'Neue Version',
+    updates: 'Neue Version|Betriebssystem aktualisieren|apt',
     backup: 'Sichern|Einspielen|Zurücksetzen auf Werkseinstellungen|Bibliothek leeren',
     protokolle: 'Log|Fehlersuche|Ausführliches Protokoll',
     rechtliches: 'Lizenzen|Datenschutz',
@@ -477,5 +577,5 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     }
   }
 
-  return { pageSpeech, pageView, pageTexts, pageLive, pageSecurity, pageLogs, pageLegal, wireFind, sw, seg, onSeg }
+  return { pageSpeech, pageView, pageBoot, pageTexts, pageLive, pageSecurity, pageLogs, pageLegal, wireFind, sw, seg, onSeg }
 }

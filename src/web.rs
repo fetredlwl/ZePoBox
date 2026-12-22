@@ -29,6 +29,7 @@ use crate::net::{self, Net};
 use crate::remote::{PlaytimeCmd, Remote, Shared};
 use crate::state::{self, State as BoxState};
 
+mod bilder;
 mod mehr;
 mod suche;
 mod tls;
@@ -283,6 +284,8 @@ async fn control(State(web): Ctx, headers: HeaderMap, Json(b): Json<ControlBody>
         },
         "reboot" => Remote::Power(true),
         "poweroff" => Remote::Power(false),
+        "restart_spotify" => Remote::RestartSpotify(crate::diagnose::ereignis::Neustart::Eltern),
+        "restart_app" => Remote::RestartApp,
         _ => return bad("Unbekannter Befehl"),
     };
     let _ = web.remote.send(cmd);
@@ -986,7 +989,7 @@ async fn set_spotify_key(State(web): Ctx, headers: HeaderMap, Json(b): Json<KeyB
         return internal(e);
     }
     log::info!("Neuer Soloist-Schlüssel gespeichert");
-    let _ = web.remote.send(Remote::RestartSpotify);
+    let _ = web.remote.send(Remote::RestartSpotify(crate::diagnose::ereignis::Neustart::NeuerSchluessel));
     ok()
 }
 
@@ -1222,6 +1225,23 @@ async fn start_update(State(web): Ctx, headers: HeaderMap) -> Response {
             ok()
         }
         Ok(s) => internal(format!("systemctl start zepobox-update: {s}")),
+        Err(e) => internal(e),
+    }
+}
+
+async fn get_system_update(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    Json(crate::system_update::stand(web.config.simulate).await).into_response()
+}
+
+async fn start_system_update(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    match crate::system_update::starten(web.config.simulate).await {
+        Ok(()) => ok(),
         Err(e) => internal(e),
     }
 }
@@ -1745,10 +1765,15 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/info", get(get_info))
         .route("/api/name", post(set_name))
         .route("/api/update", get(get_update).post(start_update))
+        .route("/api/system-update", get(get_system_update).post(start_system_update))
         .route("/api/logs", get(mehr::get_logs).post(mehr::set_debug))
         .route("/api/speech", get(mehr::get_speech).post(mehr::try_speech))
         .route("/api/cover", post(mehr::put_cover).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
         .route("/api/cover/{name}", get(mehr::get_cover))
+        .route("/api/bilder", get(bilder::liste))
+        .route("/api/bilder/{name}", get(bilder::datei))
+        .route("/api/bilder-vorschau", get(bilder::vorschau))
+        .route("/api/bilder-foto", post(bilder::foto_neu).delete(bilder::foto_weg).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
         .route("/api/cover-suche", post(mehr::search_cover))
         .route("/api/cover-holen", post(mehr::take_cover))
         .route("/api/display/bild", get(mehr::display_picture))
@@ -2028,7 +2053,7 @@ mod tests {
         assert!(headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-ancestors 'none'"));
         assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         // Alles andere nur angemeldet
-        for (method, path) in [("GET", "/api/state"), ("GET", "/api/media"), ("GET", "/api/backup"), ("GET", "/api/logs"), ("GET", "/api/wifi"), ("GET", "/api/info"), ("GET", "/api/suche"), ("GET", "/api/suche/playlists"), ("GET", "/api/speech"), ("GET", "/api/display/bild"), ("GET", "/api/sessions"), ("GET", "/api/cover/0123456789abcdef.jpg")] {
+        for (method, path) in [("GET", "/api/state"), ("GET", "/api/media"), ("GET", "/api/backup"), ("GET", "/api/logs"), ("GET", "/api/wifi"), ("GET", "/api/info"), ("GET", "/api/bilder"), ("GET", "/api/bilder/burg.svg"), ("GET", "/api/bilder-vorschau?bild=burg&anlass=aus"), ("DELETE", "/api/bilder-foto"), ("GET", "/api/system-update"), ("GET", "/api/suche"), ("GET", "/api/suche/playlists"), ("GET", "/api/speech"), ("GET", "/api/display/bild"), ("GET", "/api/sessions"), ("GET", "/api/cover/0123456789abcdef.jpg")] {
             assert_eq!(send(&b, req(method, path, None, None, None)).await.0, StatusCode::UNAUTHORIZED, "{path}");
         }
         let fake = "ab".repeat(32);

@@ -111,6 +111,12 @@ pub struct DisplayConfig {
     pub night_brightness: u8,
     /// Rubriken, die das Display nicht zeigt (`audiobook`, `music`, `other`)
     pub hidden: Vec<String>,
+    /// „Startet mit“: diese Rubrik ist nach dem Einschalten offen (ausgeblendet oder leer: die erste sichtbare)
+    pub start_category: String,
+    /// Bild beim Hochfahren: `zufall` (jedes Mal ein anderes), `eigenes` (Foto) oder eine Szene aus src/bilder.rs
+    pub start_picture: String,
+    /// Bild bei Update, Neustart und Ausschalten: `gleich` (wie beim Start), `eigenes` oder eine Szene
+    pub maintenance_picture: String,
     /// Spotify-Titel, die bei 0:00 stehen bleiben, von selbst neu laden
     pub stall_retry: bool,
     /// Bühne (großes Cover in der Mitte); aus: drei gleich große Cover nebeneinander
@@ -290,6 +296,9 @@ impl Default for DisplayConfig {
     fn default() -> Self {
         DisplayConfig { brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40,
             hidden: Vec::new(),
+            start_category: "audiobook".into(),
+            start_picture: crate::bilder::ZUFALL.into(),
+            maintenance_picture: crate::bilder::GLEICH.into(),
             stall_retry: true,
             stage: true,
             auto_read: false,
@@ -326,6 +335,14 @@ impl DisplayConfig {
             self.episode_new_days = 7;
         }
         self.texts = self.texts.cleaned();
+        if !crate::media::CATEGORIES.contains(&self.start_category.as_str()) {
+            self.start_category = "audiobook".into();
+        }
+        for (picture, standard) in [(&mut self.start_picture, crate::bilder::ZUFALL), (&mut self.maintenance_picture, crate::bilder::GLEICH)] {
+            if picture != crate::bilder::EIGENES && !crate::bilder::gibt_es(picture) {
+                *picture = standard.into();
+            }
+        }
         self.hidden.retain(|c| crate::media::CATEGORIES.contains(&c.as_str()));
         self.hidden.sort();
         self.hidden.dedup();
@@ -703,6 +720,11 @@ impl Config {
     }
 
     /// Eigene Cover der Eltern
+    /// Startbilder: das nächste (fertig gemalt) und das eigene Foto
+    pub fn bilder_dir(&self) -> PathBuf {
+        self.data_dir.join("bilder")
+    }
+
     pub fn own_cover_dir(&self) -> PathBuf {
         self.data_dir.join("cover")
     }

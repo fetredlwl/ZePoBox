@@ -48,8 +48,12 @@ pub enum Remote {
     Power(bool),
     /// Der Einmal-Link vom Display wurde benutzt: QR-Code schließen
     LinkUsed,
-    /// Soloist neu starten (neuer Schlüssel)
-    RestartSpotify,
+    /// Soloist neu starten: neuer Schlüssel, oder die Eltern wollen es (dann hört auf, was läuft)
+    RestartSpotify(crate::diagnose::ereignis::Neustart),
+    /// Nur das Programm der Box neu starten (Display und Wiedergabe), nicht die ganze Box
+    RestartApp,
+    /// Das eigene Startbild hat sich geändert
+    StartPicture,
     /// Weiterhören-Stellen aus einem Backup übernehmen
     RestoreState(Box<crate::state::State>),
     /// Home Assistant: Kopplung am Display zeigen (oder schließen)

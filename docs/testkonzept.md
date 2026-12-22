@@ -77,7 +77,8 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 3. **jede Seite** aus `PAGES` öffnen: zeigt Inhalt, keine Fehlermeldung, kein JavaScript-Fehler, keine Antwort 5xx;
 4. Abläufe: Eintrag umbenennen und zurück (Speichern mit Stand), Helligkeit speichern, +15 min, Durchsage,
    Spotify-Einrichtung sichtbar, Wünsche freigeben/ablehnen/widerrufen, Ansicht, Displaytexte, Sprachausgabe, Verschlüsselung (unpassendes Zertifikat, Adresse für Links),
-   eigenes Cover, Auswahl der Folgen, Suche in den Einstellungen, Geräteliste;
+   eigenes Cover, Auswahl der Folgen, Suche in den Einstellungen, Geräteliste, „Startet mit“, Startbilder (Auswahl, Foto),
+   Spotify neu starten, Betriebssystem aktualisieren;
 5. Schutz: ohne CSRF 403, zu groß abgewiesen, ohne Anmeldung 401, fremder Host 421;
 6. Abmelden, danach gilt die Sitzung nicht mehr.
 
@@ -87,7 +88,7 @@ Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als B
 
 | Bereich | Prüfen |
 |---|---|
-| Start | Startbild, Startseite in unter 30 s, kein `UiHaengt` im Bericht |
+| Start | Startbild mit dem Namen der Box (jedes Mal ein anderes, kaum schwarz), Startseite in unter 30 s, kein `UiHaengt` im Bericht |
 | Display | kein Flackern bei 100 %, Helligkeit 40 % und zurück, abends dunkler zur eingestellten Stunde, Display aus/an durch Berühren |
 | Bedienung | Reiter, Bühne wischen, Albumliste, Player (Pause, Titel, spulen, lauter/leiser bis zum Maximum), Weiterhören nach Neustart |
 | Ton | Lautsprecher, Bluetooth-Kopfhörer koppeln, Hörschutz mit Kopfhörer |
@@ -99,8 +100,9 @@ Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als B
 | Verschlüsselung | Zertifikat auf dem Handy installieren, Seite über https ohne Warnung, Umleitung an und wieder aus |
 | Sprachausgabe | Probe anhören, dieselbe Ansage ohne Internet noch einmal, Durchsage bei laufender Musik (leiser bzw. Pause und weiter), Restzeit-Ansage |
 | Eigene Cover | Foto vom Handy hochladen, erscheint am Display |
-| Update | Update auf der Eltern-Seite, danach läuft die neue Version, Box startet bei geänderten Boot-Einstellungen selbst neu |
-| Strom | Ausschalten am MupiHAT-Taster, automatisch aus ohne Wiedergabe |
+| Update | Update auf der Eltern-Seite (Wartungsbild bleibt bis zum Neustart stehen), Betriebssystem aktualisieren, danach läuft die neue Version, Box startet bei geänderten Boot-Einstellungen selbst neu |
+| Selbsthilfe | Router kurz aus: WLAN kommt von selbst wieder; „Spotify neu starten“ während ein Album läuft |
+| Strom | Tschüss-Bild; Ausschalten am MupiHAT-Taster, automatisch aus ohne Wiedergabe |
 | Home Assistant | koppeln, steuern, Ansage, Kamera zeigt nie Codes |
 | Diagnose | Zustand-Seite grün, „Problem jetzt melden“ kommt an (nur auf der echten Box) |
 
