@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::search::Hit;
+use crate::spotify_api::{self, ApiError};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Keys {
@@ -36,6 +37,9 @@ pub fn load(path: &Path) -> Option<Keys> {
 static TOKEN: Mutex<Option<(String, String, Instant)>> = Mutex::new(None);
 
 pub async fn token(http: &reqwest::Client, keys: &Keys) -> Result<String, String> {
+    if spotify_api::simulated() {
+        return Ok("erfunden".into());
+    }
     if let Some((id, token, until)) = TOKEN.lock().expect("token").as_ref()
         && *id == keys.client_id
         && Instant::now() < *until
@@ -66,34 +70,32 @@ pub async fn token(http: &reqwest::Client, keys: &Keys) -> Result<String, String
     Ok(token)
 }
 
+/// Eine Anfrage an den Katalog (Suche, Alben, Songs) mit den Zugangsdaten der Eltern
+pub async fn catalog(http: &reqwest::Client, keys: &Keys, path: &str) -> Result<Value, ApiError> {
+    let first = token(http, keys).await.map_err(ApiError::Other)?;
+    match spotify_api::get(http, &first, path).await {
+        // Zugang abgelaufen: einmal neu anmelden
+        Err(ApiError::Unauthorized) => {
+            forget_token();
+            let again = token(http, keys).await.map_err(ApiError::Other)?;
+            spotify_api::get(http, &again, path).await
+        }
+        r => r,
+    }
+}
+
 /// Suchen: Künstler, Alben (Hörspiele), Playlists und Podcasts. Spotify gibt je Art höchstens 10 heraus.
 pub async fn search(http: &reqwest::Client, keys: &Keys, term: &str) -> Result<Vec<Hit>, String> {
-    for attempt in 0..2 {
-        let token = token(http, keys).await?;
-        let res = http
-            .get("https://api.spotify.com/v1/search")
-            .bearer_auth(&token)
-            .query(&[("q", term), ("type", "artist,album,playlist,show"), ("market", "DE"), ("limit", "10")])
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-            .map_err(|_| "Spotify ist nicht erreichbar. Ist die Box mit dem Internet verbunden?".to_string())?;
-        match res.status().as_u16() {
-            200 => {
-                let body = res.bytes().await.map_err(|_| "Spotify hat nicht fertig geantwortet.".to_string())?;
-                return parse(&body).map_err(|_| "Spotify hat unverständlich geantwortet.".to_string());
-            }
-            // Zugang abgelaufen: einmal neu anmelden
-            401 if attempt == 0 => *TOKEN.lock().expect("token") = None,
-            403 => return Err("Spotify lässt die Suche mit diesem Konto nicht zu. Hat das Konto Spotify Premium?".into()),
-            429 => return Err("Spotify bremst gerade. Bitte in einer Minute noch einmal suchen.".into()),
-            other => {
-                log::warn!("Spotify-Suche: {other}");
-                return Err("Die Spotify-Suche hat nicht geklappt. Bitte später noch einmal versuchen.".into());
-            }
+    let query = spotify_api::query(&[("q", term), ("type", "artist,album,playlist,show"), ("market", "DE"), ("limit", "10")]);
+    match catalog(http, keys, &format!("/search?{query}")).await {
+        Ok(v) => Ok(hits(&v)),
+        Err(ApiError::Forbidden) => Err("Spotify lässt die Suche mit diesem Konto nicht zu. Hat das Konto Spotify Premium?".into()),
+        Err(e @ (ApiError::Blocked(_) | ApiError::Offline)) => Err(e.text()),
+        Err(e) => {
+            log::warn!("Spotify-Suche: {}", e.text());
+            Err("Die Spotify-Suche hat nicht geklappt. Bitte später noch einmal versuchen.".into())
         }
     }
-    Err("Die Spotify-Suche hat nicht geklappt.".into())
 }
 
 pub fn forget_token() {
@@ -107,7 +109,7 @@ pub async fn check(http: &reqwest::Client, keys: &Keys) -> Result<(), String> {
 }
 
 /// Ein mittelgroßes Bild (Spotify schickt 640, 300 und 64 Pixel, das größte zuerst)
-fn cover(images: &Value) -> String {
+pub fn cover(images: &Value) -> String {
     let list = images.as_array().cloned().unwrap_or_default();
     let fitting = list.iter().rfind(|i| i["width"].as_u64().is_none_or(|w| w >= 200)).or(list.first());
     fitting.and_then(|i| i["url"].as_str()).filter(|u| u.starts_with("https://")).unwrap_or_default().to_string()
@@ -130,8 +132,7 @@ fn hit(item: &Value, sub: String, category: &str) -> Option<Hit> {
 }
 
 /// Antwort von `/v1/search` → Treffer: erst die drei passendsten Künstler, dann Alben, Playlists, Podcasts
-pub fn parse(body: &[u8]) -> anyhow::Result<Vec<Hit>> {
-    let v: Value = serde_json::from_slice(body)?;
+pub fn hits(v: &Value) -> Vec<Hit> {
     let items = |kind: &str| v[kind]["items"].as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();
     for a in items("artists").iter().take(3) {
@@ -153,7 +154,7 @@ pub fn parse(body: &[u8]) -> anyhow::Result<Vec<Hit>> {
     for s in items("shows").iter().filter(|s| s.is_object()) {
         out.extend(hit(s, "Podcast bei Spotify".into(), "audiobook"));
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
@@ -177,7 +178,7 @@ mod tests {
           "playlists":{"items":[null,{"name":"Gute Nacht","uri":"spotify:playlist:c3","owner":{"display_name":"Jemand"},"images":[{"url":"http://unsicher.example/x"}]}]},
           "shows":{"items":[{"name":"Wissen fuer Kinder","uri":"spotify:show:d4","images":[{"url":"https://i.example/s"}]}]}
         }"#;
-        let hits = parse(body).unwrap();
+        let hits = hits(&serde_json::from_slice(body).unwrap());
         let titles: Vec<&str> = hits.iter().map(|h| h.title.as_str()).collect();
         assert_eq!(titles, ["Erfundene Bande", "Folge 1: Der Test", "Gute Nacht", "Wissen fuer Kinder"]);
         assert_eq!(hits[0].cover, "https://i.example/300");

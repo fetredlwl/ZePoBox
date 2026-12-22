@@ -33,6 +33,65 @@ pub struct Config {
     pub diagnose: DiagnoseConfig,
     /// Helligkeit und Bedienung am Display (Eltern-Seite › Display & Bedienung)
     pub display: DisplayConfig,
+    /// Suche am Display (Eltern-Seite › Suche am Display)
+    pub search: SearchConfig,
+}
+
+/// Suche am Display und was das Kind darf (wie „Suche am Display“ im Fork; ab Werk alles aus)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SearchConfig {
+    /// Lupe auf der Startseite
+    pub display: bool,
+    /// „Nur in der Suche“: Sachen freigeben, die das Kind selbst holen kann
+    pub pool: bool,
+    /// Bei Spotify suchen und wünschen
+    pub wishes: bool,
+    /// Einzelne Songs wünschen (für eine Playlist des eigenen Kontos)
+    pub tracks: bool,
+    /// Kachel „Playlists“
+    pub playlists: bool,
+    pub playlist_create: bool,
+    pub playlist_delete: bool,
+    pub playlists_per_day: u8,
+    /// Podcasts bzw. Radiosender für Kinder ohne Freigabe holen
+    pub podcasts: bool,
+    pub radio: bool,
+    /// Das Kind darf die Startseite sortieren
+    pub sort_start: bool,
+    /// Abstand der Hintergrund-Anfragen an Spotify in Sekunden
+    pub background_seconds: u32,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        SearchConfig {
+            display: false,
+            pool: false,
+            wishes: false,
+            tracks: false,
+            playlists: false,
+            playlist_create: false,
+            playlist_delete: false,
+            playlists_per_day: 5,
+            podcasts: false,
+            radio: false,
+            sort_start: false,
+            background_seconds: 15,
+        }
+    }
+}
+
+impl SearchConfig {
+    pub fn clamped(mut self) -> SearchConfig {
+        self.playlists_per_day = self.playlists_per_day.clamp(1, 20);
+        self.background_seconds = self.background_seconds.clamp(5, 300);
+        // (Songs gibt es nur mit den Wünschen, Anlegen und Löschen nur mit der Kachel „Playlists“)
+        self.tracks &= self.wishes;
+        self.playlist_create &= self.playlists;
+        self.playlist_delete &= self.playlist_create;
+        self
+    }
 }
 
 /// Helligkeit, abends dunkler, Rubriken ausblenden (wie „Display & Bedienung“ im Fork)
@@ -48,11 +107,13 @@ pub struct DisplayConfig {
     pub night_brightness: u8,
     /// Rubriken, die das Display nicht zeigt (`audiobook`, `music`, `other`)
     pub hidden: Vec<String>,
+    /// Spotify-Titel, die bei 0:00 stehen bleiben, von selbst neu laden
+    pub stall_retry: bool,
 }
 
 impl Default for DisplayConfig {
     fn default() -> Self {
-        DisplayConfig { brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40, hidden: Vec::new() }
+        DisplayConfig { brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40, hidden: Vec::new(), stall_retry: true }
     }
 }
 
@@ -123,6 +184,8 @@ pub struct ParentSettings {
     pub diagnose_gefragt: bool,
     /// Helligkeit und Bedienung am Display
     pub display: DisplayConfig,
+    /// Suche am Display
+    pub search: SearchConfig,
 }
 
 impl Default for ParentSettings {
@@ -142,6 +205,7 @@ impl ParentSettings {
             diagnose_senden: c.diagnose.senden,
             diagnose_gefragt: c.diagnose.gefragt,
             display: c.display.clone(),
+            search: c.search.clone(),
         }
     }
 
@@ -155,6 +219,7 @@ impl ParentSettings {
             self.theme = crate::themes::DEFAULT.into();
         }
         self.display = self.display.clamped();
+        self.search = self.search.clamped();
         self
     }
 }
@@ -250,6 +315,7 @@ impl Default for Config {
             theme: crate::themes::DEFAULT.into(),
             diagnose: DiagnoseConfig::default(),
             display: DisplayConfig::default(),
+            search: SearchConfig::default(),
         }
     }
 }
@@ -343,6 +409,8 @@ impl Config {
                 self.theme = p.theme;
                 self.diagnose = DiagnoseConfig { senden: p.diagnose_senden, gefragt: p.diagnose_gefragt };
                 self.display = p.display;
+                self.search = p.search;
+                crate::soloist::set_stall_retry(self.display.stall_retry);
             }
             Err(e) => log::warn!("settings.json unlesbar: {e}"),
         }
@@ -430,7 +498,7 @@ mod tests {
 
     #[test]
     fn display_brightness_and_evening() {
-        let d = DisplayConfig { brightness: 80, night_dim: true, night_from: 19, night_to: 7, night_brightness: 30, hidden: vec![] };
+        let d = DisplayConfig { brightness: 80, night_dim: true, night_from: 19, night_to: 7, night_brightness: 30, ..DisplayConfig::default() };
         assert_eq!(d.brightness_at(12), 80);
         assert_eq!(d.brightness_at(19), 30);
         assert_eq!(d.brightness_at(2), 30);

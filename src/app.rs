@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 mod settings;
+mod suche;
 mod wizard;
 
 use crate::auth::Auth;
@@ -22,6 +23,7 @@ use crate::ha::Ha;
 use crate::playtime::{self, Playtime};
 use crate::remote::{Control, PlaytimeCmd, Remote, Shared, Snapshot};
 use settings::{SettingsMsg, SettingsState};
+use suche::{SearchMsg, SearchUi};
 use wizard::Wizard;
 use crate::covers::{self, Covers};
 use crate::episodes::{self, Episode, Show};
@@ -69,6 +71,8 @@ struct OpenList {
 
 enum Internal {
     Settings(SettingsMsg),
+    /// Suche am Display
+    Search(SearchMsg),
     ShowLoaded { item: String, result: Result<Show, String> },
     CoverUrl { item: String, url: String },
     /// Fertig geladene Cover (alle, die gerade zusammen ankamen: einmal neu zeichnen statt für jedes)
@@ -102,6 +106,11 @@ pub struct App {
     category: usize,
     home: Vec<Artist>,
     list: Option<OpenList>,
+    /// Wohin die Albumliste zurückführt (Startseite oder Suche)
+    list_back: Screen,
+    /// Vorrat, Wünsche, Playlists des Kindes, Reihenfolge der Startseite
+    suche: Arc<crate::suche::Suche>,
+    search: SearchUi,
     /// Einträge der Seite „Weiterhören“
     resume_page: Vec<String>,
     screen: Screen,
@@ -155,10 +164,19 @@ pub struct Links {
     pub net: Net,
     pub bt: Bt,
     pub ha: Arc<Ha>,
+    pub suche: Arc<crate::suche::Suche>,
 }
 
-pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command>, command_tx: UnboundedSender<Command>, links: Links) {
-    let Links { auth, shared, remote: mut remote_rx, net, bt, ha } = links;
+/// Was die Hauptschleife abhört
+struct Inbox {
+    events: UnboundedReceiver<EngineEvent>,
+    internal: UnboundedReceiver<Internal>,
+    covers: UnboundedReceiver<(String, Option<PathBuf>)>,
+    remote: UnboundedReceiver<Remote>,
+}
+
+fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
+    let Links { auth, shared, remote, net, bt, ha, suche } = links;
     let media = MediaList::load(&config.media_file()).unwrap_or_else(|e| {
         log::error!("Medienliste: {e:#}");
         MediaList::default()
@@ -166,9 +184,9 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
     let state = State::load(&config.state_file());
     let setup = crate::setup::Setup::load(&config);
     let http = episodes::http_client();
-    let (events_tx, mut events) = unbounded_channel();
-    let (internal_tx, mut internal) = unbounded_channel();
-    let (cover_tx, mut cover_rx) = unbounded_channel();
+    let (events_tx, events) = unbounded_channel();
+    let (internal_tx, internal) = unbounded_channel();
+    let (cover_tx, cover_rx) = unbounded_channel();
 
     let spotify = if !config.spotify.enabled {
         let _ = events_tx.send(EngineEvent::Spotify(SpotifyState::Off));
@@ -191,18 +209,9 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
     };
     let mpv = if config.simulate { crate::sim::spawn_mpv(events_tx.clone()) } else { mpv::spawn(config.mpv_socket(), events_tx.clone()) };
 
-    // Ein-/Aus-Taster
-    {
-        let tx = command_tx.clone();
-        let power = config.power.clone();
-        tokio::spawn(system::watch_power_button(power, move || {
-            let _ = tx.send(Command::PowerButton);
-        }));
-    }
-
     let playtime = Playtime::load(&config.playtime_file(), &config.playtime_state_file());
     let history_file = config.history_file();
-    let mut app = App {
+    let app = App {
         covers: Covers::new(config.cover_dir(), http.clone(), cover_tx),
         volume: config.volume.start,
         config,
@@ -219,6 +228,9 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
         category: 0,
         home: Vec::new(),
         list: None,
+        list_back: Screen::Home,
+        suche,
+        search: SearchUi::default(),
         resume_page: Vec::new(),
         screen: Screen::Home,
         player_back: Screen::Home,
@@ -249,6 +261,16 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
         last_history_save: Instant::now(),
         diag_tipp: None,
     };
+    (app, Inbox { events, internal, covers: cover_rx, remote })
+}
+
+pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command>, command_tx: UnboundedSender<Command>, links: Links) {
+    // Ein-/Aus-Taster
+    let power = config.power.clone();
+    tokio::spawn(system::watch_power_button(power, move || {
+        let _ = command_tx.send(Command::PowerButton);
+    }));
+    let (mut app, Inbox { mut events, mut internal, covers: mut cover_rx, remote: mut remote_rx }) = build(config, ui, links);
     app.start().await;
 
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -261,6 +283,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
             Some(ev) = events.recv() => app.on_event(ev),
             Some(msg) = internal.recv() => match msg {
                 Internal::Settings(msg) => app.on_settings(msg).await,
+                Internal::Search(msg) => app.on_search(msg),
                 Internal::Update(newer) => app.setup_update_result(newer),
                 Internal::UpdateEnded(failed) => app.update_ended(failed),
                 other => app.on_internal(other),
@@ -316,6 +339,7 @@ impl App {
         self.refresh_net();
         self.refresh_bt();
         self.push_output();
+        self.search_reload();
         self.wizard_start();
         self.publish();
     }
@@ -330,7 +354,7 @@ impl App {
     fn build_home(&mut self) {
         let categories = self.categories();
         self.category = self.category.min(categories.len().saturating_sub(1));
-        self.home = categories.get(self.category).map(|c| self.media.artists(c)).unwrap_or_default();
+        self.home = categories.get(self.category).map(|c| self.sorted_home(c, self.media.artists(c))).unwrap_or_default();
     }
 
     fn push_categories(&self) {
@@ -385,7 +409,8 @@ impl App {
         entries
     }
 
-    fn open_list(&mut self, artist: Artist) {
+    fn open_list(&mut self, artist: Artist, from: Screen) {
+        self.list_back = from;
         for id in &artist.items {
             if let Some(item) = self.media.item(id).cloned()
                 && item.source.has_episodes()
@@ -563,8 +588,26 @@ impl App {
             self.set_display(true);
             return;
         }
+        if !matches!(cmd, Command::SortStart | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_)) {
+            let sorting = self.search.sorting;
+            self.sort_end();
+            // („Zurück“ beim Sortieren: nur fertig)
+            if sorting && matches!(cmd, Command::Back) {
+                return;
+            }
+        }
         match cmd {
             Command::Wake => {}
+            Command::Search => self.search_open_page(),
+            Command::SearchField => self.search_field(),
+            Command::SearchKey(k) => self.search_key(&k),
+            Command::SearchTap(i) => self.search_tap(i),
+            Command::SearchButton => self.search_button(),
+            Command::SearchNearEnd(i) => self.search_near_end(i),
+            Command::SortStart => self.sort_start(),
+            Command::SortMove(from, to) => self.sort_move(from, to),
+            Command::SortDone => self.sort_end(),
+            Command::SortReset => self.sort_reset(),
             Command::Category(i) => {
                 if i < self.categories().len() && i != self.category {
                     self.category = i;
@@ -578,7 +621,7 @@ impl App {
                 let item = artist.items.first().and_then(|id| self.media.item(id)).cloned();
                 match item {
                     Some(item) if artist.standalone && !item.source.has_episodes() => self.play_item(&item.id, false, Screen::Home),
-                    Some(_) => self.open_list(artist),
+                    Some(_) => self.open_list(artist, Screen::Home),
                     None => {}
                 }
             }
@@ -642,6 +685,8 @@ impl App {
                     self.go(Screen::Wifi);
                 }
                 Screen::Wifi | Screen::Bluetooth => self.open_settings(),
+                Screen::Search => self.search_back(),
+                Screen::List => self.go(self.list_back),
                 // (während der Einrichtung führt kein Weg an ihr vorbei)
                 _ if self.setup_active() => {}
                 _ => self.go(Screen::Home),
@@ -974,22 +1019,51 @@ impl App {
 
     /// Neue Medienliste oder Einstellungen von der Eltern-Seite
     async fn reload(&mut self) {
+        let tab = self.categories().get(self.category).copied();
         self.config.apply_parent_settings();
         self.ui.send(UiMsg::Theme(crate::themes::find(&self.config.theme).id));
         self.apply_volume().await;
         match MediaList::load(&self.config.media_file()) {
-            Ok(media) => self.media = media,
+            Ok(media) => self.media = MediaList { extra: std::mem::take(&mut self.media.extra), ..media },
             Err(e) => log::warn!("Medienliste: {e:#}"),
         }
+        // Reiter, offene Liste und die Stelle darin bleiben, solange es sie noch gibt (auch das Kind selbst ändert
+        // die Liste, wenn es in der Suche etwas holt)
+        self.category = tab.and_then(|t| self.categories().iter().position(|c| *c == t)).unwrap_or(0);
         self.build_home();
         self.push_categories();
-        self.push_home(true);
-        if matches!(self.screen, Screen::List | Screen::Resume) {
-            self.list = None;
-            self.go(Screen::Home);
+        self.push_home(false);
+        self.refresh_list();
+        if self.screen == Screen::Resume {
+            self.build_resume_page();
+            self.push_resume();
         }
+        self.search_reload();
         self.prefetch_covers();
         self.publish();
+    }
+
+    /// Die offene Albumliste nach einer Änderung der Bibliothek; ist nichts mehr darin, zurück
+    fn refresh_list(&mut self) {
+        let Some(old) = self.list.as_ref().map(|l| l.artist.clone()) else { return };
+        let artist = if old.standalone {
+            old.items.iter().all(|id| self.media.item(id).is_some()).then_some(old)
+        } else {
+            self.categories().into_iter().flat_map(|c| self.media.artists(c)).filter(|a| !a.standalone && a.name == old.name).max_by_key(|a| a.items.iter().filter(|i| old.items.contains(i)).count())
+        };
+        match artist {
+            Some(artist) => {
+                let entries = self.build_entries(&artist);
+                self.list = Some(OpenList { artist, entries });
+                self.push_list(false);
+            }
+            None => {
+                self.list = None;
+                if self.screen == Screen::List {
+                    self.go(self.list_back);
+                }
+            }
+        }
     }
 
     /// Zustand für die Eltern-Seite ablegen
@@ -1305,7 +1379,7 @@ impl App {
     fn on_internal(&mut self, msg: Internal) {
         match msg {
             // (kommen in der Hauptschleife zu on_settings bzw. setup_update_result)
-            Internal::Settings(_) | Internal::Update(_) | Internal::UpdateEnded(_) => {}
+            Internal::Settings(_) | Internal::Search(_) | Internal::Update(_) | Internal::UpdateEnded(_) => {}
             Internal::ShowLoaded { item, result } => {
                 match result {
                     Ok(show) => {
@@ -1365,6 +1439,7 @@ impl App {
                     match self.screen {
                         Screen::List => self.push_list(false),
                         Screen::Resume => self.push_resume(),
+                        Screen::Search => self.push_search(None),
                         _ => {}
                     }
                 }
@@ -1473,6 +1548,7 @@ impl App {
             return;
         }
         self.update_brightness();
+        self.search_tick();
         if self.speaking_until.is_some_and(|t| Instant::now() >= t) {
             self.speaking_until = None;
             self.ui.send(UiMsg::Speaking(String::new()));

@@ -17,6 +17,9 @@ pub const CATEGORIES: [&str; 3] = ["audiobook", "music", "other"];
 pub struct MediaList {
     #[serde(default)]
     pub items: Vec<MediaItem>,
+    /// Aus der Suche angespielt, ohne auf der Startseite zu stehen (wird nie gespeichert)
+    #[serde(skip)]
+    pub extra: Vec<MediaItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +40,21 @@ pub struct MediaItem {
     /// Von wem der Eintrag stammt: leer = von Hand, `spotify` = Smart-Sync oder Künstler-Abo (spotify_sync.rs)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sync: String,
+    /// Vom Kind über die Suche am Display geholt (suche.rs): nur solche Einträge darf es selbst entfernen
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kid: Option<Kid>,
+}
+
+/// Vom Kind geholt: wann, und woher
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kid {
+    /// Sekunden seit 1970
+    pub at: u64,
+    /// Nummer im Vorrat oder des Wunsches
+    pub pool: String,
+    /// Playlist des eigenen Kontos: das Kind darf Songs hinein- und herausnehmen
+    pub own: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -57,6 +75,21 @@ impl Source {
     pub fn has_episodes(&self) -> bool {
         matches!(self, Source::Podcast { .. } | Source::Ard { .. })
     }
+
+    /// Woran die Box dieselbe Sache wiedererkennt (`album:<Nummer>`, `podcast:<Adresse ohne http>`, …)
+    pub fn ident(&self) -> String {
+        match self {
+            Source::Spotify { uri } => uri.strip_prefix("spotify:").unwrap_or(uri).to_string(),
+            Source::Podcast { feed } => format!("podcast:{}", without_scheme(feed)),
+            Source::Ard { show } => format!("ard:{show}"),
+            Source::Radio { stream } => format!("radio:{}", without_scheme(stream)),
+        }
+    }
+}
+
+/// Adresse ohne `https://`: ein Feed ist mit http und https derselbe
+fn without_scheme(url: &str) -> &str {
+    url.split_once("://").map_or(url, |(_, rest)| rest).trim_end_matches('/')
 }
 
 /// Ein Cover auf der Startseite: ein Künstler mit seinen Einträgen oder ein einzelner Eintrag
@@ -67,6 +100,13 @@ pub struct Artist {
     pub items: Vec<String>,
     /// Eintrag ohne Künstler: spielt sofort (MuPiBox: Playlist oder Sender ohne Künstler)
     pub standalone: bool,
+}
+
+impl Artist {
+    /// Woran die Reihenfolge des Kindes ein Cover der Startseite wiedererkennt (start_order im Fork)
+    pub fn key(&self) -> String {
+        if self.standalone { format!("item:{}", self.items.first().map(String::as_str).unwrap_or_default()) } else { format!("artist:{}", self.name) }
+    }
 }
 
 impl MediaList {
@@ -100,7 +140,7 @@ impl MediaList {
     }
 
     pub fn item(&self, id: &str) -> Option<&MediaItem> {
-        self.items.iter().find(|i| i.id == id)
+        self.items.iter().chain(&self.extra).find(|i| i.id == id)
     }
 
     /// Kategorien mit Einträgen (die anderen Reiter blendet die MuPiBox aus)

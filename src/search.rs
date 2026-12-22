@@ -5,8 +5,8 @@
 //! noch Kategorie und Künstler wählen lassen.
 //!
 //! „Für Kinder“ (Vorgabe, wie in der MuPiBox): Podcasts nur aus Apples Rubriken für Kinder (ohne „Eltern“ und
-//! „Tiere“, ohne „explicit“), Radiosender nur mit einem Kinder-Stichwort bei radio-browser.info. Die ARD-Suche
-//! bleibt offen (dort gibt es kein verlässliches Merkmal). Dazu Vorschläge für Kinder, ohne Suchbegriff.
+//! „Tiere“, ohne „explicit“), Radiosender nur mit einem Kinder-Stichwort bei radio-browser.info. Sendungen der
+//! ARD nur aus der Rubrik „Für Kinder“ oder mit einem passenden Namen. Dazu Vorschläge für Kinder, ohne Suchbegriff.
 
 use std::time::Duration;
 
@@ -165,7 +165,7 @@ async fn podcast_suggestions(http: &reqwest::Client) -> anyhow::Result<Vec<Hit>>
             .await?;
         out = parse_apple(&body, true)?;
     }
-    if let Ok(ard_hits) = ard(http, "Kinder").await {
+    if let Ok(ard_hits) = ard_kids(http).await {
         for h in ard_hits.into_iter().take(10) {
             if !out.iter().any(|o| o.title.eq_ignore_ascii_case(&h.title)) {
                 out.push(h);
@@ -184,8 +184,11 @@ struct ArdAnswer {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ArdData {
     search: Option<ArdSearch>,
+    /// (alle Sendungen einer Rubrik)
+    program_sets: Option<ArdNodes>,
 }
 
 #[derive(Deserialize)]
@@ -208,6 +211,21 @@ struct ArdShow {
     number_of_elements: Option<u64>,
     image: Option<ArdImage>,
     publication_service: Option<ArdService>,
+    editorial_category_id: Option<String>,
+    last_item_added: Option<String>,
+}
+
+/// Rubrik „Für Kinder“ der ARD Audiothek
+const ARD_KIDS: &str = "42914714";
+/// … oder ein Name, der es sagt (wie im Fork)
+const ARD_KIDS_TITLE: [&str; 12] =
+    ["kind", "kids", "märchen", "gute-nacht", "sandmännchen", "betthupferl", "ohrenbär", "kakadu", "figarino", "checker", "mikado", "tigerente"];
+
+impl ArdShow {
+    fn for_kids(&self) -> bool {
+        let title = self.title.as_deref().unwrap_or_default().to_lowercase();
+        self.editorial_category_id.as_deref() == Some(ARD_KIDS) || ARD_KIDS_TITLE.iter().any(|w| title.contains(w))
+    }
 }
 
 #[derive(Deserialize)]
@@ -220,9 +238,19 @@ struct ArdService {
     title: Option<String>,
 }
 
-pub fn parse_ard(body: &[u8]) -> anyhow::Result<Vec<Hit>> {
+pub fn parse_ard(body: &[u8], kids: bool) -> anyhow::Result<Vec<Hit>> {
     let answer: ArdAnswer = serde_json::from_slice(body)?;
-    let shows = answer.data.and_then(|d| d.search).and_then(|s| s.program_sets).map(|p| p.nodes).unwrap_or_default();
+    let mut shows = match answer.data {
+        // (alle einer Rubrik: die mit den neuesten Folgen zuerst)
+        Some(ArdData { program_sets: Some(all), .. }) => {
+            let mut nodes = all.nodes;
+            nodes.sort_by(|a, b| b.last_item_added.cmp(&a.last_item_added));
+            nodes
+        }
+        Some(d) => d.search.and_then(|s| s.program_sets).map(|p| p.nodes).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    shows.retain(|s| !kids || s.for_kids());
     let mut out = Vec::new();
     for s in shows {
         let (Some(id), Some(title)) = (s.id, s.title) else { continue };
@@ -244,18 +272,32 @@ pub fn parse_ard(body: &[u8]) -> anyhow::Result<Vec<Hit>> {
     Ok(out)
 }
 
-async fn ard(http: &reqwest::Client, term: &str) -> anyhow::Result<Vec<Hit>> {
-    let query = "query($q: String, $limit: Int) { search(query: $q, limit: $limit) { programSets { nodes { id title numberOfElements image { url } publicationService { title } } } } }";
+const ARD_FIELDS: &str = "nodes { id title numberOfElements editorialCategoryId lastItemAdded image { url } publicationService { title } }";
+
+async fn ard(http: &reqwest::Client, term: &str, kids: bool) -> anyhow::Result<Vec<Hit>> {
+    let query = format!("query($q: String, $limit: Int) {{ search(query: $q, limit: $limit) {{ programSets {{ {ARD_FIELDS} }} }} }}");
+    ard_query(http, json!({ "query": query, "variables": { "q": term, "limit": 40 } }), kids).await
+}
+
+/// Alle Kindersendungen der ARD Audiothek, die mit den neuesten Folgen zuerst
+async fn ard_kids(http: &reqwest::Client) -> anyhow::Result<Vec<Hit>> {
+    let query = format!(
+        "query($cat: String) {{ programSets(first: 100, filter: {{ editorialCategoryId: {{ equalTo: $cat }}, numberOfElements: {{ greaterThan: 0 }} }}) {{ {ARD_FIELDS} }} }}"
+    );
+    ard_query(http, json!({ "query": query, "variables": { "cat": ARD_KIDS } }), true).await
+}
+
+async fn ard_query(http: &reqwest::Client, body: serde_json::Value, kids: bool) -> anyhow::Result<Vec<Hit>> {
     let body = http
         .post(ARD_ENDPOINT)
-        .json(&json!({ "query": query, "variables": { "q": term, "limit": 40 } }))
+        .json(&body)
         .timeout(Duration::from_secs(10))
         .send()
         .await?
         .error_for_status()?
         .bytes()
         .await?;
-    parse_ard(&body)
+    parse_ard(&body, kids)
 }
 
 // ---------- Radio (radio-browser.info) ----------
@@ -399,7 +441,7 @@ pub async fn search(http: &reqwest::Client, kind: Kind, term: &str, kids: bool) 
     }
     let found = match kind {
         Kind::Podcast => podcasts(http, &term, kids).await,
-        Kind::Ard => ard(http, &term).await,
+        Kind::Ard => ard(http, &term, kids).await,
         Kind::Radio => radio(http, &term, kids).await,
         // (braucht die Zugangsdaten: web.rs fragt spotify_search direkt)
         Kind::Spotify => return Err("Die Spotify-Suche ist noch nicht eingerichtet.".into()),
@@ -448,7 +490,7 @@ mod tests {
             {"id":"12345678","title":"Der erfundene Igel","numberOfElements":12,"image":{"url":"https://example.org/igel?w={width}"},"publicationService":{"title":"Beispielradio"}},
             {"id":"99","title":"Leer","numberOfElements":0},
             {"id":"../../etc","title":"B\u00f6se","numberOfElements":3}]}}}}"#;
-        let hits = parse_ard(body).unwrap();
+        let hits = parse_ard(body, false).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].sub, "Beispielradio · 12 Folgen");
         assert_eq!(hits[0].cover, "https://example.org/igel?w=600");

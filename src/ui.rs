@@ -79,6 +79,81 @@ pub enum Command {
     SetupName(String),
     /// Einrichtung: neuer QR-Code (noch ein Handy)
     SetupQr,
+    /// Lupe auf der Startseite
+    Search,
+    /// Suchfeld angetippt: Tastatur
+    SearchField,
+    /// Taste der Suche: ein Zeichen, oder BKSP, CLEAR, DIGITS, HIDE, OK
+    SearchKey(String),
+    SearchTap(usize),
+    /// Knopf oben auf der Künstlerseite
+    SearchButton,
+    /// Dieses Cover ist jetzt zu sehen (nahe am Ende: mehr holen)
+    SearchNearEnd(usize),
+    /// Cover lange gedrückt: sortieren
+    SortStart,
+    SortMove(usize, usize),
+    SortDone,
+    SortReset,
+}
+
+/// Zeichen in der Ecke eines Covers
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mark {
+    #[default]
+    None = 0,
+    /// freigegeben, noch nicht auf der Startseite
+    Plus = 1,
+    /// schon da
+    Check = 2,
+    /// zu wünschen
+    Star = 3,
+}
+
+/// Farbige Kachel mit Zeichen statt eines Covers
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tile {
+    pub icon: &'static str,
+    /// Fläche und Zeichen (0xAARRGGBB; None: Farben des Themes)
+    pub colors: Option<(u32, u32)>,
+    pub solid: bool,
+}
+
+impl Tile {
+    pub fn theme(icon: &'static str) -> Tile {
+        Tile { icon, colors: None, solid: false }
+    }
+
+    pub fn new(icon: &'static str, colors: (u32, u32)) -> Tile {
+        Tile { icon, colors: Some(colors), solid: false }
+    }
+}
+
+/// Die Seite der Suche (auch Künstler- und Eintragsseite)
+#[derive(Debug, Clone, Default)]
+pub struct SearchView {
+    /// Suchfeld statt Überschrift
+    pub field: bool,
+    pub title: String,
+    pub mode: String,
+    pub placeholder: String,
+    pub text: String,
+    /// Tastatur offen
+    pub keys: bool,
+    pub digits: bool,
+    /// Beschriftung der letzten Taste (leer: keine)
+    pub action: String,
+    pub items: Vec<StageData>,
+    /// Satz, wenn es keine Cover gibt
+    pub hint: String,
+    /// Zeile über den Covern
+    pub label: String,
+    /// Knopf oben rechts (leer: keiner)
+    pub button: String,
+    pub button_on: bool,
+    pub sortable: bool,
+    /// An diese Stelle springen (None: beim selben Cover bleiben)
+    pub at: Option<usize>,
 }
 
 /// Ein Cover auf der Bühne
@@ -91,6 +166,12 @@ pub struct StageData {
     /// Folge: so weit gehört (0…1), oder ganz
     pub progress: f32,
     pub done: bool,
+    /// Zweite Zeile unter dem Namen (Suche)
+    pub sub: String,
+    pub mark: Mark,
+    /// grau: geht gerade nicht
+    pub dim: bool,
+    pub tile: Option<Tile>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -143,6 +224,8 @@ pub enum Screen {
     Bluetooth = 7,
     /// Einrichtungsassistent einer neuen Box
     Setup = 8,
+    /// Suche am Display
+    Search = 9,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -257,6 +340,13 @@ pub enum UiMsg {
     SetupName(String),
     /// Spielzeit: Sperrbildschirm und Restzeit
     Playtime(LockView),
+    /// Lupe auf der Startseite? Darf das Kind sortieren?
+    SearchOn { search: bool, sort: bool },
+    Search(Box<SearchView>),
+    /// Sortieren: Leiste über der Kopfzeile, Pfeile am Cover
+    Sorting(bool),
+    /// Kurzer Satz oben (leer: weg)
+    Toast(String),
 }
 
 /// Was die Spielzeit am Display zeigt (wie die MuPiBox: Sperrbildschirm, Restzeit oben rechts)
@@ -385,6 +475,38 @@ fn keyboard(mode: u8) -> ModelRc<KeyRow> {
     )
 }
 
+/// Tastatur der Suche wie im Fork: Großbuchstaben, letzte Taste „Suchen“ bzw. „Anlegen“
+fn search_keyboard(digits: bool, action: &str) -> ModelRc<KeyRow> {
+    let rows: [&str; 4] = if digits {
+        ["1 2 3 4 5 6 7 8 9 0", "- . , ! ? ' & ( ) :", "DIGITS BKSP", "HIDE SPACE CLEAR OK"]
+    } else {
+        ["Q W E R T Z U I O P Ü", "A S D F G H J K L Ö Ä", "DIGITS Y X C V B N M ß BKSP", "HIDE SPACE CLEAR OK"]
+    };
+    let key = |k: &str| {
+        let (label, value, wide, special) = match k {
+            "DIGITS" => (if digits { "ABC" } else { "123" }, k, 1.5, true),
+            "BKSP" | "HIDE" | "CLEAR" => ("", k, 1.5, true),
+            "SPACE" => ("", " ", 5.0, false),
+            "OK" => (action, k, 2.5, false),
+            k => (k, k, 1.0, false),
+        };
+        Key { label: label.into(), value: value.into(), wide, special, active: value == "OK" }
+    };
+    model(rows.iter().map(|row| KeyRow { keys: model(row.split(' ').filter(|k| *k != "OK" || !action.is_empty()).map(key).collect()) }).collect())
+}
+
+/// Stelle nach einer Änderung der Liste: beim selben Cover (nach seinem Namen), sonst so nah wie möglich
+fn keep_index(old: &ModelRc<StageItem>, index: i32, new: &[StageData]) -> i32 {
+    use slint::Model;
+    let last = new.len().saturating_sub(1) as i32;
+    let name = usize::try_from(index).ok().and_then(|i| old.row_data(i)).map(|i| i.name);
+    let same = name.and_then(|n| {
+        // (gleiche Namen: das nächstgelegene)
+        new.iter().enumerate().filter(|(_, d)| d.name == n.as_str()).map(|(i, _)| i as i32).min_by_key(|i| (i - index).abs())
+    });
+    same.unwrap_or(index).clamp(0, last.max(0))
+}
+
 /// QR-Code als Bild: ein Bildpunkt je Modul (Slint vergrößert ihn ohne Weichzeichnen)
 pub fn qr_image(text: &str) -> Image {
     let Ok(qr) = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium) else { return Image::default() };
@@ -431,7 +553,24 @@ fn stage(items: Vec<StageData>) -> ModelRc<StageItem> {
             .into_iter()
             .map(|d| {
                 let (cover, has_cover) = image(&d.cover);
-                StageItem { name: d.name.into(), cover, has_cover, round: d.round, progress: d.progress, done: d.done }
+                let tile = d.tile.unwrap_or(Tile::theme(""));
+                let (fill, ink) = tile.colors.unwrap_or_default();
+                StageItem {
+                    name: d.name.into(),
+                    cover,
+                    has_cover,
+                    round: d.round,
+                    progress: d.progress,
+                    done: d.done,
+                    sub: d.sub.into(),
+                    mark: d.mark as i32,
+                    dim: d.dim,
+                    icon: tile.icon.into(),
+                    icon_solid: tile.solid,
+                    own_colors: tile.colors.is_some(),
+                    fill: slint::Color::from_argb_encoded(fill),
+                    ink: slint::Color::from_argb_encoded(ink),
+                }
             })
             .collect(),
     )
@@ -488,18 +627,18 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_category(active as i32);
         }
         UiMsg::Home { items, reset } => {
+            let index = if reset { 0 } else { keep_index(&w.get_home_items(), w.get_home_index(), &items) };
             w.set_home_items(stage(items));
-            if reset {
-                w.set_home_index(0);
-            }
+            w.set_home_index(index);
+            w.set_home_jump(w.get_home_jump().wrapping_add(1));
         }
         UiMsg::List { title, items, loading, reset } => {
             w.set_list_title(title.into());
+            let index = if reset { 0 } else { keep_index(&w.get_list_items(), w.get_list_index(), &items) };
             w.set_list_items(stage(items));
             w.set_list_loading(loading);
-            if reset {
-                w.set_list_index(0);
-            }
+            w.set_list_index(index);
+            w.set_list_jump(w.get_list_jump().wrapping_add(1));
         }
         UiMsg::Resume(items) => {
             w.set_resume_items(stage(items));
@@ -654,6 +793,41 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_form_focus(2);
         }
         UiMsg::Theme(id) => apply_theme(w, id),
+        UiMsg::SearchOn { search, sort } => {
+            w.set_search_on(search);
+            w.set_sort_on(sort);
+        }
+        UiMsg::Sorting(on) => w.set_sorting(on),
+        UiMsg::Toast(text) => w.set_toast_text(text.into()),
+        UiMsg::Search(v) => {
+            let index = match v.at {
+                Some(i) => (i as i32).clamp(0, v.items.len().saturating_sub(1) as i32),
+                None => keep_index(&w.get_search_items(), w.get_search_index(), &v.items),
+            };
+            // (die Tastatur nur neu aufbauen, wenn sich ihre Tasten ändern: sonst verlöre sie den Finger)
+            let kind = format!("{}|{}", v.digits, v.action);
+            if w.get_search_keys_kind() != kind.as_str() {
+                w.set_search_keyboard(search_keyboard(v.digits, &v.action));
+                w.set_search_keys_kind(kind.into());
+            }
+            w.set_search_field_on(v.field);
+            w.set_search_title(v.title.into());
+            w.set_search_mode(v.mode.into());
+            w.set_search_placeholder(v.placeholder.into());
+            w.set_search_text(v.text.into());
+            w.set_search_keys(v.keys);
+            w.set_search_hint(v.hint.into());
+            w.set_search_label(v.label.into());
+            w.set_search_button_text(v.button.into());
+            w.set_search_button_on(v.button_on);
+            w.set_search_sortable(v.sortable);
+            w.set_search_items(stage(v.items));
+            w.set_search_index(index);
+            if v.at.is_some() {
+                w.set_search_row_x(0.0);
+            }
+            w.set_search_jump(w.get_search_jump().wrapping_add(1));
+        }
         UiMsg::Playtime(v) => {
             w.set_lock_visible(v.locked);
             w.set_lock_quiet(v.quiet);
@@ -775,6 +949,16 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_setup_next, | | Command::SetupNext);
     on!(on_setup_choose_wifi, | | Command::SetupWifi);
     on!(on_setup_new_qr, | | Command::SetupQr);
+    on!(on_search, | | Command::Search);
+    on!(on_search_field, | | Command::SearchField);
+    on!(on_search_key, |k| Command::SearchKey(k.to_string()));
+    on!(on_search_open, |i| Command::SearchTap(i.max(0) as usize));
+    on!(on_search_button, | | Command::SearchButton);
+    on!(on_search_seen, |i| Command::SearchNearEnd(i.max(0) as usize));
+    on!(on_sort_start, | | Command::SortStart);
+    on!(on_sort_move, |a, b| Command::SortMove(a.max(0) as usize, b.max(0) as usize));
+    on!(on_sort_done, | | Command::SortDone);
+    on!(on_sort_reset, | | Command::SortReset);
     {
         let send = send.clone();
         let weak = w.as_weak();

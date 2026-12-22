@@ -1,7 +1,7 @@
 // Browser-Test der Eltern-Seite (Teil des Testkonzepts, docs/testkonzept.md, Ebene 4).
 //
 // Läuft gegen eine Box ohne Display im Simulationsmodus (`zepobox --ohne-display config.toml`), in GitHub Actions
-// bei jedem Build und am PC mit `tests/e2e/lauf.ps1`. Nur erfundene Daten (fixtures/media.json).
+// bei jedem Build und am PC mit `tests/e2e/lauf.sh`. Nur erfundene Daten (fixtures/).
 //
 // Umgebung: BASE (z. B. http://localhost:8099), LOGIN (der Teil „#login=…“ aus dem Protokoll der Box),
 // BROWSER (leer: Chromium von Playwright; „msedge“ oder „chrome“: der installierte Browser).
@@ -33,7 +33,9 @@ const page = await context.newPage()
 page.on('pageerror', (e) => fehler.push(`JavaScript-Fehler: ${e.message}`))
 page.on('console', (m) => {
   // (abgewiesene Anfragen 4xx gehören zu den Prüfungen; alles andere ist ein Fehler)
-  if (m.type() === 'error' && !/status of 4\d\d/.test(m.text())) fehler.push(`Konsole: ${m.text()}`)
+  // (die übergroße Anfrage unten: die Box darf die Leitung trennen, bevor alles gesendet ist)
+  const getrennt = m.location().url.endsWith('/api/media/resolve') && /ERR_CONNECTION/.test(m.text())
+  if (m.type() === 'error' && !getrennt && !/status of 4\d\d/.test(m.text())) fehler.push(`Konsole: ${m.text()}`)
 })
 page.on('response', (r) => {
   if (r.status() >= 500 && !r.url().includes('/api/diagnose/senden')) fehler.push(`Antwort ${r.status()}: ${new URL(r.url()).pathname}`)
@@ -122,6 +124,40 @@ try {
   await warte(800)
   pruefe((await toasts()).includes('sagt es gleich'), 'Start: Durchsage')
 
+  // Wünsche des Kindes: Hinweis am Start, einen freigeben, einen ablehnen, widerrufen
+  const zeige = async (id) => {
+    await page.evaluate((s) => (location.hash = `#/${s}`), id)
+    await warte(900)
+  }
+  const titel = () => page.evaluate(async () => (await (await fetch('/api/media')).json()).items.map((i) => i.title))
+  pruefe((await text()).includes('2 Wünsche warten'), 'Start: Hinweis auf offene Wünsche')
+  await zeige('wuensche')
+  await page.locator('.hit', { hasText: 'Lumi 9' }).locator('[data-w-yes]').click()
+  await warte(900)
+  pruefe((await titel()).includes('Lumi 9: Der Wunsch'), 'Wunsch freigegeben: steht auf der Startseite')
+  await page.locator('.hit', { hasText: 'Tilo 9' }).locator('[data-w-no]').click()
+  await warte(900)
+  pruefe((await text()).includes('Abgelehnt') && !(await titel()).includes('Tilo 9: Nicht dieses'), 'Wunsch abgelehnt')
+  await zeige('freigaben')
+  pruefe((await text()).includes('Lumi 9: Der Wunsch') && (await text()).includes('Vom Kind auf die Startseite geholt'), 'Freigabe steht im Vorrat und unter „Vom Kind geholt“')
+  await zeige('wuensche')
+  await page.locator('[data-w-revoke]').first().click()
+  await page.click('#c-yes')
+  await warte(900)
+  pruefe(!(await titel()).includes('Lumi 9: Der Wunsch'), 'Freigabe widerrufen: wieder von der Startseite')
+
+  // Suche am Display: Schalter hängen voneinander ab und werden gespeichert
+  await zeige('suche')
+  const schalter = async (key) => {
+    await page.locator(`label.switch:has([data-s="${key}"])`).click()
+    await warte(900)
+  }
+  pruefe(await page.locator('[data-s="tracks"]').isDisabled(), 'Songs erst nach „Wünsche aus Spotify“')
+  for (const key of ['display', 'pool', 'wishes', 'podcasts', 'sort_start']) await schalter(key)
+  const gesetzt = await page.evaluate(async () => (await (await fetch('/api/suche')).json()).settings)
+  pruefe(gesetzt.display && gesetzt.pool && gesetzt.wishes && gesetzt.podcasts && gesetzt.sort_start && !gesetzt.radio, 'Suche am Display: Schalter gespeichert')
+  pruefe(!(await page.locator('[data-s="tracks"]').isDisabled()), 'Songs lassen sich jetzt einschalten')
+
   // Spotify: ohne Zugangsdaten zeigt die Seite die Einrichtung der Suche
   await page.evaluate(() => (location.hash = '#/spotify'))
   await warte(1200)
@@ -130,11 +166,11 @@ try {
   // --- 5. Schutz der Schnittstellen (aus der angemeldeten Seite heraus)
   const schutz = await page.evaluate(async () => {
     const ohneCsrf = await fetch('/api/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"action":"stop"}' })
-    const zuGross = await fetch('/api/media/resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ link: 'x'.repeat(3_000_000) }) })
+    const zuGross = await fetch('/api/media/resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ link: 'x'.repeat(3_000_000) }) }).catch(() => ({ status: 'getrennt' }))
     return { ohneCsrf: ohneCsrf.status, zuGross: zuGross.status }
   })
   pruefe(schutz.ohneCsrf === 403, `Ändern ohne CSRF-Token abgewiesen (${schutz.ohneCsrf})`)
-  pruefe(schutz.zuGross === 413 || schutz.zuGross === 403, `zu große Anfrage abgewiesen (${schutz.zuGross})`)
+  pruefe([413, 403, 'getrennt'].includes(schutz.zuGross), `zu große Anfrage abgewiesen (${schutz.zuGross})`)
   // (eigener Zusammenhang: ohne die Anmeldung dieses Browsers)
   const fremd = await browser.newContext()
   const ohne = await fremd.request.get(`${BASE}/api/media`)

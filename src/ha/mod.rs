@@ -30,6 +30,7 @@ use crate::bt::Bt;
 use crate::config::Config;
 use crate::remote::{Remote, Shared};
 use crate::state::{now_secs, write_atomic, write_private};
+use crate::suche::Suche;
 use crate::ui::Ui;
 
 pub const PORT: u16 = 8443;
@@ -154,6 +155,7 @@ pub struct Ha {
     pub bt: Bt,
     pub http: reqwest::Client,
     pub ui: Ui,
+    pub suche: Arc<Suche>,
     pub device_id: String,
     enabled: AtomicBool,
     pairing: Mutex<Pairing>,
@@ -205,7 +207,7 @@ pub async fn local_ips() -> Vec<Ipv4Addr> {
 }
 
 impl Ha {
-    pub fn new(config: Config, shared: Shared, remote: UnboundedSender<Remote>, bt: Bt, http: reqwest::Client, ui: Ui) -> Arc<Ha> {
+    pub fn new(config: Config, shared: Shared, remote: UnboundedSender<Remote>, bt: Bt, http: reqwest::Client, ui: Ui, suche: Arc<Suche>) -> Arc<Ha> {
         let dir = config.data_dir.join("ha");
         let _ = std::fs::create_dir_all(&dir);
         #[cfg(unix)]
@@ -235,6 +237,7 @@ impl Ha {
             bt,
             http,
             ui,
+            suche,
             device_id,
             enabled: AtomicBool::new(settings.enabled),
             pairing: Mutex::new(Pairing::default()),
@@ -574,7 +577,8 @@ pub mod tests {
         // (eigene Medienliste im Ordner der Test-Box, nie die Beispiele in fixtures/)
         let config = Config { data_dir: dir, simulate: true, media_file: None, ..Config::default() };
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let ha = Ha::new(config, Shared::default(), tx, Bt::new(true), reqwest::Client::new(), Ui::detached());
+        let suche = Arc::new(Suche::new(config.clone(), reqwest::Client::new(), tx.clone(), Arc::new(tokio::sync::Mutex::new(()))));
+        let ha = Ha::new(config, Shared::default(), tx, Bt::new(true), reqwest::Client::new(), Ui::detached(), suche);
         (ha, rx)
     }
 

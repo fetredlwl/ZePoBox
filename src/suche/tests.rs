@@ -1,0 +1,241 @@
+//! Alles mit der erfundenen Gegenstelle (`spotify_api::erfunden`), ohne Netz
+
+use super::*;
+
+struct Box_ {
+    s: Suche,
+    dir: PathBuf,
+    _rx: tokio::sync::mpsc::UnboundedReceiver<Remote>,
+}
+
+impl Drop for Box_ {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Box_ {
+    fn media(&self) -> MediaList {
+        self.s.library().0
+    }
+
+    fn abos(&self) -> Vec<Abo> {
+        self.s.library().1.abos
+    }
+}
+
+fn all_on() -> SearchConfig {
+    SearchConfig {
+        display: true,
+        pool: true,
+        wishes: true,
+        tracks: true,
+        playlists: true,
+        playlist_create: true,
+        playlist_delete: true,
+        playlists_per_day: 2,
+        podcasts: true,
+        radio: true,
+        sort_start: true,
+        background_seconds: 15,
+    }
+}
+
+fn box_with(name: &str, search: SearchConfig) -> Box_ {
+    let dir = std::env::temp_dir().join(format!("zepobox-suche-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut config = Config { data_dir: dir.clone(), cache_dir: dir.join("cache"), simulate: true, media_file: Some(dir.join("media.json")), ..Config::default() };
+    config.spotify.search_file = dir.join("spotify-suche.json");
+    config.spotify.konto_file = dir.join("spotify-konto.json");
+    config.spotify.sync_file = dir.join("spotify-sync.json");
+    let keys = Keys { client_id: "0123456789abcdef0123456789abcdef".into(), client_secret: "0123456789abcdef0123456789abcdef".into() };
+    std::fs::write(&config.spotify.search_file, serde_json::to_vec(&keys).unwrap()).unwrap();
+    let konto = crate::spotify_konto::Konto { refresh_token: "x".into(), name: "Erfunden".into(), premium: true, scopes: String::new(), verbunden: 1 };
+    std::fs::write(&config.spotify.konto_file, serde_json::to_vec(&konto).unwrap()).unwrap();
+    std::fs::write(dir.join("media.json"), r#"{"items":[]}"#).unwrap();
+    config.search = search;
+    let settings = crate::config::ParentSettings::from_config(&config);
+    std::fs::write(config.parent_settings_file(), serde_json::to_vec(&settings).unwrap()).unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    Box_ { s: Suche::new(config, reqwest::Client::new(), tx, Arc::new(tokio::sync::Mutex::new(()))), dir, _rx: rx }
+}
+
+#[test]
+fn ranking_ignores_accents_and_word_order() {
+    assert_eq!(rank("Die Mäusebande", "die mau"), Some(0));
+    assert_eq!(rank("Die Mäusebande", "MÄUSE"), Some(1));
+    assert_eq!(rank("Die Mäusebande", "bande"), Some(2));
+    assert_eq!(rank("Straßenfest 12", "12 strass"), Some(1));
+    assert_eq!(rank("Die Mäusebande", "katze"), None);
+    assert_eq!(rank("Die Mäusebande", "  "), None);
+}
+
+#[test]
+fn order_puts_new_tiles_in_front() {
+    let keys = vec!["c".to_string(), "a".to_string(), "weg".to_string()];
+    assert_eq!(in_order(vec!["a", "b", "c", "d"], Some(&keys), |x| x.to_string()), ["b", "d", "c", "a"]);
+    assert_eq!(in_order(vec!["a", "b"], None, |x| x.to_string()), ["a", "b"]);
+}
+
+#[tokio::test]
+async fn child_takes_from_the_pool_and_gives_back() {
+    let b = box_with("pool", all_on());
+    let own = Ding::new(Art::Playlist, "37i9dQZF1DX", "Von Spotify", "", "");
+    assert!(b.s.pool_add(own).is_err(), "von Spotify zusammengestellt: nicht spielbar");
+    let artist = Ding::new(Art::Artist, "Artist1", "Erfundene Bande", "", "https://i.example/a.jpg");
+    assert_eq!(b.s.pool_add(artist.clone()).unwrap(), Put::Added);
+    assert_eq!(b.s.pool_add(artist).unwrap(), Put::Already);
+    b.s.keep_albums("Artist1", vec![Album { id: "Artist1Album1".into(), name: "Folge 1".into(), cover: String::new(), release: "2001".into() }, Album { id: "Artist1Album2".into(), name: "Folge 2".into(), cover: String::new(), release: "2002".into() }], true);
+    let pool = b.s.pool();
+    // Nur ein Album des Künstlers
+    assert_eq!(b.s.add_from_pool(&pool[0].id, Some("Artist1Album2"), "audiobook").await.unwrap(), Put::Added);
+    assert_eq!(b.s.add_from_pool(&pool[0].id, Some("Artist1Album2"), "audiobook").await.unwrap(), Put::Already);
+    assert!(b.s.add_from_pool(&pool[0].id, Some("Artist1Album9"), "audiobook").await.is_err(), "nicht im Vorrat");
+    assert!(b.s.add_from_pool("p_x", None, "audiobook").await.is_err());
+    // Alles von ihm: ein Abo, das andere Album gleich dabei
+    assert_eq!(b.s.add_from_pool(&pool[0].id, None, "music").await.unwrap(), Put::Added);
+    assert_eq!((b.abos().len(), b.media().items.len()), (1, 2));
+    assert_eq!(b.s.own().len(), 2, "Album und Künstler");
+    b.s.move_own("artist:Artist1", "other").await.unwrap();
+    assert_eq!(b.abos()[0].category, "other");
+    // Weg damit: der Künstler samt abgeglichener Alben, das einzeln geholte bleibt – und nichts gilt als „ausgeblendet“
+    assert!(b.s.remove_own("artist:Artist1", true).await.unwrap());
+    assert_eq!((b.abos().len(), b.media().items.len()), (0, 1));
+    let sync = b.s.library().1;
+    assert!(sync.hidden.is_empty() && sync.known.is_empty());
+    let what: Vec<String> = b.s.events().iter().map(|e| e.what.clone()).collect();
+    assert_eq!(what, ["added", "added", "removed"]);
+}
+
+#[tokio::test]
+async fn child_never_removes_what_the_parents_put_there() {
+    let b = box_with("parents", all_on());
+    std::fs::write(b.dir.join("media.json"), r#"{"items":[{"id":"e1","artist":"","title":"Von den Eltern","category":"music","cover":"","source":{"kind":"spotify","uri":"spotify:album:Eltern1"}}]}"#).unwrap();
+    assert!(!b.s.remove_own("album:Eltern1", true).await.unwrap());
+    assert!(b.s.move_own("album:Eltern1", "other").await.is_err());
+    assert_eq!(b.media().items.len(), 1);
+}
+
+#[tokio::test]
+async fn wishes_need_approval() {
+    let b = box_with("wishes", all_on());
+    // Nur, was die Box selbst angeboten hat
+    assert!(b.s.wish("album:Artist1Album3", "audiobook", None).await.is_err());
+    let (hits, more) = b.s.search("band", 0).await.unwrap();
+    assert!(more);
+    let arts: Vec<Art> = hits.iter().map(|h| h.ding.art).collect();
+    assert_eq!(arts[..5], [Art::Track, Art::Track, Art::Track, Art::Artist, Art::Artist]);
+    assert_eq!(b.s.search("band", 10).await.unwrap().0[0].ding.art, Art::Album, "weitere Seiten ohne Songs vorn");
+    assert_eq!(b.s.wish("album:Artist1Album3", "audiobook", None).await.unwrap(), Wished::Sent);
+    assert_eq!(b.s.wish("album:Artist1Album3", "audiobook", None).await.unwrap(), Wished::Already);
+    b.s.artist("Artist1", 10).await.unwrap();
+    assert_eq!(b.s.wish("album:Artist1Album13", "audiobook", None).await.unwrap(), Wished::Explicit);
+    assert_eq!((b.s.open_wishes(), b.media().items.len()), (1, 0), "ohne Freigabe kommt nichts auf die Box");
+    // Freigeben: auf die Startseite und in den Vorrat
+    let id = b.s.wishes().0[0].id.clone();
+    b.s.decide(&id, true).await.unwrap();
+    assert!(b.s.decide(&id, true).await.is_err(), "schon entschieden");
+    assert_eq!((b.media().items.len(), b.s.pool().len()), (1, 1));
+    assert!(b.media().items[0].kid.is_some());
+    assert_eq!(b.s.wish("album:Artist1Album3", "audiobook", None).await.unwrap(), Wished::There);
+    // Kind nimmt es weg: es darf es sich selbst wieder holen
+    b.s.remove_own("album:Artist1Album3", true).await.unwrap();
+    assert_eq!(b.s.wish("album:Artist1Album3", "audiobook", None).await.unwrap(), Wished::Allowed);
+    // Aus der Liste ins Archiv, von dort widerrufen
+    assert_eq!(b.s.forget("decided"), 1);
+    assert_eq!((b.s.wishes().0.len(), b.s.wishes().1.len()), (0, 1));
+    b.s.revoke(&id).await.unwrap();
+    assert!(b.s.pool().is_empty() && b.s.wishes().1.is_empty());
+    assert_eq!(b.s.wish("album:Artist1Album3", "music", None).await.unwrap(), Wished::Sent);
+    let id = b.s.wishes().0[0].id.clone();
+    b.s.decide(&id, false).await.unwrap();
+    assert!(b.media().items.is_empty());
+}
+
+#[tokio::test]
+async fn switched_off_means_off() {
+    let b = box_with("off", SearchConfig::default());
+    b.s.search("band", 0).await.unwrap();
+    assert!(b.s.wish("artist:Artist1", "music", None).await.is_err());
+    assert!(b.s.create("Meine Lieder", "music").await.is_err());
+    assert!(b.s.kids(false, "").await.is_err());
+    assert_eq!(b.s.info().await, ListsInfo::default());
+}
+
+#[tokio::test]
+async fn songs_go_into_the_childs_playlist() {
+    let b = box_with("songs", all_on());
+    assert_eq!(b.s.create("  Meine   Lieder ", "music").await.unwrap(), Put::Added);
+    assert_eq!(b.s.create("meine lieder", "music").await.unwrap(), Put::Already, "doppelt getippt");
+    assert_eq!(b.media().items[0].title, "Meine Lieder");
+    let info = b.s.info().await;
+    assert_eq!((info.left, info.targets.len(), info.deletable.len()), (1, 1, 1));
+    let list = info.targets[0].id.clone();
+    b.s.search("band", 0).await.unwrap();
+    let song = "track:Artist2Album1Lied1";
+    assert!(b.s.put_track(song, &list).await.is_err(), "noch nicht erlaubt");
+    assert!(b.s.wish(song, "music", None).await.is_err(), "ohne Playlist geht es nicht");
+    assert_eq!(b.s.wish(song, "music", Some(&list)).await.unwrap(), Wished::Sent);
+    let id = b.s.wishes().0[0].id.clone();
+    b.s.decide(&id, true).await.unwrap();
+    assert_eq!(b.s.songs(&list).await.unwrap().len(), 1);
+    assert_eq!(b.s.put_track(song, &list).await.unwrap(), Put::Already);
+    assert!(b.s.containing("Artist2Album1Lied1").await.contains(&list));
+    // Erlaubt ist erlaubt: heraus und wieder hinein, ohne neuen Wunsch
+    b.s.take_out(&list, "Artist2Album1Lied1").await.unwrap();
+    assert!(b.s.songs(&list).await.unwrap().is_empty());
+    assert_eq!(b.s.put_track(song, &list).await.unwrap(), Put::Added);
+    // Widerrufen: auch aus der Playlist
+    b.s.revoke(&id).await.unwrap();
+    assert!(b.s.songs(&list).await.unwrap().is_empty());
+    assert!(b.s.put_track(song, &list).await.is_err());
+    // Das Album ist freigegeben: seine Songs auch
+    b.s.pool_add(Ding::new(Art::Album, "Artist2Album1", "Folge 1", "", "")).unwrap();
+    assert_eq!(b.s.put_track(song, &list).await.unwrap(), Put::Added);
+    // Löschen geht nur mit selbst angelegten; die Grenze je Tag zählt trotzdem weiter
+    assert!(b.s.delete("ListeGuteNacht").await.is_err());
+    b.s.delete(&list).await.unwrap();
+    assert!(b.media().items.is_empty());
+    b.s.create("Zwei", "music").await.unwrap();
+    assert_eq!(b.s.create("Drei", "music").await, Err(Fehler::Grenze));
+    let two = b.s.info().await.targets[0].id.clone();
+    b.s.delete(&two).await.unwrap();
+}
+
+#[tokio::test]
+async fn podcasts_and_radio_for_children() {
+    let b = box_with("kids", all_on());
+    let tips = b.s.kids(false, "").await.unwrap();
+    assert_eq!(tips.len(), 2);
+    assert!(b.s.add_kids("podcast:boese.example/feed", "other").await.is_err(), "nicht angeboten");
+    let ident = tips[0].ding.ident();
+    assert_eq!(b.s.add_kids(&ident, "other").await.unwrap(), Put::Added);
+    assert_eq!(b.s.kids(false, "").await.unwrap().len(), 1, "schon auf der Box: nicht noch einmal anbieten");
+    let radio = b.s.kids(true, "kinder").await.unwrap();
+    assert_eq!(b.s.add_kids(&radio[0].ding.ident(), "other").await.unwrap(), Put::Added);
+    assert_eq!(b.media().items.len(), 2);
+}
+
+#[tokio::test]
+async fn everything_survives_a_restart_and_a_backup() {
+    let b = box_with("backup", all_on());
+    b.s.pool_add(Ding::new(Art::Show, "Show1", "Erfundenes Wissen", "Testfunk", "")).unwrap();
+    b.s.search("band", 0).await.unwrap();
+    b.s.wish("artist:Artist1", "audiobook", None).await.unwrap();
+    b.s.set_order("music", vec!["artist:B".into(), "artist:A".into()]);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let again = Suche::new(b.s.config.clone(), reqwest::Client::new(), tx, Arc::new(tokio::sync::Mutex::new(())));
+    assert_eq!((again.pool(), again.wishes(), again.order()), (b.s.pool(), b.s.wishes(), b.s.order()));
+    let other = box_with("backup2", all_on());
+    other.s.restore(&b.s.backup()).unwrap();
+    assert_eq!((other.s.pool(), other.s.wishes(), other.s.order()), (b.s.pool(), b.s.wishes(), b.s.order()));
+    // Untergeschobenes fällt weg
+    let mut v = b.s.backup();
+    v["pool"][0]["art"] = "podcast".into();
+    v["pool"][0]["key"] = "file:///etc/passwd".into();
+    other.s.restore(&v).unwrap();
+    assert!(other.s.pool().is_empty());
+    b.s.set_order("music", Vec::new());
+    assert!(b.s.order().is_empty());
+}

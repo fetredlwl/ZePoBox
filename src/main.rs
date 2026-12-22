@@ -4,7 +4,7 @@
 //! Spotify Soloist und mpv. Aufbau und Stufen: docs/bauplan.md
 //!
 //! Aufruf: `zepobox [config.toml]` (Vorgabe auf der Box: /etc/zepobox/config.toml)
-//! Display-Prüfung: `zepobox --screenshots ORDNER`
+//! Display-Prüfung: `zepobox --screenshots ORDNER [TEIL-DES-NAMENS …]`
 //! Ohne Display (Browser-Test der Eltern-Seite): `zepobox --ohne-display [config.toml]`
 //! Kacheln aus einer MuPiBox übernehmen: `zepobox --import-mupibox data.json [media.json]`
 //! Diagnose am PC: `zepobox --diagnose-schluessel DATEI`, `zepobox --diagnose-auswerten ORDNER [--schluessel DATEI]`
@@ -31,10 +31,12 @@ mod setup;
 mod shots;
 mod sim;
 mod soloist;
+mod spotify_api;
 mod spotify_konto;
 mod spotify_search;
 mod spotify_sync;
 mod state;
+mod suche;
 mod system;
 mod themes;
 mod ui;
@@ -52,7 +54,7 @@ fn main() -> anyhow::Result<()> {
     anzeige_schalter(std::path::Path::new("/boot/firmware/zepobox-anzeige.txt"));
     if std::env::args().nth(1).as_deref() == Some("--screenshots") {
         let dir = std::env::args().nth(2).unwrap_or_else(|| "screenshots".into());
-        return shots::run(std::path::Path::new(&dir));
+        return shots::run(std::path::Path::new(&dir), &std::env::args().skip(3).collect::<Vec<_>>());
     }
     if std::env::args().nth(1).as_deref() == Some("--import-mupibox") {
         let input = std::env::args().nth(2).ok_or_else(|| anyhow::anyhow!("Aufruf: zepobox --import-mupibox data.json [media.json]"))?;
@@ -103,8 +105,12 @@ fn main() -> anyhow::Result<()> {
     let net = net::Net::new(config.simulate);
     runtime.spawn(net.clone().onboard_guard(config.onboard_wifi_off_file()));
     let bt = bt::Bt::new(config.simulate);
+    // Suche am Display: Vorrat, Wünsche, Playlists des Kindes (von Display und Eltern-Seite gemeinsam benutzt)
+    let media_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    let suche = std::sync::Arc::new(suche::Suche::new(config.clone(), episodes::http_client(), remote_tx.clone(), media_lock.clone()));
+    runtime.spawn(suche.clone().run());
     // Home Assistant (eigener HTTPS-Port, nur wenn die Eltern es einschalten)
-    let ha = ha::Ha::new(config.clone(), shared.clone(), remote_tx.clone(), bt.clone(), episodes::http_client(), handle.clone());
+    let ha = ha::Ha::new(config.clone(), shared.clone(), remote_tx.clone(), bt.clone(), episodes::http_client(), handle.clone(), suche.clone());
     runtime.spawn(ha.clone().run());
     let web_state = std::sync::Arc::new(web::Web {
         auth: auth.clone(),
@@ -114,7 +120,8 @@ fn main() -> anyhow::Result<()> {
         net: net.clone(),
         bt: bt.clone(),
         http: episodes::http_client(),
-        media_lock: tokio::sync::Mutex::new(()),
+        media_lock,
+        suche: suche.clone(),
         ha: ha.clone(),
     });
     runtime.spawn(spotify_sync::run(web_state.clone()));
@@ -129,7 +136,7 @@ fn main() -> anyhow::Result<()> {
             std::process::exit(0);
         }
     });
-    let links = app::Links { auth, shared, remote: remote_rx, net, bt, ha };
+    let links = app::Links { auth, shared, remote: remote_rx, net, bt, ha, suche };
     runtime.spawn(app::run(config, handle, command_rx, command_tx, links));
     // Diagnose: Herzschlag der Oberfläche (hängt sie, merkt es der Wächter)
     let herz = slint::Timer::default();

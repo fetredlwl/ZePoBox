@@ -10,7 +10,7 @@ use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 
 use crate::AppWindow;
 use crate::ha::View;
-use crate::ui::{BtData, LockView, NetData, NowData, NowKind, NowState, Screen, SetupData, StageData, UiMsg, WifiData, apply_now};
+use crate::ui::{BtData, LockView, Mark, NetData, NowData, NowKind, NowState, Screen, SearchView, SetupData, StageData, Tile, UiMsg, WifiData, apply_now};
 
 struct ShotPlatform {
     window: Rc<MinimalSoftwareWindow>,
@@ -25,7 +25,8 @@ impl Platform for ShotPlatform {
 /// Wie die MuPiBox: gebaut für 800 × 480, größere Displays bekommen mehr Rand
 const SIZES: [(u32, u32); 2] = [(800, 480), (1024, 600)];
 
-pub fn run(dir: &Path) -> anyhow::Result<()> {
+/// `only`: nur Szenen, deren Name eines dieser Worte enthält (leer: alle)
+pub fn run(dir: &Path, only: &[String]) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(ShotPlatform { window: window.clone() })).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -36,6 +37,9 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
     for (w, h) in SIZES {
         window.set_size(PhysicalSize::new(w, h));
         for (name, msgs) in scenes() {
+            if !only.is_empty() && !only.iter().any(|o| format!("{w}x{h}-{name}").contains(o.as_str())) {
+                continue;
+            }
             // Jede Szene beginnt vom Grundzustand
             ui.set_ha_msg_visible(false);
             apply_now(&ui, UiMsg::Ha(View::Hidden));
@@ -121,6 +125,9 @@ fn now(kind: &str) -> NowData {
 
 fn base() -> Vec<UiMsg> {
     vec![
+        UiMsg::SearchOn { search: false, sort: false },
+        UiMsg::Sorting(false),
+        UiMsg::Toast(String::new()),
         UiMsg::Categories { icons: vec![0, 1, 2], active: 0 },
         UiMsg::Home { items: home(), reset: true },
         UiMsg::Now(NowData::default()),
@@ -203,6 +210,46 @@ fn setup_scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
             }),
         ),
         ("einrichtung-fertig", setup(5, |_| {})),
+    ]
+}
+
+/// Suche am Display: Start, Tippen, Treffer, Eintrags- und Künstlerseite, Sortieren
+fn search_scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
+    let tile = |name: &str, icon: &'static str| StageData { name: name.into(), tile: Some(Tile::theme(icon)), round: true, ..StageData::default() };
+    let note = "M9 18V6l11-2v12";
+    let plus = "M12 5v14M5 12h14";
+    let mut hits = stage(&[("Lumi", 1), ("Lumi 1: Der Mondgarten", 1), ("Lumi 9: Neue Folge", 3), ("Lummerland-Lied", 4), ("Lumi und Freunde", 5), ("Lumi 12", 6), ("Lumi 13", 2)], false);
+    hits[0].round = true;
+    for (h, (sub, mark)) in hits.iter_mut().zip([("Künstler", Mark::None), ("Lumi", Mark::None), ("Album · Lumi", Mark::Plus), ("Song · Die Probesinger", Mark::Star), ("Album · Lumi", Mark::Check), ("Album · Lumi", Mark::Star), ("Album · Lumi", Mark::Star)]) {
+        (h.sub, h.mark) = (sub.into(), mark);
+    }
+    let field = SearchView { field: true, placeholder: "Was möchtest du hören?".into(), at: Some(0), ..SearchView::default() };
+    let start = SearchView { items: vec![tile("Einträge verwalten", plus), tile("Spotify", note), tile("Playlists", note), tile("Podcasts", note)], sortable: true, ..field.clone() };
+    let typing = SearchView { text: "LUM".into(), keys: true, items: hits.clone(), ..field.clone() };
+    let action = |name: &str, colors, dim| StageData { name: name.into(), tile: Some(Tile { icon: plus, colors, solid: false }), dim, ..StageData::default() };
+    let mut entry = stage(&[("Lumi 12", 6)], false);
+    entry[0].sub = "Album · Lumi".into();
+    entry.push(action("Wünschen", Some((0xfff5b301, 0xff2a1d00)), false));
+    entry.push(action("Songs", None, true));
+    let show = |v: SearchView| vec![UiMsg::SearchOn { search: true, sort: true }, UiMsg::Search(Box::new(v)), UiMsg::Screen(Screen::Search)];
+    vec![
+        ("start-mit-lupe", vec![UiMsg::SearchOn { search: true, sort: true }]),
+        ("start-mit-lupe-laeuft", vec![UiMsg::SearchOn { search: true, sort: true }, UiMsg::Now(now("spotify"))]),
+        ("sortieren", vec![UiMsg::SearchOn { search: true, sort: true }, UiMsg::Sorting(true)]),
+        ("suche", show(start)),
+        ("suche-tippen", show(typing.clone())),
+        ("suche-spotify", show(SearchView { mode: "Spotify".into(), text: "BANDE".into(), action: "Suchen".into(), digits: true, ..typing })),
+        ("suche-leer", show(SearchView { mode: "Spotify".into(), keys: true, action: "Suchen".into(), hint: "Tippe die ersten Buchstaben ein.".into(), ..field.clone() })),
+        ("suche-treffer", show(SearchView { text: "LUM".into(), items: hits.clone(), at: Some(2), ..field })),
+        ("suche-eintrag", show(SearchView { title: "Lumi 12".into(), items: entry, at: Some(1), ..SearchView::default() })),
+        (
+            "suche-kuenstler",
+            [
+                show(SearchView { title: "Professorin Pimpelbart".into(), items: hits[1..].to_vec(), button: "Alles von Professorin Pimpelbart wünschen".into(), button_on: true, at: Some(1), ..SearchView::default() }),
+                vec![UiMsg::Toast("Wunsch gesendet: Lumi 12".into())],
+            ]
+            .concat(),
+        ),
     ]
 }
 
@@ -300,6 +347,7 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
     ]
     .into_iter()
     .chain(setup_scenes())
+    .chain(search_scenes())
     .map(|(name, msgs)| (name.to_string(), msgs))
     .collect();
     // die anderen Themes: Startseite und Player, bei einigen auch Titelliste und Sperrbildschirm

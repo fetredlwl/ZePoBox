@@ -1,0 +1,4 @@
+[
+  { "id": "wunsch1", "art": "album", "key": "beispielwunsch00000001", "name": "Lumi 9: Der Wunsch", "artist": "Lumi", "cover": "", "category": "audiobook", "at": 1766300000, "stand": "open" },
+  { "id": "wunsch2", "art": "album", "key": "beispielwunsch00000002", "name": "Tilo 9: Nicht dieses", "artist": "Tilo", "cover": "", "category": "music", "at": 1766300100, "stand": "open" }
+]

@@ -1,6 +1,7 @@
 // ZePoBox – Eltern-Seite. Aufbau und Aussehen wie die Eltern-App des MuPiBox-Forks (Bereiche unten bzw. links,
 // Karten, Zeilen, Schalter, Blätter von unten). Ohne Build-Schritt, ohne fremde Bibliotheken, nur Deutsch.
 import { icon } from './icons.js'
+import { suchePages } from './suche.js'
 
 const $ = (s, el = document) => el.querySelector(s)
 const $$ = (s, el = document) => [...el.querySelectorAll(s)]
@@ -10,7 +11,7 @@ const app = { csrf: '', hasPassword: false, snap: null, media: null, timers: new
 const CATS = [
   ['audiobook', 'Hörspiele', 'book'],
   ['music', 'Musik', 'music'],
-  ['other', 'Sonstiges', 'wifi'],
+  ['other', 'Radio & Podcasts', 'wifi'],
 ]
 const KINDS = { spotify: 'Spotify', podcast: 'Podcast', ard: 'ARD Audiothek', radio: 'Radio' }
 
@@ -60,6 +61,7 @@ async function api(path, opts = {}) {
   return { ok: res.ok, status: res.status, body }
 }
 const errText = (r) => r.body?.error || 'Das hat nicht geklappt.'
+const suche = suchePages({ $, $$, esc, api, errText, toast, card: (...a) => card(...a), note: (...a) => note(...a), confirmSheet, go })
 
 /* ---------- Bereiche und Seiten ---------- */
 
@@ -76,10 +78,13 @@ const PAGES = {
   einstellungen: { title: 'Einstellungen', render: pageSettings },
   verlauf: { parent: 'spielzeit', title: 'Hör-Verlauf', icon: 'hist', sub: 'Was wann wie lange lief', render: pageHistory },
   spotify: { parent: 'bibliothek', title: 'Spotify einrichten', icon: 'music', render: pageSpotify },
+  wuensche: { parent: 'bibliothek', title: 'Wünsche', icon: 'bulb', sub: 'Was sich das Kind am Display wünscht', render: suche.pageWishes },
+  freigaben: { parent: 'bibliothek', title: 'Für die Suche freigegeben', icon: 'search', sub: 'Was das Kind selbst holen darf', render: suche.pageReleases },
   inhalte: { parent: 'bibliothek', title: 'Inhalte auf die Box bringen', icon: 'bulb', sub: 'Ideen und Anleitung', render: pageContent },
   einrichten: { parent: 'start', title: 'Box einrichten', icon: 'check', render: pageSetup },
   aussehen: { parent: 'einstellungen', title: 'Aussehen', icon: 'pal', sub: 'Farben am Display', render: pageTheme },
   display: { parent: 'einstellungen', title: 'Display & Bedienung', icon: 'display', sub: 'Helligkeit, abends dunkler, Rubriken', render: pageDisplay },
+  suche: { parent: 'einstellungen', title: 'Suche am Display', icon: 'search', sub: 'Lupe, Wünsche, Songs, Playlists, Podcasts, Radio', render: suche.pageSearch },
   lautstaerke: { parent: 'einstellungen', title: 'Lautstärke', icon: 'vol', sub: 'Jetzt, Maximum (Hörschutz), beim Start', render: pageVolume },
   bluetooth: { parent: 'einstellungen', title: 'Bluetooth', icon: 'bt', sub: 'Kopfhörer koppeln', render: pageBt },
   autoaus: { parent: 'einstellungen', title: 'Automatisch ausschalten', icon: 'moon', sub: 'Ohne Wiedergabe, Display', render: pageAutoOff },
@@ -94,7 +99,7 @@ const PAGES = {
   homeassistant: { parent: 'einstellungen', title: 'Home Assistant', icon: 'home2', sub: 'Anzeigen und steuern in Home Assistant', render: pageHa },
 }
 const GROUPS = [
-  ['Display', ['aussehen', 'display']],
+  ['Display', ['aussehen', 'display', 'suche']],
   ['Audio', ['lautstaerke', 'bluetooth']],
   ['Strom', ['autoaus', 'neustart']],
   ['Netzwerk', ['wlan']],
@@ -177,8 +182,8 @@ function renderChrome(id) {
 
 /* ---------- Bausteine ---------- */
 
-function navRow(id) {
-  const p = PAGES[id]
+function navRow(id, sub = '') {
+  const p = { ...PAGES[id], ...(typeof sub === 'string' && sub ? { sub } : {}) }
   return `<button class="navrow" data-go="${id}"><span class="tile">${icon(p.icon, 18)}</span>
     <span class="lbl"><b>${esc(p.title)}</b>${p.sub ? `<small>${esc(p.sub)}</small>` : ''}</span><span class="chev">${icon('chevron', 18)}</span></button>`
 }
@@ -472,6 +477,7 @@ async function refreshStart() {
   const html = `
     ${s.setup ? `<button class="notice-body notice" data-go="einrichten">${icon('check', 20)}<span><b>Einrichtung fortsetzen</b><small>Noch ein paar Schritte, dann ist die Box bereit.</small></span></button>` : ''}
     ${!s.setup && !s.items ? `<button class="notice-body notice" data-go="inhalte">${icon('bulb', 20)}<span><b>Noch keine Hörspiele auf der Box</b><small>Hier tippen: so kommen Hörspiele, Musik und Radio drauf.</small></span></button>` : ''}
+    ${s.wishes_open ? `<button class="notice-body notice" data-go="wuensche">${icon('bulb', 20)}<span><b>${s.wishes_open === 1 ? 'Ein Wunsch wartet' : `${s.wishes_open} Wünsche warten`}</b><small>Hier tippen: ansehen und freigeben.</small></span></button>` : ''}
     ${!s.setup && !s.diagnose_gefragt ? `<button class="notice-body notice" data-go="zustand">${icon('pulse', 20)}<span><b>Neu: anonyme Fehlerberichte</b><small>Hier tippen: ansehen, was gesendet wird, und ja oder nein sagen.</small></span></button>` : ''}
     ${spotifyWarn && !s.setup ? `<button class="notice-body notice" data-go="spotify">${icon('music', 20)}<span><b>Spotify: ${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</b><small>Hier tippen, um Spotify einzurichten.</small></span></button>` : ''}
     ${nowCard(s)}
@@ -973,7 +979,7 @@ async function pageLibrary(main) {
     <div class="pills" role="tablist">${CATS.map(([id, name]) => `<button role="tab" data-cat="${id}" aria-selected="${id === app.libCat}">${name} (${app.media.items.filter((i) => i.category === id).length})</button>`).join('')}</div>
     <div class="btns"><button class="btn primary" id="add">${icon('plus', 18)}Hinzufügen</button></div>
     <div class="covers">${items.length ? items.map((i) => coverTile(i)).join('') : `<p class="covers-empty help">Hier ist noch nichts. Mit „Hinzufügen“ einen Link einfügen – wie das geht, steht unter „Ideen“.</p>`}</div>
-    ${card('', `<div class="navlist">${navRow('inhalte')}<button class="navrow" data-go="spotify"><span class="tile">${icon('music', 18)}</span><span class="lbl"><b>Spotify einrichten</b><small>${esc(SPOTIFY_TEXT[s.spotify] || '')}</small></span><span class="chev">${icon('chevron', 18)}</span></button></div>`, 'nav-card')}`
+    ${card('', `<div class="navlist">${navRow('wuensche', s.wishes_open ? `${s.wishes_open} offen` : 'keine offen')}${navRow('freigaben')}${navRow('inhalte')}<button class="navrow" data-go="spotify"><span class="tile">${icon('music', 18)}</span><span class="lbl"><b>Spotify einrichten</b><small>${esc(SPOTIFY_TEXT[s.spotify] || '')}</small></span><span class="chev">${icon('chevron', 18)}</span></button></div>`, 'nav-card')}`
   for (const b of $$('[data-cat]', main)) b.onclick = () => ((app.libCat = b.dataset.cat), pageLibrary(main))
   $('#add', main).onclick = () => openAddSheet(main)
   for (const t of $$('[data-item]', main)) t.onclick = () => openItemSheet(app.media.items.find((i) => i.id === t.dataset.item), main)
@@ -1037,6 +1043,7 @@ function openItemSheet(item, main) {
 const ADD_MODES = [
   ['link', 'Link'],
   ['spotify', 'Spotify'],
+  ['playlists', 'Meine Playlists'],
   ['podcast', 'Podcast'],
   ['ard', 'ARD Audiothek'],
   ['radio', 'Radio'],
@@ -1044,6 +1051,7 @@ const ADD_MODES = [
 const ADD_HELP = {
   link: 'Link einfügen: Spotify (Album, Playlist, Hörbuch), ARD Audiothek (Sendung), Podcast-Feed oder Radio-Stream.',
   spotify: 'Sucht bei Spotify: Künstler, Hörspiele und Alben, Playlists und Podcasts.',
+  playlists: 'Die Playlists des Spotify-Kontos der Box.',
   podcast: 'Sucht im Podcast-Verzeichnis von Apple. „Für Kinder“ zeigt nur Podcasts aus den Rubriken für Kinder.',
   ard: 'Sucht Sendungen in der ARD Audiothek.',
   radio: 'Sucht Sender bei radio-browser.info (nur geprüfte Sender, die die Box abspielen kann). „Für Kinder“ zeigt nur Kindersender.',
@@ -1066,8 +1074,9 @@ function openAddSheet(main, kind = '', after = null) {
     <div class="btns" id="a-btns"><button class="btn primary" id="a-check">Prüfen</button></div><div id="a-hits" class="hits"></div><div id="a-more"></div>`, (s, close) => {
     const showForm = (item, chosen) => {
       $('#a-hits', s).innerHTML = ''
-      $('#a-more', s).innerHTML = `${note(`${chosen ? 'Gewählt' : 'Gefunden'}: ${esc(KINDS[item.source.kind])}`)}${itemForm(item)}<div class="btns"><button class="btn primary" id="a-save">Hinzufügen</button></div>`
+      $('#a-more', s).innerHTML = `${note(`${chosen ? 'Gewählt' : 'Gefunden'}: ${esc(KINDS[item.source.kind])}`)}${itemForm(item)}<div class="btns"><button class="btn primary" id="a-save">Hinzufügen</button><span id="a-pool"></span></div>`
       wireSeg(s)
+      suche.releaseButton($('#a-pool', s), item)
       $('#a-save', s).onclick = async () => {
         const full = readForm(s, item)
         if (!full.title) return toast('Bitte einen Namen eingeben.', 'info')
@@ -1102,7 +1111,8 @@ function openAddSheet(main, kind = '', after = null) {
           $('#a-hits', s).innerHTML = ''
           $('#a-more', s).innerHTML = `<h3 class="hits-title">${esc(h.title)}</h3>
             <p class="help">Abonnieren: Jedes Album kommt als eigene Kachel auf die Box, neue Folgen von selbst dazu. Wahlweise nur bestimmte Folgen.</p>
-            <div class="btns"><button class="btn primary" id="a-abo">Abonnieren</button><button class="btn" id="a-one">Als eine Kachel</button></div>`
+            <div class="btns"><button class="btn primary" id="a-abo">Abonnieren</button><button class="btn" id="a-one">Als eine Kachel</button><span id="a-pool"></span></div>`
+          suche.releaseButton($('#a-pool', s), item)
           $('#a-abo', s).onclick = () => openAboSheet({ id: artist[1], name: h.title }, after || (() => pageLibrary(main)))
           $('#a-one', s).onclick = () => showForm(item, true)
         }
@@ -1136,6 +1146,7 @@ function openAddSheet(main, kind = '', after = null) {
       $('#a-field', s).hidden = false
       $('#a-btns', s).hidden = false
       if (m === 'spotify') spotifyMode()
+      if (m === 'playlists') playlistsMode()
       suggest()
     }
     // Spotify: erst einrichten (Client ID und Secret), dann suchen
@@ -1152,6 +1163,16 @@ function openAddSheet(main, kind = '', after = null) {
         spotifySearch = true
         setMode('spotify')
       })
+    }
+    // die Playlists des verbundenen Kontos
+    const playlistsMode = async () => {
+      $('#a-field', s).hidden = true
+      $('#a-btns', s).hidden = true
+      $('#a-hits', s).innerHTML = '<p class="help">Playlists werden geladen …</p>'
+      const r = await suche.myPlaylists()
+      if (mode !== 'playlists') return
+      if (r.error) $('#a-hits', s).innerHTML = note(esc(r.error), true)
+      else showHits(r.hits, '', '<p class="help">Keine Playlists gefunden.</p>')
     }
     for (const b of $$('[data-mode]', s)) b.onclick = () => setMode(b.dataset.mode)
     for (const b of $$('[data-kids]', s))
@@ -1243,6 +1264,10 @@ async function pageSpotify(main) {
     const r = await api('/api/spotify/konto/finish', { method: 'POST', body: { back } })
     if (r.ok) toast(r.body.name ? `Mit Spotify verbunden: ${r.body.name}` : 'Mit Spotify verbunden')
     else toast(errText(r), 'info')
+    // (von „Suche am Display“ aus neu verbunden: dorthin zurück)
+    const there = sessionStorage.getItem('spWohin')
+    sessionStorage.removeItem('spWohin')
+    if (r.ok && there) return go(there)
   }
   const draw = async (keepInput = false) => {
     if (currentId() !== 'spotify') return
@@ -1366,7 +1391,7 @@ function spotifySyncHtml(sp) {
     <div class="row"><span class="lbl"><b>Playlists abgleichen</b><small>Aus: Es kommt nichts mehr dazu, vorhandene Kacheln bleiben.</small></span><label class="switch"><input type="checkbox" id="sync-on" ${s.enabled ? 'checked' : ''} aria-label="Playlists abgleichen"><span></span></label></div>
     <div class="field"><label for="sync-prefix">Playlist-Präfix</label><input class="input" id="sync-prefix" maxlength="40" value="${esc(s.prefix)}" autocomplete="off"></div>
     <div class="field"><label for="sync-int">Abgleichen alle</label><select class="input" id="sync-int">${SYNC_INTERVALS.map((m) => `<option value="${m}" ${m === s.interval ? 'selected' : ''}>${m < 60 ? `${m} Minuten` : m === 60 ? '1 Stunde' : `${m / 60} Stunden`}</option>`).join('')}</select></div>
-    <p class="help">Rubrik: Steht im Namen der Playlist „Hörspiel“ oder „Hörbuch“, kommen die Alben zu den Hörspielen, bei „Podcast“ oder „Radio“ zu Sonstiges, sonst zur Musik.</p>
+    <p class="help">Rubrik: Steht im Namen der Playlist „Hörspiel“ oder „Hörbuch“, kommen die Alben zu den Hörspielen, bei „Podcast“ oder „Radio“ zu Radio & Podcasts, sonst zur Musik.</p>
     <div class="btns"><button class="btn primary" id="sync-save">Speichern</button><button class="btn" id="sync-now">Jetzt abgleichen</button><button class="btn" id="sp-disconnect">Konto trennen</button></div>
     ${s.hidden ? `<p class="help">${s.hidden} gelöschte ${s.hidden === 1 ? 'Eintrag kommt' : 'Einträge kommen'} beim Abgleich nicht wieder. <button class="btn" id="sync-unhide">Zurückholen</button></p>` : ''}`,
   )

@@ -24,7 +24,7 @@ use crate::remote::{Control, Remote, Snapshot};
 use crate::state::now_secs;
 
 /// Was das Display (und Home Assistant) kann – nur, was hier auch wirklich geht
-const CAPABILITIES: [&str; 18] = [
+const CAPABILITIES: [&str; 19] = [
     "play",
     "pause",
     "stop",
@@ -43,6 +43,7 @@ const CAPABILITIES: [&str; 18] = [
     "sleep_timer",
     "media_browser",
     "provider_status",
+    "search_events",
 ];
 const MAX_SLEEP_MINUTES: u64 = 720;
 const PAGE: usize = 50;
@@ -404,6 +405,39 @@ async fn screenshot(State(ha): Ctx, headers: HeaderMap) -> Response {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct EventsQuery {
+    #[serde(default)]
+    after: String,
+}
+
+/// GET /search_events?after=<Nummer>: was das Kind über die Suche geholt, entfernt oder sich gewünscht hat
+async fn search_events(State(ha): Ctx, headers: HeaderMap, Query(q): Query<EventsQuery>) -> Answer {
+    allowed(&ha, &headers, "read")?;
+    let after = q.after.parse::<u64>().unwrap_or(0);
+    let events = ha.suche.events();
+    let last = events.last().map_or(0, |e| e.id);
+    let page = web_url(&ha, &headers);
+    let list: Vec<Value> = events
+        .into_iter()
+        .filter(|e| e.id > after)
+        .map(|e| {
+            let mut v = json!({ "id": e.id, "at": rfc3339(e.at), "what": e.what, "kind": e.ding.art, "name": e.ding.name, "artist": e.ding.artist, "category": e.category });
+            if !e.playlist.is_empty() {
+                v["playlist"] = json!(e.playlist);
+            }
+            // (ein Wunsch: mit dem Link zur Seite, auf der die Eltern ihn freigeben)
+            if e.what == "wish"
+                && let Some(url) = page.as_str()
+            {
+                v["url"] = json!(format!("{url}#/wuensche"));
+            }
+            v
+        })
+        .collect();
+    Ok(Json(json!({ "events": list, "last_id": last })).into_response())
+}
+
 /// GET /providers/status: welche Quellen eingerichtet sind (ohne Konten, Schlüssel oder Adressen)
 async fn providers(State(ha): Ctx, headers: HeaderMap) -> Answer {
     allowed(&ha, &headers, "read")?;
@@ -452,7 +486,7 @@ pub fn browse_children(media: &MediaList, parent: &str) -> Option<Vec<Value>> {
     let category_name = |c: &str| match c {
         "audiobook" => "Hörspiele",
         "music" => "Musik",
-        _ => "Sonstiges",
+        _ => "Radio & Podcasts",
     };
     let artists_of = |c: &str| -> Vec<Value> {
         media
@@ -715,6 +749,7 @@ pub fn router(ha: Arc<Ha>) -> Router {
         .route("/outputs/select", post(outputs_select))
         .route("/update", get(update))
         .route("/screenshot", get(screenshot))
+        .route("/search_events", get(search_events))
         .route("/providers/status", get(providers))
         .route("/media/browse", get(browse))
         .route("/media/play", post(media_play))
@@ -1089,6 +1124,29 @@ mod tests {
             _ => Value::Null,
         };
         (status, json)
+    }
+
+    #[tokio::test]
+    async fn events_of_the_display_search() {
+        let (ha, _rx) = test_ha("events");
+        assert_eq!(call(&ha, "GET", "/api/ha/v1/search_events", None, None).await.0, 401);
+        let token = paired(&ha, &["read"], false).await;
+        let (s, v) = call(&ha, "GET", "/api/ha/v1/search_events?after=quatsch", Some(&token), None).await;
+        assert_eq!((s, &v["last_id"], v["events"].as_array().unwrap().len()), (200, &json!(0), 0));
+        // Das Kind holt einen Podcast und entfernt ihn wieder
+        std::fs::create_dir_all(&ha.config.data_dir).unwrap();
+        std::fs::write(ha.config.media_file(), r#"{"items":[]}"#).unwrap();
+        let mut settings = crate::config::ParentSettings::default();
+        (settings.search.display, settings.search.podcasts) = (true, true);
+        std::fs::write(ha.config.parent_settings_file(), serde_json::to_vec(&settings).unwrap()).unwrap();
+        let ident = ha.suche.kids(false, "").await.map_err(|e| e.text()).unwrap()[0].ding.ident();
+        ha.suche.add_kids(&ident, "other").await.map_err(|e| e.text()).unwrap();
+        ha.suche.remove_own(&ident, true).await.map_err(|e| e.text()).unwrap();
+        let (_, v) = call(&ha, "GET", "/api/ha/v1/search_events", Some(&token), None).await;
+        let what: Vec<&str> = v["events"].as_array().unwrap().iter().map(|e| e["what"].as_str().unwrap()).collect();
+        assert_eq!((what, &v["last_id"]), (vec!["added", "removed"], &json!(2)));
+        let (_, v) = call(&ha, "GET", "/api/ha/v1/search_events?after=1", Some(&token), None).await;
+        assert_eq!(v["events"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]

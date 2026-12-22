@@ -5,6 +5,7 @@
 //! danach beendet sich Soloist mit Code 10 und die Box holt einen neuen.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -405,6 +406,28 @@ struct PendingResume {
     started_ms: u64,
 }
 
+/// So lange darf ein Titel bei 0:00 stehen, und so oft lädt die Box ihn dann neu (Werte des Forks)
+const HAENGT_MS: u64 = 8_000;
+const HAENGT_ANFANG_MS: u64 = 1_500;
+const HAENGT_VERSUCHE: u8 = 3;
+
+/// Schalter der Eltern: „Hängenden Titel neu laden“
+static NEU_LADEN: AtomicBool = AtomicBool::new(true);
+
+pub fn set_stall_retry(on: bool) {
+    NEU_LADEN.store(on, Ordering::Relaxed);
+}
+
+/// Ein Titel, der angeblich spielt, aber (noch) am Anfang steht
+#[derive(Debug)]
+struct Haenger {
+    titel: String,
+    seit: u64,
+    /// Soloist ist nach dem Stand gefragt; erst seine Antwort entscheidet
+    gefragt: bool,
+    versuche: u8,
+}
+
 /// Der Zustand einer Verbindung zu Soloist. Reine Logik ohne Netz, damit sie sich testen lässt.
 struct Session {
     events: Events,
@@ -423,6 +446,7 @@ struct Session {
     neustart: Option<SpotifyCmd>,
     /// Nach dem Anmelden nachholen (aus einem Neustart wegen „keine Antwort“)
     nachholen: Option<SpotifyCmd>,
+    haenger: Option<Haenger>,
 }
 
 fn cmd(name: &str) -> Value {
@@ -449,11 +473,63 @@ impl Session {
             warte: None,
             neustart: None,
             nachholen: None,
+            haenger: None,
         }
     }
 
+    /// Wo der Titel nach der letzten Meldung jetzt steht
+    fn stelle(&self) -> u64 {
+        let (pos, stamp, speed) = self.position_anchor;
+        pos + (now_ms().saturating_sub(stamp) as f64 * speed.max(0.0)) as u64
+    }
+
+    /// Steht der Titel am Anfang, obwohl er spielt? Nach jeder Meldung von Soloist.
+    fn haenger_pruefen(&mut self) {
+        let am_anfang = self.now.status == Status::Playing && self.resume.is_none() && self.stelle() <= HAENGT_ANFANG_MS;
+        if !am_anfang {
+            // (während des Neuladens zählen die Versuche weiter; erst wenn er wirklich läuft, ist es gut)
+            if self.now.status == Status::Playing && self.resume.is_none() {
+                self.haenger = None;
+            }
+            return;
+        }
+        if self.haenger.as_ref().is_none_or(|h| !self.now.title.is_empty() && h.titel != self.now.title) {
+            self.haenger = Some(Haenger { titel: self.now.title.clone(), seit: now_ms(), gefragt: false, versuche: 0 });
+        }
+    }
+
+    /// Nachfragen, wenn ein Titel zu lange am Anfang steht
+    fn haenger_tick(&mut self) -> Vec<Value> {
+        match &mut self.haenger {
+            Some(h) if !h.gefragt && self.now.status == Status::Playing && self.resume.is_none() && now_ms().saturating_sub(h.seit) >= HAENGT_MS => {
+                h.gefragt = true;
+                vec![cmd("get_state")]
+            }
+            _ => vec![],
+        }
+    }
+
+    /// Soloists Antwort auf die Nachfrage: steht er noch, denselben Titel neu laden (stumm, bis er da ist)
+    fn haenger_antwort(&mut self) -> Vec<Value> {
+        let Some(h) = self.haenger.as_mut().filter(|h| h.gefragt) else { return vec![] };
+        if h.versuche >= HAENGT_VERSUCHE || !NEU_LADEN.load(Ordering::Relaxed) {
+            if h.versuche < u8::MAX {
+                log::warn!("Spotify: ein Titel steht bei 0:00 (nach {} Versuchen)", h.versuche);
+                h.versuche = u8::MAX;
+            }
+            return vec![];
+        }
+        h.versuche += 1;
+        h.gefragt = false;
+        h.seit = now_ms();
+        log::warn!("Spotify: ein Titel steht bei 0:00, lade ihn neu (Versuch {})", h.versuche);
+        let Some(uri) = self.context_uri.clone() else { return vec![] };
+        let track = self.now.track_index.unwrap_or(0);
+        self.on_command(SpotifyCmd::Play { uri, track, position_ms: 0 })
+    }
+
     fn needs_tick(&self) -> bool {
-        self.resume.is_some() || self.warte.is_some()
+        self.resume.is_some() || self.warte.is_some() || self.haenger.as_ref().is_some_and(|h| !h.gefragt)
     }
 
     /// Soloist hat geantwortet: nicht mehr warten
@@ -545,6 +621,7 @@ impl Session {
                 self.neustart = Some(befehl);
             }
         }
+        out.extend(self.haenger_tick());
         out
     }
 
@@ -585,6 +662,8 @@ impl Session {
                 }
                 self.now.status = status_of(v["status"].as_str());
                 self.emit();
+                self.haenger_pruefen();
+                out.extend(self.haenger_antwort());
             }
             "track_changed" => {
                 self.antwort();
@@ -597,16 +676,19 @@ impl Session {
                 out.push(cmd_with("get_queue", "limit", json!(0)));
                 self.queue_requested = true;
                 self.emit();
+                self.haenger_pruefen();
             }
             "playback_changed" => {
                 self.antwort();
                 self.now.status = status_of(v["status"].as_str());
                 self.emit();
+                self.haenger_pruefen();
             }
             "position_sync" => {
                 if let Some(p) = v.get("position") {
                     self.set_position(p);
                     self.emit();
+                    self.haenger_pruefen();
                 }
             }
             "volume_changed" => {
@@ -770,6 +852,37 @@ mod tests {
     }
 
     #[test]
+    fn a_track_standing_at_the_start_is_loaded_again() {
+        let (mut s, _rx) = session();
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0 });
+        let state = |pos: u64, speed: f64| {
+            json!({ "type": "playback_state", "status": "playing", "item": { "decorations": { "identity": { "name": "Folge 1" } } },
+                    "position": { "position_ms": pos, "timestamp_ms": now_ms(), "speed": speed } })
+            .to_string()
+        };
+        assert!(s.on_message(&state(0, 0.0)).is_empty());
+        assert!(s.on_tick().is_empty(), "nicht sofort");
+        for versuch in 1..=3 {
+            s.haenger.as_mut().unwrap().seit = now_ms() - HAENGT_MS;
+            assert_eq!(names(&s.on_tick()), ["get_state"], "erst nachfragen");
+            assert!(s.on_tick().is_empty(), "nur einmal");
+            assert!(names(&s.on_message(&state(0, 0.0))).contains(&"play".to_string()), "Versuch {versuch}");
+            s.on_message(&state(0, 0.0));
+        }
+        s.haenger.as_mut().unwrap().seit = now_ms() - HAENGT_MS;
+        s.on_tick();
+        assert!(s.on_message(&state(0, 0.0)).is_empty(), "nach drei Versuchen ist Schluss");
+        // Er läuft doch: nichts tun
+        s.on_message(&state(9_000, 1.0));
+        assert!(s.haenger.is_none());
+        s.on_message(&state(0, 1.0));
+        s.haenger.as_mut().unwrap().seit = now_ms() - HAENGT_MS;
+        assert_eq!(names(&s.on_tick()), ["get_state"]);
+        assert!(s.on_message(&state(8_000, 1.0)).is_empty());
+        assert!(s.haenger.is_none());
+    }
+
+    #[test]
     fn resume_skips_then_seeks_and_restores_volume() {
         let (mut s, _rx) = session();
         let out = s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 2, position_ms: 42_000 });
@@ -845,7 +958,7 @@ mod tests {
         let (mut s, _rx) = session();
         s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0 });
         s.on_message(r#"{"type":"playback_changed","status":"playing"}"#);
-        assert!(!s.needs_tick());
+        assert!(s.warte.is_none());
     }
 
     #[test]

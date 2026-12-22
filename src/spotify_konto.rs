@@ -22,6 +22,28 @@ use crate::spotify_search::Keys;
 pub const REDIRECT: &str = "https://diagnose.zepobox.de/spotify.html";
 /// Nur lesen: eigene und gemeinsame Playlists, dazu Name und Abo-Art des Kontos
 pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-read-private";
+/// Playlists anlegen und Songs hineintun (nur mit „Kind darf Playlists anlegen“ bzw. „Einzelne Songs“)
+pub const SCOPE_WRITE: &str = "playlist-modify-private";
+/// Eigene Playlists wieder löschen (nur mit „Kind darf eigene Playlists löschen“)
+pub const SCOPE_LIBRARY: &str = "user-library-modify";
+
+/// Rechte, die die Box mit diesen Schaltern der Suche braucht
+pub fn scopes_for(s: &crate::config::SearchConfig) -> String {
+    let mut out = SCOPES.to_string();
+    if s.playlist_create || s.tracks {
+        out.push_str(&format!(" {SCOPE_WRITE}"));
+    }
+    if s.playlist_delete {
+        out.push_str(&format!(" {SCOPE_LIBRARY}"));
+    }
+    out
+}
+
+/// Fehlt dem verbundenen Konto ein Recht, das die Schalter brauchen?
+pub fn missing(konto: &Konto, s: &crate::config::SearchConfig) -> bool {
+    scopes_for(s).split(' ').any(|need| !konto.scopes.split(' ').any(|has| has == need))
+}
+
 /// So lange gilt ein angefangenes Verbinden
 const STATE_TTL: Duration = Duration::from_secs(15 * 60);
 
@@ -71,7 +93,7 @@ pub fn host_ok(host: &str) -> bool {
 }
 
 /// Anmelden beginnen: Adresse der Spotify-Seite „Zustimmen“
-pub fn start(keys: &Keys, host: &str) -> Result<String, String> {
+pub fn start(keys: &Keys, host: &str, scopes: &str) -> Result<String, String> {
     if !host_ok(host) {
         return Err("Bitte die Eltern-Seite über die Adresse der Box im Heimnetz öffnen.".into());
     }
@@ -92,7 +114,7 @@ pub fn start(keys: &Keys, host: &str) -> Result<String, String> {
         .append_pair("response_type", "code")
         .append_pair("client_id", &keys.client_id)
         .append_pair("redirect_uri", REDIRECT)
-        .append_pair("scope", SCOPES)
+        .append_pair("scope", scopes)
         .append_pair("state", &state)
         .append_pair("show_dialog", "true");
     Ok(url.into())
@@ -137,6 +159,10 @@ struct TokenAnswer {
 }
 
 async fn token_request(http: &reqwest::Client, keys: &Keys, body: String) -> Result<TokenAnswer, String> {
+    if crate::spotify_api::simulated() {
+        let all = format!("{SCOPES} {SCOPE_WRITE} {SCOPE_LIBRARY}");
+        return Ok(TokenAnswer { access_token: "erfunden".into(), refresh_token: Some("erfunden".into()), expires_in: None, scope: Some(all) });
+    }
     let res = http
         .post("https://accounts.spotify.com/api/token")
         .basic_auth(&keys.client_id, Some(&keys.client_secret))
@@ -197,8 +223,8 @@ pub fn forget_token() {
     *TOKEN.lock().expect("token") = None;
 }
 
-async fn me(http: &reqwest::Client, token: &str) -> anyhow::Result<Value> {
-    Ok(http.get("https://api.spotify.com/v1/me").bearer_auth(token).timeout(Duration::from_secs(10)).send().await?.error_for_status()?.json().await?)
+async fn me(http: &reqwest::Client, token: &str) -> Result<Value, crate::spotify_api::ApiError> {
+    crate::spotify_api::get(http, token, "/me").await
 }
 
 /// Zugang des Kontos (erneuert ihn bei Bedarf). Gibt Spotify einen neuen dauerhaften Zugang heraus, wird er
@@ -240,8 +266,8 @@ mod tests {
     #[test]
     fn start_and_return() {
         let keys = Keys { client_id: "0123456789abcdef0123456789abcdef".into(), client_secret: "s".into() };
-        assert!(start(&keys, "evil.com").is_err());
-        let url = start(&keys, "192.168.1.2").unwrap();
+        assert!(start(&keys, "evil.com", SCOPES).is_err());
+        let url = start(&keys, "192.168.1.2", SCOPES).unwrap();
         assert!(url.starts_with("https://accounts.spotify.com/authorize?"));
         assert!(url.contains("redirect_uri=https%3A%2F%2Fdiagnose.zepobox.de%2Fspotify.html"));
         let state = reqwest::Url::parse(&url).unwrap().query_pairs().find(|(k, _)| k == "state").unwrap().1.to_string();

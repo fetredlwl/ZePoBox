@@ -18,7 +18,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::media::{MediaItem, MediaList, Source};
+use crate::media::{Kid, MediaItem, MediaList, Source};
+use crate::spotify_api::{self, ApiError};
 
 /// Kennzeichen abgeglichener Einträge in `media.json`
 pub const MARK: &str = "spotify";
@@ -38,11 +39,14 @@ pub struct Abo {
     pub from: u32,
     /// Folge bis (0 = bis zur neuesten)
     pub to: u32,
+    /// Vom Kind über die Suche am Display geholt („Alles von … holen“, freigegebener Wunsch)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kid: Option<Kid>,
 }
 
 impl Default for Abo {
     fn default() -> Self {
-        Abo { id: String::new(), name: String::new(), category: "audiobook".into(), from: 1, to: 0 }
+        Abo { id: String::new(), name: String::new(), category: "audiobook".into(), from: 1, to: 0, kid: None }
     }
 }
 
@@ -258,6 +262,7 @@ pub fn apply(list: &mut MediaList, wanted: &[Wanted], keep: &HashSet<String>, se
             cover: w.cover.clone(),
             source: Source::Spotify { uri: w.uri.clone() },
             sync: MARK.into(),
+            kid: None,
         });
         known.push(w.uri.clone());
         changes.added += 1;
@@ -326,16 +331,15 @@ enum Fail {
 }
 
 async fn get_json(http: &reqwest::Client, token: &str, url: &str) -> Result<Value, Fail> {
-    let res = http.get(url).bearer_auth(token).timeout(Duration::from_secs(15)).send().await.map_err(|_| Fail::Other("Spotify ist nicht erreichbar.".into()))?;
-    match res.status().as_u16() {
-        200 => res.json().await.map_err(|_| Fail::Other("Spotify hat unverständlich geantwortet.".into())),
-        429 => Err(Fail::Slow(res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(60).min(86_400))),
-        401 => {
+    spotify_api::get(http, token, url).await.map_err(|e| match e {
+        ApiError::Blocked(secs) => Fail::Slow(secs),
+        ApiError::Unauthorized => {
             crate::spotify_konto::forget_token();
-            Err(Fail::Other("Spotify hat den Zugang abgelehnt. Bitte das Konto neu verbinden.".into()))
+            crate::spotify_search::forget_token();
+            Fail::Other(e.text())
         }
-        other => Err(Fail::Other(format!("Spotify antwortet mit Fehler {other}."))),
-    }
+        e => Fail::Other(e.text()),
+    })
 }
 
 /// Alle Seiten einer Liste (`items`, `next`), höchstens `max` Einträge
@@ -428,6 +432,13 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
 
     // Anwenden (wie das Speichern der Eltern-Seite: eine Änderung zur Zeit)
     let _lock = media_lock.lock().await;
+    // (während des Lesens kann ein Abo oder eine Einstellung geändert worden sein: dann gilt das Gelesene nicht mehr)
+    let fresh = SyncSettings::load(&files.settings).clamped();
+    if (&fresh.abos, fresh.enabled, &fresh.prefix) != (&settings.abos, settings.enabled, &settings.prefix) {
+        trigger();
+        return Ok(("Die Einstellungen haben sich geändert, gleich noch einmal …".into(), playlists, false));
+    }
+    settings = fresh;
     let mut list = MediaList::load(&files.media).unwrap_or_default();
     let before = serde_json::to_vec(&list).unwrap_or_default();
     // (ohne Konto und ohne Abos: nichts mehr gewünscht, alles Abgeglichene geht)
@@ -560,7 +571,7 @@ mod tests {
     #[test]
     fn artist_range_oldest_first() {
         let albums = vec![album("C", "Drei", "2003-01-01"), album("A", "Eins", "2001-01-01"), album("B", "Zwei", "2002-05-01")];
-        let abo = Abo { id: "art".into(), name: "Reihe".into(), category: "audiobook".into(), from: 2, to: 3 };
+        let abo = Abo { id: "art".into(), name: "Reihe".into(), category: "audiobook".into(), from: 2, to: 3, kid: None };
         let w = wanted_from_albums(&albums, &abo);
         assert_eq!(w.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), ["Zwei", "Drei"]);
         assert_eq!(w[0].artist, "Reihe");
@@ -569,7 +580,7 @@ mod tests {
     }
 
     fn manual(id: &str, uri: &str) -> MediaItem {
-        MediaItem { id: id.into(), artist: String::new(), title: "Von Hand".into(), category: "music".into(), cover: String::new(), source: Source::Spotify { uri: uri.into() }, sync: String::new() }
+        MediaItem { id: id.into(), artist: String::new(), title: "Von Hand".into(), category: "music".into(), cover: String::new(), source: Source::Spotify { uri: uri.into() }, sync: String::new(), kid: None }
     }
 
     fn want(uri: &str) -> Wanted {
@@ -578,7 +589,7 @@ mod tests {
 
     #[test]
     fn apply_adds_removes_and_remembers_deletions() {
-        let mut list = MediaList { items: vec![manual("m1", "spotify:album:M")] };
+        let mut list = MediaList { items: vec![manual("m1", "spotify:album:M")], ..MediaList::default() };
         let mut s = SyncSettings::default();
         // neu: angelegt; von Hand vorhandenes bleibt von Hand
         let c = apply(&mut list, &[want("spotify:album:M"), want("spotify:album:N"), want("spotify:album:O")], &HashSet::new(), &mut s, true, 2000);

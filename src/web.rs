@@ -29,6 +29,8 @@ use crate::net::{self, Net};
 use crate::remote::{PlaytimeCmd, Remote, Shared};
 use crate::state::{self, State as BoxState};
 
+mod suche;
+
 const COOKIE: &str = "zepobox";
 const SESSION_MAX_AGE: u64 = 180 * 86400;
 const MAX_ITEMS: usize = 2000;
@@ -43,7 +45,9 @@ pub struct Web {
     pub bt: Bt,
     pub http: reqwest::Client,
     /// Nur eine Änderung der Medienliste zur Zeit
-    pub media_lock: tokio::sync::Mutex<()>,
+    pub media_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Suche am Display: Vorrat, Wünsche, Playlists des Kindes
+    pub suche: Arc<crate::suche::Suche>,
     pub ha: Arc<crate::ha::Ha>,
 }
 
@@ -208,7 +212,9 @@ async fn get_state(State(web): Ctx, headers: HeaderMap) -> Response {
         return r;
     }
     let snapshot = web.shared.read().map(|s| s.clone()).unwrap_or_default();
-    Json(snapshot).into_response()
+    let mut state = serde_json::to_value(&snapshot).unwrap_or_default();
+    state["wishes_open"] = json!(web.suche.open_wishes());
+    Json(state).into_response()
 }
 
 #[derive(Deserialize)]
@@ -289,6 +295,9 @@ pub fn check_item(item: &MediaItem, allow_local: bool) -> Result<(), String> {
     if !item.sync.is_empty() && item.sync != crate::spotify_sync::MARK {
         return Err("Unbekannte Herkunft".into());
     }
+    if item.kid.as_ref().is_some_and(|k| !text_ok(&k.pool, 64)) {
+        return Err("Unbekannte Herkunft".into());
+    }
     let local = |p: &str| allow_local && is_local_example(p);
     if !item.cover.is_empty() && !is_web_url(&item.cover) && !local(&item.cover) {
         return Err("Das Cover muss eine Internet-Adresse sein (https://…).".into());
@@ -349,7 +358,7 @@ async fn put_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<PutMediaBo
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
-    let list = MediaList { items: b.items };
+    let list = MediaList { items: b.items, ..MediaList::default() };
     if let Err(e) = check_media(&list, web.config.simulate) {
         return bad(&e);
     }
@@ -670,7 +679,8 @@ async fn spotify_konto_start(State(web): Ctx, headers: HeaderMap, Json(b): Json<
     let Some(keys) = crate::spotify_search::load(&web.config.spotify.search_file) else {
         return bad("Zuerst Client ID und Client Secret eintragen (Karte „Suchen“).");
     };
-    match crate::spotify_konto::start(&keys, b.host.trim()) {
+    let scopes = crate::spotify_konto::scopes_for(&web.suche.settings());
+    match crate::spotify_konto::start(&keys, b.host.trim(), &scopes) {
         Ok(url) => Json(json!({ "url": url })).into_response(),
         Err(e) => bad(&e),
     }
@@ -744,6 +754,7 @@ async fn set_spotify_sync(State(web): Ctx, headers: HeaderMap, Json(b): Json<Syn
     if b.prefix.trim().chars().count() < 2 {
         return bad("Das Präfix braucht mindestens zwei Zeichen.");
     }
+    let _lock = web.media_lock.lock().await;
     let file = &web.config.spotify.sync_file;
     let mut s = crate::spotify_sync::SyncSettings::load(file);
     s.enabled = b.enabled;
@@ -787,6 +798,7 @@ async fn spotify_sync_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
+    let _lock = web.media_lock.lock().await;
     let file = &web.config.spotify.sync_file;
     let mut s = crate::spotify_sync::SyncSettings::load(file);
     match (b.action.as_str(), b.abo) {
@@ -804,7 +816,8 @@ async fn spotify_sync_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<
             }
             let count = s.abos.len();
             match s.abos.iter_mut().find(|a| a.id == abo.id) {
-                Some(a) => *a = abo,
+                // (vom Kind geholt bleibt vom Kind geholt)
+                Some(a) => *a = crate::spotify_sync::Abo { kid: a.kid.take(), ..abo },
                 None if count >= 50 => return bad("Höchstens 50 Künstler-Abos"),
                 None => s.abos.push(abo),
             }
@@ -1131,7 +1144,7 @@ async fn get_backup(State(web): Ctx, headers: HeaderMap) -> Response {
     let playtime = crate::playtime::Rules::load(&web.config.playtime_file());
     // (Smart-Sync und Künstler-Abos ja, Zugangsdaten nie)
     let sync = crate::spotify_sync::SyncSettings::load(&web.config.spotify.sync_file);
-    let body = json!({ "format": "zepobox-backup-1", "media": media, "settings": ParentSettings::from_config(&config), "state": state, "playtime": playtime, "spotifySync": sync });
+    let body = json!({ "format": "zepobox-backup-1", "media": media, "settings": ParentSettings::from_config(&config), "state": state, "playtime": playtime, "spotifySync": sync, "suche": web.suche.backup() });
     let name = format!("zepobox-backup-{}.json", chrono_day());
     (
         [
@@ -1174,6 +1187,8 @@ struct Backup {
     playtime: Option<crate::playtime::Rules>,
     #[serde(default, rename = "spotifySync")]
     spotify_sync: Option<crate::spotify_sync::SyncSettings>,
+    #[serde(default)]
+    suche: Option<Value>,
 }
 
 async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> Response {
@@ -1195,6 +1210,11 @@ async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> 
     let settings = serde_json::to_vec_pretty(&b.settings.clamped()).unwrap_or_default();
     if let Err(e) = state::write_atomic(&web.config.media_file(), &media).and_then(|_| state::write_atomic(&web.config.parent_settings_file(), &settings)) {
         return internal(e);
+    }
+    if let Some(v) = b.suche
+        && let Err(e) = web.suche.restore(&v)
+    {
+        return bad(&e);
     }
     if let Some(sync) = b.spotify_sync {
         if let Err(e) = sync.clamped().save(&web.config.spotify.sync_file) {
@@ -1384,6 +1404,7 @@ macro_rules! asset {
 asset!(index_html, "index.html", "text/html; charset=utf-8");
 asset!(app_js, "app.js", "text/javascript; charset=utf-8");
 asset!(icons_js, "icons.js", "text/javascript; charset=utf-8");
+asset!(suche_js, "suche.js", "text/javascript; charset=utf-8");
 asset!(app_css, "app.css", "text/css; charset=utf-8");
 asset!(tokens_css, "tokens.css", "text/css; charset=utf-8");
 asset!(fonts_css, "fonts.css", "text/css; charset=utf-8");
@@ -1547,6 +1568,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/", get(index_html))
         .route("/app.js", get(app_js))
         .route("/icons.js", get(icons_js))
+        .route("/suche.js", get(suche_js))
         .route("/app.css", get(app_css))
         .route("/tokens.css", get(tokens_css))
         .route("/fonts.css", get(fonts_css))
@@ -1588,6 +1610,11 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/spotify/sync", post(set_spotify_sync))
         .route("/api/spotify/sync/action", post(spotify_sync_action))
         .route("/api/spotify/artist", post(spotify_artist))
+        .route("/api/suche", get(suche::get_suche))
+        .route("/api/suche/settings", post(suche::set_settings))
+        .route("/api/suche/vorrat", post(suche::vorrat))
+        .route("/api/suche/wuensche", post(suche::wuensche))
+        .route("/api/suche/playlists", get(suche::playlists))
         .route("/api/wifi/onboard", post(set_onboard_wifi))
         .route("/api/wifi", get(get_wifi))
         .route("/api/wifi/connect", post(wifi_connect))
@@ -1634,7 +1661,7 @@ mod tests {
     use super::*;
 
     fn item(source: Source) -> MediaItem {
-        MediaItem { id: "a1".into(), artist: String::new(), title: "Titel".into(), category: "audiobook".into(), cover: String::new(), source, sync: String::new() }
+        MediaItem { id: "a1".into(), artist: String::new(), title: "Titel".into(), category: "audiobook".into(), cover: String::new(), source, sync: String::new(), kid: None }
     }
 
     #[test]
@@ -1691,7 +1718,7 @@ mod tests {
         bad_item = item(Source::Ard { show: "1".into() });
         bad_item.cover = "/etc/shadow".into();
         assert!(check_item(&bad_item, false).is_err());
-        let twice = MediaList { items: vec![item(Source::Ard { show: "1".into() }), item(Source::Ard { show: "2".into() })] };
+        let twice = MediaList { items: vec![item(Source::Ard { show: "1".into() }), item(Source::Ard { show: "2".into() })], ..MediaList::default() };
         assert!(check_media(&twice, false).is_err());
     }
 
@@ -1738,7 +1765,9 @@ mod tests {
         std::fs::write(dir.join("media.json"), r#"{"items":[]}"#).unwrap();
         let auth = Auth::load(Some(dir.join("auth.json")));
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let ha = crate::ha::Ha::new(config.clone(), Shared::default(), tx.clone(), Bt::new(true), reqwest::Client::new(), crate::ui::Ui::detached());
+        let media_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let suche = Arc::new(crate::suche::Suche::new(config.clone(), reqwest::Client::new(), tx.clone(), media_lock.clone()));
+        let ha = crate::ha::Ha::new(config.clone(), Shared::default(), tx.clone(), Bt::new(true), reqwest::Client::new(), crate::ui::Ui::detached(), suche.clone());
         let web = Arc::new(Web {
             auth: auth.clone(),
             shared: Shared::default(),
@@ -1747,7 +1776,8 @@ mod tests {
             net: Net::new(true),
             bt: Bt::new(true),
             http: reqwest::Client::new(),
-            media_lock: tokio::sync::Mutex::new(()),
+            media_lock,
+            suche,
             ha,
         });
         Box_ { router: router(web), auth, remote: rx, dir }
@@ -1785,7 +1815,7 @@ mod tests {
         assert!(headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-ancestors 'none'"));
         assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         // Alles andere nur angemeldet
-        for (method, path) in [("GET", "/api/state"), ("GET", "/api/media"), ("GET", "/api/backup"), ("GET", "/api/logs"), ("GET", "/api/wifi"), ("GET", "/api/info")] {
+        for (method, path) in [("GET", "/api/state"), ("GET", "/api/media"), ("GET", "/api/backup"), ("GET", "/api/logs"), ("GET", "/api/wifi"), ("GET", "/api/info"), ("GET", "/api/suche"), ("GET", "/api/suche/playlists")] {
             assert_eq!(send(&b, req(method, path, None, None, None)).await.0, StatusCode::UNAUTHORIZED, "{path}");
         }
         let fake = "ab".repeat(32);
@@ -2025,6 +2055,34 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    #[tokio::test]
+    async fn display_search_switches_releases_and_wishes() {
+        let b = test_box("suche-web");
+        let (session, csrf) = login(&b).await;
+        for (path, body) in [("/api/suche/settings", "{}"), ("/api/suche/vorrat", r#"{"action":"clear"}"#), ("/api/suche/wuensche", r#"{"action":"all"}"#)] {
+            assert_eq!(send(&b, req("POST", path, None, None, Some(body))).await.0, StatusCode::UNAUTHORIZED, "{path}");
+            assert_eq!(send(&b, req("POST", path, Some(&session), None, Some(body))).await.0, StatusCode::FORBIDDEN, "{path}");
+        }
+        let post = |path: &str, body: &str| req("POST", path, Some(&session), Some(&csrf), Some(body));
+        // Schalter: gespeichert und in Grenzen
+        let (status, _, body) = send(&b, post("/api/suche/settings", r#"{"display":true,"pool":true,"playlists_per_day":200}"#)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("\"playlists_per_day\":20") && body.contains("\"display\":true"), "{body}");
+        // Vorrat: ein Podcast ja, Radio und Unsinn nicht
+        let add = |source: &str| format!(r#"{{"action":"add","title":"Forscherbande","source":{source}}}"#);
+        assert_eq!(send(&b, post("/api/suche/vorrat", &add(r#"{"kind":"podcast","feed":"https://feeds.example/1"}"#))).await.0, StatusCode::OK);
+        assert_eq!(send(&b, post("/api/suche/vorrat", &add(r#"{"kind":"radio","stream":"https://radio.example/1"}"#))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post("/api/suche/vorrat", &add(r#"{"kind":"podcast","feed":"file:///etc/passwd"}"#))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post("/api/suche/vorrat", r#"{"action":"remove","id":"gibtsnicht"}"#)).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(send(&b, post("/api/suche/vorrat", r#"{"action":"removeown","ident":"album:x"}"#)).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(send(&b, post("/api/suche/wuensche", r#"{"action":"approve","id":"gibtsnicht"}"#)).await.0, StatusCode::BAD_REQUEST);
+        let (_, _, body) = send(&b, req("GET", "/api/suche", Some(&session), None, None)).await;
+        assert!(body.contains("Forscherbande"));
+        let (_, _, body) = send(&b, req("GET", "/api/state", Some(&session), None, None)).await;
+        assert!(body.contains("\"wishes_open\":0"));
+        assert_eq!(send(&b, post("/api/suche/vorrat", r#"{"action":"clear"}"#)).await.0, StatusCode::OK);
     }
 
     #[tokio::test]

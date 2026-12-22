@@ -105,10 +105,7 @@ Browser-Test (braucht Node.js; Playwright wird nur im Ordner `tests/e2e` install
 ```powershell
 cd tests/e2e; npm install --no-save playwright@1.66.1; cd ../..
 cargo build
-# eigene Test-Box: config.toml mit simulate = true, eigenem data_dir und [web] port = 8099 (siehe build.yml)
-.\target\debug\zepobox.exe --ohne-display C:\pfad\zur\test-config.toml
-# in einem zweiten Fenster, innerhalb von 60 Sekunden (so lange gilt der Einmal-Link aus dem Protokoll):
-$env:BASE = "http://localhost:8099"; $env:LOGIN = "#login=…"; $env:BROWSER = "msedge"; node tests/e2e/eltern.mjs
+$env:BROWSER = "msedge"; bash tests/e2e/lauf.sh ./target/debug/zepobox.exe
 ```
 
 ## Was die Automatik nicht kann (bewusst)

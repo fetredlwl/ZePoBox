@@ -1,0 +1,303 @@
+//! Suche am Display, durchgespielt wie ein Kind sie bedient, mit der erfundenen Gegenstelle (ohne Netz, ohne Fenster)
+
+use super::*;
+use crate::config::{ParentSettings, SearchConfig};
+
+struct Play {
+    app: App,
+    inbox: Inbox,
+    dir: PathBuf,
+}
+
+impl Drop for Play {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const MEDIA: &str = r#"{"items":[
+  {"id":"a1","artist":"Lumi","title":"Mondgarten","category":"audiobook","cover":"","source":{"kind":"spotify","uri":"spotify:album:Eltern1"}},
+  {"id":"a2","artist":"Lumi","title":"Sternschnuppen","category":"audiobook","cover":"","source":{"kind":"spotify","uri":"spotify:album:Eltern2"}},
+  {"id":"a3","artist":"Tilo","title":"Der Drache","category":"audiobook","cover":"","source":{"kind":"spotify","uri":"spotify:album:Eltern3"}},
+  {"id":"r1","artist":"","title":"Beispielfunk","category":"other","cover":"","source":{"kind":"radio","stream":"https://radio.example/1"}}]}"#;
+
+fn play(name: &str, search: SearchConfig) -> Play {
+    let dir = std::env::temp_dir().join(format!("zepobox-app-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut config = Config { data_dir: dir.clone(), cache_dir: dir.join("cache"), runtime_dir: dir.join("run"), simulate: true, media_file: Some(dir.join("media.json")), search, ..Config::default() };
+    config.power.kind = PowerKind::Simulated;
+    config.spotify.search_file = dir.join("spotify-suche.json");
+    config.spotify.konto_file = dir.join("spotify-konto.json");
+    config.spotify.sync_file = dir.join("spotify-sync.json");
+    let id = "0123456789abcdef0123456789abcdef";
+    std::fs::write(&config.spotify.search_file, format!(r#"{{"client_id":"{id}","client_secret":"{id}"}}"#)).unwrap();
+    std::fs::write(&config.spotify.konto_file, r#"{"refresh_token":"x"}"#).unwrap();
+    std::fs::write(dir.join("media.json"), MEDIA).unwrap();
+    std::fs::write(config.parent_settings_file(), serde_json::to_vec(&ParentSettings::from_config(&config)).unwrap()).unwrap();
+    let (tx, remote) = unbounded_channel();
+    let http = reqwest::Client::new();
+    let (shared, bt) = (Shared::default(), Bt::new(true));
+    let suche = Arc::new(Suche::new(config.clone(), http.clone(), tx.clone(), Arc::new(tokio::sync::Mutex::new(()))));
+    let ha = Ha::new(config.clone(), shared.clone(), tx, bt.clone(), http, Ui::detached(), suche.clone());
+    let links = Links { auth: Auth::load(Some(dir.join("auth.json"))), shared, remote, net: Net::new(true), bt, ha, suche };
+    let (app, inbox) = build(config, Ui::detached(), links);
+    let mut p = Play { app, inbox, dir };
+    p.app.spotify_state = SpotifyState::Ready;
+    p.app.build_home();
+    p
+}
+
+fn all_on() -> SearchConfig {
+    SearchConfig { display: true, pool: true, wishes: true, tracks: true, playlists: true, playlist_create: true, playlist_delete: true, podcasts: true, radio: true, sort_start: true, ..SearchConfig::default() }
+}
+
+impl Play {
+    async fn cmd(&mut self, c: Command) {
+        self.app.on_command(c).await;
+        // warten, bis nichts mehr nachkommt (eine laufende Aktion schreibt Dateien, das darf dauern)
+        let start = Instant::now();
+        loop {
+            tokio::select! {
+                Some(Internal::Search(m)) = self.inbox.internal.recv() => self.app.on_search(m),
+                Some(r) = self.inbox.remote.recv() => self.app.on_remote(r).await,
+                () = tokio::time::sleep(Duration::from_millis(60)) => {
+                    let page = match self.app.search.pages.last() {
+                        Some((Page::Album(p), _)) => p.busy || (p.view == View::Songs && p.songs.is_none()),
+                        Some((Page::Artist(p), _)) => p.busy || p.loading,
+                        None => false,
+                    };
+                    if !(page || self.app.search.found.values().any(|f| f.busy)) || start.elapsed() > Duration::from_secs(10) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn write(&mut self, text: &str) {
+        for c in text.chars() {
+            self.app.on_command(Command::SearchKey(c.to_string())).await;
+        }
+    }
+
+    /// Die Cover, die gerade zu sehen sind
+    fn names(&self) -> Vec<String> {
+        self.rows().iter().map(|r| r.name.clone()).collect()
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        match self.app.search.pages.last() {
+            Some((Page::Album(p), _)) => self.app.album_rows(p).1,
+            Some((Page::Artist(p), _)) => self.app.artist_rows(p).0,
+            None => self.app.search_rows().0,
+        }
+    }
+
+    async fn tap(&mut self, name: &str) {
+        let at = self.names().iter().position(|n| n == name).unwrap_or_else(|| panic!("„{name}“ fehlt in {:?}", self.names()));
+        self.cmd(Command::SearchTap(at)).await;
+    }
+
+    /// Auf eine Antwort warten, die von selbst kommt
+    async fn until(&mut self, name: &str) {
+        for _ in 0..200 {
+            if self.names().iter().any(|n| n == name) {
+                return;
+            }
+            self.cmd(Command::Wake).await;
+        }
+        panic!("„{name}“ kommt nicht: {:?}", self.names());
+    }
+
+    fn on_box(&self, title: &str) -> bool {
+        self.app.media.items.iter().any(|i| i.title == title)
+    }
+}
+
+#[tokio::test]
+async fn off_means_no_search() {
+    let mut p = play("aus", SearchConfig::default());
+    p.cmd(Command::Search).await;
+    assert_eq!(p.app.screen, Screen::Home);
+    p.cmd(Command::SortStart).await;
+    assert!(!p.app.search.sorting);
+}
+
+#[tokio::test]
+async fn child_wishes_an_album_and_steps_back() {
+    let mut p = play("wunsch", all_on());
+    p.cmd(Command::Search).await;
+    assert_eq!(p.names(), ["Spotify", "Playlists", "Podcasts", "Radio"], "„Einträge verwalten“ erst, wenn es welche gibt");
+    p.tap("Spotify").await;
+    assert!(p.app.search.keys, "bei Spotify gleich die Tastatur");
+    p.write("BANDE").await;
+    assert_eq!(p.names(), ["Bei Spotify suchen"]);
+    p.cmd(Command::SearchKey("OK".into())).await;
+    assert!(!p.app.search.keys);
+    let first = p.names().len();
+    assert!(first > 10);
+    // Nahe am Ende: die nächste Seite
+    p.cmd(Command::SearchNearEnd(first - 2)).await;
+    assert!(p.names().len() > first);
+    p.tap("Folge 3: Der Test").await;
+    assert_eq!(p.names(), ["Folge 3: Der Test", "Wünschen", "Songs"]);
+    p.tap("Wünschen").await;
+    assert_eq!(p.names(), ["Hörspiele", "Musik", "Radio & Podcasts"]);
+    p.cmd(Command::Back).await;
+    assert_eq!(p.names().len(), 3, "ein Schritt zurück, nicht gleich ganz");
+    p.tap("Wünschen").await;
+    p.tap("Hörspiele").await;
+    assert_eq!(p.app.suche.open_wishes(), 1);
+    assert!(p.app.search.pages.is_empty() && !p.on_box("Folge 3: Der Test"));
+    p.tap("Folge 3: Der Test").await;
+    assert_eq!(p.names()[1], "Gewünscht");
+    p.cmd(Command::Back).await;
+    // Folge 13 hat Songs, die nicht für Kinder sind
+    p.tap("Folge 13: Der Test").await;
+    p.until("Nicht für Kinder").await;
+    p.cmd(Command::Back).await;
+    p.cmd(Command::Back).await;
+    assert!(p.app.search.at_start() && p.app.screen == Screen::Search);
+    p.cmd(Command::Back).await;
+    assert_eq!(p.app.screen, Screen::Home);
+}
+
+#[tokio::test]
+async fn child_fetches_moves_and_removes() {
+    let mut p = play("holen", all_on());
+    let show = Ding::new(Art::Playlist, "Liste1", "Regentage", "", "");
+    p.app.suche.pool_add(show).unwrap();
+    p.cmd(Command::Search).await;
+    p.cmd(Command::SearchField).await;
+    p.write("REG").await;
+    assert_eq!(p.names()[0], "Regentage");
+    assert!(p.rows()[0].mark == Mark::Plus);
+    p.tap("Regentage").await;
+    assert_eq!(p.names(), ["Regentage", "Abspielen", "Auf die Startseite"]);
+    // Abspielen, ohne es zu holen; der Weg zurück führt wieder hierher
+    p.tap("Abspielen").await;
+    assert_eq!((p.app.screen, p.app.current.is_some(), p.on_box("Regentage")), (Screen::Player, true, false));
+    p.cmd(Command::Back).await;
+    assert_eq!((p.app.screen, p.names().len()), (Screen::Search, 3));
+    p.tap("Auf die Startseite").await;
+    p.tap("Musik").await;
+    assert!(p.on_box("Regentage"));
+    // Jetzt gibt es „Einträge verwalten“
+    p.cmd(Command::Back).await;
+    p.tap("Einträge verwalten").await;
+    p.tap("Regentage").await;
+    assert_eq!(p.names(), ["Regentage", "Woanders hin", "Entfernen"]);
+    p.tap("Woanders hin").await;
+    assert_eq!(p.names(), ["Hörspiele", "Radio & Podcasts"], "nicht dorthin, wo es schon ist");
+    p.tap("Hörspiele").await;
+    assert_eq!(p.app.media.items.iter().find(|i| i.title == "Regentage").unwrap().category, "audiobook");
+    p.tap("Regentage").await;
+    p.tap("Entfernen").await;
+    p.tap("Ja, entfernen").await;
+    assert!(!p.on_box("Regentage") && p.on_box("Mondgarten"));
+}
+
+#[tokio::test]
+async fn whole_artist_from_the_pool() {
+    let mut p = play("kuenstler", all_on());
+    p.app.suche.pool_add(Ding::new(Art::Artist, "Artist1", "Erfundene Bande", "", "")).unwrap();
+    p.cmd(Command::Search).await;
+    p.write("ERF").await;
+    p.tap("Erfundene Bande").await;
+    assert!(p.names().is_empty(), "die Alben liest die Box erst im Hintergrund");
+    p.cmd(Command::SearchButton).await;
+    p.tap("Hörspiele").await;
+    assert_eq!(p.app.suche.own().len(), 1);
+}
+
+#[tokio::test]
+async fn new_playlist_and_a_song() {
+    let mut p = play("liste", all_on());
+    p.cmd(Command::Search).await;
+    p.tap("Playlists").await;
+    p.tap("Neue Playlist").await;
+    p.write("LIEDER").await;
+    p.cmd(Command::SearchKey("OK".into())).await;
+    p.tap("Musik").await;
+    assert!(p.on_box("LIEDER") && !p.app.search.naming);
+    assert_eq!(p.names(), ["Neue Playlist", "LIEDER"]);
+    p.cmd(Command::Back).await;
+    p.write("PROBE").await;
+    p.tap("Bei Spotify suchen").await;
+    p.tap("Lied 1").await;
+    p.tap("Wünschen").await;
+    p.tap("LIEDER").await;
+    let wish = p.app.suche.wishes().0[0].clone();
+    assert_eq!(wish.playlist.unwrap().name, "LIEDER");
+    p.app.suche.decide(&wish.id, true).await.unwrap();
+    // Wieder löschen (die erfundene Gegenstelle merkt sich Playlists)
+    p.cmd(Command::Back).await;
+    p.tap("Einträge verwalten").await;
+    p.tap("LIEDER").await;
+    assert_eq!(p.names(), ["LIEDER", "Woanders hin", "Songs herausnehmen", "Entfernen", "Ganz löschen"]);
+    p.tap("Songs herausnehmen").await;
+    p.tap("Lied 1").await;
+    p.tap("Ja, herausnehmen").await;
+    p.tap("LIEDER").await;
+    p.tap("Ganz löschen").await;
+    p.tap("Ja, ganz löschen").await;
+    assert!(!p.on_box("LIEDER"));
+}
+
+#[tokio::test]
+async fn podcasts_without_approval() {
+    let mut p = play("podcasts", all_on());
+    p.cmd(Command::Search).await;
+    p.tap("Podcasts").await;
+    assert_eq!(p.names(), ["Forscherbande", "Gute-Nacht-Funk"], "Tipps");
+    p.tap("Forscherbande").await;
+    p.tap("Auf die Startseite").await;
+    p.tap("Radio & Podcasts").await;
+    assert!(p.on_box("Forscherbande"));
+    assert_eq!(p.names(), ["Gute-Nacht-Funk"]);
+}
+
+#[tokio::test]
+async fn library_hits_and_way_back() {
+    let mut p = play("treffer", SearchConfig { display: true, ..SearchConfig::default() });
+    p.cmd(Command::Search).await;
+    p.write("LU").await;
+    assert_eq!(p.names(), ["Lumi"]);
+    p.tap("Lumi").await;
+    assert_eq!(p.app.screen, Screen::List);
+    // Die Eltern ändern etwas: die offene Liste bleibt offen
+    p.app.on_remote(Remote::Reload).await;
+    assert_eq!((p.app.screen, p.app.list.as_ref().unwrap().entries.len()), (Screen::List, 2));
+    p.cmd(Command::Back).await;
+    assert_eq!((p.app.screen, p.names()), (Screen::Search, vec!["Lumi".to_string()]));
+    // … und verschwindet erst, wenn es sie nicht mehr gibt
+    p.tap("Lumi").await;
+    std::fs::write(p.dir.join("media.json"), r#"{"items":[]}"#).unwrap();
+    p.app.on_remote(Remote::Reload).await;
+    assert_eq!(p.app.screen, Screen::Search);
+}
+
+#[tokio::test]
+async fn child_sorts_the_start_page() {
+    let mut p = play("sortieren", all_on());
+    let home = |p: &Play| p.app.home.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+    assert_eq!(home(&p), ["Lumi", "Tilo"]);
+    p.cmd(Command::SortMove(1, 0)).await;
+    assert_eq!(home(&p), ["Lumi", "Tilo"], "nur beim Sortieren");
+    p.cmd(Command::SortStart).await;
+    p.cmd(Command::SortMove(1, 0)).await;
+    assert_eq!(home(&p), ["Tilo", "Lumi"]);
+    p.cmd(Command::Back).await;
+    assert!(!p.app.search.sorting);
+    p.app.build_home();
+    assert_eq!(home(&p), ["Tilo", "Lumi"]);
+    // Dürfen sie es nicht mehr: wieder A bis Z
+    p.app.config.search.sort_start = false;
+    p.app.build_home();
+    assert_eq!(home(&p), ["Lumi", "Tilo"]);
+    p.app.config.search.sort_start = true;
+    p.cmd(Command::SortStart).await;
+    p.cmd(Command::SortReset).await;
+    assert_eq!(home(&p), ["Lumi", "Tilo"]);
+}
