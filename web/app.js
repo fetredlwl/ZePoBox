@@ -116,7 +116,7 @@ const PAGES = {
   wlan: { parent: 'einstellungen', title: 'WLAN', icon: 'wifi', sub: 'Netze und Adresse der Box', render: pageWifi },
   passwort: { parent: 'einstellungen', title: 'Passwort & Anmeldung', icon: 'lock', sub: 'Passwort, angemeldete Geräte', render: mehr.pageSecurity },
   https: { parent: 'einstellungen', title: 'Verschlüsselung (HTTPS)', icon: 'lock', sub: 'Zertifikat, sichere Verbindung', render: pageHttps },
-  ueber: { parent: 'einstellungen', title: 'Über die Box', icon: 'info', sub: 'Name, Version, Adresse', render: pageAbout },
+  ueber: { parent: 'einstellungen', title: 'Über die Box', icon: 'info', sub: 'Name, Version, Adresse, Speicherplatz', render: pageAbout },
   updates: { parent: 'einstellungen', title: 'Updates', icon: 'sync', sub: 'Neue Version holen', render: pageUpdates },
   backup: { parent: 'einstellungen', title: 'Backup', icon: 'save', sub: 'Sichern, zurückholen, zurücksetzen', render: pageBackup },
   protokolle: { parent: 'einstellungen', title: 'Protokolle', icon: 'doc', sub: 'Was die Box zuletzt gemeldet hat', render: mehr.pageLogs },
@@ -2206,6 +2206,19 @@ async function wifiConnect(main, body) {
   pageWifi(main)
 }
 
+// Platz auf der SD-Karte (GB wie auf der Karte aufgedruckt: 1 GB = 1 Milliarde Bytes)
+function storageCard(s) {
+  if (!s) return ''
+  const gb = (n) => `${(n / 1e9).toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} GB`
+  const used = Math.round((1 - s.free / s.total) * 100)
+  const small = s.card && s.total < s.card * 0.8
+  return card(
+    '',
+    `<div class="bar"><div class="slider-head"><b>SD-Karte</b><span class="value-pill">${used} %</span></div><div class="track"><i data-w="${used}"></i></div><small>${gb(s.free)} frei von ${gb(s.total)}</small></div>
+    ${small ? note(`Die Karte hat ${gb(s.card)}, die Box nutzt davon nur ${gb(s.total)}. Starte sie einmal neu. Bleibt es dabei, schreibe die Karte neu.`, true) : s.free < 5e8 ? note('Auf der SD-Karte ist kaum noch Platz.', true) : ''}`,
+  )
+}
+
 async function pageAbout(main) {
   const r = await api('/api/info')
   if (!r.ok) throw new Error(errText(r))
@@ -2214,7 +2227,9 @@ async function pageAbout(main) {
       <div class="field"><label for="box-name">Name</label><input class="input" id="box-name" maxlength="30" value="${esc(i.name)}" autocomplete="off"></div>
       <div class="btns"><button class="btn primary" id="name-save">Speichern</button></div>`)}
     ${card('', kv([['Version', `${i.version} (${i.build})`], ['Adresse', i.ip], ['WLAN', i.ssid], ['Name im Netz', `${i.host}.local`], ['Angemeldete Geräte', String(i.sessions)]]))}
+    ${storageCard(i.storage)}
     ${card('', `<div class="navlist">${navRow('rechtliches')}</div>`, 'nav-card')}`
+  for (const el of $$('[data-w]', main)) el.style.setProperty('--w', `${el.dataset.w}%`)
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
   $('#name-save').onclick = async () => {
     const name = $('#box-name').value.trim()

@@ -230,6 +230,12 @@ try {
   pruefe((await ca.body()).length > 200, 'HTTPS: Zertifikat der Box lässt sich laden')
   await sicher.close()
 
+  // Speicherplatz der SD-Karte (die Beispielkarte ist ganz genutzt: kein Hinweis)
+  await oeffne('ueber')
+  await warte(900)
+  pruefe((await text()).includes('26,4 GB frei von 31,0 GB'), 'Über die Box: Speicherplatz')
+  pruefe(!(await text()).includes('nutzt davon nur'), 'Über die Box: kein Hinweis bei ganz genutzter Karte')
+
   // Suche in den Einstellungen, Geräteliste
   await oeffne('einstellungen')
   await page.fill('#set-q', 'hörschutz')

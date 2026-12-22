@@ -167,9 +167,43 @@ pub async fn watch_power_button(config: PowerConfig, on_hold: impl Fn() + Send +
     }
 }
 
+/// Platz auf der SD-Karte in Bytes
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Storage {
+    /// So groß ist das Dateisystem der Box
+    pub total: u64,
+    pub free: u64,
+    /// So groß ist die Karte selbst. Deutlich mehr als `total`: Das System ist beim ersten Start nicht gewachsen
+    pub card: Option<u64>,
+}
+
+pub async fn storage(simulated: bool) -> Option<Storage> {
+    if simulated {
+        return Some(Storage { total: 31_000_000_000, free: 26_400_000_000, card: Some(31_900_000_000) });
+    }
+    let out = Command::new("df").args(["-B1", "--output=size,avail", "/"]).output().await.ok()?;
+    let (total, free) = parse_df(&String::from_utf8_lossy(&out.stdout))?;
+    // (in Sektoren zu 512 Bytes)
+    let sectors = tokio::fs::read_to_string("/sys/class/block/mmcblk0/size").await.ok().and_then(|s| s.trim().parse::<u64>().ok());
+    Some(Storage { total, free, card: sectors.map(|n| n.saturating_mul(512)) })
+}
+
+fn parse_df(text: &str) -> Option<(u64, u64)> {
+    let mut numbers = text.lines().nth(1)?.split_whitespace().map(|w| w.parse::<u64>().ok());
+    Some((numbers.next()??, numbers.next()??)).filter(|(total, _)| *total > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_from_df() {
+        assert_eq!(parse_df("   1B-blocks        Avail\n31000000000 26400000000\n"), Some((31_000_000_000, 26_400_000_000)));
+        assert_eq!(parse_df("   1B-blocks        Avail\n0 0\n"), None);
+        assert_eq!(parse_df("df: /: Fehler"), None);
+        assert_eq!(parse_df(""), None);
+    }
 
     #[test]
     fn brightness_values() {

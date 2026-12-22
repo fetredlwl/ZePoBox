@@ -1182,6 +1182,7 @@ async fn get_info(State(web): Ctx, headers: HeaderMap) -> Response {
         "ip": s.ip,
         "ssid": s.ssid,
         "sessions": web.auth.session_count(),
+        "storage": crate::system::storage(web.config.simulate).await,
     }))
     .into_response()
 }

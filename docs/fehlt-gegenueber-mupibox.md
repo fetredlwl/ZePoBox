@@ -18,7 +18,6 @@ Was die ZePoBox schon kann, steht in der [Funktionsliste](funktionsliste.md).
 | **Backup vor jedem Update** von selbst (die drei neuesten bleiben) | das vorige Programm kommt von selbst zurück, wenn das neue nicht läuft; Einstellungen sichert man von Hand | klein |
 | **Neuigkeiten**: was eine Version bringt | nur Kennung und Datum der Version | klein |
 | **Support-Infos** zum Kopieren (ohne Passwörter und Konten) | Diagnose-Datei und Protokolle zum Herunterladen | klein |
-| **Speicherplatz** der SD-Karte unter „Über die Box“ | nicht angezeigt | klein |
 | **WLAN-Wächter**: verbindet neu, wenn das WLAN hängt | macht NetworkManager; ob das reicht, zeigt die Diagnose | klein |
 | **Stromsparen des USB-WLAN-Sticks** aus/an, Treiber wählen | Vorgabe des Systems | klein |
 | **Sortieren durch Ziehen** am Display | Pfeile links/rechts (einfacher zu treffen) | – |
@@ -57,6 +56,7 @@ Rückkehr zur vorigen Version nach einem missglückten Update.
 
 | Datum | Neu in der ZePoBox |
 |---|---|
+| 22.12.2026 | Speicherplatz der SD-Karte unter „Über die Box“, mit Hinweis, wenn die Box nicht die ganze Karte nutzt |
 | 22.12.2026 | Verschlüsselung (HTTPS) samt Zertifikat der Box und eigenem Zertifikat; Spotify-Anmeldung direkt über die Box; Stimme von Google; Probe und Durchsage melden, wenn Google nicht erreichbar ist |
 | 22.12.2026 | Cover suchen, eigene Cover, Ansicht, Texte auf dem Display, Podcast-Hörstand, Protokolle, Display live, Geräteliste |
 | 21.12.2026 | Spotify-Konto, Smart-Sync, Künstler-Abos, Suche und Wünsche am Display |

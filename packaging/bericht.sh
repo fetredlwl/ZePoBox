@@ -34,6 +34,10 @@ nm() { timeout 10 nmcli "$@" 2>&1; }
 	echo "Gerät: $(tr -d '\0' </proc/device-tree/model 2>/dev/null)"
 	echo "System: $(. /etc/os-release && echo "${PRETTY_NAME}"), Kernel $(uname -r)"
 
+	echo "SD-Karte (ganze Karte, in Sektoren zu 512 Bytes): $(cat /sys/class/block/mmcblk0/size 2>/dev/null)"
+	echo "Davon nutzt das System:"
+	df -h --output=size,avail / 2>&1
+
 	echo
 	echo "== Dienst"
 	systemctl show zepobox.service -p ActiveState -p SubState -p NRestarts -p ExecMainStatus 2>&1
