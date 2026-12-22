@@ -123,8 +123,9 @@ cp -a "${ARBEIT}/machine-id" "${WURZEL}/etc/machine-id"
 [ -L "${WURZEL}/var/lib/dbus/machine-id" ] || rm -f "${WURZEL}/var/lib/dbus/machine-id"
 rm -rf "${WURZEL}"/var/lib/zepobox/.cache "${WURZEL}"/root/.bash_history
 # Nichts aus der Box-Software darf schon Schlüssel oder Anmeldungen enthalten
-# (erlaubt: Muster-Kacheln, Bluetooth-Einstellung und die Startdateien aus /etc/skel)
+# (erlaubt: Muster-Kacheln, Bluetooth-Einstellung, das erste Startbild und die Startdateien aus /etc/skel)
 if find "${WURZEL}/var/lib/zepobox" -type f ! -name media.json ! -name '80-zepobox-bluetooth.conf' \
+	! -path '*/zepobox/bilder/start-*.raw' ! -path '*/zepobox/bilder/naechstes' ! -path '*/zepobox/bilder/gezeigt' \
 	! -name .bashrc ! -name .profile ! -name .bash_logout | grep -q .; then
 	echo "Unerwartete Dateien in /var/lib/zepobox:" >&2
 	find "${WURZEL}/var/lib/zepobox" -type f >&2
