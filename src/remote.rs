@@ -20,6 +20,8 @@ pub enum Control {
     Next,
     Previous,
     Volume(u8),
+    /// Ton aus/an, die Lautstärke bleibt
+    Mute(bool),
     /// An diese Stelle (ms)
     Seek(u64),
     /// Diesen Eintrag der Medienliste spielen (Podcasts: angefangene oder neueste Folge)
@@ -97,11 +99,15 @@ pub struct Snapshot {
     pub track: String,
     /// Bild als Internet-Adresse (leer: keins)
     pub cover: String,
+    /// Dasselbe Bild auf der Box (verkleinert), sobald es geladen ist
+    #[serde(skip)]
+    pub cover_file: Option<std::path::PathBuf>,
     pub position_ms: u64,
     pub duration_ms: u64,
     pub live: bool,
     pub volume: u8,
     pub volume_max: u8,
+    pub muted: bool,
     /// Restzeit des Schlaftimers in Sekunden (0: aus)
     pub sleep_left: u64,
     /// "ready", "starting", "nokey", "notpaired", "off", "broken"

@@ -52,7 +52,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Bibliothek: Link einfügen (Spotify-Album/-Playlist, Podcast-Feed, ARD-Sendung, Radio) | ✅ | erkennt die Art am Link, holt Name und Cover |
 | Bibliothek: Podcasts suchen, ARD-Sendungen suchen, Radiosender suchen | ✅ | im Blatt „Hinzufügen“ (Reiter Link · Podcast · ARD Audiothek · Radio); Quellen wie im Fork: Apple-Verzeichnis (DE), ARD-Audiothek-Suche, radio-browser.info nur mit geprüften Sendern, die die Box spielt |
 | Bibliothek: Auf Spotify suchen | ✅ | Alles, Künstler, Alben, Playlists, Podcasts, Titel; eigene „App“ bei Spotify mit Schritt-für-Schritt-Einrichtung und Kopier-Knöpfen |
-| Bibliothek: Eintrag bearbeiten | ✅ | eigenes Cover vom Handy, Bild des Künstlers, Reihenfolge, Zufall (Spotify), welche Folgen das Display zeigt; Cover im Internet suchen: offen |
+| Bibliothek: Eintrag bearbeiten | ✅ | Cover suchen (iTunes, Deezer, Spotify) oder eigenes vom Handy, Bild des Künstlers, Reihenfolge, Zufall (Spotify), welche Folgen das Display zeigt |
 | Wünsche des Kindes, Vorrat | ✅ | freigeben, ablehnen, widerrufen |
 | Spotify: Konto verbinden, Smart-Sync | ✅ | wie im Fork: Playlists mit Präfix (ab Werk „ZePoBox“) landen als Kacheln auf der Box, je Album bzw. Podcast; Rubrik aus dem Namen der Playlist oder `[zepobox:category=…]`; Abstand 5 min–4 h, „Jetzt abgleichen“; von den Eltern gelöschte Einträge kommen nicht wieder (zurückholbar). Rücksprung von Spotify über `spotify.html` auf dem eigenen Webspace (Spotify verlangt https), sonst Adresse einfügen |
 | Spotify: Künstler-Abos („Verwaltete Inhalte“) | ✅ | wie im Fork: alle Alben eines Künstlers, wahlweise Folge von–bis, einzelne Alben ausschließen, neue kommen von selbst; geht ohne verbundenes Konto |
@@ -89,8 +89,8 @@ Bekanntgabe im Heimnetz als `_mupibox._tcp`, Kopplung mit Schlüssel und Code am
 | Funktion (Fork) | ZePoBox | Bemerkung |
 |---|---|---|
 | Kopplung: Schlüssel (SPKI-Fingerabdruck), CA der Box, Code am Display, Rechte wählen | ✅ | Display-Fenster wie im Fork, auf Deutsch; Token nur als Hash gespeichert |
-| Zustand: Wiedergabe, Lautstärke, Gerät (WLAN, Adresse, Laufzeit), CPU/Temperatur/RAM/Speicher | ✅ | Spotify-Cover nur von `i.scdn.co` (wie die Integration es erwartet) |
-| Steuern: Play, Pause, Stopp, Titel vor/zurück, Lautstärke, Spulen | ✅ | Hörschutz gilt auch für Home Assistant; geht etwas nicht, sagt die Box warum |
+| Zustand: Wiedergabe, Lautstärke, Gerät (WLAN, Adresse, Laufzeit), CPU/Temperatur/RAM/Speicher | ✅ | Cover auch von Podcasts, Radio und eigenen Bildern (`/media/cover/current`) |
+| Steuern: Play, Pause, Stopp, Titel vor/zurück, Lautstärke, stumm, Spulen | ✅ | Hörschutz gilt auch für Home Assistant; geht etwas nicht, sagt die Box warum |
 | Medien durchsuchen und abspielen (Kategorien › Künstler › Alben) | ✅ | Podcasts und ARD: angefangene Folge, sonst die neueste |
 | Hören mit (Lautsprecher/Kopfhörer) | ✅ | |
 | Schlaftimer (0–720 min) | ✅ | |
@@ -98,7 +98,8 @@ Bekanntgabe im Heimnetz als `_mupibox._tcp`, Kopplung mit Schlüssel und Code am
 | Neu starten, Ausschalten | ✅ | nur mit Recht „Ausschalten“ |
 | Bild vom Display (Kamera) | ✅ | nie, solange Code, Eltern-QR-Code oder WLAN-Passwort zu sehen sind |
 | Update verfügbar? | ✅ | installiert wird nur auf der Eltern-Seite |
-| Favoriten, Suche-Ereignisse, Spielzeit/Profile, Wartung | 🧩 | die Integration fragt sie nur ab, wenn die Box sie anbietet; kommen mit den jeweiligen Stufen |
+| Was das Kind sucht, holt und sich wünscht | ✅ | |
+| Favoriten, Spielzeit/Profile, Wartung | ➖ | bietet auch der Fork nicht an |
 
 Geprüft am PC: Kopplung über echtes TLS (Rust-Test und Python mit strenger Zertifikatsprüfung wie in Home Assistant),
 alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `media_contract`, `pairing_contract`,
@@ -130,6 +131,6 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 ## Noch offen (eigene Stufen)
 
 1. Eigene Start- und Wartungsbilder (Plymouth, nur auf der Box zu prüfen).
-2. Cover im Internet suchen.
-3. Spotify: Kontingente für Suche und Abgleich trennen.
-4. Home Assistant: Favoriten und Spielzeit.
+
+Nicht nötig: „Kontingente trennen“ (Spotify). Die Wiedergabe läuft über Soloist und bleibt bei einer Sperre der Suche
+ohnehin unberührt.

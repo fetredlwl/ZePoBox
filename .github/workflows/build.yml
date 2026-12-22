@@ -93,7 +93,6 @@ jobs:
           set -euo pipefail
           (cd tests/e2e && npm install --no-audit --no-fund --no-save playwright@1.66.1 && npx playwright install --with-deps chromium)
           bash tests/e2e/lauf.sh ./target/release/zepobox
-          kill $BOX
 
       # (Artefakte nur kurz aufheben: GitHub erlaubt für alle zusammen wenig Speicher, und gebraucht werden
       # sie nur in diesem Lauf bzw. zum Anschauen der Display-Bilder)

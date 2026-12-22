@@ -1025,7 +1025,9 @@ function itemForm(i) {
 // Cover: Internet-Adresse oder ein eigenes Bild vom Handy
 const coverField = (id, label, hint, value) => `<div class="field"><label for="${id}">${label} <small>(${hint})</small></label>
     <div class="field-pick"><span class="hit-cover" data-cover-show="${id}">${icon('image', 20)}${coverSrc(value) ? `<img src="${esc(coverSrc(value))}" alt="" referrerpolicy="no-referrer">` : ''}</span><input class="input" id="${id}" maxlength="2000" value="${esc(value || '')}" placeholder="https://…">
-    <label class="btn">Bild wählen<input type="file" accept="image/*" data-cover-file="${id}" hidden></label></div></div>`
+</div>
+    <div class="btns"><button type="button" class="btn sm" data-cover-find="${id}">${icon('search', 16)}Cover suchen</button><label class="btn sm">${icon('image', 16)}Eigenes Bild<input type="file" accept="image/*" data-cover-file="${id}" hidden></label></div>
+    <div data-cover-box="${id}" hidden></div></div>`
 const SORTINGS = [['', 'Standard'], ['new', 'Neueste zuerst'], ['old', 'Älteste zuerst'], ['az', 'A–Z'], ['za', 'Z–A']]
 const PICKS = [['', 'Alle'], ['newest', 'Nur die neuesten …'], ['oldest', 'Nur die ältesten …'], ['span', 'Von … bis …']]
 const hasEpisodes = (i) => i.source.kind === 'podcast' || i.source.kind === 'ard'
@@ -1050,6 +1052,38 @@ function readOptions(s, i) {
   if (kind !== undefined) o.pick = !kind ? '' : kind === 'span' ? `span:${num('#f-pick-a') - 1}-${num('#f-pick-b') - 1}` : `${kind}:${num('#f-pick-a')}`
   o.artist_cover = $('#f-artist-cover', s).value.trim()
   return o
+}
+// Cover im Internet suchen, gleich im Formular; `done` bekommt das übernommene Bild
+function findCover(box, words, done) {
+  box.innerHTML = `<div class="field-pick"><input class="input" data-q type="search" maxlength="100" value="${esc(words)}" aria-label="Cover suchen" autocomplete="off"><button type="button" class="btn" data-go-find>Suchen</button></div>
+    <small>Sucht bei iTunes, Deezer und Spotify – dorthin geht nur der Suchbegriff.</small><div class="covers cover-pick" data-list></div>`
+  const list = $('[data-list]', box)
+  const say = (t) => (list.innerHTML = `<p class="help covers-empty">${esc(t)}</p>`)
+  const run = async () => {
+    say('Suche …')
+    const r = await api('/api/cover-suche', { method: 'POST', body: { q: $('[data-q]', box).value } })
+    if (!r.ok) return say(errText(r))
+    const found = r.body.found
+    if (!found.length) return say('Nichts gefunden – anders suchen oder ein eigenes Bild nehmen.')
+    list.innerHTML = found
+      .map((c, i) => `<button type="button" class="cover-tile" data-take="${i}"><span class="cover-img"><img src="${esc(c.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer"><span class="cover-badge">${esc(c.source)}</span></span><b>${esc(c.title)}</b><small>${esc(c.artist)}</small></button>`)
+      .join('')
+    for (const b of $$('[data-take]', list))
+      b.onclick = async () => {
+        for (const x of $$('[data-take]', list)) x.disabled = true
+        const got = await api('/api/cover-holen', { method: 'POST', body: { image: found[Number(b.dataset.take)].image } })
+        if (got.ok) return done(got.body.cover)
+        for (const x of $$('[data-take]', list)) x.disabled = false
+        toast(errText(got), 'info')
+      }
+  }
+  $('[data-go-find]', box).onclick = run
+  $('[data-q]', box).onkeydown = (e) => {
+    if (e.key !== 'Enter') return
+    e.preventDefault()
+    run()
+  }
+  run()
 }
 // ein eigenes Bild an die Box schicken; sie verkleinert es
 async function uploadCover(file) {
@@ -1077,6 +1111,20 @@ function wireSeg(s) {
       $(`[data-cover-show="${input.id}"]`, s).innerHTML = icon('image', 20) + (src ? `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer">` : '')
     }
     input.onchange = show
+    const box = $(`[data-cover-box="${input.id}"]`, s)
+    $(`[data-cover-find="${input.id}"]`, s).onclick = () => {
+      box.hidden = !box.hidden
+      if (box.hidden) return
+      const artist = $('#f-artist', s)?.value.trim() || ''
+      const title = $('#f-title', s)?.value.trim() || ''
+      const words = input.id === 'f-artist-cover' && artist ? artist : title.toLowerCase().includes(artist.toLowerCase()) ? title : `${artist} ${title}`
+      findCover(box, words, (cover) => {
+        input.value = cover
+        show()
+        box.hidden = true
+        toast('Bild geladen – jetzt speichern')
+      })
+    }
     f.onchange = async () => {
       const cover = f.files?.[0] && (await uploadCover(f.files[0]))
       if (!cover) return

@@ -441,6 +441,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     ['Apple Podcasts', 'Podcast-Suche und Vorschläge', 'https://www.apple.com/legal/internet-services/itunes/'],
     ['radio-browser.info', 'Suche nach Radiosendern', 'https://www.radio-browser.info/'],
     ['Hugging Face', 'Stimmen von Piper (wenn du eine lädst)', 'https://huggingface.co/terms-of-service'],
+    ['iTunes und Deezer', 'Cover-Suche', 'https://www.deezer.com/legal/cgu'],
     ['GitHub', 'Updates und das Programm Piper', 'https://docs.github.com/site-policy/github-terms/github-terms-of-service'],
   ]
 
@@ -458,7 +459,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
         <p class="help">Nach außen geht nur, was ein Dienst für seine Aufgabe braucht:</p>
         <ul class="help steps"><li>Spotify: die Anmeldung und was abgespielt, gesucht oder abgeglichen wird.</li>
           <li>Podcasts und Radio: der Abruf der eingetragenen Feeds, Folgen, Cover und Sender.</li>
-          <li>Suchen (Apple, ARD, radio-browser.info): der Suchbegriff.</li>
+          <li>Suchen (Apple, ARD, radio-browser.info; Cover: Apple, Deezer und Spotify): der Suchbegriff.</li>
           <li>GitHub: die Frage nach Updates und die Updates selbst; beim ersten Laden einer Stimme das Programm Piper.</li>
           <li>Hugging Face: nur, wenn du eine Stimme lädst. Was die Box sagt, bleibt auf der Box.</li>
           <li>Anonyme Fehlerberichte: nur, wenn eingeschaltet (Einstellungen › Zustand & Fehlerberichte).</li></ul>`,
@@ -494,6 +495,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     spielzeit: 'Tageslimit|Ruhezeiten|Bonus|Schlaftimer|Tageswechsel',
     verlauf: 'Hör-Verlauf|Meistgehört',
     spotify: 'Spotify-Konto|Client ID|Smart-Sync|Playlist-Präfix|Künstler-Abos|Schlüssel für den Player',
+    bibliothek: 'Eigenes Cover|Cover suchen|Reihenfolge der Folgen',
     inhalte: 'Von einer MuPiBox übernehmen|data.json',
     wuensche: 'Wünsche freigeben',
     freigaben: 'Vorrat|Nur in der Suche',

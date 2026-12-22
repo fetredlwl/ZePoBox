@@ -64,6 +64,14 @@ impl Covers {
         None
     }
 
+    /// Die Datei, wenn sie schon da ist (lädt nichts)
+    pub fn ready(&self, source: &str) -> Option<PathBuf> {
+        match own_name(source) {
+            Some(name) => Some(self.own.join(name)).filter(|p| p.exists()),
+            None => self.ready.get(source).cloned(),
+        }
+    }
+
     /// Ein Laden ist fertig. true = neues Cover da
     pub fn finished(&mut self, source: String, path: Option<PathBuf>) -> bool {
         self.loading.remove(&source);

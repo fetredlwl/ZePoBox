@@ -13,6 +13,7 @@ mod app;
 mod auth;
 mod bt;
 mod config;
+mod cover_suche;
 mod covers;
 mod diagnose;
 mod episodes;

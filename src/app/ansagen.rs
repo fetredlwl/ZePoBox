@@ -179,6 +179,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn muted_until_someone_turns_it_up() {
+        let mut p = play("stumm", SearchConfig::default());
+        let app = &mut p.app;
+        app.volume = 40;
+        app.set_muted(true).await;
+        app.publish();
+        let state = app.shared.read().unwrap().clone();
+        assert_eq!((state.muted, state.volume), (true, 40));
+        app.on_command(Command::Volume(1)).await;
+        assert!(!app.muted && app.volume > 40);
+        app.set_muted(true).await;
+        app.on_remote(Remote::Volume(30)).await;
+        assert_eq!((app.muted, app.volume), (false, 30));
+    }
+
+    #[tokio::test]
     async fn episodes_marks_and_choice() {
         let mut p = play("folgen", SearchConfig::default());
         let app = &mut p.app;

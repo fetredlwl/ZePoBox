@@ -87,6 +87,11 @@ pub async fn put_cover(State(web): Ctx, headers: HeaderMap, body: axum::body::By
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
+    keep_cover(&web, body.to_vec()).await
+}
+
+/// Verkleinern und zu den eigenen Bildern legen
+async fn keep_cover(web: &Web, body: Vec<u8>) -> Response {
     let dir = web.config.own_cover_dir();
     let saved = tokio::task::spawn_blocking(move || {
         let (bytes, ext) = crate::covers::shrink(&body)?;
@@ -99,6 +104,39 @@ pub async fn put_cover(State(web): Ctx, headers: HeaderMap, body: axum::body::By
         Ok(Some(Err(e))) => internal(e),
         Ok(None) => bad("Das Bild lässt sich nicht lesen (JPG, PNG oder WebP, höchstens 8000 Pixel breit)."),
         Err(e) => internal(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CoverSearch {
+    q: String,
+}
+
+/// Cover im Internet suchen (iTunes, Deezer, Spotify)
+pub async fn search_cover(State(web): Ctx, headers: HeaderMap, Json(b): Json<CoverSearch>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let keys = crate::spotify_search::load(&web.config.spotify.search_file);
+    match crate::cover_suche::search(&web.http, keys, &b.q).await {
+        Ok(found) => Json(json!({ "found": found })).into_response(),
+        Err(e) => bad(&e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CoverTake {
+    image: String,
+}
+
+/// Ein gefundenes Cover übernehmen: wie ein eigenes Bild auf der Box ablegen
+pub async fn take_cover(State(web): Ctx, headers: HeaderMap, Json(b): Json<CoverTake>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    match crate::cover_suche::fetch(&b.image).await {
+        Ok(bytes) => keep_cover(&web, bytes).await,
+        Err(e) => bad(&e),
     }
 }
 

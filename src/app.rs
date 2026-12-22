@@ -146,6 +146,8 @@ pub struct App {
     now: NowPlaying,
     now_at: Instant,
     volume: u8,
+    /// Ton aus (Home Assistant); die Lautstärke bleibt gemerkt
+    muted: bool,
     sleep: Option<Sleep>,
     speaking_until: Option<Instant>,
     speech: ansagen::Speech,
@@ -240,6 +242,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
     let history_file = config.history_file();
     let app = App {
         covers: Covers::new(config.cover_dir(), config.own_cover_dir(), http.clone(), cover_tx),
+        muted: false,
         volume: if config.volume.fixed_start { config.volume.start } else { state.volume.unwrap_or(config.volume.start).min(config.volume.max) },
         config,
         media,
@@ -354,6 +357,7 @@ fn category_icon(category: &str) -> i32 {
 impl App {
     async fn start(&mut self) {
         system::set_volume(self.volume, self.config.simulate).await;
+        system::set_muted(false, self.config.simulate).await;
         self.brightness = self.brightness_now();
         system::set_backlight(true, self.brightness, self.config.simulate);
         self.ui.send(UiMsg::Volume(self.volume));
@@ -764,6 +768,7 @@ impl App {
                 if self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some()) || self.pt_fade.is_some() {
                     return;
                 }
+                self.set_muted(false).await;
                 let v = i32::from(self.volume) + steps * i32::from(self.config.volume.step);
                 self.volume = v.clamp(0, i32::from(self.config.volume.max)) as u8;
                 self.ui.send(UiMsg::Volume(self.volume));
@@ -818,7 +823,17 @@ impl App {
     async fn apply_volume(&mut self) {
         self.volume = self.volume.min(self.config.volume.max);
         system::set_volume(self.volume, self.config.simulate).await;
-        self.ui.send(UiMsg::Volume(self.volume));
+        // (auch am neuen Ausgang: stumm bleibt stumm)
+        system::set_muted(self.muted, self.config.simulate).await;
+        self.ui.send(UiMsg::Volume(if self.muted { 0 } else { self.volume }));
+    }
+
+    /// Ton aus oder an. Lauter/leiser am Display oder auf dem Handy schaltet ihn wieder an
+    async fn set_muted(&mut self, on: bool) {
+        if self.muted != on {
+            self.muted = on;
+            self.apply_volume().await;
+        }
     }
 
     /// Befehle der Eltern-Seite (wecken das Display nicht)
@@ -855,6 +870,7 @@ impl App {
                     return;
                 }
                 self.volume = v;
+                self.muted = false;
                 self.apply_volume().await;
             }
             Remote::Sleep(minutes) => self.set_sleep(minutes),
@@ -985,7 +1001,12 @@ impl App {
                     return Err("The box is fading out right now".into());
                 }
                 self.volume = v;
+                self.muted = false;
                 self.apply_volume().await;
+                Ok(())
+            }
+            Control::Mute(on) => {
+                self.set_muted(on).await;
                 Ok(())
             }
             Control::Seek(ms) => match self.current.as_ref() {
@@ -1108,7 +1129,7 @@ impl App {
                     self.now.cover.clone(),
                 ]
                 .into_iter()
-                .find(|s| s.starts_with("https://") || s.starts_with("http://"))
+                .find(|s| s.starts_with("https://") || s.starts_with("http://") || s.starts_with(covers::OWN))
                 .unwrap_or_default();
                 match &c.episode {
                     Some(e) => (if c.show_title.is_empty() { title } else { c.show_title.clone() }, e.title.clone(), cover),
@@ -1138,12 +1159,14 @@ impl App {
             item: self.current.as_ref().map(|c| c.item.clone()).unwrap_or_default(),
             album,
             track,
+            cover_file: self.covers.ready(&cover),
             cover,
             position_ms: self.position_now(),
             duration_ms: self.now.duration_ms,
             live: self.current.as_ref().is_some_and(|c| c.live),
             volume: self.volume,
             volume_max: self.config.volume.max,
+            muted: self.muted,
             sleep_left: self.sleep.as_ref().map(|s| s.until.saturating_duration_since(Instant::now()).as_secs().max(1)).unwrap_or(0),
             spotify: spotify.into(),
             spotify_detail: detail,

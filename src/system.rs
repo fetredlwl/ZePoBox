@@ -21,6 +21,19 @@ pub async fn set_volume(percent: u8, simulated: bool) {
     }
 }
 
+/// Ton am Ausgang aus oder an (Home Assistant), die Lautstärke bleibt
+pub async fn set_muted(muted: bool, simulated: bool) {
+    if simulated {
+        log::info!("Ton {} (Ersatz)", if muted { "aus" } else { "an" });
+        return;
+    }
+    match Command::new("wpctl").args(["set-mute", "@DEFAULT_AUDIO_SINK@", if muted { "1" } else { "0" }]).status().await {
+        Ok(s) if s.success() => {}
+        Ok(s) => log::warn!("wpctl set-mute: {s}"),
+        Err(e) => log::warn!("wpctl fehlt? {e}"),
+    }
+}
+
 /// Lautstärke am Ausgang in Prozent (None: unbekannt)
 pub async fn get_volume(simulated: bool) -> Option<u8> {
     if simulated {

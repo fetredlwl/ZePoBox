@@ -24,7 +24,7 @@ use crate::remote::{Control, Remote, Snapshot};
 use crate::state::now_secs;
 
 /// Was das Display (und Home Assistant) kann – nur, was hier auch wirklich geht
-const CAPABILITIES: [&str; 19] = [
+const CAPABILITIES: [&str; 21] = [
     "play",
     "pause",
     "stop",
@@ -32,6 +32,8 @@ const CAPABILITIES: [&str; 19] = [
     "previous",
     "seek",
     "set_volume",
+    "mute",
+    "unmute",
     "media_metadata",
     "outputs",
     "screenshot",
@@ -255,7 +257,13 @@ async fn state(State(ha): Ctx, headers: HeaderMap) -> Answer {
     let s = snapshot(&ha);
     let loaded = !s.state.is_empty();
     let title = if s.track.is_empty() { &s.album } else { &s.track };
-    let cover = (s.cover.starts_with("https://") && s.cover.len() <= 2048).then(|| s.cover.clone());
+    // (Bilder von Spotify nimmt die Integration direkt, alle anderen holt sie bei der Box)
+    let direct = s.cover.starts_with("https://i.scdn.co/") || s.cover.starts_with("https://mosaic.scdn.co/");
+    let cover = match &s.cover_file {
+        _ if direct && s.cover.len() <= 2048 => json!(s.cover),
+        Some(_) => json!("/api/ha/v1/media/cover/current"),
+        None => Value::Null,
+    };
     let secs = |ms: u64| if ms > 0 && !s.live { json!(ms / 1000) } else { Value::Null };
     let playback = json!({
         "state": match s.state.as_str() {
@@ -273,7 +281,7 @@ async fn state(State(ha): Ctx, headers: HeaderMap) -> Answer {
         "position": if loaded && !s.live { json!(s.position_ms / 1000) } else { Value::Null },
         "cover_url": cover,
         "volume": s.volume,
-        "muted": null,
+        "muted": s.muted,
     });
     let uptime = read("/proc/uptime").split_whitespace().next().and_then(|v| v.parse::<f64>().ok()).map(|v| v as u64);
     let power_state = if s.state == "playing" {
@@ -551,6 +559,16 @@ async fn browse(State(ha): Ctx, headers: HeaderMap, Query(q): Query<BrowseQuery>
     Ok(Json(json!({ "items": items, "next_offset": next })).into_response())
 }
 
+/// GET /media/cover/current: das Bild zu dem, was gerade läuft (verkleinert, wie am Display)
+async fn current_cover(State(ha): Ctx, headers: HeaderMap) -> Answer {
+    allowed(&ha, &headers, "read")?;
+    let missing = || ApiError::new(404, "not_found", "No cover for what plays now");
+    let file = snapshot(&ha).cover_file.ok_or_else(missing)?;
+    let kind = if file.extension().is_some_and(|e| e == "png") { "image/png" } else { "image/jpeg" };
+    let bytes = tokio::fs::read(file).await.map_err(|_| missing())?;
+    Ok(([(header::CONTENT_TYPE, kind)], bytes).into_response())
+}
+
 async fn media_play(State(ha): Ctx, headers: HeaderMap, bytes: Bytes) -> Answer {
     allowed(&ha, &headers, "control")?;
     let b = body(&headers, &bytes)?;
@@ -588,6 +606,8 @@ async fn control_route(State(ha): Ctx, headers: HeaderMap, bytes: Bytes) -> Answ
         "stop" => Control::Stop,
         "next" => Control::Next,
         "previous" => Control::Previous,
+        "mute" => Control::Mute(true),
+        "unmute" => Control::Mute(false),
         "set_volume" => match b.get("value").and_then(Value::as_u64).filter(|v| *v <= 100) {
             Some(v) if b.get("value").is_some_and(|x| x.is_u64()) => Control::Volume(v as u8),
             _ => return Err(ApiError::new(400, "invalid_value", "Volume must be an integer between 0 and 100")),
@@ -738,6 +758,7 @@ pub fn router(ha: Arc<Ha>) -> Router {
         .route("/providers/status", get(providers))
         .route("/media/browse", get(browse))
         .route("/media/play", post(media_play))
+        .route("/media/cover/current", get(current_cover))
         .route("/control", post(control_route))
         .route("/message", post(message))
         .route("/speak", post(speak))
@@ -976,6 +997,21 @@ mod tests {
         assert_eq!(s, 200);
         assert_eq!(st["playback"]["state"], "idle");
         assert_eq!(st["sleep_timer"], json!({ "active": false, "ends_at": null, "remaining_s": 0 }));
+        // Cover: das von Spotify direkt, jedes andere bei der Box, und nur mit Kopplung
+        let cover = "/api/ha/v1/media/cover/current";
+        assert_eq!(call(&ha, "GET", cover, None, None).await.0, 401);
+        assert_eq!(call(&ha, "GET", cover, Some(&token), None).await.0, 404);
+        let file = ha.dir.join("bild.jpg");
+        std::fs::write(&file, b"jpg").unwrap();
+        for (address, expected) in [("https://i.scdn.co/image/x", "https://i.scdn.co/image/x"), ("https://example.org/podcast.jpg", cover)] {
+            {
+                let mut s = ha.shared.write().unwrap();
+                (s.cover, s.cover_file, s.muted) = (address.into(), Some(file.clone()), true);
+            }
+            let (_, st) = call(&ha, "GET", "/api/ha/v1/state", Some(&token), None).await;
+            assert_eq!((&st["playback"]["cover_url"], &st["playback"]["muted"]), (&json!(expected), &json!(true)));
+        }
+        assert_eq!(call(&ha, "GET", cover, Some(&token), None).await.0, 200);
         // ohne notify / power
         for (path, body) in [
             ("/api/ha/v1/message", json!({ "message": "Hallo" })),

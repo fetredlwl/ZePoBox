@@ -615,3 +615,4 @@ details.more > * + * { margin-top: 12px; }
 .dt-preview b { font-family: Fredoka, sans-serif; font-size: 22px; }
 .dt-preview span, .dt-preview small { font-size: 13px; opacity: .85; }
 .dt-btn { padding: 6px 16px; border-radius: 14px; background: rgb(255 255 255 / 18%); }
+.cover-pick { grid-template-columns: repeat(3, minmax(0, 1fr)); max-height: 46vh; overflow: auto; margin-top: 10px; }

@@ -1649,6 +1649,8 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/speech", get(mehr::get_speech).post(mehr::speech_action))
         .route("/api/cover", post(mehr::put_cover).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
         .route("/api/cover/{name}", get(mehr::get_cover))
+        .route("/api/cover-suche", post(mehr::search_cover))
+        .route("/api/cover-holen", post(mehr::take_cover))
         .route("/api/display/bild", get(mehr::display_picture))
         .route("/api/sessions", get(mehr::get_sessions).post(mehr::end_session))
         .route("/api/login-required", post(mehr::set_login_required))
@@ -1848,7 +1850,7 @@ mod tests {
         let get = |path: &str| req("GET", path, Some(&session), None, None);
         let post = |path: &str, body: &str| req("POST", path, Some(&session), Some(&csrf), Some(body));
         // jede Änderung braucht das CSRF-Token
-        for (path, body) in [("/api/speech", r#"{"action":"try","text":"x"}"#), ("/api/cover", "x"), ("/api/logs", r#"{"an":true}"#), ("/api/sessions", r#"{"id":"x"}"#), ("/api/login-required", r#"{"required":false,"confirmed":true}"#), ("/api/reset", r#"{"what":"library"}"#)] {
+        for (path, body) in [("/api/speech", r#"{"action":"try","text":"x"}"#), ("/api/cover", "x"), ("/api/cover-suche", r#"{"q":"Lumi"}"#), ("/api/cover-holen", r#"{"image":"https://i.scdn.co/image/x"}"#), ("/api/logs", r#"{"an":true}"#), ("/api/sessions", r#"{"id":"x"}"#), ("/api/login-required", r#"{"required":false,"confirmed":true}"#), ("/api/reset", r#"{"what":"library"}"#)] {
             assert_eq!(send(&b, req("POST", path, Some(&session), None, Some(body))).await.0, StatusCode::FORBIDDEN, "{path}");
         }
         // Stimmen
@@ -1869,6 +1871,11 @@ mod tests {
         assert_eq!((status, headers[header::CONTENT_TYPE].to_str().unwrap()), (StatusCode::OK, "image/jpeg"));
         assert_eq!(send(&b, get("/api/cover/..%2Fauth.json")).await.0, StatusCode::NOT_FOUND);
         assert_eq!(send(&b, post("/api/cover", "kein Bild")).await.0, StatusCode::BAD_REQUEST);
+        // ein gesuchtes Cover holt die Box nur von den Bild-Servern der Dienste
+        for bad in ["http://127.0.0.1/x.jpg", "https://192.168.1.1/x.jpg", "https://i.scdn.co.example.com/x"] {
+            assert_eq!(send(&b, post("/api/cover-holen", &format!(r#"{{"image":"{bad}"}}"#))).await.0, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        assert_eq!(send(&b, post("/api/cover-suche", r#"{"q":" x "}"#)).await.0, StatusCode::BAD_REQUEST);
         let list = |cover: &str, pick: &str| format!(r#"{{"items":[{{"id":"a1","artist":"","title":"Titel","category":"music","cover":"{cover}","options":{{"pick":"{pick}"}},"source":{{"kind":"podcast","feed":"https://example.org/feed"}}}}]}}"#);
         let put = |body: &str| req("PUT", "/api/media", Some(&session), Some(&csrf), Some(body));
         assert_eq!(send(&b, put(&list(&cover, "newest:5"))).await.0, StatusCode::OK);
