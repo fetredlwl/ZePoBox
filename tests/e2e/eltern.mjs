@@ -30,6 +30,10 @@ pruefe(seiten.length >= 20, `Seiten gefunden: ${seiten.length}`)
 const browser = await chromium.launch(process.env.BROWSER ? { channel: process.env.BROWSER } : {})
 const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'de-DE' })
 const page = await context.newPage()
+// (Bilder fremder Server – Apple, ARD, Spotify – gibt es hier nicht: der Test hängt nicht am Internet)
+const PUNKT = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+const HIER = new URL(BASE).hostname
+await page.route((u) => u.protocol.startsWith('http') && u.hostname !== HIER, (r) => (r.request().resourceType() === 'image' ? r.fulfill({ contentType: 'image/png', body: PUNKT }) : r.continue()))
 page.on('pageerror', (e) => fehler.push(`JavaScript-Fehler: ${e.message}`))
 page.on('console', (m) => {
   // (abgewiesene Anfragen 4xx gehören zu den Prüfungen; alles andere ist ein Fehler)
@@ -37,7 +41,7 @@ page.on('console', (m) => {
   const getrennt = m.location().url.endsWith('/api/media/resolve') && /ERR_CONNECTION/.test(m.text())
   // (die Seite Verschlüsselung probiert, ob das Gerät dem Zertifikat der Box traut: hier noch nicht)
   const probe = m.location().url.endsWith('/manifest.webmanifest') && /ERR_CERT_AUTHORITY_INVALID/.test(m.text())
-  if (m.type() === 'error' && !getrennt && !probe && !/status of 4\d\d/.test(m.text())) fehler.push(`Konsole: ${m.text()}`)
+  if (m.type() === 'error' && !getrennt && !probe && !/status of 4\d\d/.test(m.text())) fehler.push(`Konsole: ${m.text()} (${m.location().url.replace(BASE, '')})`)
 })
 page.on('response', (r) => {
   if (r.status() >= 500 && !r.url().includes('/api/diagnose/senden')) fehler.push(`Antwort ${r.status()}: ${new URL(r.url()).pathname}`)
@@ -77,14 +81,39 @@ try {
     if (fehler.length > vorher) fehler.push(`(auf Seite ${id})`)
   }
 
+  // Schnell weitertippen, während die Box noch antwortet: die Seite von eben schreibt nicht in die neue hinein
+  await page.route('**/api/spotify', async (r) => {
+    await warte(1200)
+    await r.continue().catch(() => {})
+  })
+  for (const langsam of ['bibliothek', 'spotify']) {
+    await page.evaluate((s) => (location.hash = `#/${s}`), langsam)
+    await warte(150)
+    await page.evaluate(() => (location.hash = '#/rechtliches'))
+    await warte(300)
+    const gleich = await text()
+    await warte(1800)
+    pruefe(gleich.length > 100 && (await text()) === gleich, `Schnell weiter: „${langsam}“ schreibt nicht in die nächste Seite`)
+  }
+  await page.unroute('**/api/spotify')
+
   // --- 4. Abläufe
   // Bibliothek: die erfundenen Beispiele sind da; ein Eintrag lässt sich umbenennen und zurückbenennen
   await page.evaluate(() => (location.hash = '#/bibliothek'))
   await warte(900)
-  const kacheln = page.locator('#content [data-item]')
-  pruefe((await kacheln.count()) > 0, 'Bibliothek: Einträge sichtbar')
+  // (eine Gruppe je Künstler; „Ivo“ hat nur einen Eintrag, der öffnet sich gleich)
+  pruefe((await page.locator('#lib-list [data-group]').count()) > 5 && (await text('#lib-count')).includes('14 von 14'), 'Bibliothek: Einträge sichtbar')
+  await page.locator('#lib-list [data-group]', { hasText: 'Lumi' }).click()
+  pruefe((await page.locator('#sheet [data-entry]').count()) === 3, 'Bibliothek: Künstler öffnet seine drei Folgen')
+  await page.locator('#sheet [data-entry]').first().click()
+  await page.click('#i-back')
+  pruefe((await page.locator('#sheet [data-entry]').count()) === 3, 'Bibliothek: aus dem Eintrag zurück zum Künstler')
+  await page.click('#sheet [data-close]')
+  await page.fill('#lib-q', 'regen')
+  pruefe((await page.locator('#lib-list [data-group]').count()) === 1, 'Bibliothek: Suche')
+  await page.fill('#lib-q', '')
   const umbenennen = async (neu) => {
-    await page.locator('#content [data-item]').first().click()
+    await page.locator('#lib-list [data-group]', { hasText: 'Ivo' }).click()
     const alt = await page.inputValue('#f-title')
     await page.fill('#f-title', neu ?? `${alt} (Test)`)
     await page.click('#i-save')
@@ -170,8 +199,11 @@ try {
   await warte(900)
   await umschalten('sp-rest')
   await page.click('#sp-rest-min [data-v="10"]')
-  await warte(700)
-  e = await stand()
+  for (let i = 0; i < 10; i++) {
+    await warte(700)
+    e = await stand()
+    if (e.speech.rest_minutes === 10 && e.speech.templates.includes('Oma ist da!')) break
+  }
   pruefe(e.speech.rest && e.speech.rest_minutes === 10 && e.speech.templates.includes('Oma ist da!'), 'Sprachausgabe: Restzeit und Vorlage gespeichert')
   await page.click('#sp-try-go')
   await warte(500)
@@ -181,7 +213,8 @@ try {
   await oeffne('bibliothek')
   const podcast = await page.evaluate(async () => (await (await fetch('/api/media')).json()).items.find((i) => i.source.kind === 'podcast'))
   await page.click(`[data-cat="${podcast.category}"]`)
-  await page.click(`[data-item="${podcast.id}"]`)
+  await page.click('[data-src="podcast"]')
+  await page.locator('#lib-list [data-group]').first().click()
   const png = await page.evaluate(() => {
     const c = Object.assign(document.createElement('canvas'), { width: 300, height: 300 })
     c.getContext('2d').fillRect(0, 0, 200, 300)
@@ -289,6 +322,98 @@ try {
   await page.evaluate(() => (location.hash = '#/spotify'))
   await warte(1200)
   pruefe((await page.locator('#sp-id').count()) === 1 || (await text()).includes('Schlüssel'), 'Spotify: Einrichtung sichtbar')
+
+  // Spotify wie auf der MuPiBox: Hinzufügen › Auf Spotify suchen (die Antworten von Spotify sind erfunden)
+  const inhalte = async () => {
+    const a = await page.evaluate(async () => {
+      const r = await fetch('/api/media')
+      return { status: r.status, body: await r.json().catch(() => null) }
+    })
+    pruefe(Array.isArray(a.body?.items), `Medienliste während des Abgleichs lesbar (${a.status})`)
+    return a.body?.items ?? []
+  }
+  // (bis zu 20 s warten, bis der Abgleich fertig ist)
+  const bis = async (wahr) => {
+    for (let i = 0; i < 40 && !wahr(await inhalte()); i++) await warte(500)
+  }
+  const treffer = (karte, name) => page.locator('#s-results .card', { has: page.locator('h2', { hasText: karte }) }).locator('.lib-row', { hasText: name }).first()
+  await page.evaluate(() => (location.hash = '#/bibliothek'))
+  await page.click('#add')
+  pruefe((await page.locator('#sheet').innerText()).includes('Was möchtest du hinzufügen?'), 'Hinzufügen: Auswahl')
+  await page.click('#sheet [data-go="spotifysuche"]')
+  await page.fill('#sp-id', '0123456789abcdef0123456789abcdef')
+  await page.fill('#sp-secret', 'fedcba9876543210fedcba9876543210')
+  pruefe((await text()).includes('/spotify'), 'Spotify-Suche: Einrichtung nennt die Rücksprung-Adresse')
+  await page.click('#sp-save')
+  await page.waitForSelector('#s-q', { timeout: 8000 })
+  await page.waitForSelector('#s-mine .lib-row', { timeout: 8000 })
+  const meine = await page.locator('#s-mine .lib-row').allInnerTexts()
+  pruefe(meine[0].includes('Autofahrt') && meine[0].includes('Eigene Playlist') && meine.some((t) => t.includes('von Oma')), 'Meine Playlists: eigene zuerst')
+  await page.fill('#s-q', 'Erfundene Bande')
+  await page.press('#s-q', 'Enter')
+  await page.waitForSelector('#s-results .card', { timeout: 8000 })
+  pruefe((await page.locator('#s-results h2').allInnerTexts()).join() === 'Künstler,Alben,Titel,Playlists', 'Spotify-Suche: Künstler, Alben, Titel und Playlists getrennt')
+  // Album
+  await treffer('Alben', 'Folge 2: Der Test').click()
+  await page.click('#sheet [data-add]')
+  await page.waitForFunction(() => document.querySelector('#sheet').hidden, null, { timeout: 8000 })
+  let neu = (await inhalte()).find((i) => i.source.uri === 'spotify:album:Artist1Album2')
+  pruefe(neu?.artist === 'Erfundene Bande' && neu.category === 'audiobook', 'Album hinzugefügt, unter seinem Künstler')
+  pruefe((await treffer('Alben', 'Folge 2: Der Test').innerText()).includes('In der Bibliothek'), 'Album: der Haken steht sofort in der Suche')
+  // Playlist in einem Ordner
+  await page.locator('#s-mine .lib-row', { hasText: 'Autofahrt' }).click()
+  pruefe((await page.inputValue('#add-cat')) === 'music', 'Playlist: Musik vorgeschlagen')
+  await page.click('#sheet [data-place="folder"]')
+  await page.fill('#add-folder', 'Unterwegs')
+  await page.click('#sheet [data-add]')
+  await page.waitForFunction(() => document.querySelector('#sheet').hidden, null, { timeout: 8000 })
+  neu = (await inhalte()).find((i) => i.source.uri === 'spotify:playlist:Autofahrt')
+  pruefe(neu?.artist === 'Unterwegs' && neu.category === 'music', 'Playlist im Ordner hinzugefügt')
+  // Künstler: erste Seite, alle, filtern, zurück, abonnieren
+  await treffer('Künstler', 'Erfundene Bande').click()
+  await page.waitForSelector('#s-alist .lib-row', { timeout: 8000 })
+  pruefe((await page.locator('#s-alist .lib-row').count()) === 10 && (await text('#s-amore')).includes('10 von 14'), 'Künstler: die ersten zehn Alben')
+  await page.click('#s-all')
+  await page.waitForFunction(() => document.querySelectorAll('#s-alist .lib-row').length === 14, null, { timeout: 8000 })
+  await page.click('#s-ak [data-v="EPs & Singles"]')
+  pruefe((await page.locator('#s-alist .lib-row').count()) === 1, 'Künstler: nur EPs und Singles')
+  await page.click('#s-ak [data-v="Alle"]')
+  await page.fill('#s-aq', 'folge 7')
+  pruefe((await page.locator('#s-alist .lib-row').count()) === 1, 'Künstler: in den Alben suchen')
+  await page.click('#s-sub')
+  await page.click('#sheet [data-add]')
+  await page.waitForFunction(() => document.querySelector('#s-sub')?.innerText.includes('Abonniert'), null, { timeout: 8000 })
+  await page.click('#s-back')
+  pruefe((await treffer('Alben', 'Folge 5: Der Test').innerText()).includes('Künstler abonniert'), 'Abonniert: steht an den Alben des Künstlers')
+  await bis((l) => l.filter((i) => i.sync).length >= 13)
+  const vomAbo = (await inhalte()).filter((i) => i.sync)
+  pruefe(vomAbo.length === 13 && vomAbo.every((i) => i.artist === 'Erfundene Bande'), `Abo: die übrigen Folgen kommen von selbst (${vomAbo.length})`)
+  // Suche am Display: „Nur in der Suche“ und zurück
+  await treffer('Playlists', 'Gute Nacht').click()
+  await page.click('#sheet [data-pool]')
+  await page.waitForFunction(() => document.querySelector('#sheet').hidden, null, { timeout: 8000 })
+  pruefe((await treffer('Playlists', 'Gute Nacht').innerText()).includes('Nur in der Suche'), 'Playlist nur für die Suche am Display')
+  // Bibliothek: das Abo beim Künstler ändern und beenden
+  await page.evaluate(() => (location.hash = '#/bibliothek'))
+  await warte(900)
+  await page.click('[data-cat="all"]')
+  await page.click('[data-src="sync"]')
+  await page.locator('#lib-list [data-group]', { hasText: 'Erfundene Bande' }).click()
+  await page.click('#sheet [data-albums]')
+  await page.waitForSelector('#abo-albums .entry', { timeout: 8000 })
+  await page.fill('#abo-to', '5')
+  await page.click('#sheet [data-range]')
+  await bis((l) => l.filter((i) => i.sync).length === 4)
+  pruefe((await inhalte()).filter((i) => i.sync).length === 4, 'Abo: nur Folge 1 bis 5 (Folge 2 ist von Hand)')
+  await page.evaluate(() => (location.hash = '#/verwaltet'))
+  await warte(900)
+  pruefe((await text()).includes('Folgen 1–5') && (await text()).includes('Folge 2: Der Test'), 'Verwaltete Inhalte: Abo und einzelnes Album')
+  await page.click('[data-abo]')
+  await page.click('#sheet [data-end]')
+  await page.click('#c-yes')
+  await bis((l) => !l.some((i) => i.sync))
+  const ende = await inhalte()
+  pruefe(!ende.some((i) => i.sync) && ende.some((i) => i.source.uri === 'spotify:album:Artist1Album2'), 'Abo beendet: seine Folgen gehen, das einzelne Album bleibt')
 
   // „Startet mit“: gespeichert und nach dem Neuladen noch da
   await page.evaluate(() => (location.hash = '#/display'))

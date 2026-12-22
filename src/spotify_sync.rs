@@ -448,7 +448,8 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
         return Ok(("Die Einstellungen haben sich geändert, gleich noch einmal …".into(), playlists, false));
     }
     settings = fresh;
-    let mut list = MediaList::load(&files.media).unwrap_or_default();
+    // (nicht lesbar: nichts anfassen. Mit einer leeren Liste weiterzumachen, überschriebe die Bibliothek der Eltern)
+    let mut list = MediaList::load(&files.media).map_err(|e| Fail::Other(e.to_string()))?;
     let before = serde_json::to_vec(&list).unwrap_or_default();
     // (ohne Konto und ohne Abos: nichts mehr gewünscht, alles Abgeglichene geht)
     let keep: HashSet<String> = if playlists_read { HashSet::new() } else { settings.from_playlists.iter().cloned().collect() };

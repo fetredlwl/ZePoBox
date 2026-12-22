@@ -950,7 +950,7 @@ impl App {
         self.search.taps = rows.iter().map(|r| r.tap.clone()).collect();
         v.items = rows
             .into_iter()
-            .map(|r| StageData { cover: self.covers.get(&r.cover), name: r.name, sub: r.sub, round: r.round, mark: r.mark, dim: r.dim, tile: r.tile, ..StageData::default() })
+            .map(|r| StageData { cover: r.cover, name: r.name, sub: r.sub, round: r.round, mark: r.mark, dim: r.dim, tile: r.tile, ..StageData::default() })
             .collect();
         self.ui.send(UiMsg::Search(Box::new(v)));
     }
@@ -1024,7 +1024,7 @@ impl App {
             Tap::LibArtist(a) => {
                 let item = a.items.first().and_then(|id| self.media.item(id)).cloned();
                 match item {
-                    Some(item) if a.standalone && !item.source.has_episodes() => self.play_item(&item.id, false, Screen::Search),
+                    Some(item) if a.standalone && !self.opens(&item) => self.play_item(&item.id, false, Screen::Search),
                     Some(_) => self.open_list(a, Screen::Search),
                     None => {}
                 }
@@ -1032,7 +1032,7 @@ impl App {
             Tap::LibItem(id) => {
                 let item = self.media.item(&id).cloned();
                 match item {
-                    Some(item) if item.source.has_episodes() => {
+                    Some(item) if self.opens(&item) => {
                         self.open_list(Artist { name: item.title.clone(), items: vec![id], standalone: true }, Screen::Search);
                     }
                     Some(_) => self.play_item(&id, false, Screen::Search),
@@ -1173,16 +1173,16 @@ impl App {
     /// Aus der Suche abspielen, auch was (noch) nicht auf der Startseite steht
     fn play_ding(&mut self, d: &Ding) {
         let ident = d.ident();
-        if d.art == Art::Artist {
+        let known = self.media.items.iter().find(|i| i.source.ident() == ident).cloned();
+        if d.art == Art::Artist && known.is_none() {
             let artist = self.categories().into_iter().flat_map(|c| self.media.artists(c)).find(|a| !a.standalone && a.name == d.name);
             if let Some(a) = artist {
                 self.open_list(a, Screen::Search);
             }
             return;
         }
-        let known = self.media.items.iter().find(|i| i.source.ident() == ident).cloned();
         match known {
-            Some(i) if i.source.has_episodes() => self.open_list(Artist { name: i.title.clone(), items: vec![i.id.clone()], standalone: true }, Screen::Search),
+            Some(i) if self.opens(&i) => self.open_list(Artist { name: i.title.clone(), items: vec![i.id.clone()], standalone: true }, Screen::Search),
             Some(i) => self.play_item(&i.id, false, Screen::Search),
             None => {
                 let id = format!("v-{:012x}", episodes::fnv1a(&ident) & 0xffff_ffff_ffff);

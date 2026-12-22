@@ -44,6 +44,8 @@ x509-parser = "0.18"
 # Auf der Box (Linux): Slint zeichnet direkt auf das Display (KMS), Touch über libinput, ohne Desktop und ohne Browser.
 # Gezeichnet wird mit der Grafikeinheit (FemtoVG/OpenGL ES); klappt das nicht, ohne sie (Software).
 [target.'cfg(target_os = "linux")'.dependencies]
+# Threads, die Bilder verkleinern, hinter Oberfläche und Ton stellen
+rustix = { version = "1", features = ["process"] }
 slint = { version = "1.19.1", default-features = false, features = [
     "std",
     "compat-1-2",

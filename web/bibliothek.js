@@ -1,0 +1,888 @@
+// Bibliothek der Eltern-Seite: Liste nach Künstlern, „Was möchtest du hinzufügen?“, Suche bei Spotify mit „Meine
+// Playlists“, Podcasts, Radiosender, Link, „Verwaltete Inhalte“. Aufbau, Ablauf und Texte wie im Fork.
+// app.js gibt seine Bausteine hinein.
+import { icon } from './icons.js'
+
+const CATS = [
+  ['audiobook', 'Hörbuch/Hörspiel', 'Hörspiel'],
+  ['music', 'Musik', 'Musik'],
+  ['other', 'Radio & Podcasts', 'Radio & Podcasts'],
+]
+const catShort = (c) => CATS.find(([id]) => id === c)?.[2] ?? ''
+const SOURCES = [
+  ['all', 'Alle Quellen'],
+  ['spotify', 'Spotify'],
+  ['sync', 'Smart-Sync'],
+  ['podcast', 'Podcasts'],
+  ['radio', 'Radio'],
+]
+const COLORS = ['#F2B45A', '#7FC7F0', '#9ED8A6', '#F4A3B4', '#C9B6F2', '#8FD6C8', '#F6C58A', '#A8C6F5']
+const POOL_HELP = '„Nur in der Suche“: nicht auf der Startseite. Das Kind findet es mit der Suche am Display, kann es abspielen und selbst unter einen Reiter holen.'
+const POOL_IN = 'In der Suche am Display. „Aus der Suche nehmen“: das Kind findet es nicht mehr – was es schon auf die Startseite geholt hat, bleibt dort.'
+
+export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, openSheet, confirmSheet, go, every, app, currentId, loadMedia, newId, coverSrc, spotifyText, itemForm, readForm, wireSeg, openItemSheet, pickFields, readOptions, wirePick, spotifySearchSetup }) {
+  const norm = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  const byName = (a, b) => a.localeCompare(b, 'de', { numeric: true })
+  const initials = (name) => {
+    const w = String(name).trim().split(/\s+/).filter(Boolean)
+    return ((w[0]?.[0] ?? '?') + (w.length > 1 ? w[w.length - 1][0] : '')).toUpperCase()
+  }
+  const color = (name) => COLORS[[...String(name)].reduce((h, ch) => (h * 31 + ch.codePointAt(0)) >>> 0, 7) % COLORS.length]
+  const img = (src) => (src ? `<img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '')
+  // (ein Bild, das nicht lädt, verschwindet: darunter liegt das Zeichen)
+  const wireImages = (el) => $$('img', el).forEach((i) => i.addEventListener('error', () => i.remove(), { once: true }))
+  const spotifyKey = (item) => /^spotify:([a-z]+):([A-Za-z0-9]+)$/.exec(item?.source?.uri || '')
+
+  // Was es schon gibt: Bibliothek, Abos, Vorrat der Suche am Display. Schlüssel: „album:…“, „artist:…“, „podcast:…“
+  // (wie `ident` auf der Box: ein Feed ist mit http und https derselbe)
+  const keyOf = (source) => (source.kind === 'spotify' ? source.uri.replace(/^spotify:/, '') : source.kind === 'ard' ? `ard:${source.show}` : `${source.kind}:${(source.feed || source.stream || '').replace(/^https?:\/\//, '').replace(/\/+$/, '')}`)
+  const know = { items: new Set(), abos: new Map(), pool: new Map(), poolOn: false, spotify: null }
+  async function loadKnown() {
+    const [, sp, su] = await Promise.all([loadMedia(), api('/api/spotify'), api('/api/suche')])
+    know.items = new Set(app.media.items.map((i) => keyOf(i.source)))
+    know.spotify = sp.ok ? sp.body : null
+    know.abos = new Map((know.spotify?.sync?.abos ?? []).map((a) => [a.id, a]))
+    know.poolOn = su.ok && su.body.settings.pool
+    know.pool = new Map((know.poolOn ? su.body.pool : []).map((p) => [p.ident, p.id]))
+    know.wishes = su.ok ? su.body.wishes.filter((w) => w.stand === 'open').length : 0
+    know.kid = su.ok ? su.body.kid.length : 0
+    know.released = su.ok ? su.body.pool.length : 0
+  }
+
+  // Etwas in der Bibliothek ändern. Hat der Abgleich sie inzwischen geändert: neu lesen und noch einmal
+  async function change(edit) {
+    for (let i = 0; i < 3; i++) {
+      if ((await loadMedia().catch(() => null)) === null) break
+      const items = edit(app.media.items)
+      const r = await api('/api/media', { method: 'PUT', body: { items, version: app.media.version } })
+      if (r.ok) {
+        app.media.items = items
+        app.media.version = r.body?.version
+        return true
+      }
+      if (r.status !== 409) {
+        toast(errText(r), 'info')
+        return false
+      }
+    }
+    toast('Das hat nicht geklappt. Bitte gleich noch einmal versuchen.', 'info')
+    return false
+  }
+  async function addItem(item) {
+    const key = keyOf(item.source)
+    if (!(await change((items) => (items.some((i) => keyOf(i.source) === key) ? items : [...items, { id: newId(), artist: '', cover: '', ...item }])))) return false
+    know.items.add(key)
+    return true
+  }
+  async function saveAbo(abo, action = 'abo') {
+    const r = await api('/api/spotify/sync/action', { method: 'POST', body: { action, abo } })
+    if (!r.ok) toast(errText(r), 'info')
+    else if (action === 'abo') know.abos.set(abo.id, abo)
+    else know.abos.delete(abo.id)
+    return r.ok
+  }
+
+  /* ---------- „Nur in der Suche“ (Vorrat der Suche am Display) ---------- */
+
+  const poolButton = (key) => (know.poolOn ? `<button class="btn" data-pool>${icon(know.pool.has(key) ? 'close' : 'search', 18)}${know.pool.has(key) ? 'Aus der Suche nehmen' : 'Nur in der Suche'}</button>` : '')
+  const poolHelp = (key) => (know.poolOn ? `<p class="help tight">${esc(know.pool.has(key) ? POOL_IN : POOL_HELP)}</p>` : '')
+  // hinein oder heraus; wahr: hat geklappt
+  async function togglePool(h) {
+    const key = keyOf(h.source)
+    const id = know.pool.get(key)
+    const r = await api('/api/suche/vorrat', { method: 'POST', body: id ? { action: 'remove', id } : { action: 'add', title: h.title, artist: h.artist || '', cover: h.cover || '', source: h.source } })
+    if (!r.ok) {
+      toast(errText(r), 'info')
+      return false
+    }
+    await loadKnown().catch(() => {})
+    toast(id ? `Aus der Suche genommen: ${h.title}` : key.startsWith('artist:') ? `In der Suche: ${h.title} – die Alben lädt die Box im Hintergrund nach` : `In der Suche: ${h.title}`)
+    return true
+  }
+
+  /* ---------- Hinzufügen: das Blatt zu einem Treffer ---------- */
+
+  const catSelect = (id, value) => `<select class="input" id="${id}">${CATS.map(([c, name]) => `<option value="${c}" ${c === value ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select>`
+
+  // Ordner der Startseite in einer Kategorie: die Künstler der Einträge, die häufigsten zuerst
+  function folders(category) {
+    const count = new Map()
+    for (const i of app.media.items) if (i.category === category && i.artist) count.set(i.artist, (count.get(i.artist) ?? 0) + 1)
+    return [...count].sort((a, b) => b[1] - a[1] || byName(a[0], b[0])).slice(0, 12).map(([name]) => name)
+  }
+  function placeField() {
+    const opt = (v, label, help, on) => `<button type="button" class="choice${on ? ' on' : ''}" data-place="${v}" aria-pressed="${on}"><span class="radio"></span><span class="lbl"><b>${label}</b><small>${help}</small></span></button>`
+    return `<div class="field"><label>Auf der Startseite</label><div class="choices">
+      ${opt('own', 'Eigene Kachel', 'Ein Tipp auf der Box spielt sie sofort', true)}
+      ${opt('folder', 'In einem Ordner', 'Zusammen mit anderen Einträgen unter einem Namen', false)}
+      <div class="place-folder" id="add-folderbox" hidden><input class="input" id="add-folder" maxlength="200" placeholder="Name des Ordners" aria-label="Name des Ordners" autocomplete="off">
+        <div class="place-chips" id="add-folders"></div><p class="help tight">Vorhandenen Ordner antippen oder einen neuen Namen eintragen.</p></div></div></div>`
+  }
+  // value(): '' eine eigene Kachel, sonst der Name des Ordners; null: Name fehlt
+  function wirePlace(s) {
+    const box = $('#add-folderbox', s)
+    const input = $('#add-folder', s)
+    const chips = $('#add-folders', s)
+    const draw = () => {
+      chips.innerHTML = folders($('#add-cat', s).value).map((f) => `<button type="button" class="chip${f === input.value.trim() ? ' on' : ''}">${esc(f)}</button>`).join('')
+      for (const c of chips.children)
+        c.onclick = () => {
+          input.value = c.textContent
+          draw()
+        }
+    }
+    for (const b of $$('[data-place]', s))
+      b.onclick = () => {
+        for (const o of $$('[data-place]', s)) {
+          o.classList.toggle('on', o === b)
+          o.setAttribute('aria-pressed', String(o === b))
+        }
+        box.hidden = b.dataset.place !== 'folder'
+        if (!box.hidden) input.focus()
+      }
+    input.oninput = draw
+    $('#add-cat', s).onchange = draw
+    draw()
+    return () => (box.hidden ? '' : input.value.trim() || null)
+  }
+
+  // h: { title, sub, artist, cover, source }; have: Text, wenn es schon da ist; place: „Auf der Startseite“ (Playlists);
+  // extra: weitere Felder; pool: auch „Nur in der Suche“ anbieten. onAdd(Kategorie, Ordner, Blatt) → wahr, wenn fertig
+  function addSheet(h, { have = '', cat, text = '', ok = 'Hinzufügen', place = false, extra = '', pool = true, done = null }, onAdd) {
+    const key = keyOf(h.source)
+    openSheet(
+      `<div class="ard-head">${img(h.cover)}<span class="lbl"><h2>${esc(h.title)}</h2><small>${esc(h.sub)}</small></span></div>
+      ${text ? `<p class="help tight">${esc(text)}</p>` : ''}
+      ${
+        have
+          ? `<p class="help tight">${esc(have)}</p><div class="btns"><button class="btn" data-close>Schließen</button></div>`
+          : `<div class="field"><label for="add-cat">Hinzufügen als</label>${catSelect('add-cat', cat)}</div>${place ? placeField() : ''}${extra}
+        <div class="btns"><button class="btn" data-close>Abbrechen</button>${pool ? poolButton(key) : ''}<button class="btn primary" data-add>${icon('plus', 18)}${esc(ok)}</button></div>${pool ? poolHelp(key) : ''}`
+      }`,
+      (s, close) => {
+        wireImages(s)
+        $('[data-close]', s).onclick = close
+        if (have) return
+        const folder = place ? wirePlace(s) : () => ''
+        const run = (b, what) => async () => {
+          b.disabled = true
+          const fine = await what()
+          b.disabled = false
+          if (!fine) return
+          close()
+          done?.()
+        }
+        const p = $('[data-pool]', s)
+        if (p) p.onclick = run(p, () => togglePool(h))
+        const add = $('[data-add]', s)
+        add.onclick = run(add, async () => {
+          const f = folder()
+          if (f === null) {
+            $('#add-folder', s).focus()
+            toast('Bitte einen Namen für den Ordner eintragen', 'info')
+            return false
+          }
+          return onAdd($('#add-cat', s).value, f, s)
+        })
+      },
+    )
+  }
+
+  /* ---------- „Was möchtest du hinzufügen?“ ---------- */
+
+  const WAYS = [
+    ['spotifysuche', 'search', 'Auf Spotify suchen', 'Hörspiele, Alben und Künstler finden'],
+    ['podsuche', 'globe', 'Podcasts suchen', 'Kinderpodcasts und die ARD Audiothek'],
+    ['radiosuche', 'vol', 'Radiosender suchen', 'Kinderradio und Sender aus vielen Ländern'],
+    ['link', 'link', 'Link einfügen', 'Spotify-Link, Radiosender oder Podcast'],
+    ['inhalte', 'bulb', 'Ideen und Anleitung', 'Auch: von einer MuPiBox übernehmen'],
+  ]
+  const wayRow = ([id, ic, title, sub]) => `<button class="navrow" data-go="${id}"><span class="tile">${icon(ic, 18)}</span><span class="lbl"><b>${title}</b><small>${sub}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`
+  function openAdd() {
+    openSheet(`<h2>Was möchtest du hinzufügen?</h2><div class="navlist">${WAYS.map(wayRow).join('')}</div>`, (s, close) => {
+      for (const el of $$('[data-go]', s))
+        el.onclick = () => {
+          close()
+          go(el.dataset.go)
+        }
+    })
+  }
+
+  /* ---------- Auf Spotify suchen ---------- */
+
+  const TYPES = { Alle: '', Künstler: 'artist', Alben: 'album', Titel: 'track', Playlists: 'playlist' }
+  // (bleibt, solange die Seite offen ist: wer kurz in die Bibliothek schaut, findet seine Suche wieder)
+  const search = { q: '', type: 'Alle', cat: 'audiobook', result: null, artist: null, mine: null, mineAll: false }
+  const view = { q: '', kind: 'Alle', sort: 'new' }
+
+  const album = (a) => ({
+    kind: 'album',
+    id: a.id,
+    title: a.name,
+    row: a.name,
+    sub: [a.artists, (a.release || '').slice(0, 4), a.tracks ? `${a.tracks} Titel` : ''].filter(Boolean).join(' · '),
+    artist: a.artist || a.artists || '',
+    cover: a.cover,
+    date: a.release || '',
+    single: !!a.single,
+    artistIds: a.artistIds || [],
+    source: { kind: 'spotify', uri: `spotify:album:${a.id}` },
+  })
+  // Eine Zeile: öffnet, was sie ist; mit Haken, was schon da ist
+  function row(r, i, list) {
+    const key = `${r.kind}:${r.id}`
+    const there = know.items.has(key) || know.abos.has(r.id) ? 'In der Bibliothek' : (r.artistIds ?? []).some((id) => know.abos.has(id)) ? 'Künstler abonniert' : ''
+    const pooled = !there && know.pool.has(key)
+    const mark = there || (pooled ? 'Nur in der Suche' : '')
+    return `<button class="entry lib-row" data-list="${list}" data-i="${i}"><span class="lib-thumb">${icon(r.kind === 'artist' ? 'folder' : 'music', 18)}${img(r.cover)}</span>
+      <span class="lbl"><b>${esc(r.row ?? r.title)}</b><small>${esc(r.sub)}${mark ? `${r.sub ? ' · ' : ''}<span class="in-lib">${mark}</span>` : ''}</small></span>${mark ? `<span class="in-lib" aria-hidden="true">${icon(there ? 'check' : 'search', 18)}</span>` : ''}<span class="chev">${icon('chevron', 18)}</span></button>`
+  }
+  const openHit = (r) => (r.kind === 'artist' ? openArtist(r) : r.kind === 'playlist' ? openPlaylist(r) : openAlbum(r))
+  function wireRows(box, lists) {
+    wireImages(box)
+    for (const b of $$('[data-list]', box)) b.onclick = () => openHit(lists[b.dataset.list][Number(b.dataset.i)])
+  }
+
+  async function pageSpotifySearch(main) {
+    await loadKnown()
+    const sp = know.spotify
+    if (!sp?.search) {
+      main.innerHTML = card(
+        'Suche einrichten',
+        `<p class="help">Zum Suchen braucht die Box einmal eine eigene „App“ bei Spotify (kostet nichts, etwa drei Minuten). Ohne sie geht es auch: mit einem Link aus der Spotify-App.</p><div id="s-setup"></div><div class="btns"><button class="btn" id="s-link">${icon('link', 18)}Stattdessen Link einfügen</button></div>`,
+      )
+      spotifySearchSetup($('#s-setup', main), sp?.redirect || '', () => pageSpotifySearch(main))
+      $('#s-link', main).onclick = () => go('link')
+      return
+    }
+    main.innerHTML = `${sp.state === 'ready' ? '' : note('Abspielen kann die Box das erst, wenn der Spotify-Player eingerichtet ist (Bibliothek › Spotify).', true)}
+      <section class="card wide">
+        <p class="help tight">Findet Hörspiele, Alben, Künstler und Playlists auf Spotify. Antippen zeigt ein Album zum Hinzufügen oder die Alben eines Künstlers – die Kategorie wählst du beim Hinzufügen.</p>
+        <div class="search">${icon('search')}<input class="input" id="s-q" type="search" placeholder="Künstler, Album oder Titel …" aria-label="Suchen" autocomplete="off" maxlength="100" value="${esc(search.q)}" enterkeyhint="search"></div>
+        <div class="seg" id="s-type">${Object.keys(TYPES).map((t) => `<button aria-pressed="${search.type === t}" data-v="${t}">${t}</button>`).join('')}</div>
+        <div class="btns"><button class="btn primary" id="s-go">Suchen</button></div>
+      </section>
+      <div id="s-results" class="wide-stack"></div>
+      <section class="card wide"><h2>Meine Playlists</h2>
+        <p class="help">Deine eigenen Playlists und die, denen du bei Spotify folgst – auch private, die die Suche nicht findet.</p><div class="rows" id="s-mine"></div></section>`
+    const q = $('#s-q', main)
+    q.oninput = () => (search.q = q.value)
+    q.onkeydown = (e) => {
+      if (e.key !== 'Enter') return
+      q.blur()
+      doSearch()
+    }
+    $('#s-go', main).onclick = doSearch
+    for (const b of $$('#s-type button', main))
+      b.onclick = () => {
+        search.type = b.dataset.v
+        for (const x of $$('#s-type button', main)) x.setAttribute('aria-pressed', String(x === b))
+        if (search.q.trim().length >= 2) doSearch()
+      }
+    drawSearch()
+    loadMine()
+  }
+
+  let searching = 0
+  async function doSearch() {
+    const q = search.q.trim()
+    if (q.length < 2) return toast('Bitte mindestens 2 Zeichen eingeben', 'info')
+    const box = $('#s-results')
+    const mine = ++searching
+    box.innerHTML = '<div class="loading small"><p>Suche …</p></div>'
+    const type = search.type
+    const [r] = await Promise.all([api('/api/media/search', { method: 'POST', body: { kind: 'spotify', q, only: TYPES[type] } }), loadKnown().catch(() => {})])
+    if (mine !== searching || !box.isConnected) return
+    if (!r.ok) return (box.innerHTML = note(esc(errText(r)), true))
+    search.result = { ...r.body, type }
+    search.artist = null
+    drawSearch()
+  }
+
+  function drawSearch() {
+    const box = $('#s-results')
+    if (!box) return
+    if (search.artist) return drawArtist(box)
+    const d = search.result
+    if (!d) return (box.innerHTML = '')
+    const lists = {
+      artists: d.artists.map((a) => ({ kind: 'artist', id: a.id, title: a.name, sub: 'Künstler', cover: a.cover, source: { kind: 'spotify', uri: `spotify:artist:${a.id}` } })),
+      albums: d.albums.map(album),
+      tracks: d.tracks.map((t) => ({ ...album(t.album), row: t.name, sub: `${t.artists} · ${t.album.name}` })),
+      playlists: d.playlists.map((p) => playlist(p, ['Playlist', p.owner, p.tracks ? `${p.tracks} Titel` : ''])),
+    }
+    const part = (key, title, foot = '') => (lists[key].length ? `<section class="card"><h2>${title}</h2><div class="rows">${lists[key].map((r, i) => row(r, i, key)).join('')}</div>${foot}</section>` : '')
+    box.innerHTML =
+      part('artists', 'Künstler') + part('albums', 'Alben') + part('tracks', 'Titel', '<p class="help tight">Ein Titel kommt mit seinem ganzen Album auf die Box.</p>') + part('playlists', 'Playlists') || '<p class="help">Nichts gefunden.</p>'
+    wireRows(box, lists)
+  }
+  // (nach dem Hinzufügen: der Haken sofort)
+  const redraw = () => {
+    drawSearch()
+    drawMine()
+  }
+
+  // Ein Künstler: seine Alben zum Aussuchen, oder ganz abonnieren. Die erste Seite; mehr nur auf Wunsch, denn bei zu
+  // vielen Anfragen sperrt Spotify die Box für Stunden
+  async function openArtist(r) {
+    view.q = ''
+    const a = { ...r, albums: null, total: 0, complete: false, loading: false }
+    search.artist = a
+    drawSearch()
+    $('#s-results')?.scrollIntoView({ block: 'start' })
+    const res = await api('/api/spotify/artist', { method: 'POST', body: { id: a.id, from: 0 } })
+    a.albums = res.ok ? res.body.albums.map((x) => album({ ...x, artist: a.title })) : []
+    Object.assign(a, { total: res.body?.total ?? 0, complete: !res.ok || res.body.complete, failed: res.ok ? '' : errText(res) })
+    if (search.artist === a) drawSearch()
+  }
+  async function moreAlbums(all) {
+    const a = search.artist
+    if (!a || a.complete || a.loading) return
+    a.loading = true
+    drawSearch()
+    const res = await api('/api/spotify/artist', { method: 'POST', body: all ? { id: a.id, tile: true } : { id: a.id, from: a.albums.length } })
+    a.loading = false
+    if (!res.ok) toast(errText(res), 'info')
+    else {
+      const got = res.body.albums.map((x) => album({ ...x, artist: a.title }))
+      const known = new Set(a.albums.map((x) => x.id))
+      a.albums = all ? got : [...a.albums, ...got.filter((x) => !known.has(x.id))]
+      a.complete = all || res.body.complete
+      if (a.complete) a.total = a.albums.length
+    }
+    if (search.artist === a) drawSearch()
+  }
+  function drawArtist(box) {
+    const a = search.artist
+    const key = `artist:${a.id}`
+    const abo = know.abos.has(a.id)
+    const pool = abo && !know.pool.has(key) ? '' : poolButton(key)
+    box.innerHTML = `<div class="btns"><button class="btn" id="s-back">${icon('back', 18)}Zurück zur Suche</button></div>
+      <section class="card"><div class="ard-head">${img(a.cover)}<span class="lbl"><h2>${esc(a.title)}</h2><small>Künstler auf Spotify${abo ? ' · abonniert' : know.items.has(key) ? ' · als Kachel auf der Box' : ''}</small></span></div>
+        <p class="help tight">Abonnieren holt alle Folgen auf die Box und später auch neue. Einzelne Alben fügst du unten hinzu.</p>
+        <div class="btns"><button class="btn primary" id="s-sub">${icon(abo ? 'check' : 'plus', 18)}${abo ? 'Abonniert' : 'Ganzen Künstler abonnieren'}</button>${pool}</div>${pool ? poolHelp(key) : ''}</section>
+      <section class="card"><h2>Alben</h2>
+        <div class="search">${icon('search')}<input class="input" id="s-aq" type="search" placeholder="In den Alben suchen" aria-label="In den Alben suchen" autocomplete="off" value="${esc(view.q)}"></div>
+        <div class="seg" id="s-ak">${['Alle', 'Alben', 'EPs & Singles'].map((t) => `<button aria-pressed="${view.kind === t}" data-v="${t}">${t}</button>`).join('')}</div>
+        <div class="field"><label for="s-as">Reihenfolge</label><select class="input" id="s-as">${[['new', 'Neueste zuerst'], ['old', 'Älteste zuerst'], ['az', 'Alphabetisch A–Z']].map(([v, l]) => `<option value="${v}" ${v === view.sort ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        <div class="rows" id="s-alist"></div><div id="s-amore"></div></section>`
+    // (nur die Liste neu: das Suchfeld behält beim Tippen den Fokus)
+    const list = () => {
+      const el = $('#s-alist', box)
+      if (!a.albums) return (el.innerHTML = '<div class="loading small"><p>Lade …</p></div>')
+      const q = norm(view.q.trim())
+      const rows = a.albums.filter((r) => (!q || norm(r.title).includes(q)) && (view.kind === 'Alle' || (view.kind === 'EPs & Singles') === r.single))
+      rows.sort((x, y) => (view.sort === 'az' ? byName(x.title, y.title) : (view.sort === 'old' ? 1 : -1) * x.date.localeCompare(y.date)))
+      el.innerHTML = rows.map((r, i) => row(r, i, 'albums')).join('') || (a.failed ? note(esc(a.failed), true) : `<p class="help tight">${a.albums.length ? 'Nichts gefunden.' : 'Keine Alben gefunden.'}</p>`)
+      wireRows(el, { albums: rows })
+      $('#s-amore', box).innerHTML = a.complete
+        ? ''
+        : `<p class="help tight">${a.albums.length} von ${a.total} Alben geladen. Jede weitere Seite ist eine Anfrage an Spotify – bei vielen Künstlern auf einmal sperrt Spotify die Box für Stunden.</p>
+          <div class="btns"><button class="btn" id="s-more" ${a.loading ? 'disabled' : ''}>Weitere 10 laden</button><button class="btn" id="s-all" ${a.loading ? 'disabled' : ''}>Alle ${a.total} laden</button></div>`
+      if (a.complete) return
+      $('#s-more', box).onclick = () => moreAlbums(false)
+      $('#s-all', box).onclick = () => moreAlbums(true)
+    }
+    wireImages(box)
+    list()
+    $('#s-aq', box).oninput = (e) => {
+      view.q = e.target.value
+      list()
+    }
+    for (const b of $$('#s-ak button', box))
+      b.onclick = () => {
+        view.kind = b.dataset.v
+        for (const x of $$('#s-ak button', box)) x.setAttribute('aria-pressed', String(x === b))
+        list()
+      }
+    $('#s-as', box).onchange = (e) => {
+      view.sort = e.target.value
+      list()
+    }
+    $('#s-back', box).onclick = () => {
+      search.artist = null
+      drawSearch()
+    }
+    $('#s-sub', box).onclick = () => subscribe(a)
+    const p = $('[data-pool]', box)
+    if (p)
+      p.onclick = async () => {
+        p.disabled = true
+        await togglePool(a)
+        redraw()
+      }
+  }
+
+  function openAlbum(r) {
+    addSheet({ ...r, sub: r.sub }, { have: know.items.has(`album:${r.id}`) ? 'Schon in der Bibliothek.' : '', cat: search.cat, done: redraw }, async (category) => {
+      if (!(await addItem({ title: r.title, artist: r.artist, category, cover: r.cover, source: r.source }))) return false
+      search.cat = category
+      toast(`Hinzugefügt: ${r.title}`)
+      return true
+    })
+  }
+  function subscribe(a) {
+    addSheet(
+      { ...a, sub: 'Künstler auf Spotify' },
+      {
+        have: know.abos.has(a.id) ? 'Schon abonniert – den Bereich änderst du in der Bibliothek beim Künstler.' : '',
+        cat: search.cat,
+        text: know.abos.has(a.id) ? '' : 'Alle Folgen kommen auf die Box, neue später von selbst. Den Bereich kannst du danach in der Bibliothek beim Künstler eingrenzen.',
+        ok: 'Abonnieren',
+        pool: false,
+        done: redraw,
+      },
+      async (category) => {
+        if (!(await saveAbo({ id: a.id, name: a.title, category, from: 1, to: 0, out: [] }))) return false
+        search.cat = category
+        toast(`Abonniert: ${a.title}. Die Folgen kommen gleich auf die Box.`)
+        return true
+      },
+    )
+  }
+  const playlist = (p, sub) => ({ kind: 'playlist', id: p.id, title: p.name, sub: sub.filter(Boolean).join(' · '), cover: p.cover, source: { kind: 'spotify', uri: `spotify:playlist:${p.id}` } })
+  function openPlaylist(r) {
+    const cat = search.cat === 'audiobook' ? 'music' : search.cat
+    addSheet(r, { have: know.items.has(`playlist:${r.id}`) ? 'Schon in der Bibliothek.' : '', text: r.note, cat, place: true, pool: !/^37i9dQZF/.test(r.id), done: redraw }, async (category, folder) => {
+      if (!(await addItem({ title: r.title, artist: folder, category, cover: r.cover, source: r.source }))) return false
+      search.cat = category
+      toast(`Hinzugefügt: ${r.title}`)
+      return true
+    })
+  }
+
+  // „Meine Playlists“: die eigenen zuerst, dann die gemerkten
+  async function loadMine() {
+    const el = $('#s-mine')
+    if (!el) return
+    if (!know.spotify?.konto) {
+      search.mine = null
+      el.innerHTML = `<p class="help tight">Dafür verbindest du einmal das Spotify-Konto der Box.</p><div class="btns"><button class="btn" id="s-konto">Spotify-Konto verbinden</button></div>`
+      $('#s-konto', el).onclick = () => go('spotify')
+      return
+    }
+    if (search.mine) drawMine()
+    else el.innerHTML = '<div class="loading small"><p>Lade …</p></div>'
+    const r = await api('/api/suche/playlists')
+    if (!el.isConnected) return
+    if (r.ok) {
+      search.mine = r.body.playlists
+      drawMine()
+    } else if (!search.mine) el.innerHTML = note(esc(errText(r)), true)
+  }
+  function drawMine() {
+    const el = $('#s-mine')
+    if (!el || !search.mine) return
+    if (!search.mine.length) return (el.innerHTML = '<p class="help tight">In deinem Spotify-Konto sind noch keine Playlists.</p>')
+    const mine = search.mine.map((p) => ({
+      ...playlist(p, [p.own ? 'Eigene Playlist' : p.bySpotify ? 'von Spotify' : p.owner ? `von ${p.owner}` : '', p.tracks ? `${p.tracks} Titel` : '', p.viaSync ? 'kommt über Smart-Sync' : p.bySpotify ? 'spielt evtl. nicht' : '']),
+      note: p.viaSync
+        ? 'Diese Playlist bringt Smart-Sync schon auf die Box. Zusätzlich hinzugefügt stünde sie dort zweimal.'
+        : p.bySpotify
+          ? 'Eine Playlist von Spotify selbst (z. B. ein Mix): Spotify gibt sie anderen Geräten oft nicht heraus – sie spielt dann nicht.'
+          : '',
+    }))
+    const shown = search.mineAll ? mine : mine.slice(0, 8)
+    el.innerHTML = shown.map((p, i) => row(p, i, 'mine')).join('') + (shown.length < mine.length ? `<div class="btns"><button class="btn" id="s-mine-all">Alle ${mine.length} zeigen</button></div>` : '')
+    wireRows(el, { mine })
+    const all = $('#s-mine-all', el)
+    if (all)
+      all.onclick = () => {
+        search.mineAll = true
+        drawMine()
+      }
+  }
+
+  /* ---------- Podcasts und Radiosender suchen ---------- */
+
+  const DIRECTORIES = {
+    podcast: {
+      kinds: ['ard', 'podcast'],
+      intro: 'Findet Podcasts vieler Sender und Anbieter und die Sendungen der ARD Audiothek. Eine Sendung kommt wie ein Podcast auf die Box, neue Folgen erscheinen von selbst. Der Suchbegriff geht an Apples Podcast-Verzeichnis und an die ARD.',
+      placeholder: 'Sendung suchen – z. B. Gutenachtgeschichten',
+      suggested: 'Vorschläge für Kinder',
+      icon: 'music',
+      cat: 'audiobook',
+    },
+    radio: {
+      kinds: ['radio'],
+      intro: 'Findet Radiosender aus vielen Ländern, auch Kinderradio. Der Sender kommt unter Radio & Podcasts auf die Box. Das Verzeichnis (radio-browser.info) wird von seinen Nutzern gepflegt; der Suchbegriff geht dorthin.',
+      placeholder: 'Sender suchen – z. B. Die Maus',
+      suggested: 'Kinderradio',
+      icon: 'vol',
+      cat: 'other',
+    },
+  }
+  const directories = { podcast: { q: '', kids: true, result: null, suggestions: null }, radio: { q: '', kids: true, result: null, suggestions: null } }
+
+  const pageDirectory = (kind) => async (main) => {
+    const d = DIRECTORIES[kind]
+    const st = directories[kind]
+    await loadKnown()
+    main.innerHTML = `<section class="card wide"><p class="help tight">${esc(d.intro)}</p>
+        <div class="search">${icon('search')}<input class="input" id="d-q" type="search" placeholder="${esc(d.placeholder)}" aria-label="Suchen" autocomplete="off" maxlength="100" value="${esc(st.q)}" enterkeyhint="search"></div>
+        <div class="seg" id="d-kids"><button aria-pressed="${st.kids}" data-v="1">Für Kinder</button><button aria-pressed="${!st.kids}" data-v="0">Alles</button></div>
+        <div class="btns"><button class="btn primary" id="d-go">Suchen</button></div></section>
+      <div id="d-results" class="wide-stack"></div>`
+    const box = $('#d-results', main)
+    const draw = () => {
+      const list = st.result ?? st.suggestions ?? []
+      box.innerHTML = list.length
+        ? `<section class="card"><h2>${st.result ? 'Gefunden' : d.suggested}</h2><div class="rows">${list
+            .map((h, i) => {
+              const there = know.items.has(keyOf(h.source))
+              return `<button class="entry lib-row" data-i="${i}"><span class="lib-thumb">${icon(d.icon, 18)}${img(h.cover)}</span><span class="lbl"><b>${esc(h.title)}</b><small>${esc([h.sub, h.source.kind === 'ard' && !/ARD/.test(h.sub) ? 'ARD Audiothek' : ''].filter(Boolean).join(' · '))}${there ? ' · <span class="in-lib">In der Bibliothek</span>' : ''}</small></span>${there ? `<span class="in-lib" aria-hidden="true">${icon('check', 18)}</span>` : ''}<span class="chev">${icon('chevron', 18)}</span></button>`
+            })
+            .join('')}</div></section>`
+        : st.result
+          ? `<p class="help">${st.kids ? 'Nichts für Kinder gefunden – mit „Alles“ noch einmal suchen?' : 'Nichts gefunden.'}</p>`
+          : ''
+      wireImages(box)
+      for (const b of $$('[data-i]', box)) b.onclick = () => open(list[Number(b.dataset.i)])
+    }
+    const open = (h) => {
+      const blank = { source: h.source, options: {} }
+      addSheet(h, { have: know.items.has(keyOf(h.source)) ? 'Schon in der Bibliothek.' : '', cat: d.cat, extra: kind === 'podcast' ? pickFields(blank) : '', pool: kind === 'podcast', done: draw }, async (category, _, s) => {
+        const options = kind === 'podcast' ? readOptions(s, blank) : {}
+        if (!(await addItem({ title: h.title, artist: kind === 'podcast' ? h.title : '', category, cover: h.cover, source: h.source, options }))) return false
+        toast(`Hinzugefügt: ${h.title}`)
+        return true
+      })
+      if (kind === 'podcast') wirePick($('#sheet'))
+    }
+    let turn = 0
+    const run = async () => {
+      const q = st.q.trim()
+      if (q.length < 2) return toast('Bitte mindestens 2 Zeichen eingeben', 'info')
+      const mine = ++turn
+      box.innerHTML = '<div class="loading small"><p>Suche …</p></div>'
+      const all = await Promise.all(d.kinds.map((k) => api('/api/media/search', { method: 'POST', body: { kind: k, q, kids: st.kids } })))
+      if (mine !== turn || !box.isConnected) return
+      // (eines der beiden Verzeichnisse darf fehlen)
+      if (!all.some((r) => r.ok)) return (box.innerHTML = note(esc(errText(all[0])), true))
+      st.result = all.flatMap((r) => (r.ok ? r.body.hits : []))
+      draw()
+    }
+    const q = $('#d-q', main)
+    q.oninput = () => (st.q = q.value)
+    q.onkeydown = (e) => {
+      if (e.key !== 'Enter') return
+      q.blur()
+      run()
+    }
+    $('#d-go', main).onclick = run
+    for (const b of $$('#d-kids button', main))
+      b.onclick = () => {
+        st.kids = b.dataset.v === '1'
+        for (const x of $$('#d-kids button', main)) x.setAttribute('aria-pressed', String(x === b))
+        if (st.q.trim().length >= 2) run()
+      }
+    if (st.result || st.suggestions) return draw()
+    box.innerHTML = '<div class="loading small"><p>Vorschläge werden geladen …</p></div>'
+    // (nicht darauf warten: gesucht werden kann schon)
+    api('/api/media/suggest', { method: 'POST', body: { kind } }).then((r) => {
+      st.suggestions = r.ok ? r.body.hits : null
+      if (box.isConnected && !turn) draw()
+    })
+  }
+
+  /* ---------- Link einfügen ---------- */
+
+  async function pageLink(main) {
+    await loadKnown()
+    main.innerHTML = card(
+      '',
+      `<p class="help tight">Ein Link aus Spotify (Album, Hörbuch, Künstler, Playlist oder Podcast: ⋯ › Teilen › Link kopieren), der ARD Audiothek, die Adresse eines Podcast-Feeds (RSS) oder eines Radio-Streams. Ein Künstler kommt als eine Kachel auf die Box, die alle seine Alben zeigt.</p>
+      <div class="field"><label for="l-url">Link</label><input class="input" id="l-url" type="url" inputmode="url" maxlength="2000" autocomplete="off" placeholder="https://open.spotify.com/album/…" enterkeyhint="go"></div>
+      <div class="btns"><button class="btn primary" id="l-check">Prüfen</button></div>`,
+      'wide',
+    ) + '<div id="l-form" class="wide-stack"></div>'
+    const check = async () => {
+      const b = $('#l-check', main)
+      if (b.disabled) return
+      b.disabled = true
+      b.textContent = 'Prüfe …'
+      const r = await api('/api/media/resolve', { method: 'POST', body: { link: $('#l-url', main).value } })
+      b.disabled = false
+      b.textContent = 'Prüfen'
+      const box = $('#l-form', main)
+      if (!box) return
+      box.innerHTML = ''
+      if (!r.ok) return toast(errText(r), 'info')
+      const h = r.body
+      if (know.items.has(keyOf(h.source))) return (box.innerHTML = note(`„${esc(h.title)}“ ist schon in der Bibliothek.`))
+      const item = { id: newId(), artist: '', title: h.title || '', category: h.category || search.cat, cover: h.cover || '', source: h.source }
+      const key = keyOf(h.source)
+      const pool = h.source.kind === 'radio' ? '' : poolButton(key)
+      box.innerHTML = card('Gefunden', `${itemForm(item)}<div class="btns">${pool}<button class="btn primary" id="l-add">${icon('plus', 18)}Hinzufügen</button></div>${pool ? poolHelp(key) : ''}`)
+      wireSeg(box)
+      const p = $('[data-pool]', box)
+      if (p)
+        p.onclick = async () => {
+          p.disabled = true
+          const full = readForm(box, item)
+          if (await togglePool(full)) go('bibliothek')
+          else p.disabled = false
+        }
+      $('#l-add', box).onclick = async (e) => {
+        const full = readForm(box, item)
+        if (!full.title) return toast('Bitte einen Namen eingeben.', 'info')
+        e.currentTarget.disabled = true
+        const fine = await addItem(full)
+        if ($('#l-add', box)) $('#l-add', box).disabled = false
+        if (!fine) return
+        toast(`Hinzugefügt: ${full.title}`)
+        go('bibliothek')
+      }
+      box.scrollIntoView({ block: 'nearest' })
+    }
+    $('#l-check', main).onclick = check
+    $('#l-url', main).onkeydown = (e) => e.key === 'Enter' && check()
+  }
+
+  /* ---------- Bibliothek: nach Künstlern, wie am Display ---------- */
+
+  const lib = { cat: 'all', src: 'all', q: '', seen: 0 }
+  const inSource = (i, src) =>
+    src === 'all' || (src === 'spotify' && i.source.kind === 'spotify') || (src === 'sync' && !!i.sync) || (src === 'podcast' && (i.source.kind === 'podcast' || i.source.kind === 'ard')) || (src === 'radio' && i.source.kind === 'radio')
+
+  // Die Abos, deren Alben in dieser Gruppe liegen (der Abgleich legt sie unter dem Namen des Künstlers ab)
+  const abosOf = (items, artist) => (items.some((i) => i.sync) ? [...know.abos.values()].filter((a) => a.name && a.name === artist) : [])
+  const range = (a) => (a.from > 1 || a.to ? `Folgen ${a.from || 1}–${a.to || '…'}` : 'alle Folgen')
+  const aboSummary = (a) => `${range(a)} · ${catShort(a.category)}${a.out?.length ? ` · ${a.out.length} ausgeschlossen` : ''}`
+
+  function groups() {
+    const q = norm(lib.q.trim())
+    const all = new Map()
+    for (const item of app.media.items) {
+      if ((lib.cat !== 'all' && item.category !== lib.cat) || !inSource(item, lib.src)) continue
+      if (q && !norm(`${item.title} ${item.artist}`).includes(q)) continue
+      const key = `${item.sync || ''}|${item.category}|${item.artist || `#${item.id}`}`
+      if (!all.has(key)) all.set(key, { artist: item.artist || item.title, sync: !!item.sync, cat: item.category, cover: '', items: [] })
+      const g = all.get(key)
+      g.items.push(item)
+      g.cover ||= coverSrc(item.options?.artist_cover) || coverSrc(item.cover)
+    }
+    // (gerade abonniert, noch keine Folge da: steht trotzdem schon in der Liste)
+    if (lib.src !== 'podcast' && lib.src !== 'radio')
+      for (const a of know.abos.values()) {
+        if (app.media.items.some((i) => i.sync && i.artist === a.name)) continue
+        if ((lib.cat !== 'all' && a.category !== lib.cat) || (q && !norm(a.name).includes(q))) continue
+        all.set(`abo|${a.id}`, { artist: a.name || 'Künstler', sync: true, cat: a.category, cover: '', items: [], abo: a })
+      }
+    return [...all.values()].sort((a, b) => byName(a.artist, b.artist))
+  }
+  const WHAT = { album: 'Album', playlist: 'Playlist', show: 'Podcast', audiobook: 'Hörbuch', track: 'Titel', episode: 'Folge' }
+  function sub(g) {
+    if (!g.items.length) return 'Abo · noch keine Folgen · Spotify · Smart-Sync'
+    const first = g.items[0]
+    const src = { spotify: g.sync ? 'Spotify · Smart-Sync' : 'Spotify', podcast: 'Podcast', ard: 'Podcast · ARD Audiothek', radio: 'Radio' }[first.source.kind]
+    if (g.items.length > 1) return `${g.items.length} ${g.cat === 'music' ? 'Alben' : 'Folgen'} · ${src}`
+    const kind = spotifyKey(first)?.[1]
+    if (kind === 'artist') return `${g.cat === 'music' ? 'Alle Alben' : 'Alle Folgen'} · ${src}`
+    if (first.title !== g.artist) return `${first.title} · ${src}`
+    return kind ? `${WHAT[kind] ?? 'Eintrag'} · ${src}` : src
+  }
+
+  function drawTiles() {
+    const sp = know.spotify
+    const n = know.abos.size
+    const albums = app.media.items.filter(singleAlbum).length
+    const tiles = [
+      ['spotify', 'music', 'Spotify', sp?.state !== 'ready' ? spotifyText(sp?.state) : !sp.search ? 'Suche nicht eingerichtet' : sp.konto ? `Smart-Sync ${sp.sync.enabled ? 'an' : 'aus'}` : 'Suche eingerichtet'],
+      ['verwaltet', 'lib', 'Verwaltete Inhalte', `${n} ${n === 1 ? 'Abo' : 'Abos'} · ${albums} ${albums === 1 ? 'Album' : 'Alben'}`],
+      ['wuensche', 'bulb', 'Wünsche', know.wishes ? `${know.wishes} offen` : 'Keine offenen'],
+      ['freigaben', 'search', 'Für die Suche freigegeben', `${know.released} freigegeben · ${know.kid} vom Kind geholt`],
+    ]
+    const box = $('#lib-tiles')
+    box.innerHTML = tiles.map(([id, ic, t, s]) => `<button class="lib-tile" data-go="${id}"><span class="tile">${icon(ic, 18)}</span><span class="lbl"><b>${t}</b><small>${esc(s)}</small></span></button>`).join('')
+    for (const b of $$('[data-go]', box)) b.onclick = () => go(b.dataset.go)
+  }
+  function drawLib() {
+    const list = $('#lib-list')
+    if (!list) return
+    drawTiles()
+    const shown = groups()
+    const last = know.spotify?.status?.last
+    $('#lib-count').textContent = `${shown.reduce((n, g) => n + g.items.length, 0)} von ${app.media.items.length} Inhalten${last ? ` · letzter Sync ${new Date(last * 1000).toLocaleTimeString('de-DE', { timeStyle: 'short' })}` : ''}`
+    list.innerHTML =
+      shown
+        .map(
+          (g, i) => `<button class="entry lib-row" data-group="${i}"><span class="lib-thumb"><b>${esc(initials(g.artist))}</b>${img(g.cover)}</span>
+          <span class="lbl"><b>${esc(g.artist)}</b><small>${esc(sub(g))}</small></span><span class="chip cat-${g.cat}">${esc(catShort(g.cat))}</span><span class="chev">${icon('chevron', 18)}</span></button>`,
+        )
+        .join('') || `<p class="help covers-empty">${lib.q ? 'Nichts gefunden.' : 'Hier ist noch nichts. Mit „Hinzufügen“ kommt etwas auf die Box.'}</p>`
+    wireImages(list)
+    for (const b of $$('[data-group]', list)) {
+      const g = shown[Number(b.dataset.group)]
+      // (als Eigenschaft: `style="…"` im Text verbietet die Seite aus Sicherheitsgründen)
+      $('.lib-thumb', b).style.background = color(g.artist)
+      b.onclick = () => openGroup(g)
+    }
+  }
+  async function reload() {
+    await loadKnown().catch(() => {})
+    if (currentId() === 'bibliothek') drawLib()
+  }
+
+  async function pageLibrary(main) {
+    await loadKnown()
+    if (!SOURCES.some(([id]) => id === lib.src && (id === 'all' || app.media.items.some((i) => inSource(i, id))))) lib.src = 'all'
+    main.innerHTML = `<button class="btn primary block wide" id="add">${icon('plus', 18)}Hinzufügen</button>
+      <div class="lib-tiles wide" id="lib-tiles"></div>
+      <div class="search wide">${icon('search')}<input class="input" id="lib-q" type="search" placeholder="In der Bibliothek suchen" aria-label="In der Bibliothek suchen" autocomplete="off" value="${esc(lib.q)}"></div>
+      <div class="pills wide" role="tablist">${[['all', '', 'Alle'], ...CATS].map(([id, , name]) => `<button role="tab" data-cat="${id}" aria-selected="${lib.cat === id}">${name}</button>`).join('')}</div>
+      <div class="pills small wide" role="tablist">${SOURCES.filter(([id]) => id === 'all' || app.media.items.some((i) => inSource(i, id)))
+        .map(([id, name]) => `<button role="tab" data-src="${id}" aria-selected="${lib.src === id}">${name}</button>`)
+        .join('')}</div>
+      <p class="help wide lib-count" id="lib-count"></p>
+      <section class="card wide lib-card"><div class="rows" id="lib-list"></div></section>`
+    $('#add', main).onclick = openAdd
+    $('#lib-q', main).oninput = (e) => {
+      lib.q = e.target.value
+      drawLib()
+    }
+    for (const [attr, key] of [['cat', 'cat'], ['src', 'src']])
+      for (const b of $$(`[data-${attr}]`, main))
+        b.onclick = () => {
+          lib[key] = b.dataset[attr]
+          for (const x of $$(`[data-${attr}]`, main)) x.setAttribute('aria-selected', String(x === b))
+          drawLib()
+        }
+    drawLib()
+    lib.seen = know.spotify?.status?.last ?? 0
+    // (läuft gerade ein Abgleich, z. B. nach einem neuen Abo: seine Folgen erscheinen von selbst)
+    every(4000, async () => {
+      if (!$('#sheet').hidden || document.hidden) return
+      const r = await api('/api/spotify')
+      const last = r.body?.status?.last ?? 0
+      if (!r.ok || last === lib.seen) return
+      lib.seen = last
+      reload()
+    })
+  }
+
+  // Eine Gruppe: ein einzelner Eintrag öffnet sich gleich, mehrere stehen erst in einer Liste
+  function openGroup(g) {
+    const again = () => openGroup({ ...g, items: app.media.items.filter((i) => g.items.some((x) => x.id === i.id)) })
+    const items = [...g.items].sort((a, b) => byName(a.title, b.title))
+    const abos = g.abo ? [g.abo] : g.sync ? abosOf(items, g.artist) : []
+    if (!abos.length && items.length === 1) return openItemSheet(items[0], reload)
+    const abo = abos[0]
+    openSheet(
+      `<h2>${esc(g.artist)}</h2><p class="help tight">${esc(sub(g))}</p>
+      ${abo ? `<div class="section-label">Abo</div><p class="help tight">${esc(aboSummary(abo))}</p>${aboControls(abo)}<div class="section-label">Auf der Box</div>` : ''}
+      ${items.length ? `<div class="rows">${items.map((i, n) => `<button class="entry lib-row" data-entry="${n}"><span class="lbl"><b>${esc(i.title)}</b></span><span class="chev">${icon('chevron', 18)}</span></button>`).join('')}</div>` : '<p class="help tight">Noch keine Folgen auf der Box. Was der Bereich und die Schalter zulassen, bringt der nächste Abgleich.</p>'}
+      <div class="btns">${abo ? '<button class="btn danger" data-end>Abo beenden</button>' : '<button class="btn danger" data-all>Alle entfernen</button>'}<button class="btn" data-close>Schließen</button></div>`,
+      (s, close) => {
+        $('[data-close]', s).onclick = close
+        for (const b of $$('[data-entry]', s)) b.onclick = () => openItemSheet(items[Number(b.dataset.entry)], reload, { title: g.artist, open: again })
+        if (abo) {
+          wireAbo(s, abo, close)
+          $('[data-end]', s).onclick = () => endAbo(abo)
+        } else
+          $('[data-all]', s).onclick = () =>
+            confirmSheet('Alle entfernen', `Alle ${items.length} Einträge von „${g.artist}“ aus der Bibliothek entfernen?`, 'Entfernen', async () => {
+              const ids = new Set(items.map((i) => i.id))
+              if (await change((list) => list.filter((i) => !ids.has(i.id)))) toast(`${items.length} entfernt`)
+              reload()
+            })
+      },
+    )
+  }
+
+  // Was ein Abo auf die Box bringt: Folge von–bis, Kategorie, einzelne Alben
+  function aboControls(a) {
+    return `<p class="help tight">„Folge“ ist die Position nach Erscheinungsdatum (1 = die älteste). Leer = offen.</p>
+      <div class="rule-times"><div class="field"><label for="abo-from">Folge von</label><input class="input" id="abo-from" type="number" min="1" inputmode="numeric" value="${a.from > 1 ? a.from : ''}"></div>
+        <div class="field"><label for="abo-to">Folge bis</label><input class="input" id="abo-to" type="number" min="1" inputmode="numeric" value="${a.to || ''}"></div></div>
+      <div class="field"><label for="abo-cat">Kategorie</label>${catSelect('abo-cat', a.category)}</div>
+      <div class="btns"><button class="btn primary" data-range>Übernehmen</button><button class="btn" data-albums>Alben ein-/ausschließen</button></div><div id="abo-albums"></div>`
+  }
+  function wireAbo(s, a, close) {
+    $('[data-range]', s).onclick = async () => {
+      const num = (id) => Math.floor(Number($(id, s).value)) || 0
+      const next = { ...a, from: Math.max(1, num('#abo-from')), to: num('#abo-to'), category: $('#abo-cat', s).value }
+      if (next.to && next.to < next.from) return toast('Bitte einen gültigen Bereich eintragen', 'info')
+      if (!(await saveAbo(next))) return
+      close()
+      toast('Übernommen – die Box gleicht gleich ab')
+      reload()
+    }
+    $('[data-albums]', s).onclick = async () => {
+      const box = $('#abo-albums', s)
+      box.innerHTML = '<p class="help tight">Lade die Alben von Spotify …</p>'
+      const r = await api('/api/spotify/artist', { method: 'POST', body: { id: a.id } })
+      if (!box.isConnected) return
+      if (!r.ok) return (box.innerHTML = note(esc(errText(r)), true))
+      const inRange = (n) => n >= (a.from || 1) && (!a.to || n <= a.to)
+      box.innerHTML = `<div class="rows">${r.body.albums
+        .map(([n, title, id]) => `<div class="entry${inRange(n) ? '' : ' out'}"><span class="pos">${n}</span><span class="lbl"><b>${esc(title)}</b>${inRange(n) ? '' : '<small>außerhalb des Bereichs</small>'}</span>
+          <label class="switch"><input type="checkbox" data-al="${esc(id)}" ${inRange(n) && !a.out?.includes(id) ? 'checked' : ''} ${inRange(n) ? '' : 'disabled'} aria-label="${esc(title)} auf der Box"><span></span></label></div>`)
+        .join('')}</div>`
+      for (const cb of $$('[data-al]', box))
+        cb.onchange = async () => {
+          const out = new Set(a.out ?? [])
+          if (cb.checked) out.delete(cb.dataset.al)
+          else out.add(cb.dataset.al)
+          const next = { ...a, out: [...out] }
+          if (!(await saveAbo(next))) return (cb.checked = !cb.checked)
+          a.out = next.out
+          toast(cb.checked ? 'Wieder dabei' : 'Aus dem Abo ausgeschlossen')
+        }
+    }
+  }
+  function endAbo(a) {
+    const n = app.media.items.filter((i) => i.sync && i.artist === a.name).length
+    confirmSheet('Abo beenden', n ? `„${a.name}“ abbestellen? Seine Folgen (${n}) gehen gleich von der Box.` : `„${a.name}“ abbestellen?`, 'Abo beenden', async () => {
+      if (!(await saveAbo(a, 'unabo'))) return
+      toast(`Abo beendet: ${a.name}`)
+      if (currentId() === 'verwaltet') pageManaged($('#content'))
+      else reload()
+    })
+  }
+
+  /* ---------- Verwaltete Inhalte: Abos und einzelne Alben ---------- */
+
+  const singleAlbum = (i) => !i.sync && spotifyKey(i)?.[1] === 'album'
+  async function pageManaged(main) {
+    await loadKnown()
+    const abos = [...know.abos.values()].sort((a, b) => byName(a.name, b.name))
+    const albums = app.media.items.filter(singleAlbum).sort((a, b) => byName(a.title, b.title))
+    main.innerHTML = `<p class="page-intro">Über die Suche hinzugefügte Künstler-Abos und Alben. Beim Künstler den Bereich (Folge von–bis) eingrenzen und einzelne Alben aus- oder einschließen.</p>
+      ${card(
+        'Künstler-Abos',
+        abos.length
+          ? `<div class="rows">${abos.map((a, i) => `<button class="entry lib-row" data-abo="${i}"><span class="avatar">${esc(initials(a.name))}</span><span class="lbl"><b>${esc(a.name || 'Künstler')}</b><small>${esc(aboSummary(a))}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`).join('')}</div>`
+          : '<p class="help tight">Noch keine. Über „Auf Spotify suchen“ einen Künstler öffnen und abonnieren.</p>',
+      )}
+      ${card(
+        'Einzelne Alben',
+        albums.length
+          ? `<div class="rows">${albums.map((a, i) => `<div class="entry"><span class="avatar">${esc(initials(a.artist || a.title))}</span><span class="lbl"><b>${esc(a.title)}</b><small>${esc([a.artist, catShort(a.category)].filter(Boolean).join(' · '))}</small></span><button class="btn danger sm" data-del="${i}">Entfernen</button></div>`).join('')}</div>`
+          : '<p class="help tight">Noch keine.</p>',
+      )}`
+    for (const b of $$('[data-abo]', main))
+      b.onclick = () => {
+        const a = abos[Number(b.dataset.abo)]
+        openSheet(`<h2>${esc(a.name)}</h2>${aboControls(a)}<div class="btns"><button class="btn danger" data-end>Abo beenden</button><button class="btn" data-close>Schließen</button></div>`, (s, close) => {
+          $('[data-close]', s).onclick = close
+          $('[data-end]', s).onclick = () => endAbo(a)
+          wireAbo(s, a, () => {
+            close()
+            pageManaged(main)
+          })
+        })
+      }
+    for (const b of $$('[data-del]', main))
+      b.onclick = () => {
+        const a = albums[Number(b.dataset.del)]
+        confirmSheet('Entfernen', `„${a.title}“ von der Box nehmen?`, 'Entfernen', async () => {
+          if (await change((items) => items.filter((i) => i.id !== a.id))) toast('Entfernt')
+          pageManaged(main)
+        })
+      }
+  }
+
+  return { pageLibrary, pageSpotifySearch, pagePodcasts: pageDirectory('podcast'), pageRadio: pageDirectory('radio'), pageLink, pageManaged }
+}

@@ -6,7 +6,7 @@ use crate::config::{ParentSettings, SearchConfig};
 pub(in crate::app) struct Play {
     pub(in crate::app) app: App,
     pub(in crate::app) inbox: Inbox,
-    dir: PathBuf,
+    dir: std::path::PathBuf,
 }
 
 impl Drop for Play {

@@ -159,7 +159,7 @@ mod erfunden {
 
     fn album(artist_id: &str, n: usize) -> Value {
         json!({"type":"album","id":format!("{artist_id}Album{n}"),"uri":format!("spotify:album:{artist_id}Album{n}"),
-               "name":format!("Folge {n}: Der Test"),"release_date":format!("20{:02}-01-01", n % 100),
+               "name":format!("Folge {n}: Der Test"),"release_date":format!("20{:02}-01-01", n % 100),"album_type": if n == 13 { "single" } else { "album" },"total_tracks":8,
                "artists":[artist(artist_id)],"images":[]})
     }
 
@@ -178,6 +178,20 @@ mod erfunden {
     }
 
     pub fn answer(method: &str, url: &str, body: Option<Value>) -> Result<Value, ApiError> {
+        let mut v = page_of(method, url, body)?;
+        // (die nächste Seite: dieselbe Adresse, weiter hinten)
+        if v["next"].is_string()
+            && let Ok(mut next) = reqwest::Url::parse(url)
+        {
+            let at = v["offset"].as_u64().unwrap_or(0) + v["limit"].as_u64().unwrap_or(0);
+            let rest: Vec<(String, String)> = next.query_pairs().into_owned().filter(|(k, _)| k != "offset").collect();
+            next.query_pairs_mut().clear().extend_pairs(rest).append_pair("offset", &at.to_string());
+            v["next"] = next.as_str().into();
+        }
+        Ok(v)
+    }
+
+    fn page_of(method: &str, url: &str, body: Option<Value>) -> Result<Value, ApiError> {
         let u = reqwest::Url::parse(url).map_err(|_| ApiError::NotFound)?;
         let q: std::collections::HashMap<String, String> = u.query_pairs().into_owned().collect();
         let num = |k: &str, d: usize| q.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
@@ -210,7 +224,12 @@ mod erfunden {
             }
             ("GET", ["albums", id, "tracks"]) => page((1..=8).map(|n| track(id, n)).collect(), offset, limit),
             ("GET", ["me"]) => json!({"id":"erfunden","display_name":"Erfunden","product":"premium"}),
-            ("GET", ["me", "playlists"]) => page(lists.iter().map(list_json).collect(), offset, limit),
+            ("GET", ["me", "playlists"]) => {
+                let oma = json!({"id":"VonOma","uri":"spotify:playlist:VonOma","name":"Omas Lieder","owner":{"id":"oma","display_name":"Oma"},"tracks":{"total":12},"images":[]});
+                let mix = json!({"id":"37i9dQZFErfunden","uri":"spotify:playlist:37i9dQZFErfunden","name":"Dein Mix","owner":{"id":"spotify","display_name":"Spotify"},"tracks":{"total":50},"images":[]});
+                let own = json!({"id":"Autofahrt","uri":"spotify:playlist:Autofahrt","name":"Autofahrt","owner":{"id":"erfunden","display_name":"Erfunden"},"tracks":{"total":20},"images":[]});
+                page([oma, mix, own].into_iter().chain(lists.iter().map(list_json)).collect(), offset, limit)
+            }
             ("POST", ["me", "playlists"]) => {
                 let name = body.as_ref().and_then(|b| b["name"].as_str()).unwrap_or_default().to_string();
                 static NUMMER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
@@ -267,6 +286,9 @@ mod tests {
         let v = erfunden::answer("GET", &format!("{API}/artists/Artist1/albums?limit=10&offset=10"), None).unwrap();
         assert_eq!(v["items"].as_array().unwrap().len(), 4);
         assert!(v["next"].is_null());
+        let first = erfunden::answer("GET", &format!("{API}/artists/Artist1/albums?limit=10"), None).unwrap();
+        let second = erfunden::answer("GET", first["next"].as_str().unwrap(), None).unwrap();
+        assert_eq!(second["items"], v["items"]);
         assert_eq!(erfunden::answer("GET", &format!("{API}/gibtsnicht"), None), Err(ApiError::NotFound));
         assert_eq!(query(&[("q", "a b&c")]), "q=a+b%26c");
         assert!(ApiError::Blocked(61).text().contains("2 Minuten"));

@@ -119,7 +119,7 @@ impl Ding {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Album {
     pub id: String,
     pub name: String,
@@ -127,6 +127,28 @@ pub struct Album {
     pub cover: String,
     #[serde(default)]
     pub release: String,
+    /// EP oder Single
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single: bool,
+    /// Anzahl der Titel (0: unbekannt)
+    #[serde(default)]
+    pub tracks: u32,
+}
+
+/// Eine Playlist des verbundenen Kontos für „Meine Playlists“ der Eltern
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MyList {
+    pub id: String,
+    pub name: String,
+    pub cover: String,
+    pub owner: String,
+    pub own: bool,
+    pub tracks: u64,
+    /// Von Spotify selbst zusammengestellt (spielt oft nicht)
+    pub by_spotify: bool,
+    /// Kommt schon über Smart-Sync auf die Box
+    pub via_sync: bool,
 }
 
 /// Ein Eintrag des Vorrats
@@ -324,8 +346,8 @@ struct Mine {
     at: Instant,
     /// (Nummer, darf hinein)
     lists: Vec<(String, bool)>,
-    /// … mit Name und Bild
-    all: Vec<Ding>,
+    /// … für die Eltern, die eigenen zuerst
+    all: Vec<MyList>,
 }
 
 #[derive(Default)]
@@ -1218,14 +1240,20 @@ impl Suche {
                 if let Some(id) = p["id"].as_str().filter(|i| valid_spotify_id(i)) {
                     let mine = p["owner"]["id"].as_str() == Some(&me) || p["collaborative"].as_bool() == Some(true);
                     lists.push((id.to_string(), mine));
-                    let mut d = ding(p, Art::Playlist);
-                    if let Some(d) = &mut d {
-                        d.artist = text(&p["owner"]["display_name"], 200);
-                    }
-                    all.extend(d);
+                    all.extend(ding(p, Art::Playlist).map(|d| MyList {
+                        by_spotify: d.spotify_own_playlist() || p["owner"]["id"].as_str() == Some("spotify"),
+                        own: p["owner"]["id"].as_str() == Some(&me),
+                        owner: text(&p["owner"]["display_name"], 200),
+                        tracks: spotify_search::playlist_len(p),
+                        via_sync: false,
+                        id: d.key,
+                        name: d.name,
+                        cover: d.cover,
+                    }));
                 }
             }
             if !v["next"].is_string() {
+                all.sort_by_key(|l| !l.own);
                 self.data().mine = Some(Mine { at: Instant::now(), lists, all });
                 return Ok(());
             }
@@ -1234,10 +1262,16 @@ impl Suche {
         err("Zu viele Playlists")
     }
 
-    /// Eltern: „Meine Playlists“ (ohne die, die Spotify selbst zusammenstellt)
-    pub async fn my_playlists(&self) -> R<Vec<Ding>> {
+    /// Eltern: „Meine Playlists“, die eigenen zuerst
+    pub async fn my_playlists(&self) -> R<Vec<MyList>> {
         self.refresh_mine().await?;
-        Ok(self.data().mine.iter().flat_map(|m| m.all.iter()).filter(|d| !d.spotify_own_playlist()).cloned().collect())
+        let sync = crate::spotify_sync::SyncSettings::load(&self.config.spotify.sync_file).clamped();
+        let prefix = sync.prefix.to_lowercase();
+        let mut lists: Vec<MyList> = self.data().mine.iter().flat_map(|m| m.all.iter()).cloned().collect();
+        for l in &mut lists {
+            l.via_sync = sync.enabled && l.name.to_lowercase().starts_with(&prefix);
+        }
+        Ok(lists)
     }
 
     pub async fn info(&self) -> ListsInfo {
@@ -1568,7 +1602,7 @@ impl Suche {
                             let page = v["items"].as_array().cloned().unwrap_or_default();
                             albums.extend(page.iter().filter_map(|a| {
                                 let x = ding(a, Art::Album)?;
-                                Some(Album { id: x.key, name: x.name, cover: x.cover, release: text(&a["release_date"], 10) })
+                                Some(Album { id: x.key, name: x.name, cover: x.cover, release: text(&a["release_date"], 10), ..Album::default() })
                             }));
                             let more = v["next"].is_string() && !page.is_empty() && albums.len() < MAX_ALBUMS;
                             self.keep_albums(&artist, albums.clone(), !more);

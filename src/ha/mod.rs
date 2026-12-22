@@ -312,7 +312,7 @@ impl Ha {
         if let Ok(mut i) = self.identity.write() {
             *i = Some(identity.clone());
         }
-        let listener = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], PORT)))
+        let listener = tokio::net::TcpListener::bind(crate::net::listen_on(PORT))
             .await
             .map_err(|e| anyhow::anyhow!("Port {PORT} geht nicht: {e}"))?;
         log::info!("Home Assistant: HTTPS auf Port {PORT} (Gerät {}, Schlüssel {}…)", self.device_id, &identity.fingerprint[..16]);

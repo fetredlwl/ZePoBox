@@ -4,11 +4,12 @@ import { icon } from './icons.js'
 import { suchePages } from './suche.js'
 import { mehrPages } from './mehr.js'
 import { httpsPage, trusts } from './https.js'
+import { bibliothekPages } from './bibliothek.js'
 
 const $ = (s, el = document) => el.querySelector(s)
 const $$ = (s, el = document) => [...el.querySelectorAll(s)]
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
-const app = { csrf: '', hasPassword: false, snap: null, media: null, timers: new Set(), libCat: 'audiobook' }
+const app = { csrf: '', hasPassword: false, snap: null, media: null, timers: new Set() }
 
 const CATS = [
   ['audiobook', 'Hörspiele', 'book'],
@@ -64,7 +65,7 @@ async function api(path, opts = {}) {
 }
 /* Programmfehler dieser Seite: Die Box vermerkt nur Datei und Zeile für die Diagnose, nie die Meldung selbst */
 function reportError(e) {
-  const at = /(app|suche|mehr|https|icons)\.js[^:\s]*:(\d+)/.exec(e?.stack || '')
+  const at = /(app|suche|mehr|https|icons|bibliothek)\.js[^:\s]*:(\d+)/.exec(e?.stack || '')
   if (app.csrf && at) api('/api/diagnose/seite', { method: 'POST', body: { datei: at[1], zeile: Number(at[2]) } })
 }
 addEventListener('error', (e) => reportError(e.error))
@@ -80,6 +81,15 @@ const mehr = mehrPages({
   pages: () => PAGES,
 })
 const pageHttps = httpsPage({ $, $$, esc, api, errText, toast, confirmSheet, every, card: (...a) => card(...a), note: (...a) => note(...a), currentId: () => currentId() })
+const bib = bibliothekPages({
+  $, $$, esc, api, errText, toast, openSheet, confirmSheet, go, every, app, loadMedia, itemForm, readForm, wireSeg, wirePick, openItemSheet, pickFields, readOptions, spotifySearchSetup,
+  card: (...a) => card(...a),
+  note: (...a) => note(...a),
+  currentId: () => currentId(),
+  newId: () => newId(),
+  coverSrc: (c) => coverSrc(c),
+  spotifyText: (s) => SPOTIFY_TEXT[s] || '',
+})
 // Adresse eines Covers für die Eltern-Seite: aus dem Internet oder ein eigenes Bild (liegt auf der Box)
 const coverSrc = (c) => (/^https?:\/\//.test(c || '') ? c : /^eigen:[0-9a-f]{16}\.(jpg|png)$/.test(c || '') ? `/api/cover/${c.slice(6)}` : '')
 
@@ -94,13 +104,18 @@ const AREAS = [
 const PAGES = {
   start: { title: '', render: pageStart },
   spielzeit: { title: 'Spielzeit', render: pagePlaytime },
-  bibliothek: { title: 'Bibliothek', render: pageLibrary },
+  bibliothek: { title: 'Bibliothek', render: bib.pageLibrary },
   einstellungen: { title: 'Einstellungen', render: pageSettings },
   verlauf: { parent: 'spielzeit', title: 'Hör-Verlauf', icon: 'hist', sub: 'Was wann wie lange lief', render: pageHistory },
-  spotify: { parent: 'bibliothek', title: 'Spotify einrichten', icon: 'music', render: pageSpotify },
+  spotifysuche: { parent: 'bibliothek', title: 'Auf Spotify suchen', icon: 'search', render: bib.pageSpotifySearch },
+  podsuche: { parent: 'bibliothek', title: 'Podcasts suchen', icon: 'globe', render: bib.pagePodcasts },
+  radiosuche: { parent: 'bibliothek', title: 'Radiosender suchen', icon: 'vol', render: bib.pageRadio },
+  link: { parent: 'bibliothek', title: 'Link einfügen', icon: 'link', render: bib.pageLink },
+  verwaltet: { parent: 'bibliothek', title: 'Verwaltete Inhalte', icon: 'lib', render: bib.pageManaged },
+  spotify: { parent: 'bibliothek', title: 'Spotify', icon: 'music', render: pageSpotify },
   wuensche: { parent: 'bibliothek', title: 'Wünsche', icon: 'bulb', sub: 'Was sich das Kind am Display wünscht', render: suche.pageWishes },
   freigaben: { parent: 'bibliothek', title: 'Für die Suche freigegeben', icon: 'search', sub: 'Was das Kind selbst holen darf', render: suche.pageReleases },
-  inhalte: { parent: 'bibliothek', title: 'Inhalte auf die Box bringen', icon: 'bulb', sub: 'Ideen und Anleitung', render: pageContent },
+  inhalte: { parent: 'bibliothek', title: 'Ideen und Anleitung', icon: 'bulb', sub: 'Inhalte auf die Box bringen', render: pageContent },
   einrichten: { parent: 'start', title: 'Box einrichten', icon: 'check', render: pageSetup },
   aussehen: { parent: 'einstellungen', title: 'Aussehen', icon: 'pal', sub: 'Farben am Display', render: pageTheme },
   ansicht: { parent: 'einstellungen', title: 'Ansicht', icon: 'grid', sub: 'Bühne, Scrollleiste, Kopfzeile', render: mehr.pageView },
@@ -167,19 +182,24 @@ async function route() {
   closeSheet()
   const id = currentId()
   renderChrome(id)
-  const main = $('#content')
+  // (jede Seite bekommt ein eigenes Feld: wer schnell weitertippt, dem schreibt die langsamere Seite von eben sonst in
+  // die neue hinein)
+  const before = $('#content')
+  const main = before.cloneNode(false)
   delete main.dataset.html
   main.innerHTML = '<div class="loading"><p>Lade …</p></div>'
+  before.replaceWith(main)
   try {
     await PAGES[id].render(main)
   } catch (e) {
+    if (!main.isConnected) return
     console.error(e)
     // (ein einfacher Error ist eine Absage der Box, z. B. ohne Internet – kein Programmfehler)
     if (e?.constructor !== Error) reportError(e)
     main.innerHTML = `<div class="card"><div class="note warn">${icon('info', 18)}<span>Die Seite lässt sich gerade nicht laden.</span></div><div class="btns"><button class="btn primary" id="again">Nochmal</button></div></div>`
     $('#again').onclick = () => route()
   }
-  window.scrollTo(0, 0)
+  if (main.isConnected) window.scrollTo(0, 0)
 }
 
 function renderChrome(id) {
@@ -281,7 +301,8 @@ function openSheet(html, onOpen) {
   sheetClose = close
   scrim.onclick = close
   onOpen?.(sheet, close)
-  $('input, button', sheet)?.focus?.()
+  // (am Handy nicht ins erste Feld: sonst springt gleich die Tastatur auf)
+  $(matchMedia('(pointer: coarse)').matches ? 'button' : 'input, button', sheet)?.focus?.()
 }
 function closeSheet() {
   sheetClose?.()
@@ -990,7 +1011,6 @@ async function loadMedia() {
   app.media.items ||= []
   return app.media
 }
-const sortKey = (t) => (t || '').toLowerCase().replace(/ä/g, 'a').replace(/ö/g, 'o').replace(/ü/g, 'u').replace(/ß/g, 'ss')
 
 async function saveMedia(items, okText) {
   const r = await api('/api/media', { method: 'PUT', body: { items, version: app.media.version } })
@@ -1008,29 +1028,6 @@ async function saveMedia(items, okText) {
   app.media.version = r.body?.version
   toast(okText)
   return true
-}
-
-async function pageLibrary(main) {
-  await loadMedia()
-  const s = app.snap || (await loadSnap()) || {}
-  const items = app.media.items.filter((i) => i.category === app.libCat)
-  items.sort((a, b) => sortKey(a.artist || a.title).localeCompare(sortKey(b.artist || b.title)) || sortKey(a.title).localeCompare(sortKey(b.title)))
-  main.innerHTML = `
-    <div class="pills" role="tablist">${CATS.map(([id, name]) => `<button role="tab" data-cat="${id}" aria-selected="${id === app.libCat}">${name} (${app.media.items.filter((i) => i.category === id).length})</button>`).join('')}</div>
-    <div class="btns"><button class="btn primary" id="add">${icon('plus', 18)}Hinzufügen</button></div>
-    <div class="covers">${items.length ? items.map((i) => coverTile(i)).join('') : `<p class="covers-empty help">Hier ist noch nichts. Mit „Hinzufügen“ einen Link einfügen – wie das geht, steht unter „Ideen“.</p>`}</div>
-    ${card('', `<div class="navlist">${navRow('wuensche', s.wishes_open ? `${s.wishes_open} offen` : 'keine offen')}${navRow('freigaben')}${navRow('inhalte')}<button class="navrow" data-go="spotify"><span class="tile">${icon('music', 18)}</span><span class="lbl"><b>Spotify einrichten</b><small>${esc(SPOTIFY_TEXT[s.spotify] || '')}</small></span><span class="chev">${icon('chevron', 18)}</span></button></div>`, 'nav-card')}`
-  for (const b of $$('[data-cat]', main)) b.onclick = () => ((app.libCat = b.dataset.cat), pageLibrary(main))
-  $('#add', main).onclick = () => openAddSheet(main)
-  for (const t of $$('[data-item]', main)) t.onclick = () => openItemSheet(app.media.items.find((i) => i.id === t.dataset.item), main)
-  for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
-}
-
-function coverTile(i) {
-  const src = coverSrc(i.cover)
-  const img = src ? `<img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''
-  return `<button class="cover-tile" data-item="${esc(i.id)}"><span class="cover-img"><span class="cover-ph">${icon(i.source.kind === 'radio' ? 'wifi' : 'music', 28)}</span>${img}<span class="cover-badge">${esc(KINDS[i.source.kind] || '')}</span></span>
-    <b>${esc(i.title)}</b><small>${esc(i.artist || 'ohne Künstler')}</small></button>`
 }
 
 function itemForm(i) {
@@ -1051,15 +1048,23 @@ const coverField = (id, label, hint, value) => `<div class="field"><label for="$
 const SORTINGS = [['', 'Standard'], ['new', 'Neueste zuerst'], ['old', 'Älteste zuerst'], ['az', 'A–Z'], ['za', 'Z–A']]
 const PICKS = [['', 'Alle'], ['newest', 'Nur die neuesten …'], ['oldest', 'Nur die ältesten …'], ['span', 'Von … bis …']]
 const hasEpisodes = (i) => i.source.kind === 'podcast' || i.source.kind === 'ard'
-// Reihenfolge, Zufall, Auswahl der Folgen, Bild des Künstlers (wie „Inhalte verwalten“ im Fork)
-function optionFields(i) {
+// die Kachel eines Spotify-Künstlers: öffnet sich auf der Box und zeigt seine Alben
+const artistIdOf = (i) => /^spotify:artist:([A-Za-z0-9]{1,64})$/.exec(i.source?.uri || '')?.[1]
+// Reihenfolge und Auswahl der Folgen bzw. Alben
+function pickFields(i) {
   const o = i.options || {}
   const [kind, rest = ''] = (o.pick || '').split(':')
   const [a, b] = kind === 'span' ? rest.split('-').map((n) => Number(n) + 1) : [rest || 10, '']
+  const [what, newest] = artistIdOf(i) ? ['Alben', 'vom neuesten Album an'] : ['Folgen', 'ab der neuesten Folge']
   return `${i.source.kind === 'radio' ? '' : `<div class="field"><label for="f-sort">${hasEpisodes(i) ? 'Reihenfolge der Folgen' : 'Reihenfolge der Alben dieses Künstlers'}</label><select class="input" id="f-sort">${SORTINGS.map(([v, l]) => `<option value="${v}" ${v === (o.sorting || '') ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`}
-    ${hasEpisodes(i) ? `<div class="field"><label for="f-pick">Welche Folgen das Display zeigt</label><select class="input" id="f-pick">${PICKS.map(([v, l]) => `<option value="${v}" ${v === kind ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    ${hasEpisodes(i) || artistIdOf(i) ? `<div class="field"><label for="f-pick">Welche ${what} das Display zeigt</label><select class="input" id="f-pick">${PICKS.map(([v, l]) => `<option value="${v}" ${v === kind ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <div class="rule-times" id="f-pick-nums" ${kind ? '' : 'hidden'}><input class="input" id="f-pick-a" type="number" min="1" max="9999" value="${esc(a)}" aria-label="Anzahl bzw. von"><input class="input" id="f-pick-b" type="number" min="1" max="9999" value="${esc(b)}" aria-label="bis" ${kind === 'span' ? '' : 'hidden'}></div>
-      <small>Gezählt wird ab der neuesten Folge (1 = die neueste).</small></div>` : ''}
+      <small>Gezählt wird ${newest} (1 = ${what === 'Alben' ? 'das' : 'die'} neueste).</small></div>` : ''}`
+}
+// dazu Zufall und das Bild des Künstlers (wie „Inhalte verwalten“ im Fork)
+function optionFields(i) {
+  const o = i.options || {}
+  return `${pickFields(i)}
     ${i.source.kind === 'spotify' ? mehr.sw('f-shuffle', 'Titel in zufälliger Reihenfolge', 'Für Musik; Hörspiele besser ohne.', !!o.shuffle) : ''}
     ${coverField('f-artist-cover', 'Bild des Künstlers', 'leer: das Cover des ersten Eintrags', o.artist_cover)}`
 }
@@ -1070,7 +1075,7 @@ function readOptions(s, i) {
   if ($('#f-shuffle', s)) o.shuffle = $('#f-shuffle', s).checked
   const kind = $('#f-pick', s)?.value
   if (kind !== undefined) o.pick = !kind ? '' : kind === 'span' ? `span:${num('#f-pick-a') - 1}-${num('#f-pick-b') - 1}` : `${kind}:${num('#f-pick-a')}`
-  o.artist_cover = $('#f-artist-cover', s).value.trim()
+  if ($('#f-artist-cover', s)) o.artist_cover = $('#f-artist-cover', s).value.trim()
   return o
 }
 // Cover im Internet suchen, gleich im Formular; `done` bekommt das übernommene Bild
@@ -1153,27 +1158,53 @@ function wireSeg(s) {
       toast('Bild geladen – jetzt speichern')
     }
   }
-  const pick = $('#f-pick', s)
-  if (pick)
-    pick.onchange = () => {
-      $('#f-pick-nums', s).hidden = !pick.value
-      $('#f-pick-b', s).hidden = pick.value !== 'span'
-    }
+  wirePick(s)
   for (const b of $$('#f-cat button', s)) b.onclick = () => $$('#f-cat button', s).forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
 }
 
-function openItemSheet(item, main) {
+function wirePick(s) {
+  const pick = $('#f-pick', s)
+  if (!pick) return
+  pick.onchange = () => {
+    $('#f-pick-nums', s).hidden = !pick.value
+    $('#f-pick-b', s).hidden = pick.value !== 'span'
+  }
+}
+
+// die Alben eines ganzen Künstlers in seinem Eintrag: die ersten zehn, die übrigen auf Wunsch
+async function loadArtistAlbums(id, box) {
+  const r = await api('/api/spotify/artist', { method: 'POST', body: { id, tile: true } })
+  if (!box.isConnected) return
+  if (!r.ok) return (box.innerHTML = note(esc(errText(r)), true))
+  const albums = r.body.albums || []
+  const draw = (n) => {
+    box.innerHTML = `<p class="help">${albums.length === 1 ? 'Ein Album' : `${albums.length} Alben`} bei Spotify.</p>${albums
+      .slice(0, n)
+      .map((a) => `<div class="hit"><span class="hit-cover">${icon('music', 20)}${a.cover ? `<img src="${esc(a.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span><span class="lbl"><b>${esc(a.name)}</b><small>${esc((a.release || '').slice(0, 4))}</small></span></div>`)
+      .join('')}${albums.length > n ? `<div class="btns"><button type="button" class="btn" data-all>Alle ${albums.length} Alben zeigen</button></div>` : ''}`
+    const all = $('[data-all]', box)
+    if (all) all.onclick = () => draw(albums.length)
+  }
+  draw(10)
+}
+
+// after: danach (Liste neu); back: { title, open } – die Gruppe, aus der er geöffnet wurde
+function openItemSheet(item, after, back = null) {
   if (!item) return
   const playable = item.source.kind === 'spotify' || item.source.kind === 'radio'
-  openSheet(`<h2>${esc(item.title)}</h2><p class="help tight">${esc(KINDS[item.source.kind])}</p>${itemForm(item)}
+  const artist = artistIdOf(item)
+  openSheet(`${back ? `<button class="sheet-back" id="i-back">${icon('back', 18)}${esc(back.title)}</button>` : ''}<h2>${esc(item.title)}</h2><p class="help tight">${esc(KINDS[item.source.kind])}</p>${itemForm(item)}
+    ${artist ? '<h3 class="hits-title">Alben</h3><div id="i-albums"><p class="help">Alben werden geladen …</p></div>' : ''}
     <div class="btns"><button class="btn primary" id="i-save">Speichern</button>${playable ? `<button class="btn" id="i-play">${icon('chevron', 18)}Abspielen</button>` : ''}<button class="btn danger" id="i-del">Löschen</button></div>`, (s, close) => {
     wireSeg(s)
+    if (artist) loadArtistAlbums(artist, $('#i-albums', s))
+    $('#i-back', s)?.addEventListener('click', () => back.open())
     $('#i-save', s).onclick = async () => {
       const changed = readForm(s, item)
       if (!changed.title) return toast('Bitte einen Namen eingeben.', 'info')
       if (await saveMedia(app.media.items.map((x) => (x.id === item.id ? changed : x)), 'Gespeichert')) {
         close()
-        pageLibrary(main)
+        after()
       }
     }
     $('#i-play', s)?.addEventListener('click', async () => {
@@ -1183,194 +1214,8 @@ function openItemSheet(item, main) {
     })
     $('#i-del', s).onclick = () =>
       confirmSheet('Löschen', `„${item.title}“ von der Box nehmen?`, 'Löschen', async () => {
-        if (await saveMedia(app.media.items.filter((x) => x.id !== item.id), 'Gelöscht')) pageLibrary(main)
+        if (await saveMedia(app.media.items.filter((x) => x.id !== item.id), 'Gelöscht')) after()
       })
-  })
-}
-
-// Hinzufügen: Link einfügen oder suchen (Podcasts, ARD Audiothek, Radio – wie die Suchen der Bibliothek im Fork)
-const ADD_MODES = [
-  ['link', 'Link'],
-  ['spotify', 'Spotify'],
-  ['playlists', 'Meine Playlists'],
-  ['podcast', 'Podcast'],
-  ['ard', 'ARD Audiothek'],
-  ['radio', 'Radio'],
-]
-// Suchen in (nur Spotify)
-const ONLY = [['', 'Alles'], ['artist', 'Künstler'], ['album', 'Alben'], ['playlist', 'Playlists'], ['show', 'Podcasts'], ['track', 'Titel']]
-const ADD_HELP = {
-  link: 'Link einfügen: Spotify (Album, Playlist, Hörbuch), ARD Audiothek (Sendung), Podcast-Feed oder Radio-Stream.',
-  spotify: 'Sucht bei Spotify: Künstler, Hörspiele und Alben, Playlists und Podcasts.',
-  playlists: 'Die Playlists des Spotify-Kontos der Box.',
-  podcast: 'Sucht im Podcast-Verzeichnis von Apple. „Für Kinder“ zeigt nur Podcasts aus den Rubriken für Kinder.',
-  ard: 'Sucht Sendungen in der ARD Audiothek.',
-  radio: 'Sucht Sender bei radio-browser.info (nur geprüfte Sender, die die Box abspielen kann). „Für Kinder“ zeigt nur Kindersender.',
-}
-
-// kind: gleich mit dieser Quelle öffnen (aus der Anleitung „Inhalte“); after: statt zurück zur Bibliothek
-function openAddSheet(main, kind = '', after = null) {
-  let mode = 'link'
-  let hits = []
-  let kids = true
-  let only = ''
-  // Spotify-Suche eingerichtet? (wird beim ersten Wechsel auf „Spotify“ gefragt)
-  let spotifySearch = null
-  // (Vorschläge nur einmal je Art laden, solange das Blatt offen ist)
-  const suggested = {}
-  openSheet(`<h2>Hinzufügen</h2>
-    <div class="pills" role="tablist" id="a-modes">${ADD_MODES.map(([id, name]) => `<button role="tab" data-mode="${id}" aria-selected="${id === mode}">${name}</button>`).join('')}</div>
-    <p class="help tight" id="a-help"></p>
-    <div class="field" id="a-field"><label for="a-link" id="a-label">Link</label><input class="input" id="a-link" maxlength="2000" autocomplete="off" enterkeyhint="search"></div>
-    <div class="pills" role="tablist" id="a-kids" hidden><button role="tab" data-kids="1" aria-selected="true">Für Kinder</button><button role="tab" data-kids="0" aria-selected="false">Alles</button></div>
-    <div class="pills" role="tablist" id="a-only" hidden>${ONLY.map(([v, l]) => `<button role="tab" data-only="${v}" aria-selected="${v === ''}">${l}</button>`).join('')}</div>
-    <div class="btns" id="a-btns"><button class="btn primary" id="a-check">Prüfen</button></div><div id="a-hits" class="hits"></div><div id="a-more"></div>`, (s, close) => {
-    const showForm = (item, chosen) => {
-      $('#a-hits', s).innerHTML = ''
-      $('#a-more', s).innerHTML = `${note(`${chosen ? 'Gewählt' : 'Gefunden'}: ${esc(KINDS[item.source.kind])}`)}${itemForm(item)}<div class="btns"><button class="btn primary" id="a-save">Hinzufügen</button><span id="a-pool"></span></div>`
-      wireSeg(s)
-      suche.releaseButton($('#a-pool', s), item)
-      $('#a-save', s).onclick = async () => {
-        const full = readForm(s, item)
-        if (!full.title) return toast('Bitte einen Namen eingeben.', 'info')
-        if (await saveMedia([...app.media.items, full], 'Hinzugefügt')) {
-          app.libCat = full.category
-          close()
-          if (after) after()
-          else pageLibrary(main)
-        }
-      }
-      $('#a-more', s).scrollIntoView({ block: 'nearest' })
-    }
-    const showHits = (list, title, empty) => {
-      hits = list
-      $('#a-hits', s).innerHTML =
-        (title && list.length ? `<h3 class="hits-title">${esc(title)}</h3>` : '') +
-        (list.length
-          ? list
-              .map(
-                (h, i) => `<button class="hit" data-hit="${i}"><span class="hit-cover">${icon(mode === 'radio' ? 'wifi' : 'music', 20)}${h.cover ? `<img src="${esc(h.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span>
-                <span class="lbl"><b>${esc(h.title)}</b>${h.sub ? `<small>${esc(h.sub)}</small>` : ''}</span><span class="chev">${icon('plus', 18)}</span></button>`,
-              )
-              .join('')
-          : empty)
-      for (const el of $$('[data-hit]', s)) {
-        el.onclick = () => {
-          const h = hits[Number(el.dataset.hit)]
-          const item = { id: newId(), artist: '', title: h.title, category: h.category || (mode === 'radio' ? 'other' : app.libCat), cover: h.cover || '', source: h.source }
-          const artist = /^spotify:artist:([A-Za-z0-9]{1,64})$/.exec(h.source?.uri || '')
-          if (!artist) return showForm(item, true)
-          // Künstler: abonnieren (neue Folgen kommen von selbst) oder eine einzelne Kachel
-          $('#a-hits', s).innerHTML = ''
-          $('#a-more', s).innerHTML = `<h3 class="hits-title">${esc(h.title)}</h3>
-            <p class="help">Abonnieren: Jedes Album kommt als eigene Kachel auf die Box, neue Folgen von selbst dazu. Wahlweise nur bestimmte Folgen.</p>
-            <div class="btns"><button class="btn primary" id="a-abo">Abonnieren</button><button class="btn" id="a-one">Als eine Kachel</button><span id="a-pool"></span></div>`
-          suche.releaseButton($('#a-pool', s), item)
-          $('#a-abo', s).onclick = () => openAboSheet({ id: artist[1], name: h.title }, after || (() => pageLibrary(main)))
-          $('#a-one', s).onclick = () => showForm(item, true)
-        }
-      }
-    }
-    // Vorschläge für Kinder (Podcasts mit ARD, Radio), solange noch nichts gesucht ist
-    const suggest = async () => {
-      const kindNow = mode
-      if (kindNow !== 'podcast' && kindNow !== 'radio' && kindNow !== 'ard') return
-      const key = kindNow === 'radio' ? 'radio' : 'podcast'
-      if (!suggested[key]) {
-        $('#a-hits', s).innerHTML = `<p class="help">Vorschläge werden geladen …</p>`
-        const r = await api('/api/media/suggest', { method: 'POST', body: { kind: key } })
-        suggested[key] = r.ok ? r.body.hits || [] : []
-      }
-      if (mode !== kindNow || $('#a-link', s).value.trim()) return
-      showHits(suggested[key], 'Vorschläge für Kinder', '')
-    }
-    const setMode = (m) => {
-      mode = m
-      for (const b of $$('[data-mode]', s)) b.setAttribute('aria-selected', String(b.dataset.mode === m))
-      $('#a-help', s).textContent = ADD_HELP[m]
-      $('#a-label', s).textContent = m === 'link' ? 'Link' : 'Suchbegriff'
-      const input = $('#a-link', s)
-      input.value = ''
-      input.placeholder = m === 'link' ? 'https://open.spotify.com/album/…' : m === 'radio' ? 'z. B. Kinderradio' : m === 'spotify' ? 'Hörspiel, Künstler oder Album' : 'z. B. Hörspiel'
-      $('#a-check', s).textContent = m === 'link' ? 'Prüfen' : 'Suchen'
-      $('#a-hits', s).innerHTML = ''
-      $('#a-more', s).innerHTML = ''
-      $('#a-kids', s).hidden = m !== 'podcast' && m !== 'radio'
-      $('#a-only', s).hidden = m !== 'spotify'
-      $('#a-field', s).hidden = false
-      $('#a-btns', s).hidden = false
-      if (m === 'spotify') spotifyMode()
-      if (m === 'playlists') playlistsMode()
-      suggest()
-    }
-    // Spotify: erst einrichten (Client ID und Secret), dann suchen
-    const spotifyMode = async () => {
-      if (spotifySearch === null) {
-        const r = await api('/api/spotify')
-        spotifySearch = r.ok && !!r.body.search
-      }
-      if (mode !== 'spotify' || spotifySearch) return
-      $('#a-only', s).hidden = true
-      $('#a-field', s).hidden = true
-      $('#a-btns', s).hidden = true
-      $('#a-help', s).innerHTML = `Für die Suche braucht die Box einmal eine eigene „App“ bei Spotify. Ohne sie geht es auch: unter „Link“ einen Spotify-Link einfügen.`
-      spotifySearchSetup($('#a-more', s), () => {
-        spotifySearch = true
-        setMode('spotify')
-      })
-    }
-    // die Playlists des verbundenen Kontos
-    const playlistsMode = async () => {
-      $('#a-field', s).hidden = true
-      $('#a-btns', s).hidden = true
-      $('#a-hits', s).innerHTML = '<p class="help">Playlists werden geladen …</p>'
-      const r = await suche.myPlaylists()
-      if (mode !== 'playlists') return
-      if (r.error) $('#a-hits', s).innerHTML = note(esc(r.error), true)
-      else showHits(r.hits, '', '<p class="help">Keine Playlists gefunden.</p>')
-    }
-    for (const b of $$('[data-mode]', s)) b.onclick = () => setMode(b.dataset.mode)
-    for (const b of $$('[data-kids]', s))
-      b.onclick = () => {
-        kids = b.dataset.kids === '1'
-        for (const x of $$('[data-kids]', s)) x.setAttribute('aria-selected', String(x === b))
-        if ($('#a-link', s).value.trim()) run()
-      }
-    for (const b of $$('[data-only]', s))
-      b.onclick = () => {
-        only = b.dataset.only
-        for (const x of $$('[data-only]', s)) x.setAttribute('aria-selected', String(x === b))
-        if ($('#a-link', s).value.trim()) run()
-      }
-    setMode(ADD_HELP[kind] ? kind : 'link')
-    const run = async () => {
-      const btn = $('#a-check', s)
-      if (btn.disabled) return
-      const label = btn.textContent
-      btn.disabled = true
-      btn.textContent = mode === 'link' ? 'Prüfe …' : 'Suche …'
-      const value = $('#a-link', s).value
-      const r =
-        mode === 'link'
-          ? await api('/api/media/resolve', { method: 'POST', body: { link: value } })
-          : await api('/api/media/search', { method: 'POST', body: { kind: mode, q: value, kids, only: mode === 'spotify' ? only : '' } })
-      btn.disabled = false
-      btn.textContent = label
-      if (!r.ok) return toast(errText(r), 'info')
-      $('#a-more', s).innerHTML = ''
-      if (mode === 'link') {
-        return showForm({ id: newId(), artist: '', title: r.body.title || '', category: r.body.category || app.libCat, cover: r.body.cover || '', source: r.body.source }, false)
-      }
-      showHits(
-        r.body.hits || [],
-        '',
-        `<p class="help">Nichts gefunden. Anders schreiben oder kürzer suchen${kids && mode !== 'ard' ? ' – oder „Alles“ wählen' : ''}.</p>`,
-      )
-    }
-    $('#a-check', s).onclick = run
-    $('#a-link', s).onkeydown = (e) => {
-      if (e.key === 'Enter') run()
-    }
   })
 }
 
@@ -1448,7 +1293,7 @@ async function pageSpotify(main) {
         card(
           'Suchen',
           sp.search
-            ? `<p class="help">Die Suche ist eingerichtet: Bibliothek › Hinzufügen › Spotify.</p><div class="btns"><button class="btn" id="sp-new">Neue Zugangsdaten</button><button class="btn" id="sp-off">Suche ausschalten</button></div><div id="sp-setup"></div>`
+            ? `<p class="help">Die Suche ist eingerichtet: Bibliothek › Hinzufügen › Auf Spotify suchen.</p><div class="btns"><button class="btn" id="sp-new">Neue Zugangsdaten</button><button class="btn" id="sp-off">Suche ausschalten</button></div><div id="sp-setup"></div>`
             : `<p class="help">Der Player spielt nur ab. Zum Suchen wie in der MuPiBox braucht die Box einmal eine eigene „App“ bei Spotify (kostet nichts, etwa drei Minuten). Damit gehen dann auch Smart-Sync und Künstler-Abos.</p><div id="sp-setup"></div>`,
         ) +
         (sp.search ? spotifySyncHtml(sp) + spotifyAbosHtml(sp) : '')
@@ -1557,18 +1402,11 @@ function spotifySyncHtml(sp) {
 }
 
 function spotifyAbosHtml(sp) {
-  const abos = sp.sync.abos || []
+  const n = (sp.sync.abos || []).length
   return card(
     'Künstler-Abos',
-    (abos.length
-      ? abos
-          .map(
-            (a, i) => `<div class="row"><span class="lbl"><b>${esc(a.name || 'Künstler')}</b><small>${esc(catName(a.category))} · Folge ${a.from}${a.to ? `–${a.to}` : ' bis zur neuesten'}${a.out?.length ? ` · ${a.out.length} ausgeschlossen` : ''}</small></span>
-            <button class="btn" data-abo-edit="${i}">Ändern</button><button class="btn" data-abo-del="${i}">Entfernen</button></div>`,
-          )
-          .join('')
-      : '') +
-      `<p class="help">${abos.length ? 'Neue Folgen kommen von selbst auf die Box. ' : 'Bei einer Hörspielreihe kommen so neue Folgen von selbst auf die Box. '}Abonnieren: Bibliothek › Hinzufügen › Spotify, den Künstler suchen und antippen. Geht auch ohne verbundenes Konto.</p>`,
+    `<p class="help">Bei einer Hörspielreihe kommen neue Folgen von selbst auf die Box: Bibliothek › Hinzufügen › Auf Spotify suchen, den Künstler öffnen und „Ganzen Künstler abonnieren“. Geht auch ohne verbundenes Konto.</p>
+    <div class="btns"><button class="btn" data-go="spotifysuche">${icon('search', 18)}Auf Spotify suchen</button><button class="btn" data-go="verwaltet">Verwaltete Inhalte${n ? ` (${n} ${n === 1 ? 'Abo' : 'Abos'})` : ''}</button></div>`,
   )
 }
 
@@ -1628,48 +1466,6 @@ function wireSpotifySync(main, sp, again) {
       again()
     }),
   )
-  const abos = sp.sync.abos || []
-  for (const b of $$('[data-abo-edit]', main)) b.onclick = () => openAboSheet(abos[Number(b.dataset.aboEdit)], again)
-  for (const b of $$('[data-abo-del]', main))
-    b.onclick = () => {
-      const a = abos[Number(b.dataset.aboDel)]
-      confirmSheet('Abo entfernen', `„${a.name}“ nicht mehr abonnieren? Seine Folgen gehen beim nächsten Abgleich von der Box.`, 'Entfernen', () => action({ action: 'unabo', abo: a }, 'Abo entfernt'))
-    }
-}
-
-// Künstler abonnieren oder das Abo ändern: Rubrik und Folge von–bis
-async function openAboSheet(abo, after) {
-  const a = { from: 1, to: 0, category: 'audiobook', ...abo }
-  openSheet(`<h2>${esc(a.name || 'Künstler')} abonnieren</h2>
-    <p class="help tight">Alle Alben des Künstlers kommen auf die Box, neue von selbst dazu. Gezählt wird ab der ältesten Veröffentlichung.</p>
-    <div class="field"><label>Rubrik</label><div class="seg" id="f-cat">${CATS.map(([id, name]) => `<button type="button" data-v="${id}" aria-pressed="${id === a.category}">${name}</button>`).join('')}</div></div>
-    <div id="abo-range"><p class="help">Folgen werden geladen …</p></div>
-    <div class="btns"><button class="btn primary" id="abo-save">${abo.from ? 'Speichern' : 'Abonnieren'}</button></div>`, async (s, close) => {
-    wireSeg(s)
-    const r = await api('/api/spotify/artist', { method: 'POST', body: { id: a.id } })
-    const albums = r.ok ? r.body.albums || [] : []
-    const opts = (sel, last) =>
-      (last ? `<option value="0" ${sel === 0 ? 'selected' : ''}>bis zur neuesten</option>` : '') +
-      albums.map(([n, title]) => `<option value="${n}" ${n === sel ? 'selected' : ''}>${n} · ${esc(title)}</option>`).join('')
-    $('#abo-range', s).innerHTML = albums.length
-      ? `<div class="field"><label for="abo-from">Ab Folge</label><select class="input" id="abo-from">${opts(a.from, false)}</select></div>
-         <div class="field"><label for="abo-to">Bis Folge</label><select class="input" id="abo-to">${opts(a.to, true)}</select></div>
-         <p class="help">${albums.length} Alben bei Spotify.</p>
-         <details class="help more"><summary>Einzelne Alben ein- oder ausschließen</summary><div class="rows abo-albums">${albums.map(([n, title, id]) => mehr.sw(`al-${id}`, `${n} · ${title}`, '', !(a.out || []).includes(id))).join('')}</div></details>`
-      : `${r.ok ? '' : note(esc(errText(r)), true)}<div class="field"><label for="abo-from">Ab Folge (Nummer)</label><input class="input" id="abo-from" type="number" min="1" value="${a.from}"></div>
-         <div class="field"><label for="abo-to">Bis Folge (0 = bis zur neuesten)</label><input class="input" id="abo-to" type="number" min="0" value="${a.to}"></div>`
-    $('#abo-save', s).onclick = async () => {
-      const body = {
-        action: 'abo',
-        abo: { id: a.id, name: a.name || '', category: $('#f-cat [aria-pressed="true"]', s)?.dataset.v || 'audiobook', from: Number($('#abo-from', s).value) || 1, to: Number($('#abo-to', s).value) || 0, out: albums.length ? albums.filter(([, , id]) => !$(`#al-${id}`, s).checked).map(([, , id]) => id) : a.out || [] },
-      }
-      const res = await api('/api/spotify/sync/action', { method: 'POST', body })
-      if (!res.ok) return toast(errText(res), 'info')
-      close()
-      toast('Abonniert – die Folgen kommen gleich auf die Box')
-      after?.()
-    }
-  })
 }
 
 /* ---------- Einrichtung einer neuen Box (nach dem QR-Code am Display) ---------- */
@@ -1776,7 +1572,7 @@ async function pageContent(main) {
   const spotifyOk = s.spotify === 'ready'
   const how = (title, steps, buttons, extra = '') =>
     card(title, `<ol class="help steps">${steps.map((x) => `<li>${x}</li>`).join('')}</ol>${extra}<div class="btns">${buttons}</div>`)
-  const add = (kind, label = 'Link einfügen') => `<button class="btn primary" data-add="${kind}">${icon('plus', 18)}${label}</button>`
+  const add = (page, label) => `<button class="btn primary" data-go="${page}">${icon(page === 'link' ? 'link' : 'search', 18)}${label}</button>`
   const ext = (href, label) => `<a class="btn" href="${href}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}${label}</a>`
   main.innerHTML = `
     ${card('', `<p class="help">Auf der Box ist, was du hier hinzufügst – sie zeigt es sofort am Display. Jeder Eintrag ist ein Link: zu einem Album, einer Sendung, einem Podcast oder einem Sender.
@@ -1784,25 +1580,25 @@ async function pageContent(main) {
       <p class="help"><b>Tipp:</b> Einträge mit gleichem „Künstler“ liegen am Display hinter einem Cover – praktisch für Hörspielserien mit vielen Folgen.</p>`)}
     ${how(
       'Hörspiele und Musik von Spotify',
-      ['In der Spotify-App das Hörspiel, Album oder die Playlist öffnen.', 'Auf ⋯ (drei Punkte) › Teilen › <b>Link kopieren</b> tippen.', 'Hier „Link einfügen“ antippen und den Link einsetzen.'],
-      spotifyOk ? add('spotify') : `<button class="btn primary" data-go="spotify">Erst Spotify einrichten</button>${add('spotify', 'Trotzdem einfügen')}`,
+      ['„Auf Spotify suchen“ antippen und ein Hörspiel, einen Künstler, ein Album oder eine Playlist suchen.', 'Den Treffer antippen und „Hinzufügen“. Bei einem Künstler wählst du einzelne Alben oder abonnierst alle.', 'Oder mit einem Link: in der Spotify-App ⋯ (drei Punkte) › Teilen › <b>Link kopieren</b>, hier „Link einfügen“.'],
+      `${spotifyOk ? '' : '<button class="btn primary" data-go="spotify">Erst Spotify einrichten</button>'}${add('spotifysuche', 'Auf Spotify suchen')}${add('link', 'Link einfügen')}`,
       spotifyOk ? '' : note('Spotify ist noch nicht eingerichtet: Einträge lassen sich schon anlegen, spielen aber erst danach.', true),
     )}
     ${how(
       'ARD Audiothek: kostenlos, ohne Konto',
       ['„Suchen“ antippen und den Namen einer Sendung eingeben (z. B. „Hörspiel“, „Kakadu“, „Gute Nacht“).', 'Einen Treffer antippen und „Hinzufügen“. Neue Folgen erscheinen dann von selbst auf der Box.'],
-      `${add('ard', 'Suchen')}${ext('https://www.ardaudiothek.de/', 'ARD Audiothek ansehen')}`,
+      `${add('podsuche', 'Suchen')}${ext('https://www.ardaudiothek.de/', 'ARD Audiothek ansehen')}`,
     )}
     ${how(
       'Podcasts',
       ['„Suchen“ antippen und den Namen des Podcasts eingeben.', 'Einen Treffer antippen und „Hinzufügen“. Die Box holt neue Folgen selbst.'],
-      add('podcast', 'Suchen'),
-      '<p class="help">Nicht gefunden? Im Blatt auf „Link“ wechseln und die Adresse des Feeds (RSS) einfügen.</p>',
+      add('podsuche', 'Suchen'),
+      '<p class="help">Nicht gefunden? Die Adresse des Feeds (RSS) unter „Link einfügen“ eintragen.</p>',
     )}
     ${how(
       'Radio',
       ['„Suchen“ antippen und den Namen des Senders eingeben.', 'Einen Treffer antippen und „Hinzufügen“.'],
-      add('radio', 'Suchen'),
+      add('radiosuche', 'Suchen'),
     )}
     ${card(
       'Von einer MuPiBox übernehmen',
@@ -1813,12 +1609,6 @@ async function pageContent(main) {
     ${card('', `<div class="navlist">${navRow('backup')}</div><p class="help">Backup einer anderen ZePoBox einspielen: dort unter Einstellungen › Backup herunterladen und hier zurückholen.</p>`, 'nav-card')}
     ${s.setup ? card('', `<div class="btns"><button class="btn primary" data-go="einrichten">Zurück zur Einrichtung</button></div>`) : ''}`
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
-  for (const b of $$('[data-add]', main))
-    b.onclick = () =>
-      openAddSheet(main, b.dataset.add, async () => {
-        await loadSnap()
-        pageContent(main)
-      })
   $('#mupi-go').onclick = async () => {
     const f = $('#mupi-file').files?.[0]
     if (!f) return toast('Bitte erst die data.json wählen.', 'info')

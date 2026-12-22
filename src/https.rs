@@ -10,7 +10,6 @@
 //!
 //! Alles liegt im Datenordner unter `tls/` (Ordner 0700, Schlüssel 0600) und nie im Backup.
 
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -333,7 +332,7 @@ impl Https {
             Ok(a) => a,
             Err(e) => return log::error!("HTTPS: {e}"),
         };
-        let listener = match tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], self.port))).await {
+        let listener = match tokio::net::TcpListener::bind(crate::net::listen_on(self.port)).await {
             Ok(l) => l,
             Err(e) => return log::error!("HTTPS: Port {} geht nicht ({e})", self.port),
         };

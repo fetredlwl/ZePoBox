@@ -483,7 +483,7 @@ async fn search_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<SearchB
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
-    let found = if b.kind == crate::search::Kind::Spotify {
+    if b.kind == crate::search::Kind::Spotify {
         let Some(keys) = crate::spotify_search::load(&web.config.spotify.search_file) else {
             return bad("Die Spotify-Suche ist noch nicht eingerichtet.");
         };
@@ -491,11 +491,12 @@ async fn search_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<SearchB
         if term.chars().count() < 2 {
             return bad("Bitte mindestens zwei Buchstaben eingeben.");
         }
-        crate::spotify_search::search(&web.http, &keys, &term, &b.only).await
-    } else {
-        crate::search::search(&web.http, b.kind, &b.q, b.kids).await
-    };
-    match found {
+        return match crate::spotify_search::search(&web.http, &keys, &term, &b.only).await {
+            Ok(found) => Json(found).into_response(),
+            Err(e) => bad(&e),
+        };
+    }
+    match crate::search::search(&web.http, b.kind, &b.q, b.kids).await {
         Ok(hits) => Json(json!({ "hits": hits })).into_response(),
         Err(e) => bad(&e),
     }
@@ -637,6 +638,7 @@ async fn post_diagnose_seite(State(web): Ctx, headers: HeaderMap, Json(b): Json<
         "mehr" => Stelle::Mehr,
         "https" => Stelle::Https,
         "icons" => Stelle::Icons,
+        "bibliothek" => Stelle::Bibliothek,
         _ => Stelle::Sonstige,
     };
     let zeile = Some(b.zeile).filter(|z| (1..100_000).contains(z));
@@ -869,6 +871,12 @@ struct SyncActionBody {
 #[derive(Deserialize)]
 struct ArtistBody {
     id: String,
+    /// Für die Künstler-Kachel: alles, was sie am Display zeigt (auch Singles), mit Cover
+    #[serde(default)]
+    tile: bool,
+    /// Beim Suchen: die gemerkten Alben, sonst nur die Seite ab dieser Stelle (jede Seite ist eine Anfrage an Spotify)
+    #[serde(default)]
+    from: Option<usize>,
 }
 
 /// Alben eines Künstlers mit Nummer (Künstler-Abo: Folge von–bis wählen)
@@ -879,9 +887,35 @@ async fn spotify_artist(State(web): Ctx, headers: HeaderMap, Json(b): Json<Artis
     let Some(keys) = crate::spotify_search::load(&web.config.spotify.search_file) else {
         return bad("Zuerst Client ID und Client Secret eintragen (Karte „Suchen“).");
     };
+    if let Some(from) = b.from {
+        return match crate::kuenstler::seite_ab(&web.http, &keys, &web.config.cache_dir, &b.id, from).await {
+            Ok((list, total, complete)) => Json(json!({ "albums": list, "total": total, "complete": complete })).into_response(),
+            Err(e) => bad(&e.text()),
+        };
+    }
+    if b.tile {
+        return match crate::kuenstler::alben(&web.http, &keys, &web.config.cache_dir, &b.id).await {
+            Ok(list) => Json(json!({ "albums": list })).into_response(),
+            Err(e) => bad(&e.text()),
+        };
+    }
     match crate::spotify_sync::artist_albums(&web.http, &keys, &b.id).await {
         Ok(list) => Json(json!({ "albums": list })).into_response(),
         Err(e) => bad(&e),
+    }
+}
+
+/// Abo in einem anderen Reiter: was der Abgleich von diesem Künstler schon gebracht hat, zieht mit um
+fn change_category(path: &std::path::Path, artist: &str, category: &str) {
+    let Ok(mut list) = MediaList::load(path) else { return };
+    if !CATEGORIES.contains(&category) || artist.is_empty() {
+        return;
+    }
+    for i in list.items.iter_mut().filter(|i| i.sync == crate::spotify_sync::MARK && i.artist == artist) {
+        i.category = category.to_string();
+    }
+    if let Err(e) = serde_json::to_vec_pretty(&list).map_err(std::io::Error::other).and_then(|t| state::write_atomic(path, &t)) {
+        log::warn!("Abo in anderem Reiter: {e}");
     }
 }
 
@@ -909,7 +943,13 @@ async fn spotify_sync_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<
             let count = s.abos.len();
             match s.abos.iter_mut().find(|a| a.id == abo.id) {
                 // (vom Kind geholt bleibt vom Kind geholt)
-                Some(a) => *a = crate::spotify_sync::Abo { kid: a.kid.take(), ..abo },
+                Some(a) => {
+                    if a.category != abo.category {
+                        change_category(&web.config.media_file(), &a.name, &abo.category);
+                        let _ = web.remote.send(Remote::Reload);
+                    }
+                    *a = crate::spotify_sync::Abo { kid: a.kid.take(), ..abo };
+                }
                 None if count >= 50 => return bad("Höchstens 50 Künstler-Abos"),
                 None => s.abos.push(abo),
             }
@@ -1265,7 +1305,11 @@ async fn get_backup(State(web): Ctx, headers: HeaderMap) -> Response {
     if let Err(r) = guard(&web, &headers, false) {
         return r;
     }
-    let media = MediaList::load(&web.config.media_file()).unwrap_or_default();
+    // (lieber kein Backup als eines ohne Bibliothek)
+    let media = match MediaList::load(&web.config.media_file()) {
+        Ok(m) => m,
+        Err(e) => return internal(e),
+    };
     let mut config = web.config.clone();
     config.apply_parent_settings();
     let state = BoxState::load(&web.config.state_file());
@@ -1539,6 +1583,7 @@ asset!(app_js, "app.js", "text/javascript; charset=utf-8");
 asset!(icons_js, "icons.js", "text/javascript; charset=utf-8");
 asset!(suche_js, "suche.js", "text/javascript; charset=utf-8");
 asset!(mehr_js, "mehr.js", "text/javascript; charset=utf-8");
+asset!(bibliothek_js, "bibliothek.js", "text/javascript; charset=utf-8");
 asset!(https_js, "https.js", "text/javascript; charset=utf-8");
 asset!(app_css, "app.css", "text/css; charset=utf-8");
 asset!(tokens_css, "tokens.css", "text/css; charset=utf-8");
@@ -1722,6 +1767,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/icons.js", get(icons_js))
         .route("/suche.js", get(suche_js))
         .route("/mehr.js", get(mehr_js))
+        .route("/bibliothek.js", get(bibliothek_js))
         .route("/https.js", get(https_js))
         .route("/app.css", get(app_css))
         .route("/tokens.css", get(tokens_css))
@@ -1814,8 +1860,7 @@ pub fn router(web: Arc<Web>) -> Router {
 
 /// Startet die Eltern-Seite (läuft, bis die Box ausgeht)
 pub async fn serve(web: Arc<Web>, port: u16) {
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = match tokio::net::TcpListener::bind(addr).await {
+    let listener = match tokio::net::TcpListener::bind(net::listen_on(port)).await {
         Ok(l) => l,
         Err(e) => {
             log::error!("Eltern-Seite: Port {port} geht nicht ({e})");

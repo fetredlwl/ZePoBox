@@ -1,4 +1,4 @@
-//! Spotify durchsuchen (Bibliothek › Hinzufügen › Spotify), wie die MuPiBox.
+//! Spotify durchsuchen (Bibliothek › Hinzufügen › Auf Spotify suchen), wie die MuPiBox.
 //!
 //! Soloist spielt nur ab, suchen kann es nicht. Dafür braucht es die Web-Schnittstelle von Spotify mit einer
 //! eigenen „App“ im Entwickler-Bereich: deren Client ID und Client Secret tragen die Eltern einmal ein. Die Box
@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::search::Hit;
 use crate::spotify_api::{self, ApiError};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -90,16 +89,17 @@ pub async fn catalog(http: &reqwest::Client, keys: &Keys, path: &str) -> Result<
     }
 }
 
-/// Suchen: Künstler, Alben (Hörspiele), Playlists und Podcasts. Spotify gibt je Art höchstens 10 heraus.
-pub async fn search(http: &reqwest::Client, keys: &Keys, term: &str, only: &str) -> Result<Vec<Hit>, String> {
-    // (nur eine Art: mehr Treffer davon, wie „Suchen in“ im Fork)
-    let (kinds, wide) = match only {
-        "artist" | "album" | "playlist" | "show" | "track" => (only, true),
-        _ => ("artist,album,playlist,show", false),
+/// Suchen wie „Auf Spotify suchen“ im Fork: Künstler, Alben (Hörspiele), Titel und Playlists, je Art eine Liste.
+/// `only`: nur diese Art. Spotify gibt je Art höchstens 10 heraus.
+pub async fn search(http: &reqwest::Client, keys: &Keys, term: &str, only: &str) -> Result<Value, String> {
+    let kinds = match only {
+        "artist" | "album" | "track" | "playlist" => only,
+        _ => "artist,album,track,playlist",
     };
-    let query = spotify_api::query(&[("q", term), ("type", kinds), ("market", "DE"), ("limit", "10")]);
+    let limit = if kinds == only { "10" } else { "8" };
+    let query = spotify_api::query(&[("q", term), ("type", kinds), ("market", "DE"), ("limit", limit)]);
     match catalog(http, keys, &format!("/search?{query}")).await {
-        Ok(v) => Ok(hits(&v, wide)),
+        Ok(v) => Ok(found(&v)),
         Err(ApiError::Forbidden) => Err("Spotify lässt die Suche mit diesem Konto nicht zu. Hat das Konto Spotify Premium?".into()),
         Err(e @ (ApiError::Blocked(_) | ApiError::Offline)) => Err(e.text()),
         Err(e) => {
@@ -130,49 +130,41 @@ fn names(list: &Value) -> String {
     list.as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default()
 }
 
-fn hit(item: &Value, sub: String, category: &str) -> Option<Hit> {
-    let uri = item["uri"].as_str()?;
-    if !crate::web::valid_spotify_uri(uri) {
-        return None;
-    }
-    let title: String = item["name"].as_str()?.trim().chars().filter(|c| !c.is_control()).take(200).collect();
-    if title.is_empty() {
-        return None;
-    }
-    Some(Hit { title, sub, cover: cover(&item["images"]), category: category.into(), source: json!({ "kind": "spotify", "uri": uri }) })
+/// Nummer und Name eines Eintrags (None: unbrauchbar; Playlists kommen manchmal als null)
+fn id_name(v: &Value) -> Option<(&str, String)> {
+    let id = v["id"].as_str().filter(|i| crate::spotify_sync::valid_spotify_id(i))?;
+    let name = crate::search::clean(v["name"].as_str()?, 200);
+    (!name.is_empty()).then_some((id, name))
 }
 
-/// Antwort von `/v1/search` → Treffer: erst die drei passendsten Künstler, dann Alben, Playlists, Podcasts
-pub fn hits(v: &Value, wide: bool) -> Vec<Hit> {
-    let items = |kind: &str| v[kind]["items"].as_array().cloned().unwrap_or_default();
-    let mut out = Vec::new();
-    for a in items("artists").iter().take(if wide { 10 } else { 3 }) {
-        out.extend(hit(a, "Künstler – alle Alben".into(), "audiobook"));
-    }
-    for a in items("albums") {
-        let year = a["release_date"].as_str().unwrap_or_default().get(..4).unwrap_or_default().to_string();
-        let mut sub = names(&a["artists"]);
-        if !year.is_empty() {
-            sub = if sub.is_empty() { year } else { format!("{sub} · {year}") };
-        }
-        out.extend(hit(&a, sub, "audiobook"));
-    }
-    for t in items("tracks").iter().filter(|t| t.is_object()) {
-        let mut h = hit(t, names(&t["artists"]), "music");
-        if let Some(h) = &mut h {
-            h.cover = cover(&t["album"]["images"]);
-        }
-        out.extend(h);
-    }
-    // (Playlists kommen manchmal als null)
-    for p in items("playlists").iter().filter(|p| p.is_object()) {
-        let owner = p["owner"]["display_name"].as_str().unwrap_or_default();
-        out.extend(hit(p, if owner.is_empty() { "Playlist".into() } else { format!("Playlist von {owner}") }, "music"));
-    }
-    for s in items("shows").iter().filter(|s| s.is_object()) {
-        out.extend(hit(s, "Podcast bei Spotify".into(), "audiobook"));
-    }
-    out
+/// Album für die Eltern-Seite. `artist`: der erste Künstler, unter ihm liegt es am Display (wie beim Künstler-Abo)
+fn album(v: &Value) -> Option<Value> {
+    let (id, name) = id_name(v)?;
+    let ids: Vec<&str> = v["artists"].as_array().into_iter().flatten().filter_map(|a| a["id"].as_str()).collect();
+    Some(json!({
+        "id": id, "name": name, "cover": cover(&v["images"]),
+        "artist": crate::search::clean(v["artists"][0]["name"].as_str().unwrap_or_default(), 200), "artists": names(&v["artists"]), "artistIds": ids,
+        "release": v["release_date"].as_str().unwrap_or_default(), "tracks": v["total_tracks"].as_u64().unwrap_or(0),
+    }))
+}
+
+/// Antwort von `/v1/search` → je Art eine Liste
+pub fn found(v: &Value) -> Value {
+    let list = |kind: &str, row: &dyn Fn(&Value) -> Option<Value>| v[kind]["items"].as_array().into_iter().flatten().filter_map(row).collect::<Vec<Value>>();
+    json!({
+        "artists": list("artists", &|a| id_name(a).map(|(id, name)| json!({ "id": id, "name": name, "cover": cover(&a["images"]) }))),
+        "albums": list("albums", &album),
+        // (ein Titel kommt mit seinem ganzen Album auf die Box)
+        "tracks": list("tracks", &|t| Some(json!({ "name": id_name(t)?.1, "artists": names(&t["artists"]), "album": album(&t["album"])? }))),
+        "playlists": list("playlists", &|p| id_name(p).map(|(id, name)| json!({
+            "id": id, "name": name, "cover": cover(&p["images"]), "owner": p["owner"]["display_name"].as_str().unwrap_or_default(), "tracks": playlist_len(p),
+        }))),
+    })
+}
+
+/// Anzahl der Titel einer Playlist (seit 2026 heißt das Feld „items“, vorher „tracks“)
+pub fn playlist_len(p: &Value) -> u64 {
+    p["items"]["total"].as_u64().or(p["tracks"]["total"].as_u64()).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -187,23 +179,20 @@ mod tests {
     }
 
     #[test]
-    fn hits_from_search() {
+    fn lists_from_search() {
         // erfundene Antwort im Aufbau von /v1/search
         let body = br#"{
-          "artists":{"items":[{"name":"Erfundene Bande","uri":"spotify:artist:a1","images":[{"url":"https://i.example/640","width":640},{"url":"https://i.example/300","width":300},{"url":"https://i.example/64","width":64}]}]},
-          "albums":{"items":[{"name":"Folge 1: Der Test","uri":"spotify:album:b2","release_date":"2019-05-01","artists":[{"name":"Erfundene Bande"}],"images":[]},
-                             {"name":"Kaputt","uri":"spotify:album:x;y","images":[]}]},
-          "playlists":{"items":[null,{"name":"Gute Nacht","uri":"spotify:playlist:c3","owner":{"display_name":"Jemand"},"images":[{"url":"http://unsicher.example/x"}]}]},
-          "shows":{"items":[{"name":"Wissen fuer Kinder","uri":"spotify:show:d4","images":[{"url":"https://i.example/s"}]}]}
+          "artists":{"items":[{"id":"a1","name":"Erfundene Bande","images":[{"url":"https://i.example/640","width":640},{"url":"https://i.example/300","width":300},{"url":"https://i.example/64","width":64}]}]},
+          "albums":{"items":[{"id":"b2","name":"Folge 1: Der Test","release_date":"2019-05-01","total_tracks":7,"artists":[{"id":"a1","name":"Erfundene Bande"},{"id":"a2","name":"Gast"}],"images":[]},
+                             {"id":"x;y","name":"Kaputt","images":[]}]},
+          "tracks":{"items":[{"id":"t1","name":"Lied","artists":[{"id":"a1","name":"Erfundene Bande"}],"album":{"id":"b2","name":"Folge 1: Der Test","artists":[{"id":"a1","name":"Erfundene Bande"}]}}]},
+          "playlists":{"items":[null,{"id":"c3","name":"Gute Nacht","owner":{"display_name":"Jemand"},"tracks":{"total":12},"images":[{"url":"http://unsicher.example/x"}]}]}
         }"#;
-        let hits = hits(&serde_json::from_slice(body).unwrap(), false);
-        let titles: Vec<&str> = hits.iter().map(|h| h.title.as_str()).collect();
-        assert_eq!(titles, ["Erfundene Bande", "Folge 1: Der Test", "Gute Nacht", "Wissen fuer Kinder"]);
-        assert_eq!(hits[0].cover, "https://i.example/300");
-        assert_eq!(hits[1].sub, "Erfundene Bande · 2019");
-        assert_eq!(hits[1].source["uri"], "spotify:album:b2");
-        assert_eq!(hits[2].cover, "", "nur https");
-        assert_eq!(hits[2].category, "music");
-        assert_eq!(hits[3].cover, "https://i.example/s");
+        let v = found(&serde_json::from_slice(body).unwrap());
+        assert_eq!(v["artists"], json!([{ "id": "a1", "name": "Erfundene Bande", "cover": "https://i.example/300" }]));
+        assert_eq!(v["albums"].as_array().unwrap().len(), 1, "ohne das kaputte");
+        assert_eq!((v["albums"][0]["artist"].as_str(), v["albums"][0]["artists"].as_str(), v["albums"][0]["tracks"].as_u64()), (Some("Erfundene Bande"), Some("Erfundene Bande, Gast"), Some(7)));
+        assert_eq!((v["tracks"][0]["name"].as_str(), v["tracks"][0]["album"]["id"].as_str()), (Some("Lied"), Some("b2")));
+        assert_eq!(v["playlists"], json!([{ "id": "c3", "name": "Gute Nacht", "cover": "", "owner": "Jemand", "tracks": 12 }]), "Bilder nur über https");
     }
 }

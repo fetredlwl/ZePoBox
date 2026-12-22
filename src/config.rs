@@ -730,7 +730,7 @@ impl Config {
     }
 
     pub fn cover_dir(&self) -> PathBuf {
-        self.runtime_dir.join("cover")
+        self.cache_dir.join("cover")
     }
 
     pub fn mpv_socket(&self) -> PathBuf {

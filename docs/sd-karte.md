@@ -138,8 +138,8 @@ du gerade bist; der Stand bleibt auch über einen Neustart erhalten.
 2. **„Spotify verbinden“** und den drei Schritten folgen: Schlüssel bei Spotify holen (mit dem Konto **der Box**
    anmelden), einfügen, dann in der Spotify-App das Gerät mit dem Namen der Box wählen und kurz etwas abspielen.
    Die Seite wird grün, sobald es geklappt hat.
-3. **„Inhalte auf die Box bringen“**: Spotify per Link aus der Spotify-App („Teilen › Link kopieren“); ARD Audiothek,
-   Podcasts und Radio über **„Suchen“** und Treffer antippen. Dort lassen sich auch die Kacheln der MuPiBox
+3. **„Inhalte auf die Box bringen“**: Spotify, Podcasts, ARD Audiothek und Radio über **„Suchen“** und Treffer antippen,
+   oder mit einem Link aus der Spotify-App („Teilen › Link kopieren“). Dort lassen sich auch die Kacheln der MuPiBox
    übernehmen (die `data.json` aus Schritt 1 auswählen) – nicht nötig, wenn du beim Installieren schon
    `--import ~/data.json` angegeben hast.
 4. Freiwillig: ein Passwort setzen. Dann geht die Anmeldung auch ohne Display, z. B. am PC: `http://zepobox.local`.
@@ -161,7 +161,7 @@ Eltern-Seite unter **Einstellungen › Über die Box** (die Box startet dafür k
 | Weiterhören | Hörspiel stoppen, später wieder antippen: es geht an derselben Stelle weiter |
 | Schlaftimer | Eltern-Seite › Start › z. B. „15 min“; die Box wird am Ende leiser und geht aus |
 | Tageslimit | Eltern-Seite › Spielzeit › Tageslimits aktiv, heutigen Tag antippen, z. B. 2 min; nach 2 Minuten Hören spielt der Titel zu Ende, dann zeigt das Display „Heute war genug Musik“. „+ Bonus-Zeit“ gibt wieder frei |
-| Suchen und hinzufügen | Eltern-Seite › Bibliothek › Hinzufügen › Reiter „Radio“, z. B. „Kinderradio“ suchen, Treffer antippen, „Hinzufügen“; am Display unter „Sonstiges“ antippen |
+| Suchen und hinzufügen | Eltern-Seite › Bibliothek › Hinzufügen › Radiosender suchen, z. B. „Kinderradio“ suchen, Treffer antippen, „Hinzufügen“; am Display unter „Sonstiges“ antippen |
 | Aussehen | Eltern-Seite › Einstellungen › Aussehen, z. B. „Weltkugel“ antippen: das Display wechselt sofort; zurück mit „Sonnenhof“ |
 | Hör-Verlauf | Etwas über eine Minute hören, dann Eltern-Seite › Spielzeit › Hör-Verlauf: „Heute“ zeigt die Minuten, der Balken für heute ist orange |
 | Ruhezeit | Eltern-Seite › Spielzeit › „+ Zeitfenster“ mit Bezeichnung, z. B. „Gute Nacht“, ab der nächsten Viertelstunde; oder „Ruhe sofort“ (wird über 20 s leiser). Zum Entsperren: „Ruhe beenden“ oder Zeitfenster löschen |
@@ -170,7 +170,7 @@ Eltern-Seite unter **Einstellungen › Über die Box** (die Box startet dafür k
 | Bluetooth-Kopfhörer | Display: Einstellungen › Bluetooth › Suchen › Koppeln; im Player oben rechts zwischen Lautsprecher und Kopfhörer wechseln |
 | WLAN | Display: Einstellungen › Netzwerk (Bildschirmtastatur) oder Eltern-Seite › WLAN |
 | WPS | Display: Einstellungen › Netzwerk › „WPS“, dann innerhalb von 2 Minuten die WPS-Taste am Router drücken; die Box verbindet sich und merkt sich das Netz. „Abbrechen“ beendet das Warten |
-| Inhalte hinzufügen | Eltern-Seite › Bibliothek › Hinzufügen › Link aus der Spotify-App („Teilen › Link kopieren“) oder Reiter Podcast / ARD Audiothek / Radio zum Suchen |
+| Inhalte hinzufügen | Eltern-Seite › Bibliothek › Hinzufügen › Auf Spotify suchen, Podcasts suchen, Radiosender suchen oder Link einfügen (Spotify-App: „Teilen › Link kopieren“) |
 | Anmelden ohne QR-Scanner | Display: WLAN-Zeichen 3 s › Eltern-WebApp; am PC die angezeigte Adresse öffnen und den Code eingeben. Ein falscher Code wird abgewiesen, nach mehreren falschen Versuchen muss man kurz warten |
 | Name der Box | Eltern-Seite › Einstellungen › Über die Box › Name; die Box startet kurz neu („Bis gleich! … startet neu“) und heißt danach in der Spotify-App, am Display und auf der Eltern-Seite so |
 | Backup | Eltern-Seite › Einstellungen › Backup |
@@ -228,4 +228,4 @@ Einstellungen › Updates.
 | WPS: „Kein Router hat sich gemeldet“ | WPS am Router einschalten (Fritz!Box: WLAN › Sicherheit › WPS-Schnellverbindung); reine WPA3-Netze gehen mit WPS nicht – dann „WLAN wählen“ |
 | Kein Einrichtungsassistent nach der Installation | Er erscheint nur auf einer neuen Box. Lief die Karte schon einmal (Anmeldung, Spotify-Schlüssel oder Weiterhören vorhanden), geht es direkt zur Startseite – alles Weitere dann über die Eltern-Seite |
 | Update-Bild verschwindet mit „Update hat nicht geklappt“ | Die Box läuft mit der bisherigen Version weiter; Internet prüfen und später unter Einstellungen › Updates noch einmal versuchen. Protokoll: `journalctl -u zepobox-update -n 50` |
-| Spotify: Box taucht in der App nicht auf | Handy im selben WLAN, kein VPN, mit dem Konto der Box angemeldet; Eltern-Seite › Bibliothek › Spotify einrichten zeigt den Stand |
+| Spotify: Box taucht in der App nicht auf | Handy im selben WLAN, kein VPN, mit dem Konto der Box angemeldet; Eltern-Seite › Bibliothek › Spotify zeigt den Stand |

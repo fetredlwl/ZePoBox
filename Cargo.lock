@@ -8382,6 +8382,7 @@ dependencies = [
  "resvg",
  "rpassword",
  "rss",
+ "rustix 1.1.6",
  "rustls",
  "serde",
  "serde_json",

@@ -5,12 +5,12 @@
 //! eines Künstlers, bei Podcasts die Folgen), „Weiterhören“ und der Player.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+mod alben;
 mod ansagen;
 mod folgen;
 mod settings;
@@ -76,9 +76,8 @@ enum Internal {
     /// Suche am Display
     Search(SearchMsg),
     ShowLoaded { item: String, result: Result<Show, String> },
+    AlbumsLoaded { item: String, result: Result<Vec<crate::suche::Album>, String> },
     CoverUrl { item: String, url: String },
-    /// Fertig geladene Cover (alle, die gerade zusammen ankamen: einmal neu zeichnen statt für jedes)
-    Covers(Vec<(String, Option<PathBuf>)>),
     /// Einrichtung: gibt es eine neuere Version? (None: nicht herauszufinden)
     Update(Option<bool>),
     /// Der Update-Dienst ist fertig, ohne dass die Box neu gestartet hat (true: mit Fehler)
@@ -129,6 +128,8 @@ pub struct App {
     item_covers: HashMap<String, String>,
     /// Geladene Folgen je Eintrag (None: lädt noch bzw. ging nicht)
     shows: HashMap<String, Option<Show>>,
+    /// Alben je Künstler-Kachel, neueste zuerst (None: ging nicht)
+    artist_albums: HashMap<String, Option<Vec<crate::suche::Album>>>,
     category: usize,
     home: Vec<Artist>,
     list: Option<OpenList>,
@@ -206,7 +207,6 @@ pub struct Links {
 struct Inbox {
     events: UnboundedReceiver<EngineEvent>,
     internal: UnboundedReceiver<Internal>,
-    covers: UnboundedReceiver<(String, Option<PathBuf>)>,
     remote: UnboundedReceiver<Remote>,
 }
 
@@ -221,7 +221,8 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
     let http = episodes::http_client();
     let (events_tx, events) = unbounded_channel();
     let (internal_tx, internal) = unbounded_channel();
-    let (cover_tx, cover_rx) = unbounded_channel();
+    let bilder_an = ui.clone();
+    let covers = Covers::new(config.cover_dir(), config.own_cover_dir(), http.clone(), move |source, bild| bilder_an.send(UiMsg::Cover(source, bild)));
 
     let spotify = if !config.spotify.enabled {
         let _ = events_tx.send(EngineEvent::Spotify(SpotifyState::Off));
@@ -248,7 +249,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
     let history_file = config.history_file();
     let pictures = crate::bilder::Bilder::neu(config.bilder_dir(), &config.display.start_picture, &config.display.maintenance_picture, &config.device_name, config.simulate);
     let app = App {
-        covers: Covers::new(config.cover_dir(), config.own_cover_dir(), http.clone(), cover_tx),
+        covers,
         muted: false,
         volume: if config.volume.fixed_start { config.volume.start } else { state.volume.unwrap_or(config.volume.start).min(config.volume.max) },
         config,
@@ -262,6 +263,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         internal: internal_tx,
         item_covers: HashMap::new(),
         shows: HashMap::new(),
+        artist_albums: HashMap::new(),
         category: 0,
         home: Vec::new(),
         list: None,
@@ -302,7 +304,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         last_history_save: Instant::now(),
         diag_tipp: None,
     };
-    (app, Inbox { events, internal, covers: cover_rx, remote })
+    (app, Inbox { events, internal, remote })
 }
 
 pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command>, command_tx: UnboundedSender<Command>, links: Links) {
@@ -311,7 +313,9 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
     tokio::spawn(system::watch_power_button(power, move || {
         let _ = command_tx.send(Command::PowerButton);
     }));
-    let (mut app, Inbox { mut events, mut internal, covers: mut cover_rx, remote: mut remote_rx }) = build(config, ui, links);
+    let (mut app, Inbox { mut events, mut internal, remote: mut remote_rx }) = build(config, ui, links);
+    app.covers.start();
+    app.ui.send(UiMsg::Covers(app.covers.clone()));
     app.start().await;
 
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -330,13 +334,6 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
                 other => app.on_internal(other),
             },
             Some(r) = remote_rx.recv() => app.on_remote(r).await,
-            Some(first) = cover_rx.recv() => {
-                let mut done = vec![first];
-                while let Ok(more) = cover_rx.try_recv() {
-                    done.push(more);
-                }
-                app.on_internal(Internal::Covers(done));
-            }
             _ = tick.tick() => app.on_tick().await,
         }
     }
@@ -374,6 +371,7 @@ impl App {
         self.ui.send(UiMsg::BoxName(self.config.device_name.clone()));
         self.push_look();
         self.start_category();
+        self.artist_tiles();
         self.build_home();
         self.push_categories();
         self.push_home(true);
@@ -468,13 +466,13 @@ impl App {
 
     fn push_home(&mut self, reset: bool) {
         let artists = self.home.clone();
-        let items = artists
+        let items: Vec<StageData> = artists
             .iter()
             .map(|a| {
-                let source = self.artist_cover(a);
-                StageData { name: a.name.clone(), cover: self.covers.get(&source), round: true, fresh: self.has_new_episode(&a.items), ..StageData::default() }
+                StageData { name: a.name.clone(), cover: self.artist_cover(a), round: true, fresh: self.has_new_episode(&a.items), ..StageData::default() }
             })
             .collect();
+        self.covers.vorrat(items.iter().map(|i| i.cover.as_str()));
         self.ui.send(UiMsg::Home { items, reset });
     }
 
@@ -484,7 +482,9 @@ impl App {
         let mut entries = Vec::new();
         for id in &artist.items {
             let Some(item) = self.media.item(id) else { continue };
-            if item.source.has_episodes() {
+            if self.is_artist_tile(item) {
+                entries.extend(self.shown_albums(item).into_iter().map(Entry::Item));
+            } else if item.source.has_episodes() {
                 entries.extend(self.shown_episodes(id).into_iter().map(|i| Entry::Episode(id.clone(), i)));
             } else {
                 entries.push(Entry::Item(id.clone()));
@@ -497,9 +497,14 @@ impl App {
         self.list_back = from;
         for id in &artist.items {
             if let Some(item) = self.media.item(id).cloned()
-                && item.source.has_episodes()
+                && self.opens(&item)
                 && !matches!(self.shows.get(id), Some(Some(_)))
             {
+                // (ging es das letzte Mal nicht: wieder als „lädt“ zeigen)
+                self.shows.remove(id);
+                if matches!(self.artist_albums.get(id), Some(None)) {
+                    self.artist_albums.remove(id);
+                }
                 self.load_show(&item);
             }
         }
@@ -514,29 +519,33 @@ impl App {
         let title = list.artist.name.clone();
         let entries = list.entries.clone();
         let loading = entries.is_empty()
-            && list.artist.items.iter().any(|id| self.media.item(id).is_some_and(|i| i.source.has_episodes()) && !self.shows.contains_key(id));
+            && list.artist.items.iter().any(|id| self.media.item(id).is_some_and(|i| self.opens(i) && !self.list_loaded(i)));
         let mut items = Vec::new();
         for entry in &entries {
             match entry {
                 Entry::Item(id) => {
                     let Some(item) = self.media.item(id).cloned() else { continue };
-                    let source = self.item_cover(&item);
-                    items.push(StageData { name: item.title.clone(), cover: self.covers.get(&source), ..StageData::default() });
+                    let cover = self.item_cover(&item);
+                    items.push(StageData { name: item.title.clone(), cover, ..StageData::default() });
                 }
                 Entry::Episode(id, i) => {
                     let Some(Some(show)) = self.shows.get(id) else { continue };
                     let Some(episode) = show.episodes.get(*i).cloned() else { continue };
                     let fallback = self.media.item(id).map(|item| self.item_cover(item)).unwrap_or_default();
-                    let source = [episode.image.clone(), show.image.clone(), fallback].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+                    let cover = [episode.image.clone(), show.image.clone(), fallback].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
                     let (progress, done) = self.episode_progress(id, &episode);
-                    items.push(StageData { name: episode.title.clone(), cover: self.covers.get(&source), progress, done, fresh: self.episode_is_new(id, &episode), ..StageData::default() });
+                    items.push(StageData { name: episode.title.clone(), cover, progress, done, fresh: self.episode_is_new(id, &episode), ..StageData::default() });
                 }
             }
         }
+        self.covers.vorrat(items.iter().map(|i| i.cover.as_str()));
         self.ui.send(UiMsg::List { title, items, loading, reset });
     }
 
-    fn load_show(&mut self, item: &MediaItem) {
+    fn load_show(&self, item: &MediaItem) {
+        if item.source.artist_id().is_some() {
+            return self.load_albums_of(item);
+        }
         let (http, cache, tx, item_id, source) =
             (self.http.clone(), self.config.cache_dir.clone(), self.internal.clone(), item.id.clone(), item.source.clone());
         tokio::spawn(async move {
@@ -565,14 +574,14 @@ impl App {
             .filter_map(|id| {
                 let item = self.media.item(id)?.clone();
                 let r = self.state.resume.get(id)?.clone();
-                let (name, source) = if r.episode.is_some() {
+                let (name, cover) = if r.episode.is_some() {
                     let cover = if r.episode_image.is_empty() { self.item_cover(&item) } else { r.episode_image.clone() };
                     (r.episode_title.clone(), cover)
                 } else {
                     (item.title.clone(), self.item_cover(&item))
                 };
                 let progress = if r.duration_ms > 0 { (r.position_ms as f32 / r.duration_ms as f32).clamp(0.02, 1.0) } else { 0.0 };
-                Some(StageData { name, cover: self.covers.get(&source), progress, ..StageData::default() })
+                Some(StageData { name, cover, progress, ..StageData::default() })
             })
             .collect();
         self.ui.send(UiMsg::Resume(items));
@@ -631,7 +640,7 @@ impl App {
             kind,
             album,
             track,
-            cover: self.covers.get(&cover_source),
+            cover: cover_source,
             progress: if dur > 0 { (pos as f32 / dur as f32).clamp(0.0, 1.0) } else { 0.0 },
             position: fmt_time(pos),
             duration: if dur > 0 { fmt_time(dur) } else { String::new() },
@@ -693,7 +702,7 @@ impl App {
                 let Some(artist) = self.home.get(i).cloned() else { return };
                 let item = artist.items.first().and_then(|id| self.media.item(id)).cloned();
                 match item {
-                    Some(item) if artist.standalone && !item.source.has_episodes() => self.play_item(&item.id, false, Screen::Home),
+                    Some(item) if artist.standalone && !self.opens(&item) => self.play_item(&item.id, false, Screen::Home),
                     Some(_) => self.open_list(artist, Screen::Home),
                     None => {}
                 }
@@ -891,7 +900,11 @@ impl App {
         });
         match r {
             Remote::Play(id) => {
-                if self.media.item(&id).is_some_and(|i| !i.source.has_episodes()) {
+                if self.media.item(&id).is_some_and(|i| self.is_artist_tile(i)) {
+                    if let Err(e) = self.play_any(&id) {
+                        self.popup(&e);
+                    }
+                } else if self.media.item(&id).is_some_and(|i| !i.source.has_episodes()) {
                     self.play_item(&id, true, Screen::Home);
                 }
             }
@@ -1114,6 +1127,13 @@ impl App {
         {
             return Err(problem.replace('\n', " "));
         }
+        if self.is_artist_tile(&item) {
+            if !self.play_artist(&item) {
+                self.pending_play = Some(id.to_string());
+                self.load_show(&item);
+            }
+            return Ok(());
+        }
         self.play_item(id, true, Screen::Home);
         Ok(())
     }
@@ -1135,6 +1155,7 @@ impl App {
         }
         // Reiter, offene Liste und die Stelle darin bleiben, solange es sie noch gibt (auch das Kind selbst ändert
         // die Liste, wenn es in der Suche etwas holt)
+        self.artist_tiles();
         self.category = tab.and_then(|t| self.categories().iter().position(|c| *c == t)).unwrap_or(0);
         self.build_home();
         self.push_categories();
@@ -1215,7 +1236,7 @@ impl App {
             item: self.current.as_ref().map(|c| c.item.clone()).unwrap_or_default(),
             album,
             track,
-            cover_file: self.covers.ready(&cover),
+            cover_file: self.covers.datei(&cover),
             cover,
             position_ms: self.position_now(),
             duration_ms: self.now.duration_ms,
@@ -1521,43 +1542,28 @@ impl App {
                         }
                     }
                 }
-                let open = self.list.as_ref().is_some_and(|l| l.artist.items.contains(&item));
-                if open {
-                    let artist = self.list.as_ref().map(|l| l.artist.clone()).expect("offen");
-                    let entries = self.build_entries(&artist);
-                    let was_empty = self.list.as_ref().is_some_and(|l| l.entries.is_empty());
-                    if let Some(l) = self.list.as_mut() {
-                        l.entries = entries;
-                    }
-                    self.push_list(was_empty);
-                    let failed = self.list.as_ref().is_some_and(|l| l.entries.is_empty())
-                        && artist.items.iter().all(|id| self.shows.contains_key(id) || !self.media.item(id).is_some_and(|i| i.source.has_episodes()));
-                    if failed && self.screen == Screen::List {
-                        self.go(Screen::Home);
-                        self.popup("Die Folgen lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?");
-                    }
-                }
+                self.list_arrived(&item);
             }
+            Internal::AlbumsLoaded { item, result } => self.albums_loaded(&item, result),
             Internal::CoverUrl { item, url } => {
                 self.item_covers.insert(item, url);
                 self.push_home(false);
             }
-            Internal::Covers(done) => {
-                let mut new = false;
-                for (url, path) in done {
-                    new |= self.covers.finished(url, path);
-                }
-                if new {
-                    self.push_home(false);
-                    self.push_now();
-                    match self.screen {
-                        Screen::List => self.push_list(false),
-                        Screen::Resume => self.push_resume(),
-                        Screen::Search => self.push_search(None),
-                        _ => {}
-                    }
-                }
-            }
+        }
+    }
+
+    /// Folgen oder Alben eines Eintrags sind da (oder nicht zu haben): die offene Liste auffrischen
+    fn list_arrived(&mut self, item: &str) {
+        let Some(artist) = self.list.as_ref().map(|l| l.artist.clone()).filter(|a| a.items.iter().any(|i| i == item)) else { return };
+        let entries = self.build_entries(&artist);
+        let empty = entries.is_empty();
+        let was_empty = self.list.as_mut().is_some_and(|l| std::mem::replace(&mut l.entries, entries).is_empty());
+        self.push_list(was_empty);
+        let failed = empty && artist.items.iter().filter_map(|id| self.media.item(id)).all(|i| !self.opens(i) || self.list_loaded(i));
+        if failed && self.screen == Screen::List {
+            self.go(self.list_back);
+            let what = if self.media.item(item).is_some_and(|i| i.source.artist_id().is_some()) { "Alben" } else { "Folgen" };
+            self.popup(&format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"));
         }
     }
 

@@ -18,7 +18,8 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 |---|---|---|
 | Startseite: Reiter Hörspiele/Musik/Sonstiges, Bühne, Name vorlesen, Leiste | ✅ | Bilder wie Handbuch |
 | „Weiterhören“ (Verlauf-Knopf) | ✅ | |
-| Albumliste eines Künstlers, Folgen eines Podcasts mit Fortschritt | ✅ | |
+| Albumliste eines Künstlers, Folgen eines Podcasts mit Fortschritt | ✅ | auch für einen ganzen Spotify-Künstler als eine Kachel: seine Alben von A bis Z, gemerkt auf der Karte, höchstens alle 6 Stunden aufgefrischt (braucht die Spotify-Suche; ohne sie spielt die Kachel gleich los) |
+| Cover | ✅ | bis zu 2000 auf der SD-Karte wie im Fork, bleiben über Neustart und Update; Laden, Verkleinern und Auspacken laufen neben der Bedienung, zuerst die sichtbaren |
 | Player: Cover, Zeit, leiser/Pause/lauter, Titel zurück/vor, spulen | ✅ | spulen ±30 s |
 | Titelliste („3 / 8“) | ✅ | Namen aus Soloists Warteschlange, auf der Box zu prüfen |
 | „Läuft gerade“ mit Stopp | ✅ | |
@@ -54,17 +55,17 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Anmeldung mit Passwort | ✅ | einfacher: QR-Code vom Display meldet an (kein Standard-Passwort); Passwort freiwillig für den PC |
 | Start (Läuft gerade, Sofort-Aktionen) | ✅ | Pause, Stopp, Titel, Lautstärke, Schlaftimer, Status-Kacheln |
 | Hören › Hör-Verlauf | ✅ | wie im Fork: Heute, letzte 7 Tage, meistgehört, Top-Titel; zählt nur echte Wiedergabe, 30 Tage, bleibt auf der Box |
-| Bibliothek: Inhalte verwalten (Liste, ändern, löschen, abspielen) | ✅ | Reihenfolge A–Z nach Künstler wie am Display |
+| Bibliothek: Inhalte verwalten (Liste, ändern, löschen, abspielen) | ✅ | wie im Fork: eine Zeile je Künstler, Suche, Filter nach Kategorie und Quelle, Abo-Bereich direkt beim Künstler, „Alle entfernen“ |
 | Bibliothek: Link einfügen (Spotify-Album/-Playlist, Podcast-Feed, ARD-Sendung, Radio) | ✅ | erkennt die Art am Link, holt Name und Cover |
-| Bibliothek: Podcasts suchen, ARD-Sendungen suchen, Radiosender suchen | ✅ | im Blatt „Hinzufügen“ (Reiter Link · Podcast · ARD Audiothek · Radio); Quellen wie im Fork: Apple-Verzeichnis (DE), ARD-Audiothek-Suche, radio-browser.info nur mit geprüften Sendern, die die Box spielt |
-| Bibliothek: Auf Spotify suchen | ✅ | Alles, Künstler, Alben, Playlists, Podcasts, Titel; eigene „App“ bei Spotify mit Schritt-für-Schritt-Einrichtung und Kopier-Knöpfen |
-| Bibliothek: Eintrag bearbeiten | ✅ | Cover suchen (iTunes, Deezer, Spotify) oder eigenes vom Handy, Bild des Künstlers, Reihenfolge, Zufall (Spotify), welche Folgen das Display zeigt |
+| Bibliothek: Podcasts suchen, ARD-Sendungen suchen, Radiosender suchen | ✅ | eigene Seiten unter „Hinzufügen“, mit Vorschlägen für Kinder; Podcasts und ARD in einer Suche; Quellen wie im Fork: Apple-Verzeichnis (DE), ARD-Audiothek-Suche, radio-browser.info nur mit geprüften Sendern, die die Box spielt |
+| Bibliothek: Auf Spotify suchen | ✅ | wie im Fork: Alle, Künstler, Alben, Titel, Playlists; ein Künstler öffnet seine Alben (je 10, filtern, sortieren) oder wird ganz abonniert; „Meine Playlists“; Playlist als eigene Kachel oder in einem Ordner; zeigt, was schon da ist; Spotify-Podcasts wie im Fork nur über den Link; eigene „App“ bei Spotify mit Schritt-für-Schritt-Einrichtung und Kopier-Knöpfen |
+| Bibliothek: Eintrag bearbeiten | ✅ | Cover suchen (iTunes, Deezer, Spotify) oder eigenes vom Handy, Bild des Künstlers, Reihenfolge, Zufall (Spotify), welche Folgen bzw. Alben das Display zeigt; bei einem ganzen Künstler die Liste seiner Alben |
 | Wünsche des Kindes, Vorrat | ✅ | freigeben, ablehnen, widerrufen |
 | Spotify: Konto verbinden, Smart-Sync | ✅ | wie im Fork: Playlists mit Präfix (ab Werk „ZePoBox“) landen als Kacheln auf der Box, je Album bzw. Podcast; Rubrik aus dem Namen der Playlist oder `[zepobox:category=…]`; Abstand 5 min–4 h, „Jetzt abgleichen“; von den Eltern gelöschte Einträge kommen nicht wieder (zurückholbar). Rücksprung von Spotify wie im Fork direkt zur Box über https; ohne installiertes Zertifikat warnt der Browser dabei einmal |
 | Spotify: Künstler-Abos („Verwaltete Inhalte“) | ✅ | wie im Fork: alle Alben eines Künstlers, wahlweise Folge von–bis, einzelne Alben ausschließen, neue kommen von selbst; geht ohne verbundenes Konto |
 | Spotify einrichten (Assistent, Bauplan 3.1a) | ✅ | Schlüssel einfügen, Soloist startet neu, Seite wird grün, sobald gekoppelt |
 | Einrichtung fortsetzen (nach dem QR-Code einer neuen Box) | ✅ | neu: Liste Spotify, Inhalte, Passwort; „Einrichtung abschließen“ schaltet das Display auf die Startseite |
-| Bibliothek › Ideen: Inhalte auf die Box bringen | ✅ | neu: Anleitung je Quelle (Spotify, ARD Audiothek, Podcast, Radio) mit „Link einfügen“; Kacheln einer MuPiBox übernehmen (`data.json` hochladen) |
+| Bibliothek › Ideen: Inhalte auf die Box bringen | ✅ | neu: Anleitung je Quelle (Spotify, ARD Audiothek, Podcast, Radio) mit Sprung zur passenden Suche; Kacheln einer MuPiBox übernehmen (`data.json` hochladen) |
 | Spielzeit: Schlaftimer, Sofort-Aktionen | ✅ | |
 | Spielzeit: Tageslimits, Ruhezeiten | ✅ | wie im Fork: Minuten je Wochentag (0 = gesperrt), Tageswechsel-Stunde, Nachlauf (sofort / Titel / Album, höchstens 5 min–3 h; Podcasts dürfen die Folge beenden, Radio stoppt sofort), Ausblenden über 20 s; Zeitfenster mit Bezeichnung, auch über Mitternacht; „Ruhe sofort“, „Sperren aufheben“, „+ Bonus-Zeit“; Zähler übersteht einen Neustart |
 | Einstellungen › Lautstärke (Start, Höchst) | ✅ | Hörschutz; beim Start fester Wert oder wie zuletzt |

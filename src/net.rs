@@ -10,6 +10,13 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
+/// Wo die Server der Box lauschen: im ganzen Heimnetz, nachgeahmt nur auf dem eigenen Rechner
+/// (sonst fragt die Windows-Firewall bei jedem neuen Testprogramm nach)
+pub fn listen_on(port: u16) -> std::net::SocketAddr {
+    let ip = if crate::spotify_api::simulated() { [127, 0, 0, 1] } else { [0, 0, 0, 0] };
+    (ip, port).into()
+}
+
 /// Ein Netz in der Liste
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Network {

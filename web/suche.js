@@ -159,7 +159,7 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
       ${pool.length + d.kid.length > 5 ? card('', controls(poolView, 'Im Vorrat suchen')) : ''}
       ${card(
         'Vorrat der Suche',
-        `<p class="help">${d.settings.pool ? 'Hinzufügen: Bibliothek › Hinzufügen › Spotify oder Podcast › „Nur in der Suche“. ' : ''}Nichts davon steht auf der Startseite. Freigegebene Wünsche kommen auch hierher.</p><div id="rows-pool"></div>
+        `<p class="help">${d.settings.pool ? 'Hinzufügen: Bibliothek › Hinzufügen › Auf Spotify suchen oder Podcasts suchen › „Nur in der Suche“. ' : ''}Nichts davon steht auf der Startseite. Freigegebene Wünsche kommen auch hierher.</p><div id="rows-pool"></div>
         ${pool.length ? `<div class="btns"><button class="btn danger" id="p-clear">Alle Freigaben löschen</button></div>` : ''}`,
       )}
       ${d.kid.length ? card('Vom Kind auf die Startseite geholt', `<p class="help">Das Kind kann diese am Display wieder entfernen, du hier. Was im Vorrat ist, bleibt dort – das Kind kann es wieder holen.</p><div id="rows-kid"></div>`) : ''}`
@@ -217,10 +217,10 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
       ) +
       card(
         'Spotify',
-        (d.keys ? '' : note('Dafür braucht die Box zuerst die Spotify-Suche: Bibliothek › Spotify einrichten › Suchen.', true)) +
+        (d.keys ? '' : note('Dafür braucht die Box zuerst die Spotify-Suche: Bibliothek › Spotify › Suchen.', true)) +
           sw('wishes', 'Wünsche aus Spotify', 'In der Suche am Display sucht eine Kachel „Bei Spotify suchen“ nach Alben, Künstlern und Podcasts. Das Kind kann sich etwas wünschen und den Reiter wählen; du gibst es hier frei (Bibliothek › Wünsche). Spotify wird erst beim Tippen auf die Kachel gefragt, jeweils 10 Treffer, weitere erst beim Weiterblättern; jede Seite merkt sich die Box einen Tag.', spotifyOff) +
           sw('tracks', 'Einzelne Songs aus Spotify', 'Die Spotify-Suche am Display findet auch einzelne Songs (Songs mit anstößigem Text nie). Kann das Kind den Song schon hören, legt es ihn gleich in eine seiner Playlists auf der Startseite; sonst wünscht es ihn sich für eine davon. Braucht „Wünsche aus Spotify“.', spotifyOff || !s.wishes) +
-          sw('playlists', 'Playlists in der Suche', 'Eine Kachel „Playlists“ zeigt die Playlists, die du für die Suche freigegeben hast (Hinzufügen › Meine Playlists › „Nur in der Suche“). Das Kind hört sie an und holt sie selbst auf die Startseite. Songs kommen nur in Playlists, die dem Konto der Box selbst gehören.', spotifyOff) +
+          sw('playlists', 'Playlists in der Suche', 'Eine Kachel „Playlists“ zeigt die Playlists, die du für die Suche freigegeben hast (Hinzufügen › Auf Spotify suchen › Meine Playlists › „Nur in der Suche“). Das Kind hört sie an und holt sie selbst auf die Startseite. Songs kommen nur in Playlists, die dem Konto der Box selbst gehören.', spotifyOff) +
           sw('playlist_create', 'Kind darf Playlists anlegen', 'Hinter der Kachel „Playlists“ legt das Kind mit „Neue Playlist“ eine eigene, private Playlist im Spotify-Konto der Box an und holt sie unter einen Reiter seiner Wahl.', spotifyOff || !s.playlists) +
           (lists
             ? sw('playlist_delete', 'Kind darf eigene Playlists löschen', 'Nur Playlists, die das Kind am Display selbst angelegt hat: Unter „Einträge verwalten“ gibt es dann „Ganz löschen“ (einmal nachgefragt). Aus: Das Kind kann sie nur von der Startseite nehmen.', spotifyOff) +
@@ -262,29 +262,5 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
     if (c) c.onclick = connect
   }
 
-  /* ---------- Hinzufügen: „Nur in der Suche“, „Meine Playlists“ ---------- */
-
-  // Knopf unter einem Treffer; h: { title, artist, cover, source }
-  const canRelease = (source) => ['spotify', 'podcast', 'ard'].includes(source?.kind)
-  async function releaseButton(el, h) {
-    const d = await load().catch(() => null)
-    if (!el || !d?.settings.pool || !canRelease(h.source)) return
-    el.innerHTML = `<button class="btn" type="button">${icon('search', 18)}Nur in der Suche</button>`
-    const b = $('button', el)
-    b.onclick = async () => {
-      b.disabled = true
-      const r = await post('vorrat', { action: 'add', title: h.title, artist: h.artist || '', cover: h.cover || '', source: h.source })
-      if (!r.ok) return (b.disabled = false)
-      toast(r.body.already ? 'Ist schon freigegeben' : 'Freigegeben: Das Kind findet es in der Suche am Display')
-      b.innerHTML = `${icon('check', 18)}In der Suche`
-    }
-  }
-
-  async function myPlaylists() {
-    const r = await api('/api/suche/playlists')
-    if (!r.ok) return { error: errText(r) }
-    return { hits: r.body.playlists.map((p) => ({ title: p.name, sub: 'Playlist', cover: p.cover, category: 'music', source: { kind: 'spotify', uri: `spotify:playlist:${p.key}` } })) }
-  }
-
-  return { pageWishes, pageReleases, pageSearch, releaseButton, myPlaylists }
+  return { pageWishes, pageReleases, pageSearch }
 }

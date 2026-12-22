@@ -133,6 +133,14 @@ impl Source {
         matches!(self, Source::Podcast { .. } | Source::Ard { .. })
     }
 
+    /// Kachel eines Spotify-Künstlers: seine Nummer
+    pub fn artist_id(&self) -> Option<&str> {
+        match self {
+            Source::Spotify { uri } => uri.strip_prefix("spotify:artist:"),
+            _ => None,
+        }
+    }
+
     /// Woran die Box dieselbe Sache wiedererkennt (`album:<Nummer>`, `podcast:<Adresse ohne http>`, …)
     pub fn ident(&self) -> String {
         match self {

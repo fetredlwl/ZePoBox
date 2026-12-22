@@ -359,6 +359,7 @@ pub enum Stelle {
     Mehr,
     Https,
     Icons,
+    Bibliothek,
     Sonstige,
 }
 

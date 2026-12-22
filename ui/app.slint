@@ -1624,6 +1624,8 @@ export component AppWindow inherits Window {
     callback search-open(int);
     callback search-button;
     callback search-seen(int);
+    // eine andere Stelle einer Liste ist in der Mitte: Bilder nachladen
+    callback cover-seen();
     callback sort-start;
     callback sort-move(int, int);
     callback sort-done;
@@ -1897,6 +1899,9 @@ export component AppWindow inherits Window {
         Stage {
             y: 72px;
             height: 380px;
+            seen => {
+                root.cover-seen();
+            }
             items: root.home-items;
             index <=> root.home-index;
             jump-count: root.home-jump;
@@ -1947,6 +1952,9 @@ export component AppWindow inherits Window {
         Stage {
             y: 72px;
             height: 380px;
+            seen => {
+                root.cover-seen();
+            }
             items: root.list-items;
             index <=> root.list-index;
             jump-count: root.list-jump;
@@ -2159,6 +2167,7 @@ export component AppWindow inherits Window {
             content-height: self.height;
             content-x <=> root.search-row-x;
             changed content-x => {
+                root.cover-seen();
                 root.search-seen(Math.floor((self.width - self.content-x) / self.step));
             }
             for item[i] in root.search-items: SearchCover {
@@ -2187,6 +2196,7 @@ export component AppWindow inherits Window {
                 root.sort-move(a, b);
             }
             seen(i) => {
+                root.cover-seen();
                 root.search-seen(i);
             }
             open(i) => {
@@ -2237,6 +2247,9 @@ export component AppWindow inherits Window {
         Stage {
             y: 72px;
             height: 380px;
+            seen => {
+                root.cover-seen();
+            }
             items: root.resume-items;
             index <=> root.resume-index;
             speaking: root.speaking;

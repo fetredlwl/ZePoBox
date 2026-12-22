@@ -86,7 +86,7 @@ async fn child_takes_from_the_pool_and_gives_back() {
     let artist = Ding::new(Art::Artist, "Artist1", "Erfundene Bande", "", "https://i.example/a.jpg");
     assert_eq!(b.s.pool_add(artist.clone()).unwrap(), Put::Added);
     assert_eq!(b.s.pool_add(artist).unwrap(), Put::Already);
-    b.s.keep_albums("Artist1", vec![Album { id: "Artist1Album1".into(), name: "Folge 1".into(), cover: String::new(), release: "2001".into() }, Album { id: "Artist1Album2".into(), name: "Folge 2".into(), cover: String::new(), release: "2002".into() }], true);
+    b.s.keep_albums("Artist1", vec![Album { id: "Artist1Album1".into(), name: "Folge 1".into(), cover: String::new(), release: "2001".into(), ..Album::default() }, Album { id: "Artist1Album2".into(), name: "Folge 2".into(), cover: String::new(), release: "2002".into(), ..Album::default() }], true);
     let pool = b.s.pool();
     // Nur ein Album des Künstlers
     assert_eq!(b.s.add_from_pool(&pool[0].id, Some("Artist1Album2"), "audiobook").await.unwrap(), Put::Added);

@@ -5,7 +5,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
@@ -160,7 +159,8 @@ pub struct SearchView {
 #[derive(Debug, Clone, Default)]
 pub struct StageData {
     pub name: String,
-    pub cover: Option<PathBuf>,
+    /// Adresse, eigenes Bild (`eigen:…`) oder Datei; leer: keins. Geladen wird es erst, wenn es zu sehen ist
+    pub cover: String,
     /// rund mit Rand (Startseite) statt eckig
     pub round: bool,
     /// Folge: so weit gehört (0…1), oder ganz
@@ -202,7 +202,7 @@ pub struct NowData {
     pub album: String,
     /// Titel bzw. Folge (auch in „Läuft gerade“)
     pub track: String,
-    pub cover: Option<PathBuf>,
+    pub cover: String,
     pub progress: f32,
     pub position: String,
     pub duration: String,
@@ -301,6 +301,10 @@ pub enum UiMsg {
     Categories { icons: Vec<i32>, active: usize },
     /// Bühne der Startseite; `reset`: wieder beim ersten Cover anfangen
     Home { items: Vec<StageData>, reset: bool },
+    /// Woher die Oberfläche ihre Bilder bekommt
+    Covers(crate::covers::Covers),
+    /// Ein Bild ist da (ausgepackt)
+    Cover(String, crate::covers::Bildpunkte),
     List { title: String, items: Vec<StageData>, loading: bool, reset: bool },
     Resume(Vec<StageData>),
     Now(NowData),
@@ -461,8 +465,7 @@ fn key_lines(grouped: &str) -> String {
 }
 
 thread_local! {
-    /// Schon geöffnete Cover (nur im Oberflächen-Thread)
-    static IMAGES: RefCell<HashMap<PathBuf, Image>> = RefCell::new(HashMap::new());
+    static BILDER: RefCell<Bilder> = RefCell::new(Bilder::default());
     /// Ebene der Bildschirmtastatur: 0 klein, 1 groß für einen Buchstaben, 2 Zahlen und Zeichen, 3 dauerhaft groß
     static KEY_MODE: Cell<u8> = const { Cell::new(0) };
 }
@@ -542,61 +545,213 @@ pub fn qr_image(text: &str) -> Image {
     Image::from_rgba8(buffer)
 }
 
-fn image(path: &Option<PathBuf>) -> (Image, bool) {
-    let Some(path) = path else { return (Image::default(), false) };
-    IMAGES.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some(img) = cache.get(path) {
-            return (img.clone(), true);
+// ---------- Bilder ----------
+//
+// Eine Kachel kennt nur, woher ihr Bild kommt. Geladen werden allein die Bilder um die Mitte der offenen Liste,
+// und zwar außerhalb dieses Threads (src/covers.rs). Kommt eins an, ändert sich nur seine Kachel: Die Liste wird
+// nie neu aufgebaut, sonst verlöre der Finger, was er gerade tut.
+
+/// So weit neben der Mitte werden Bilder geladen; weiter weg als `FERN` gibt eine Kachel ihres wieder her
+const NAH: usize = 8;
+const FERN: usize = 14;
+/// So viele ausgepackte Bilder bleiben im Speicher (je höchstens 640 KB)
+const IM_SPEICHER: usize = 64;
+
+/// Die Listen mit Bildern
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Liste {
+    Home,
+    List,
+    Resume,
+    Search,
+}
+
+#[derive(Default)]
+struct Bilder {
+    covers: Option<crate::covers::Covers>,
+    /// Woher das Bild jeder Kachel kommt (je Liste)
+    quellen: [Vec<String>; 4],
+    /// Das Bild im Player
+    player: String,
+    fertig: HashMap<String, (Image, u64)>,
+    uhr: u64,
+}
+
+impl Bilder {
+    /// Das Bild, wenn es im Speicher ist
+    fn holen(&mut self, source: &str) -> Option<Image> {
+        if source.is_empty() {
+            return None;
         }
-        match Image::load_from_path(path) {
-            Ok(img) => {
-                if cache.len() > 120 {
-                    cache.clear();
+        self.uhr += 1;
+        if let Some((bild, zuletzt)) = self.fertig.get_mut(source) {
+            *zuletzt = self.uhr;
+            return Some(bild.clone());
+        }
+        if self.covers.is_some() {
+            return None;
+        }
+        // (Display-Prüfung ohne Box: hier darf es dauern)
+        let bild = Image::load_from_path(std::path::Path::new(source)).ok()?;
+        self.merken(source.to_string(), bild.clone());
+        Some(bild)
+    }
+
+    fn merken(&mut self, source: String, bild: Image) {
+        self.uhr += 1;
+        self.fertig.insert(source, (bild, self.uhr));
+        if self.fertig.len() > IM_SPEICHER
+            && let Some(alt) = self.fertig.iter().filter(|(s, _)| **s != self.player).min_by_key(|(_, (_, t))| *t).map(|(s, _)| s.clone())
+        {
+            self.fertig.remove(&alt);
+        }
+    }
+}
+
+/// Die Zeilen einer Liste und welche gerade in der Mitte steht
+fn zeilen(w: &AppWindow, liste: Liste) -> (ModelRc<StageItem>, i32) {
+    match liste {
+        Liste::Home => (w.get_home_items(), w.get_home_index()),
+        Liste::List => (w.get_list_items(), w.get_list_index()),
+        Liste::Resume => (w.get_resume_items(), w.get_resume_index()),
+        // (mit offener Tastatur stehen die Cover in einer Zeile, die man schiebt)
+        Liste::Search => (w.get_search_items(), if w.get_search_keys() { ((-w.get_search_row_x() / 126.0) as i32).max(0) + 3 } else { w.get_search_index() }),
+    }
+}
+
+/// Bilder um die Mitte der offenen Liste einsetzen, fehlende bestellen (das nächste zuerst), ferne hergeben
+fn bilder_nachladen(w: &AppWindow) {
+    use slint::Model;
+    let offen = match w.get_screen() {
+        s if s == Screen::Home as i32 => Some(Liste::Home),
+        s if s == Screen::List as i32 => Some(Liste::List),
+        s if s == Screen::Resume as i32 => Some(Liste::Resume),
+        s if s == Screen::Search as i32 => Some(Liste::Search),
+        _ => None,
+    };
+    BILDER.with_borrow_mut(|b| {
+        let mut bestellen: Vec<String> = Vec::new();
+        if !b.player.is_empty() {
+            let player = b.player.clone();
+            match b.holen(&player) {
+                Some(bild) if !w.get_now_has_cover() => {
+                    w.set_now_cover(bild);
+                    w.set_now_has_cover(true);
                 }
-                cache.insert(path.clone(), img.clone());
-                (img, true)
-            }
-            Err(_) => {
-                log::info!("Cover unlesbar: {}", path.display());
-                (Image::default(), false)
+                Some(_) => {}
+                None => bestellen.push(player),
             }
         }
-    })
+        if let Some(liste) = offen {
+            let (model, mitte) = zeilen(w, liste);
+            let mitte = mitte.max(0) as usize;
+            let mut nah: Vec<usize> = (mitte.saturating_sub(NAH)..(mitte + NAH + 1).min(model.row_count())).collect();
+            nah.sort_by_key(|i| i.abs_diff(mitte));
+            for i in nah {
+                let Some(source) = b.quellen[liste as usize].get(i).filter(|s| !s.is_empty()).cloned() else { continue };
+                let bild = b.holen(&source);
+                match (bild, model.row_data(i)) {
+                    (Some(bild), Some(mut zeile)) if !zeile.has_cover => {
+                        (zeile.cover, zeile.has_cover) = (bild, true);
+                        model.set_row_data(i, zeile);
+                    }
+                    (None, Some(zeile)) if !zeile.has_cover && !bestellen.contains(&source) => bestellen.push(source),
+                    _ => {}
+                }
+            }
+            for i in (0..model.row_count()).filter(|i| i.abs_diff(mitte) > FERN) {
+                if let Some(mut zeile) = model.row_data(i).filter(|z| z.has_cover) {
+                    (zeile.cover, zeile.has_cover) = (Image::default(), false);
+                    model.set_row_data(i, zeile);
+                }
+            }
+        }
+        if let Some(covers) = &b.covers {
+            covers.zeigen(bestellen);
+        }
+    });
+}
+
+/// Ein Bild ist da: in seine Kacheln und den Player
+fn bild_da(w: &AppWindow, source: String, punkte: crate::covers::Bildpunkte) {
+    use slint::Model;
+    let bild = Image::from_rgba8(punkte);
+    BILDER.with_borrow_mut(|b| {
+        if b.player == source {
+            w.set_now_cover(bild.clone());
+            w.set_now_has_cover(true);
+        }
+        for liste in [Liste::Home, Liste::List, Liste::Resume, Liste::Search] {
+            let (model, mitte) = zeilen(w, liste);
+            for (i, _) in b.quellen[liste as usize].iter().enumerate().filter(|(i, s)| **s == source && i.abs_diff(mitte.max(0) as usize) <= FERN) {
+                if let Some(mut zeile) = model.row_data(i).filter(|z| !z.has_cover) {
+                    (zeile.cover, zeile.has_cover) = (bild.clone(), true);
+                    model.set_row_data(i, zeile);
+                }
+            }
+        }
+        b.merken(source, bild);
+    });
+}
+
+/// Dieselben Einträge wie bisher (nur Fortschritt, Punkt oder Bild anders)? Dann bleibt die Liste stehen, und nur
+/// die geänderten Kacheln werden neu gesetzt. false: Die Liste muss neu aufgebaut werden.
+fn gleiche_liste(liste: Liste, alt: &ModelRc<StageItem>, neu: &[StageData]) -> bool {
+    use slint::Model;
+    if alt.row_count() != neu.len() || !alt.iter().zip(neu).all(|(a, n)| a.name == n.name.as_str() && a.round == n.round) {
+        return false;
+    }
+    BILDER.with_borrow_mut(|b| {
+        let quellen = &mut b.quellen[liste as usize];
+        quellen.resize(neu.len(), String::new());
+        for (i, n) in neu.iter().enumerate() {
+            let Some(vorher) = alt.row_data(i) else { continue };
+            let mut zeile = stage_item(n);
+            if quellen[i] == n.cover {
+                (zeile.cover, zeile.has_cover) = (vorher.cover.clone(), vorher.has_cover);
+            } else {
+                quellen[i] = n.cover.clone();
+            }
+            if zeile != vorher {
+                alt.set_row_data(i, zeile);
+            }
+        }
+    });
+    true
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(items)))
 }
 
-fn stage(items: Vec<StageData>) -> ModelRc<StageItem> {
-    model(
-        items
-            .into_iter()
-            .map(|d| {
-                let (cover, has_cover) = image(&d.cover);
-                let tile = d.tile.unwrap_or(Tile::theme(""));
-                let (fill, ink) = tile.colors.unwrap_or_default();
-                StageItem {
-                    name: d.name.into(),
-                    cover,
-                    has_cover,
-                    round: d.round,
-                    progress: d.progress,
-                    done: d.done,
-                    fresh: d.fresh,
-                    sub: d.sub.into(),
-                    mark: d.mark as i32,
-                    dim: d.dim,
-                    icon: tile.icon.into(),
-                    icon_solid: tile.solid,
-                    own_colors: tile.colors.is_some(),
-                    fill: slint::Color::from_argb_encoded(fill),
-                    ink: slint::Color::from_argb_encoded(ink),
-                }
-            })
-            .collect(),
-    )
+/// Eine Kachel, noch ohne Bild
+fn stage_item(d: &StageData) -> StageItem {
+    let tile = d.tile.clone().unwrap_or(Tile::theme(""));
+    let (fill, ink) = tile.colors.unwrap_or_default();
+    StageItem {
+        name: d.name.as_str().into(),
+        cover: Image::default(),
+        has_cover: false,
+        round: d.round,
+        progress: d.progress,
+        done: d.done,
+        fresh: d.fresh,
+        sub: d.sub.as_str().into(),
+        mark: d.mark as i32,
+        dim: d.dim,
+        icon: tile.icon.into(),
+        icon_solid: tile.solid,
+        own_colors: tile.colors.is_some(),
+        fill: slint::Color::from_argb_encoded(fill),
+        ink: slint::Color::from_argb_encoded(ink),
+    }
+}
+
+/// Eine neue Liste (die Bilder setzt danach `bilder_nachladen` ein)
+fn stage(liste: Liste, items: Vec<StageData>) -> ModelRc<StageItem> {
+    let zeilen = items.iter().map(stage_item).collect();
+    BILDER.with_borrow_mut(|b| b.quellen[liste as usize] = items.into_iter().map(|d| d.cover).collect());
+    model(zeilen)
 }
 
 /// Farb-Themes ohne Band hinter der Kopfzeile: die Schrift dort nimmt die Farbe für den Hintergrund (km-noband)
@@ -665,26 +820,42 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_categories(model(icons));
             w.set_category(active as i32);
         }
+        UiMsg::Covers(covers) => {
+            BILDER.with_borrow_mut(|b| b.covers = Some(covers));
+            bilder_nachladen(w);
+        }
+        UiMsg::Cover(source, punkte) => bild_da(w, source, punkte),
         UiMsg::Home { items, reset } => {
-            let index = if reset { 0 } else { keep_index(&w.get_home_items(), w.get_home_index(), &items) };
-            w.set_home_items(stage(items));
-            w.set_home_index(index);
-            w.set_home_jump(w.get_home_jump().wrapping_add(1));
+            if reset || w.get_sorting() || !gleiche_liste(Liste::Home, &w.get_home_items(), &items) {
+                let index = if reset { 0 } else { keep_index(&w.get_home_items(), w.get_home_index(), &items) };
+                w.set_home_items(stage(Liste::Home, items));
+                w.set_home_index(index);
+                w.set_home_jump(w.get_home_jump().wrapping_add(1));
+            }
+            bilder_nachladen(w);
         }
         UiMsg::List { title, items, loading, reset } => {
             w.set_list_title(title.into());
-            let index = if reset { 0 } else { keep_index(&w.get_list_items(), w.get_list_index(), &items) };
-            w.set_list_items(stage(items));
             w.set_list_loading(loading);
-            w.set_list_index(index);
-            w.set_list_jump(w.get_list_jump().wrapping_add(1));
+            if reset || !gleiche_liste(Liste::List, &w.get_list_items(), &items) {
+                let index = if reset { 0 } else { keep_index(&w.get_list_items(), w.get_list_index(), &items) };
+                w.set_list_items(stage(Liste::List, items));
+                w.set_list_index(index);
+                w.set_list_jump(w.get_list_jump().wrapping_add(1));
+            }
+            bilder_nachladen(w);
         }
         UiMsg::Resume(items) => {
-            w.set_resume_items(stage(items));
-            w.set_resume_index(0);
+            if !gleiche_liste(Liste::Resume, &w.get_resume_items(), &items) {
+                w.set_resume_items(stage(Liste::Resume, items));
+                w.set_resume_index(0);
+            }
+            bilder_nachladen(w);
         }
         UiMsg::Now(n) => {
-            let (img, has) = image(&n.cover);
+            let neu = BILDER.with_borrow_mut(|b| std::mem::replace(&mut b.player, n.cover.clone()) != n.cover);
+            let bild = BILDER.with_borrow_mut(|b| b.holen(&n.cover));
+            let (img, has) = (bild.clone().unwrap_or_default(), bild.is_some());
             w.set_now_active(n.active);
             w.set_now_state(n.state as i32);
             w.set_now_kind(n.kind as i32);
@@ -707,6 +878,9 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
                     .collect(),
             ));
             w.set_track_index(current as i32);
+            if neu {
+                bilder_nachladen(w);
+            }
         }
         UiMsg::Volume(v) => w.set_volume(i32::from(v)),
         UiMsg::Speaking(name) => w.set_speaking(name.into()),
@@ -717,6 +891,7 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
         UiMsg::Screen(s) => {
             w.set_track_list_open(false);
             w.set_screen(s as i32);
+            bilder_nachladen(w);
         }
         UiMsg::DisplayOff(off) => w.set_display_off(off),
         UiMsg::Goodbye(on, reboot) => {
@@ -884,12 +1059,18 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_search_button_text(v.button.into());
             w.set_search_button_on(v.button_on);
             w.set_search_sortable(v.sortable);
-            w.set_search_items(stage(v.items));
-            w.set_search_index(index);
+            let bleibt = v.at.is_none() && !w.get_sorting() && gleiche_liste(Liste::Search, &w.get_search_items(), &v.items);
+            if !bleibt {
+                w.set_search_items(stage(Liste::Search, v.items));
+                w.set_search_index(index);
+            }
             if v.at.is_some() {
                 w.set_search_row_x(0.0);
             }
-            w.set_search_jump(w.get_search_jump().wrapping_add(1));
+            if !bleibt {
+                w.set_search_jump(w.get_search_jump().wrapping_add(1));
+            }
+            bilder_nachladen(w);
         }
         UiMsg::Playtime(v) => {
             w.set_lock_visible(v.locked);
@@ -973,6 +1154,16 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
             w.$setter(move |$($arg),*| send($cmd));
         }};
     }
+    let weak = w.as_weak();
+    w.on_cover_seen(move || {
+        // (gleich danach: hier rechnet Slint gerade noch an der Liste)
+        let weak = weak.clone();
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            if let Some(w) = weak.upgrade() {
+                bilder_nachladen(&w);
+            }
+        });
+    });
     on!(on_category_chosen, |i| Command::Category(i.max(0) as usize));
     on!(on_home_open, |i| Command::OpenHome(i.max(0) as usize));
     on!(on_list_open, |i| Command::OpenList(i.max(0) as usize));

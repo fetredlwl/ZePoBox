@@ -23,6 +23,7 @@ mod headless;
 mod history;
 mod https;
 mod import;
+mod kuenstler;
 mod media;
 mod mpv;
 mod net;

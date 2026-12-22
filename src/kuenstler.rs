@@ -1,0 +1,224 @@
+//! Alle Alben eines Spotify-Künstlers für seine Kachel, gemerkt auf der Karte (wie `artist-albums-store.ts` im Fork).
+//!
+//! Ein großer Künstler hat Hunderte Alben, also Dutzende Seiten; immer wieder alle zu holen, bremst Spotify aus.
+//! Darum fragt die Box höchstens alle 6 Stunden nach, und dann nur die erste Seite: passt die Gesamtzahl zu den
+//! gemerkten und den neuen Alben, ist das alles. Sonst (und alle 3 bis 5 Wochen) holt sie die ganze Liste.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::episodes::fnv1a;
+use crate::spotify_api::{ApiError, PAGE};
+use crate::spotify_search::{self, Keys};
+use crate::state::now_secs;
+use crate::suche::Album;
+
+const NACHSEHEN: u64 = 6 * 3600;
+const ALLES: u64 = 28 * 86_400;
+const MAX_ALBEN: usize = 500;
+const PAUSE: Duration = Duration::from_millis(400);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Gemerkt {
+    alben: Vec<Album>,
+    /// So viele nennt Spotify (kann mehr sein, als es herausgibt)
+    gesamt: usize,
+    /// Wann die ganze Liste geholt wurde
+    alles: u64,
+    /// Wann zuletzt nachgesehen (nur im Speicher)
+    #[serde(skip)]
+    gesehen: u64,
+}
+
+static SPEICHER: Mutex<Option<HashMap<PathBuf, Gemerkt>>> = Mutex::new(None);
+/// Immer nur ein Künstler auf einmal: viele Seiten gleichzeitig beantwortet Spotify mit einer Sperre
+static NACHEINANDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn datei(cache_dir: &Path, id: &str) -> PathBuf {
+    cache_dir.join("kuenstler").join(format!("{id}.json"))
+}
+
+fn lesen(datei: &Path) -> Option<Gemerkt> {
+    let mut s = SPEICHER.lock().expect("kuenstler");
+    let map = s.get_or_insert_default();
+    if let Some(g) = map.get(datei) {
+        return Some(g.clone());
+    }
+    let mut g: Gemerkt = serde_json::from_slice(&std::fs::read(datei).ok()?).ok()?;
+    // (nach einem Neustart sieht die Box bei jedem Künstler zu einer anderen Zeit nach)
+    g.gesehen = now_secs().saturating_sub(fnv1a(&datei.to_string_lossy()) % NACHSEHEN);
+    map.insert(datei.to_path_buf(), g.clone());
+    Some(g)
+}
+
+fn merken(datei: &Path, g: Gemerkt, schreiben: bool) {
+    if schreiben && let Ok(json) = serde_json::to_vec(&g) {
+        if let Some(dir) = datei.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = crate::state::write_atomic(datei, &json) {
+            log::warn!("Alben eines Künstlers nicht gemerkt: {e}");
+        }
+    }
+    SPEICHER.lock().expect("kuenstler").get_or_insert_default().insert(datei.to_path_buf(), g);
+}
+
+/// Neueste zuerst
+fn sortiert(mut alben: Vec<Album>) -> Vec<Album> {
+    alben.sort_by(|a, b| b.release.cmp(&a.release));
+    alben
+}
+
+/// Die gemerkten Alben, ohne Spotify zu fragen
+pub fn gemerkt(cache_dir: &Path, id: &str) -> Option<Vec<Album>> {
+    crate::spotify_sync::valid_spotify_id(id).then(|| lesen(&datei(cache_dir, id))).flatten().map(|g| sortiert(g.alben))
+}
+
+fn album(v: &Value) -> Option<Album> {
+    let id = v["id"].as_str().filter(|i| crate::spotify_sync::valid_spotify_id(i))?;
+    let text = |k: &str, max: usize| v[k].as_str().unwrap_or_default().trim().chars().take(max).collect::<String>();
+    Some(Album { id: id.into(), name: text("name", 200), cover: spotify_search::cover(&v["images"]), release: text("release_date", 10), single: v["album_type"] == "single", tracks: v["total_tracks"].as_u64().unwrap_or(0) as u32 })
+}
+
+struct Seite {
+    alben: Vec<Album>,
+    zahl: usize,
+    gesamt: Option<usize>,
+    mehr: bool,
+}
+
+async fn seite(http: &reqwest::Client, keys: &Keys, id: &str, offset: usize) -> Result<Seite, ApiError> {
+    let v = spotify_search::catalog(http, keys, &format!("/artists/{id}/albums?include_groups=album,single,compilation&market=DE&limit={PAGE}&offset={offset}")).await?;
+    let items = v["items"].as_array().cloned().unwrap_or_default();
+    Ok(Seite {
+        alben: items.iter().filter_map(album).collect(),
+        zahl: items.len(),
+        gesamt: v["total"].as_u64().map(|n| n as usize),
+        mehr: v["next"].is_string() && !items.is_empty(),
+    })
+}
+
+/// Zum Aussuchen auf der Eltern-Seite: die gemerkten Alben, sonst nur eine Seite ab `offset`. Dazu, wie viele es sind
+/// und ob das alle waren.
+pub async fn seite_ab(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, id: &str, offset: usize) -> Result<(Vec<Album>, usize, bool), ApiError> {
+    if !crate::spotify_sync::valid_spotify_id(id) {
+        return Err(ApiError::NotFound);
+    }
+    if let Some(alben) = gemerkt(cache_dir, id) {
+        let zahl = alben.len();
+        return Ok((alben, zahl, true));
+    }
+    let s = seite(http, keys, id, offset).await?;
+    Ok((s.alben, s.gesamt.unwrap_or(offset + s.zahl), !s.mehr))
+}
+
+/// Alle Alben, neueste zuerst: gemerkt, mit einer Seite aufgefrischt oder ganz geholt. Geht es gerade nicht,
+/// gelten die gemerkten.
+pub async fn alben(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, id: &str) -> Result<Vec<Album>, ApiError> {
+    if !crate::spotify_sync::valid_spotify_id(id) {
+        return Err(ApiError::NotFound);
+    }
+    let datei = datei(cache_dir, id);
+    let _einer = NACHEINANDER.lock().await;
+    let alt = lesen(&datei);
+    if let Some(g) = alt.as_ref().filter(|g| now_secs().saturating_sub(g.gesehen) < NACHSEHEN) {
+        return Ok(sortiert(g.alben.clone()));
+    }
+    match holen(http, keys, &datei, id, alt.as_ref()).await {
+        Ok(alben) => Ok(sortiert(alben)),
+        Err(e) => match alt {
+            Some(g) => {
+                log::info!("Alben eines Künstlers nicht aufgefrischt ({}), nehme die gemerkten", e.text());
+                Ok(sortiert(g.alben))
+            }
+            None => Err(e),
+        },
+    }
+}
+
+async fn holen(http: &reqwest::Client, keys: &Keys, datei: &Path, id: &str, alt: Option<&Gemerkt>) -> Result<Vec<Album>, ApiError> {
+    let jetzt = now_secs();
+    let mut erste = seite(http, keys, id, 0).await?;
+    // (0,75- bis 1,25-mal so lange, bei jedem Künstler anders: nicht alle in derselben Woche)
+    let frist = ALLES / 1000 * (750 + fnv1a(id) % 500);
+    if let Some(g) = alt.filter(|g| jetzt.saturating_sub(g.alles) < frist) {
+        let bekannt: HashSet<&str> = g.alben.iter().map(|a| a.id.as_str()).collect();
+        let mut neu: Vec<Album> = erste.alben.iter().filter(|a| !bekannt.contains(a.id.as_str())).cloned().collect();
+        if erste.gesamt == Some(g.gesamt + neu.len()) {
+            let dazu = !neu.is_empty();
+            neu.extend(g.alben.iter().cloned());
+            merken(datei, Gemerkt { alben: neu.clone(), gesamt: g.gesamt + neu.len() - g.alben.len(), alles: g.alles, gesehen: jetzt }, dazu);
+            return Ok(neu);
+        }
+    }
+    let gesamt = erste.gesamt;
+    let (mut alben, mut da, mut offset) = (Vec::new(), HashSet::new(), 0);
+    loop {
+        offset += erste.zahl;
+        alben.extend(std::mem::take(&mut erste.alben).into_iter().filter(|a| da.insert(a.id.clone())));
+        if !erste.mehr || alben.len() >= MAX_ALBEN {
+            break;
+        }
+        if !crate::spotify_api::simulated() {
+            tokio::time::sleep(PAUSE).await;
+        }
+        erste = seite(http, keys, id, offset).await?;
+    }
+    merken(datei, Gemerkt { gesamt: gesamt.unwrap_or(alben.len()), alben: alben.clone(), alles: jetzt, gesehen: jetzt }, true);
+    Ok(alben)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn kept_checked_and_asked_again() {
+        let dir = std::env::temp_dir().join(format!("zepobox-kuenstler-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::spotify_api::init(dir.join("sperre.json"), true);
+        let keys = Keys { client_id: "0".repeat(32), client_secret: "0".repeat(32), ..Keys::default() };
+        let http = reqwest::Client::new();
+        assert!(gemerkt(&dir, "Artist1").is_none() && gemerkt(&dir, "../x").is_none());
+        let (erste, zahl, ganz) = seite_ab(&http, &keys, &dir, "Artist1", 0).await.unwrap();
+        assert_eq!((erste.len(), zahl, ganz), (10, 14, false));
+        let (zweite, _, ganz) = seite_ab(&http, &keys, &dir, "Artist1", 10).await.unwrap();
+        assert_eq!((zweite.len(), ganz), (4, true));
+        assert!(gemerkt(&dir, "Artist1").is_none(), "eine Seite ist nicht die ganze Liste");
+        let alle = alben(&http, &keys, &dir, "Artist1").await.unwrap();
+        assert_eq!((alle.len(), alle[0].name.as_str()), (14, "Folge 14: Der Test"), "mehrere Seiten, neueste zuerst");
+        assert!(datei(&dir, "Artist1").exists());
+        assert_eq!(seite_ab(&http, &keys, &dir, "Artist1", 0).await.unwrap().1, 14);
+        assert!(alle.iter().any(|a| a.single) && alle.iter().all(|a| a.tracks == 8));
+
+        // Sechs Stunden später fehlt ein Album in der Liste: eine Seite genügt
+        let stelle = |f: &dyn Fn(&mut Gemerkt)| {
+            let d = datei(&dir, "Artist1");
+            let mut g = lesen(&d).unwrap();
+            f(&mut g);
+            merken(&d, g, true);
+        };
+        stelle(&|g| {
+            g.alben.retain(|a| a.id != "Artist1Album3");
+            (g.gesamt, g.gesehen, g.alles) = (13, 0, g.alles - 100);
+        });
+        let vorher = lesen(&datei(&dir, "Artist1")).unwrap().alles;
+        assert_eq!(gemerkt(&dir, "Artist1").unwrap().len(), 13);
+        assert_eq!(alben(&http, &keys, &dir, "Artist1").await.unwrap().len(), 14);
+        assert_eq!(lesen(&datei(&dir, "Artist1")).unwrap().alles, vorher, "nicht die ganze Liste geholt");
+
+        // Fehlt eins weiter hinten, passt die Zahl nicht: alles neu
+        stelle(&|g| {
+            g.alben.retain(|a| a.id != "Artist1Album12");
+            (g.gesamt, g.gesehen) = (13, 0);
+        });
+        assert_eq!(alben(&http, &keys, &dir, "Artist1").await.unwrap().len(), 14);
+        assert!(lesen(&datei(&dir, "Artist1")).unwrap().alles > vorher);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

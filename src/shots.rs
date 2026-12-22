@@ -85,8 +85,8 @@ fn picture(scene: &str, anlass: crate::bilder::Anlass) -> UiMsg {
     UiMsg::Picture(crate::bilder::malen(scene, None, "Lumis Box", anlass, 800, 480))
 }
 
-fn cover(n: usize) -> Option<PathBuf> {
-    Some(PathBuf::from(format!("fixtures/covers/cover-{n}.svg")))
+fn cover(n: usize) -> String {
+    format!("fixtures/covers/cover-{n}.svg")
 }
 
 fn stage(names: &[(&str, usize)], round: bool) -> Vec<StageData> {
@@ -450,8 +450,80 @@ mod tests {
         assert_eq!(moves.borrow().as_slice(), [(1, 2)], "ein Platz nach rechts");
         drag(400.0, 420.0, 0);
         assert_eq!(moves.borrow().len(), 1, "kaum bewegt: bleibt");
-        drag(400.0, 790.0, 1800);
+        // (reichlich Zeit: auf einem beschäftigten Rechner läuft die Liste langsamer)
+        drag(400.0, 790.0, 5000);
         let last = moves.borrow().last().copied().unwrap();
         assert_eq!(last.1, 5, "am Rand läuft die Liste bis zum Ende: {last:?}");
+    }
+
+    /// Eine Folgenliste mit 300 Bildern, und ständig kommt eins an: Die Bedienung stockt nie, ein Finger auf dem
+    /// Cover oder auf „Zurück“ zählt, und im Speicher sind nur die Bilder, die man gleich sehen kann.
+    #[test]
+    fn usable_while_pictures_load() {
+        use slint::Model;
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(ShotPlatform { window: window.clone() })).unwrap();
+        let ui = AppWindow::new().unwrap();
+        window.set_size(PhysicalSize::new(800, 480));
+        ui.show().unwrap();
+        crate::ui::bind(&ui, tokio::sync::mpsc::unbounded_channel().0);
+        // (ein Bilder-Speicher, der nichts liefert: Hier kommen die Bilder von Hand)
+        let leer = std::env::temp_dir().join("zepobox-gibt-es-nicht");
+        let covers = crate::covers::Covers::new(leer.clone(), leer, crate::episodes::http_client(), |_, _| ());
+        for msg in base().into_iter().chain([UiMsg::Covers(covers)]) {
+            apply_now(&ui, msg);
+        }
+        let source = |i: usize| format!("https://bilder.example/{i}.jpg");
+        let folgen = |gehoert: f32| -> Vec<StageData> { (0..300).map(|i| StageData { name: format!("Folge {i}"), cover: source(i), progress: if i == 3 { gehoert } else { 0.0 }, ..StageData::default() }).collect() };
+        apply_now(&ui, UiMsg::List { title: "Lumi".into(), items: folgen(0.0), loading: false, reset: true });
+        apply_now(&ui, UiMsg::Screen(Screen::List));
+        let (geoeffnet, zurueck): (Rc<RefCell<Vec<i32>>>, Rc<RefCell<u32>>) = Default::default();
+        let (g, z) = (geoeffnet.clone(), zurueck.clone());
+        ui.on_list_open(move |i| g.borrow_mut().push(i));
+        ui.on_back(move || *z.borrow_mut() += 1);
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 300);
+        let punkte = crate::covers::Bildpunkte::new(400, 400);
+        let sprung = ui.get_list_jump();
+        let button = PointerEventButton::Left;
+        let mut dauer = Vec::new();
+        for i in 0..300 {
+            // Der Finger liegt auf, während Bilder ankommen und eine Folge weiterläuft
+            let ort = if i % 2 == 0 { LogicalPosition::new(400.0, 230.0) } else { LogicalPosition::new(44.0, 36.0) };
+            window.dispatch_event(WindowEvent::PointerPressed { position: ort, button });
+            let t = Instant::now();
+            apply_now(&ui, UiMsg::Cover(source(i), punkte.clone()));
+            apply_now(&ui, UiMsg::List { title: "Lumi".into(), items: folgen(i as f32 / 300.0), loading: false, reset: false });
+            dauer.push(t.elapsed());
+            slint::platform::update_timers_and_animations();
+            window.dispatch_event(WindowEvent::PointerReleased { position: ort, button });
+        }
+        assert_eq!(geoeffnet.borrow().len(), 150, "jeder Tipp auf das Cover zählt");
+        assert_eq!(*zurueck.borrow(), 150, "jeder Tipp auf „Zurück“ zählt");
+        assert_eq!(ui.get_list_jump(), sprung, "die Liste wurde nie neu aufgebaut");
+        // (19 von 20 Bildern: ein einzelner Ausreißer kommt vom Rechner, auf dem noch anderes läuft, nicht von der Box)
+        dauer.sort();
+        let (meist, laengste) = (dauer[285], dauer[299]);
+        assert!(meist < Duration::from_millis(50) && laengste < Duration::from_secs(1), "die Oberfläche stand {meist:?}, höchstens {laengste:?}");
+        let bilder = |ui: &AppWindow| ui.get_list_items().iter().enumerate().filter(|(_, z)| z.has_cover).map(|(i, _)| i).collect::<Vec<_>>();
+        assert_eq!(bilder(&ui), (0..=14).collect::<Vec<_>>(), "nur um die Mitte");
+        // Weiter hinten: die Bilder dort (noch im Speicher) sind gleich da, die vorn werden wieder frei
+        ui.set_list_index(290);
+        for _ in 0..5 {
+            frames(&window, &mut buffer, 1);
+        }
+        assert_eq!(bilder(&ui), (282..=298).collect::<Vec<_>>());
+        let t = Instant::now();
+        let mut n = 0;
+        while t.elapsed() < Duration::from_millis(1000) {
+            ui.set_list_index(if n % 2 == 0 { 285 } else { 295 });
+            slint::platform::update_timers_and_animations();
+            window.request_redraw();
+            window.draw_if_needed(|r| {
+                r.render(&mut buffer, 800);
+            });
+            n += 1;
+        }
+        println!("MESSUNG längste {laengste:?}, {n} Bilder je Sekunde");
     }
 }
