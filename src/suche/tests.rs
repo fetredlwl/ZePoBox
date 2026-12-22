@@ -49,7 +49,7 @@ fn box_with(name: &str, search: SearchConfig) -> Box_ {
     config.spotify.search_file = dir.join("spotify-suche.json");
     config.spotify.konto_file = dir.join("spotify-konto.json");
     config.spotify.sync_file = dir.join("spotify-sync.json");
-    let keys = Keys { client_id: "0123456789abcdef0123456789abcdef".into(), client_secret: "0123456789abcdef0123456789abcdef".into() };
+    let keys = Keys { client_id: "0123456789abcdef0123456789abcdef".into(), client_secret: "0123456789abcdef0123456789abcdef".into(), ..Default::default() };
     std::fs::write(&config.spotify.search_file, serde_json::to_vec(&keys).unwrap()).unwrap();
     let konto = crate::spotify_konto::Konto { refresh_token: "x".into(), name: "Erfunden".into(), premium: true, scopes: String::new(), verbunden: 1 };
     std::fs::write(&config.spotify.konto_file, serde_json::to_vec(&konto).unwrap()).unwrap();

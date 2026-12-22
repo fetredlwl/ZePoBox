@@ -75,8 +75,11 @@ pub fn from_spotify(v: &Value) -> Vec<Found> {
 }
 
 async fn ask(http: &reqwest::Client, url: &str, query: &[(&str, &str)]) -> anyhow::Result<Value> {
-    let res = http.get(url).query(query).timeout(Duration::from_secs(8)).send().await?.error_for_status()?;
-    Ok(serde_json::from_slice(&read_limited(res, MAX_ANSWER).await?)?)
+    let answer = async {
+        let res = http.get(url).query(query).timeout(Duration::from_secs(8)).send().await?.error_for_status()?;
+        anyhow::Ok(serde_json::from_slice(&read_limited(res, MAX_ANSWER).await?)?)
+    };
+    crate::diagnose::dienst(crate::diagnose::ereignis::Dienst::CoverSuche, answer.await)
 }
 
 /// Alle Dienste zugleich; einer, der nicht antwortet, fehlt einfach. Fehler nur, wenn keiner geht

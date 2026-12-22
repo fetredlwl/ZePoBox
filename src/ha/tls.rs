@@ -15,8 +15,8 @@ use std::sync::{Arc, RwLock};
 
 use anyhow::Context;
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
-    PublicKeyData, SanType, SerialNumber,
+    BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType, ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose, NameConstraints, PublicKeyData, SanType, SerialNumber,
 };
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -42,7 +42,16 @@ struct Issued {
     issued: u64,
 }
 
+/// Wofür das Zertifikat ist. Jede Aufgabe hat ihre eigene Zertifizierungsstelle in ihrem eigenen Ordner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    HomeAssistant,
+    /// Eltern-Seite: Diese Zertifizierungsstelle installieren Eltern auf ihrem Handy, darum gilt sie nur im Heimnetz
+    Parents,
+}
+
 pub struct Identity {
+    purpose: Purpose,
     dir: PathBuf,
     ca_key: KeyPair,
     ca_pem: String,
@@ -80,7 +89,7 @@ fn spki_sha256(key: &KeyPair) -> String {
 }
 
 /// Gültig ab gestern bis `days` Tage ab heute (UTC)
-fn set_validity(p: &mut CertificateParams, days: i64) {
+pub(crate) fn set_validity(p: &mut CertificateParams, days: i64) {
     let today = now_secs() as i64 / 86_400;
     let (y, m, d) = crate::web::civil_from_days(today - 1);
     p.not_before = rcgen::date_time_ymd(y as i32, m as u8, d as u8);
@@ -98,14 +107,23 @@ fn random_serial() -> SerialNumber {
 
 /// Die Angaben der Zertifizierungsstelle – immer gleich, damit sie nach einem Neustart wieder zum gespeicherten
 /// Zertifikat passen (Name und Schlüssel-ID bestimmen, ob ein Server-Zertifikat zu ihr gehört)
-fn ca_params() -> CertificateParams {
+fn ca_params(purpose: Purpose) -> CertificateParams {
     let mut p = CertificateParams::default();
     let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, "ZePoBox CA");
+    dn.push(DnType::CommonName, if purpose == Purpose::Parents { "ZePoBox Heimnetz" } else { "ZePoBox CA" });
     dn.push(DnType::OrganizationName, "ZePoBox");
     p.distinguished_name = dn;
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature];
+    if purpose == Purpose::Parents {
+        // Selbst mit dem Schlüssel von der SD-Karte lässt sich damit keine fremde Internetseite vortäuschen
+        let mut permitted = vec![GeneralSubtree::DnsName("local".into())];
+        permitted.extend(
+            [([10, 0, 0, 0], 8), ([172, 16, 0, 0], 12), ([192, 168, 0, 0], 16), ([169, 254, 0, 0], 16), ([127, 0, 0, 0], 8)]
+                .map(|(net, bits)| GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix(net, bits))),
+        );
+        p.name_constraints = Some(NameConstraints { permitted_subtrees: permitted, excluded_subtrees: Vec::new() });
+    }
     p
 }
 
@@ -137,7 +155,7 @@ fn needs_new(issued: &Issued, wanted: &[String]) -> bool {
 
 impl Identity {
     /// Lädt die Identität aus `dir` oder legt sie an
-    pub fn load(dir: &Path, names: Vec<String>) -> anyhow::Result<Identity> {
+    pub fn load(dir: &Path, names: Vec<String>, purpose: Purpose) -> anyhow::Result<Identity> {
         std::fs::create_dir_all(dir).with_context(|| format!("{} anlegen", dir.display()))?;
         #[cfg(unix)]
         {
@@ -149,7 +167,7 @@ impl Identity {
         let ca_pem = match std::fs::read_to_string(&ca_file) {
             Ok(pem) if !new_ca => pem,
             _ => {
-                let mut p = ca_params();
+                let mut p = ca_params(purpose);
                 set_validity(&mut p, CA_DAYS);
                 p.serial_number = Some(random_serial());
                 let pem = p.self_signed(&ca_key).context("Zertifikat der Box-CA")?.pem();
@@ -165,6 +183,7 @@ impl Identity {
         let cert_pem = std::fs::read_to_string(dir.join("tls.crt")).ok();
         let fingerprint = spki_sha256(&key);
         let mut identity = Identity {
+            purpose,
             dir: dir.to_path_buf(),
             ca_key,
             ca_pem,
@@ -188,6 +207,16 @@ impl Identity {
 
     pub fn ca_pem(&self) -> &str {
         &self.ca_pem
+    }
+
+    /// Wofür das Server-Zertifikat gerade gilt
+    pub fn names(&self) -> Vec<String> {
+        self.issued.read().map(|i| i.names.clone()).unwrap_or_default()
+    }
+
+    /// Gültig bis (Sekunden seit 1970)
+    pub fn valid_to(&self) -> u64 {
+        self.issued.read().map(|i| i.issued + CERT_DAYS as u64 * 86_400).unwrap_or_default()
     }
 
     pub fn resolver(&self) -> Arc<Resolver> {
@@ -228,12 +257,12 @@ impl Identity {
         p.use_authority_key_identifier_extension = true;
         set_validity(&mut p, CERT_DAYS);
         p.serial_number = Some(random_serial());
-        let issuer = Issuer::new(ca_params(), &self.ca_key);
+        let issuer = Issuer::new(ca_params(self.purpose), &self.ca_key);
         let cert = p.signed_by(&self.key, &issuer).context("Server-Zertifikat")?;
         write_atomic(&self.dir.join("tls.crt"), cert.pem().as_bytes()).context("tls.crt schreiben")?;
         let issued = Issued { names: names.to_vec(), issued: now_secs() };
         write_atomic(&self.dir.join("tls.json"), &serde_json::to_vec_pretty(&issued)?).context("tls.json schreiben")?;
-        log::info!("Home Assistant: neues Zertifikat für {}", names.join(", "));
+        log::info!("{}: neues Zertifikat für {}", if self.purpose == Purpose::Parents { "HTTPS" } else { "Home Assistant" }, names.join(", "));
         Ok((cert.der().clone(), issued))
     }
 
@@ -313,7 +342,7 @@ mod tests {
     #[test]
     fn key_stays_when_the_address_changes() {
         let dir = temp_dir("tls");
-        let first = Identity::load(&dir, wanted_names("box", &["192.168.1.5".parse().unwrap()])).unwrap();
+        let first = Identity::load(&dir, wanted_names("box", &["192.168.1.5".parse().unwrap()]), Purpose::HomeAssistant).unwrap();
         assert_eq!(first.fingerprint.len(), 64);
         assert!(first.fingerprint.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
         assert!(first.ca_pem().starts_with("-----BEGIN CERTIFICATE-----"));
@@ -321,7 +350,7 @@ mod tests {
         let names = wanted_names("box", &["192.168.1.9".parse().unwrap()]);
         assert!(first.refresh(&names).unwrap());
         assert!(!first.refresh(&names).unwrap());
-        let again = Identity::load(&dir, names).unwrap();
+        let again = Identity::load(&dir, names, Purpose::HomeAssistant).unwrap();
         assert_eq!(again.fingerprint, first.fingerprint);
         assert_eq!(again.ca_pem(), first.ca_pem());
         assert_eq!(grouped(&again.fingerprint).len(), 64 + 15);
@@ -331,7 +360,7 @@ mod tests {
     #[test]
     fn certificate_is_read_back() {
         let dir = temp_dir("pem");
-        let id = Identity::load(&dir, wanted_names("box", &[])).unwrap();
+        let id = Identity::load(&dir, wanted_names("box", &[]), Purpose::HomeAssistant).unwrap();
         let pem = std::fs::read_to_string(dir.join("tls.crt")).unwrap();
         let der = pem_to_der(&pem).unwrap();
         assert!(der.len() > 200);

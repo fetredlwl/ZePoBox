@@ -59,9 +59,9 @@ impl App {
         }
         self.speech.pending += 1;
         let gong = c.gong && matches!(kind, Kind::Parents | Kind::Auto);
-        let (simulated, tx) = (self.config.simulate, self.internal.clone());
+        let (simulated, tx, http) = (self.config.simulate, self.internal.clone(), self.http.clone());
         tokio::spawn(async move {
-            crate::sprache::say(&text, gong, None, simulated).await;
+            crate::sprache::say(&http, &text, gong, simulated).await;
             tokio::time::sleep(Duration::from_millis(400)).await;
             let _ = tx.send(Internal::Spoken);
         });

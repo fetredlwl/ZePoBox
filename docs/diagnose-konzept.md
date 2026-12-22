@@ -80,7 +80,11 @@ Beispiele für Ereignisse (Auswahl, vollständige Liste im Code):
 | Ton | `AUSGANG` (Lautsprecher/Bluetooth), `PW_KNOTEN_FEHLT`, `TON_STILL` (Wiedergabe läuft, aber kein Signal) |
 | Netz | `WLAN_WEG`, `WLAN_DA` (+ Signalstufe), `INTERNET_WEG`, `DNS_FEHLER`, `INTERNET_DA` |
 | System | `UNTERSPANNUNG`, `DROSSELUNG`, `SPEICHER_KNAPP`, `OOM_KILL` (welcher Prozess: ZePoBox/Soloist/mpv), `SD_FEHLER` (Datei-Art), `APP_START`, `APP_ABSTURZ` (Code-Stelle), `UI_HAENGT` (+ ms) |
-| Wartung | `UPDATE` (Schritt, Ergebnis), `NACHTWARTUNG` |
+| WLAN | `WLAN_VERBINDEN` (Ergebnis: ok / Passwort / nicht gefunden / Adresse / kein Empfänger / gesperrt / Zeit), `WPS` (Ergebnis) |
+| Dienste | `DIENST_FEHLER` (welcher Dienst: Spotify, Google-Stimme, Apple, ARD, Radio-Verzeichnis, Podcast, Cover-Suche, GitHub; Art: kein Netz / Zeit / Status + Nummer / Antwort) – nie, wonach gefragt wurde |
+| Ansagen | `ANSAGE_STUMM` (der Ton ließ sich nicht abspielen) |
+| Eltern-Seite | `SEITE_FEHLER` (Datei aus fester Liste, Zeile) – nie die Meldung selbst |
+| Wartung | `UPDATE_GESTARTET`, `UPDATE_ERGEBNIS` (ok / laden / einspielen / zurück zur vorigen Version) |
 
 **Nicht erfasst:** Uhrzeiten, Datum, Titel, Kachel-Nummer, Lautstärke, Spielzeit-Regeln, wer bedient hat.
 
@@ -99,6 +103,27 @@ Fehler sofort die Umstände:
 
 Quellen auf der Box: `/sys/class/thermal`, `vcgencmd get_throttled`, `/proc/meminfo`, `memory.events` der
 eigenen cgroup (`oom_kill`-Zähler), `wpctl status`/PipeWire, NetworkManager, eigener Zustand.
+
+### 2.3 Gerät (seit Format 2)
+
+Eine Zeile `geraet`, bei Änderung und einmal am Tag. Den größten Teil darf nur root lesen: `packaging/bericht.sh`
+misst alle fünf Minuten und legt Zahlen und feste Wörter in `/run/zepobox-geraet` ab; die Box prüft sie gegen feste
+Listen (`src/diagnose/geraet.rs`).
+
+| Feld | Werte |
+|---|---|
+| `breite`, `hoehe`, `hz`, `takt_khz` | Bildmodus, wie er wirklich läuft |
+| `zeichnet` | Grafikeinheit oder Prozessor |
+| `licht`, `licht_max` | Helligkeit in Stufen des Displays |
+| `overlay`, `auto_erkennung` | welches Display-Overlay eingetragen ist; ob das System das Display selbst sucht |
+| `dsi_fehler`, `grafik_fehler`, `usb_getrennt`, `firmware_fehlt`, `karte_fehler` | Anzahl der Kernel-Meldungen dieser Art seit dem Hochfahren |
+| `wlan_empfaenger`, `wlan_treiber`, `wlan_anschluss`, `funk_gesperrt` | Anzahl, Bauart (feste Liste), USB oder eingebaut |
+| `wlan_abgelehnt`, `wlan_abbrueche`, `dienst_neustarts` | Anzahl seit dem Hochfahren |
+
+**Abgleich vom 22.12.2026:** Die letzten Display- und WLAN-Probleme ließen sich nur mit der Textdatei von der
+SD-Karte (`zepobox-bericht.txt`) klären; in der Diagnose stand davon fast nichts. Diese Zeile schließt die Lücke. Was
+sie weiterhin nicht sieht: ob das Bild für das Auge flackert. Dafür gibt es „Problem jetzt melden“ › Display. Und ohne
+WLAN kann die Box nichts senden; bis dahin hilft die Textdatei auf der Karte.
 
 ## 3. Befunde: Probleme erkennen und Ursachen zuordnen
 
@@ -144,6 +169,10 @@ Jede Selbstheilung wird als Ereignis `HEILUNG` mit Ergebnis (`geholfen` ja/nein,
 welche Maßnahmen wirken, und kann unwirksame ersetzen.
 
 ### 3.3 Weitere Bereiche
+
+Seit Format 2 dazu: `ANZEIGE_FEHLER` (der Kernel meldet Fehler am Display), `WLAN_VERBINDEN_FEHLER`,
+`DIENST_GESTOERT` (derselbe Dienst versagt dreimal in 30 Minuten, obwohl das Internet geht), `ANSAGE_STUMM`,
+`SEITE_FEHLER`, `UPDATE_FEHLER`.
 
 Nach demselben Muster, später: Podcasts/ARD/Radio (mpv: Start, Puffern, Abbruch, HTTP-Klasse), Bluetooth (Trennung,
 Lautstärke gekappt), WLAN (Abbrüche, Signal), Oberfläche (hängt, Startzeit), Updates, Home Assistant.
@@ -205,6 +234,11 @@ liest eine oder mehrere Diagnose-Dateien und schreibt einen Bericht:
 - **Selbstheilung**: Erfolgsquote je Maßnahme,
 - **Lücken**: Anteil `UNKLAR`, neue Abdrücke von Soloist/mpv,
 - **Vergleich vorher/nachher** nach einem Update.
+
+**Jeden Tag von selbst:** `tools/diagnose-abholen.ps1 -Automatisch` holt neue Berichte ab, wertet sie ohne Nachfrage aus
+und schreibt den Bericht nach `dev-data/diagnose-berichte/` (nicht im Repository). Vorher einmal `-Einrichten`: Der
+FTP-Zugang und das Passwort des privaten Schlüssels werden dabei nur für dieses Windows-Konto verschlüsselt (DPAPI)
+gespeichert. Ausgewertete Berichte liegen danach 90 Tage in `$HOME\.zepobox-diagnose\archiv`.
 
 ### 6.2 Ablauf bei einem Problem
 

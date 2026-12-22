@@ -41,9 +41,12 @@ pub fn schluessel_erzeugen(pfad: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn privat_laden(pfad: &Path) -> anyhow::Result<age::pq::Identity> {
+fn privat_laden(pfad: &Path, passwort: Option<String>) -> anyhow::Result<age::pq::Identity> {
     let geheim = std::fs::read(pfad).map_err(|e| anyhow::anyhow!("{}: {e}", pfad.display()))?;
-    let pw = rpassword::prompt_password("Passwort des Schlüssels: ")?;
+    let pw = match passwort {
+        Some(p) => p,
+        None => rpassword::prompt_password("Passwort des Schlüssels: ")?,
+    };
     let id = age::scrypt::Identity::new(SecretString::from(pw));
     let klar = age::decrypt(&id, &geheim).map_err(|_| anyhow::anyhow!("Passwort falsch oder Datei beschädigt"))?;
     let text = String::from_utf8(klar)?;
@@ -77,10 +80,17 @@ pub fn auswerten(args: &[String]) -> anyhow::Result<()> {
     let mut ordner = None;
     let mut schluessel = None;
     let mut ausgabe = None;
+    let mut passwort = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--schluessel" => schluessel = it.next().map(PathBuf::from),
+            // (für die tägliche Auswertung ohne Nachfrage: tools/diagnose-abholen.ps1 schickt es über stdin)
+            "--passwort-stdin" => {
+                let mut zeile = String::new();
+                std::io::stdin().read_line(&mut zeile)?;
+                passwort = Some(zeile.trim_start_matches('\u{feff}').trim_end_matches(['\r', '\n']).to_string());
+            }
             "--ausgabe" => ausgabe = it.next().map(PathBuf::from),
             _ => ordner = Some(PathBuf::from(a)),
         }
@@ -95,7 +105,7 @@ pub fn auswerten(args: &[String]) -> anyhow::Result<()> {
     anyhow::ensure!(!dateien.is_empty(), "Keine Berichte (*.age, *.jsonl) in {}", ordner.display());
     let privat = if dateien.iter().any(|p| p.extension().is_some_and(|e| e == "age")) {
         let s = schluessel.ok_or_else(|| anyhow::anyhow!("Verschlüsselte Berichte: bitte --schluessel DATEI angeben"))?;
-        Some(privat_laden(&s)?)
+        Some(privat_laden(&s, passwort)?)
     } else {
         None
     };
@@ -233,6 +243,8 @@ fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
     let mut start_ms: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut ws_ms = Vec::new();
     let mut meldungen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut geraete: BTreeMap<String, usize> = BTreeMap::new();
+    let mut stoerungen: BTreeMap<String, usize> = BTreeMap::new();
     let mut befunde_je_version: BTreeMap<String, usize> = BTreeMap::new();
     // Von Eltern gemeldet: (Bericht, Lauf, Zeit, Bereich, Ereignisse der 5 Minuten davor)
     let mut gemeldet: Vec<Gemeldet> = Vec::new();
@@ -265,9 +277,14 @@ fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
                         Ereignis::Meldung { von, muster, abdruck } => {
                             *meldungen.entry(format!("{} · {} · {}", name(von), name(muster), abdruck.clone().unwrap_or_default())).or_default() += 1;
                         }
+                        Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } => {
+                            *stoerungen.entry(kurz(e)).or_default() += 1;
+                        }
+                        Ereignis::WlanVerbinden { ergebnis, .. } => *stoerungen.entry(format!("WLAN_VERBINDEN {}", name(ergebnis))).or_default() += 1,
                         _ => {}
                     }
                 }
+                Inhalt::Geraet(g) => *geraete.entry(serde_json::to_string(g).unwrap_or_default()).or_default() += 1,
                 Inhalt::Zustand(zu) => alle_zustaende.push(zu.clone()),
                 _ => {}
             }
@@ -332,6 +349,21 @@ fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
     for (v, n) in &versionen {
         let bf = befunde_je_version.get(v).copied().unwrap_or(0);
         let _ = writeln!(o, "| {v} | {n} | {bf} | {:.1} |", bf as f64 / (*n).max(1) as f64);
+    }
+
+    if !geraete.is_empty() {
+        let _ = writeln!(o, "\n## Geräte (Anzeige, WLAN-Empfänger, Meldungen des Kernels)\n");
+        for (g, n) in &geraete {
+            let _ = writeln!(o, "- {n} × `{g}`");
+        }
+    }
+    if !stoerungen.is_empty() {
+        let _ = writeln!(o, "\n## Dienste, Eltern-Seite, WLAN, Updates\n");
+        let mut s: Vec<_> = stoerungen.iter().collect();
+        s.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+        for (k, n) in s.iter().take(40) {
+            let _ = writeln!(o, "- {n} × {k}");
+        }
     }
 
     let _ = writeln!(o, "\n## Zusammenhänge\n");
@@ -448,6 +480,38 @@ mod tests {
         assert!(o.contains("| SPOTIFY_ABSTURZ | 1 | SPEICHER 100 %"));
         assert!(o.contains("OOM_KILL anzahl=1"));
         assert!(o.contains("Code – / Signal 9: 1"));
+    }
+
+    #[test]
+    fn geraet_und_stoerungen_im_bericht() {
+        let text = [
+            r#"{"lauf":1,"t":0,"art":"kopf","v":2,"version":"c392d72","board":"pi3","display":"ws-43","mupihat":true}"#,
+            r#"{"lauf":1,"t":30000,"art":"geraet","breite":800,"hoehe":480,"hz":60,"zeichnet":"grafikeinheit","overlay":"waveshare","dsi_fehler":0}"#,
+            r#"{"lauf":1,"t":40000,"art":"ereignis","e":"DIENST_FEHLER","dienst":"google_stimme","was":"status","status":403}"#,
+            r#"{"lauf":1,"t":41000,"art":"ereignis","e":"WLAN_VERBINDEN","ergebnis":"passwort","ms":9000}"#,
+            r#"{"lauf":1,"t":42000,"art":"ereignis","e":"SEITE_FEHLER","stelle":"app","zeile":120}"#,
+        ];
+        let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
+        let o = bericht(&[Bericht { name: "c.age".into(), zeilen, verworfen: 0 }], 0);
+        assert!(o.contains("- 1 × `{\"breite\":800,\"hoehe\":480,\"hz\":60"));
+        assert!(o.contains("DIENST_FEHLER") && o.contains("dienst=google_stimme") && o.contains("status=403"));
+        assert!(o.contains("- 1 × WLAN_VERBINDEN passwort"));
+        // Texte, wo keine sein dürfen
+        assert!(pruefen(r#"{"lauf":1,"t":1,"art":"geraet","overlay":"Leas Display"}"#).is_none());
+        assert!(pruefen(r#"{"lauf":1,"t":1,"art":"ereignis","e":"DIENST_FEHLER","dienst":"google_stimme","was":"status","text":"Gute Nacht"}"#).is_none());
+    }
+
+    #[test]
+    fn schluessel_mit_passwort_ohne_nachfrage() {
+        let pfad = std::env::temp_dir().join(format!("zepobox-schluessel-{}.age", crate::auth::random_token()));
+        let privat = age::pq::Identity::generate();
+        let mut r = age::scrypt::Recipient::new(SecretString::from("Erfundenes Paßwort 1".to_string()));
+        r.set_work_factor(2);
+        std::fs::write(&pfad, age::encrypt(&r, privat.to_string().expose_secret().as_bytes()).unwrap()).unwrap();
+        let geladen = privat_laden(&pfad, Some("Erfundenes Paßwort 1".into())).unwrap();
+        assert_eq!(geladen.to_public().to_string(), privat.to_public().to_string());
+        assert!(privat_laden(&pfad, Some("falsch".into())).is_err());
+        std::fs::remove_file(&pfad).unwrap();
     }
 
     #[test]

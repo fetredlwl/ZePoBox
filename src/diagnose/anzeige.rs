@@ -28,6 +28,12 @@ pub fn befund_text(b: Befund) -> (&'static str, &'static str) {
         Befund::UnsauberBeendet => ("Box wurde nicht sauber beendet", "Absturz, zu wenig Speicher oder Strom weg (z. B. Stecker gezogen)."),
         Befund::UiHaengt => ("Display reagierte kurz nicht", "Die Oberfläche hing länger als eine Sekunde."),
         Befund::SdFehler => ("Speicherkarte: Schreiben ging nicht", "Bitte die SD-Karte prüfen oder ersetzen."),
+        Befund::AnzeigeFehler => ("Fehler am Display", "Das System meldet Fehler mit dem Display. Flackert oder verwischt das Bild? Dann bitte melden."),
+        Befund::WlanVerbindenFehler => ("WLAN: Verbinden ging nicht", "Am Display noch einmal versuchen (lange auf das WLAN-Zeichen drücken)."),
+        Befund::DienstGestoert => ("Ein Dienst im Internet antwortete nicht", "Suche, Ansagen oder Folgenlisten gingen zeitweise nicht. Oft hilft Abwarten."),
+        Befund::AnsageStumm => ("Ansage war nicht zu hören", "Die Box konnte eine Ansage nicht abspielen."),
+        Befund::SeiteFehler => ("Fehler auf der Eltern-Seite", "Ein Teil der Seite ist auf einen Programmfehler gelaufen. Die Stelle ist im Bericht vermerkt."),
+        Befund::UpdateFehler => ("Update hat nicht geklappt", "Die Box läuft mit der vorigen Version weiter. Später noch einmal versuchen."),
     }
 }
 
@@ -50,6 +56,11 @@ pub fn ursache_text(u: Ursache) -> &'static str {
         Ursache::TonAusgang => "Tonausgabe gestört.",
         Ursache::SdKarte => "Problem mit der Speicherkarte.",
         Ursache::Programmfehler => "Fehler im Programm der ZePoBox.",
+        Ursache::FalschesPasswort => "Das WLAN-Passwort stimmte nicht.",
+        Ursache::NichtGefunden => "Das WLAN war nicht zu finden (zu weit weg oder ausgeschaltet).",
+        Ursache::KeinEmpfaenger => "Kein WLAN-Empfänger bereit. Steckt der WLAN-Stick fest?",
+        Ursache::Gegenstelle => "Der Dienst hat Fehler geschickt.",
+        Ursache::AnzeigeTreiber => "Der Treiber des Displays meldet Fehler.",
         Ursache::Unklar => "Ursache noch unbekannt.",
     }
 }
@@ -98,6 +109,9 @@ pub fn uebersicht(z: Option<&Zustand>, tage: &[String], config: &Config, zuletzt
         // Wiedergabe
         let n = zaehle(&|b| matches!(b, Befund::StoppUnerwartet | Befund::StartOhneTon | Befund::WiedergabeFehler | Befund::TonStumm | Befund::MpvAbsturz));
         liste.push(ampel("Wiedergabe", stufe(n, 3), &if n == 0 { "Keine Probleme heute.".into() } else { format!("Heute {} gehakt.", mal(n)) }));
+        // Display
+        let n = zaehle(&|b| b == Befund::AnzeigeFehler);
+        liste.push(if n == 0 { ampel("Display", "gruen", "Keine Fehler gemeldet.") } else { ampel("Display", "gelb", "Das System meldet Fehler mit dem Display.") });
         // Netz
         let weg = ereignisse(&|e| matches!(e, Ereignis::WlanWeg | Ereignis::InternetWeg));
         liste.push(if !z.netz.wlan {
@@ -135,7 +149,7 @@ pub fn uebersicht(z: Option<&Zustand>, tage: &[String], config: &Config, zuletzt
             Some(m) => ampel("Arbeitsspeicher", "gruen", &format!("{m} MB frei")),
         });
         // Programm
-        let n = zaehle(&|b| matches!(b, Befund::Panik | Befund::UnsauberBeendet | Befund::UiHaengt | Befund::SdFehler));
+        let n = zaehle(&|b| matches!(b, Befund::Panik | Befund::UnsauberBeendet | Befund::UiHaengt | Befund::SdFehler | Befund::SeiteFehler | Befund::UpdateFehler));
         liste.push(ampel("Programm & Speicherkarte", stufe(n, 2), &if n == 0 { "Keine Probleme heute.".into() } else { format!("Heute {} ein Problem.", mal(n)) }));
     }
 

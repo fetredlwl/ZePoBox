@@ -20,6 +20,7 @@ mod episodes;
 mod ha;
 mod headless;
 mod history;
+mod https;
 mod import;
 mod media;
 mod mpv;
@@ -118,6 +119,8 @@ fn main() -> anyhow::Result<()> {
     // Home Assistant (eigener HTTPS-Port, nur wenn die Eltern es einschalten)
     let ha = ha::Ha::new(config.clone(), shared.clone(), remote_tx.clone(), bt.clone(), episodes::http_client(), handle.clone(), suche.clone());
     runtime.spawn(ha.clone().run());
+    // Verschlüsselte Eltern-Seite (eigenes Zertifikat der Box oder ein hochgeladenes)
+    let https = https::Https::new(&config);
     let web_state = std::sync::Arc::new(web::Web {
         auth: auth.clone(),
         shared: shared.clone(),
@@ -129,7 +132,9 @@ fn main() -> anyhow::Result<()> {
         media_lock,
         suche: suche.clone(),
         ha: ha.clone(),
+        https: https.clone(),
     });
+    runtime.spawn(https.clone().serve(web::router(web_state.clone())));
     runtime.spawn(spotify_sync::run(web_state.clone()));
     runtime.spawn(web::serve(web_state, config.web.port));
     runtime.spawn(diagnose::laufen(config.clone(), shared.clone()));
@@ -142,7 +147,7 @@ fn main() -> anyhow::Result<()> {
             std::process::exit(0);
         }
     });
-    let links = app::Links { auth, shared, remote: remote_rx, net, bt, ha, suche };
+    let links = app::Links { auth, shared, remote: remote_rx, net, bt, ha, suche, https };
     runtime.spawn(app::run(config, handle, command_rx, command_tx, links));
     // Diagnose: Herzschlag der Oberfläche (hängt sie, merkt es der Wächter)
     let herz = slint::Timer::default();

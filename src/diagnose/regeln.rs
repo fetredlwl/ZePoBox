@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use super::ereignis::{Befund, Ereignis, Grund, Massnahme, Quelle, Sicher, SpotifyZ, Ursache, Zustand};
+use super::ereignis::{Befund, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Massnahme, Quelle, Sicher, SpotifyZ, UpdateErgebnis, Ursache, WlanErgebnis, Zustand};
 
 /// Ein Stopp innerhalb dieser Zeit nach einer Bedienung oder einem bekannten Grund ist erwartet
 const ERWARTET_MS: u64 = 5_000;
@@ -18,6 +18,9 @@ const STUMM_MS: u64 = 12_000;
 const HEILUNG_MAX_MS: u64 = 60_000;
 /// So viele Ereignisse bleiben für die Ursachensuche im Speicher
 const MERKEN: usize = 200;
+/// So oft muss ein Dienst in dieser Zeit versagen, damit es ein Befund ist (einmal kann immer etwas haken)
+const DIENST_ANZAHL: usize = 3;
+const DIENST_ZEIT_MS: u64 = 30 * 60_000;
 /// Gleicher Befund innerhalb dieser Zeit: nur zählen
 pub const WIEDERHOLT_MS: u64 = 60_000;
 
@@ -62,6 +65,8 @@ pub struct Beobachter {
     spotify: SpotifyZ,
     /// Selbstheilung, deren Erfolg noch offen ist
     heilung: Option<(u64, Befund, Massnahme)>,
+    dienste: Vec<(u64, Dienst)>,
+    anzeige_gemeldet: bool,
     /// Der Zustand wurde schon einmal gemessen (vorher sagt „kein WLAN“ nichts)
     pub gemessen: bool,
 }
@@ -154,6 +159,32 @@ impl Beobachter {
             Ereignis::AppStart { vorher: super::ereignis::Vorher::Unsauber } => self.melde(&mut r, Befund::UnsauberBeendet, None, t, z),
             Ereignis::UiHaengt { .. } => self.melde(&mut r, Befund::UiHaengt, None, t, z),
             Ereignis::SdFehler { .. } => self.melde(&mut r, Befund::SdFehler, None, t, z),
+            Ereignis::WlanVerbinden { ergebnis, .. } => {
+                let u = match ergebnis {
+                    WlanErgebnis::Ok => return r,
+                    WlanErgebnis::Passwort => Ursache::FalschesPasswort,
+                    WlanErgebnis::NichtGefunden => Ursache::NichtGefunden,
+                    WlanErgebnis::KeinEmpfaenger | WlanErgebnis::Gesperrt => Ursache::KeinEmpfaenger,
+                    WlanErgebnis::Adresse | WlanErgebnis::Zeit | WlanErgebnis::Sonstiges => Ursache::Unklar,
+                };
+                self.melde_als(&mut r, Befund::WlanVerbindenFehler, u, t);
+            }
+            // (ohne Internet versagt jeder Dienst: das steht schon als INTERNET_WEG da)
+            Ereignis::DienstFehler { dienst, was, .. } if z.netz.internet == Some(true) && *was != DienstFehlerArt::KeinNetz => {
+                self.dienste.retain(|(t0, _)| t.saturating_sub(*t0) < DIENST_ZEIT_MS);
+                self.dienste.push((t, *dienst));
+                if self.dienste.iter().filter(|(_, d)| d == dienst).count() >= DIENST_ANZAHL {
+                    self.dienste.retain(|(_, d)| d != dienst);
+                    self.melde_als(&mut r, Befund::DienstGestoert, Ursache::Gegenstelle, t);
+                }
+            }
+            Ereignis::AnsageStumm => self.melde_als(&mut r, Befund::AnsageStumm, Ursache::TonAusgang, t),
+            Ereignis::SeiteFehler { .. } => self.melde_als(&mut r, Befund::SeiteFehler, Ursache::Programmfehler, t),
+            Ereignis::UpdateErgebnis { ergebnis } => match ergebnis {
+                UpdateErgebnis::Ok => {}
+                UpdateErgebnis::Laden => self.melde_als(&mut r, Befund::UpdateFehler, Ursache::KeinInternet, t),
+                UpdateErgebnis::Einspielen | UpdateErgebnis::Zurueck => self.melde_als(&mut r, Befund::UpdateFehler, Ursache::Programmfehler, t),
+            },
             _ => {}
         }
         r
@@ -249,6 +280,23 @@ impl Beobachter {
     /// Gab es kurz vor `t` einen bekannten Grund für einen Stopp?
     fn grund(&self, t: u64) -> Option<Grund> {
         self.bedient.filter(|(tb, _)| t.saturating_sub(*tb) <= ERWARTET_MS || *tb > t).map(|(_, g)| g)
+    }
+
+    /// Neuer Stand des Geräts: meldet der Kernel Fehler am Display (einmal je Programmstart)?
+    /// (`grafik_fehler` nicht: Dazu zählen auch harmlose Meldungen, z. B. über den leeren HDMI-Anschluss)
+    pub fn geraet(&mut self, t: u64, g: &Geraet) -> Ergebnis {
+        let mut r = Ergebnis::default();
+        if !self.anzeige_gemeldet && g.dsi_fehler.is_some_and(|n| n > 0) {
+            self.anzeige_gemeldet = true;
+            self.melde_als(&mut r, Befund::AnzeigeFehler, Ursache::AnzeigeTreiber, t);
+        }
+        r
+    }
+
+    /// Befund, dessen Ursache schon feststeht
+    fn melde_als(&mut self, r: &mut Ergebnis, b: Befund, ursache: Ursache, t: u64) {
+        let sicher = if ursache == Ursache::Unklar { Sicher::Unklar } else { Sicher::Hoch };
+        r.befunde.push(Neu { b, ursache, sicher, quelle: None, vorher_ab_t: t.saturating_sub(60_000) });
     }
 
     fn melde(&mut self, r: &mut Ergebnis, b: Befund, quelle: Option<Quelle>, t: u64, z: &Zustand) {
@@ -365,6 +413,34 @@ mod tests {
         let r = b.tick(603_100, &z);
         assert_eq!(befunde(&r), vec![Befund::StoppUnerwartet]);
         assert_eq!(r.befunde[0].ursache, Ursache::Unklar);
+    }
+
+    #[test]
+    fn dienste_wlan_update_und_anzeige() {
+        use crate::diagnose::ereignis::Stelle;
+        let mut b = Beobachter::default();
+        let z = z();
+        let kaputt = Ereignis::DienstFehler { dienst: Dienst::GoogleStimme, was: DienstFehlerArt::Status, status: Some(403) };
+        // einmal oder zweimal ist noch nichts, dreimal in einer halben Stunde schon; danach zählt es neu
+        assert!(b.ereignis(0, &kaputt, &z).befunde.is_empty());
+        assert!(b.ereignis(1_000, &kaputt, &z).befunde.is_empty());
+        assert_eq!(befunde(&b.ereignis(2_000, &kaputt, &z)), [Befund::DienstGestoert]);
+        assert!(b.ereignis(3_000, &kaputt, &z).befunde.is_empty());
+        // ohne Internet versagt alles: kein Befund über den Dienst
+        let ohne = Zustand { netz: Netz { wlan: true, internet: Some(false), ..Netz::default() }, ..Zustand::default() };
+        for t in 0..5 {
+            assert!(b.ereignis(10_000 + t, &kaputt, &ohne).befunde.is_empty());
+        }
+        let r = b.ereignis(20_000, &Ereignis::WlanVerbinden { ergebnis: WlanErgebnis::Passwort, ms: 9_000 }, &z);
+        assert_eq!((r.befunde[0].b, r.befunde[0].ursache), (Befund::WlanVerbindenFehler, Ursache::FalschesPasswort));
+        assert!(b.ereignis(20_000, &Ereignis::WlanVerbinden { ergebnis: WlanErgebnis::Ok, ms: 9_000 }, &z).befunde.is_empty());
+        assert!(b.ereignis(21_000, &Ereignis::UpdateErgebnis { ergebnis: UpdateErgebnis::Ok }, &z).befunde.is_empty());
+        assert_eq!(befunde(&b.ereignis(21_000, &Ereignis::UpdateErgebnis { ergebnis: UpdateErgebnis::Zurueck }, &z)), [Befund::UpdateFehler]);
+        assert_eq!(befunde(&b.ereignis(22_000, &Ereignis::SeiteFehler { stelle: Stelle::App, zeile: Some(12) }, &z)), [Befund::SeiteFehler]);
+        // Anzeige: nur einmal je Programmstart
+        assert!(b.geraet(23_000, &Geraet { dsi_fehler: Some(0), ..Geraet::default() }).befunde.is_empty());
+        assert_eq!(befunde(&b.geraet(24_000, &Geraet { dsi_fehler: Some(1), ..Geraet::default() })), [Befund::AnzeigeFehler]);
+        assert!(b.geraet(25_000, &Geraet { dsi_fehler: Some(2), ..Geraet::default() }).befunde.is_empty());
     }
 
     #[test]

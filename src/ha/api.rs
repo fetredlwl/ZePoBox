@@ -656,6 +656,7 @@ async fn speak(State(ha): Ctx, headers: HeaderMap, bytes: Bytes) -> Answer {
     if crate::sprache::speaking() {
         return Err(ApiError::new(409, "provider_unavailable", "The box is speaking already"));
     }
+    crate::sprache::prepare(&ha.http, &text, ha.config.simulate).await.map_err(|e| ApiError::new(503, "provider_unavailable", e))?;
     log::info!("Home Assistant „{}“: Ansage ({} Zeichen)", client.client_name, text.chars().count());
     let _ = ha.remote.send(Remote::Say(text));
     accepted()
@@ -828,18 +829,13 @@ fn announce(ha: &Ha) -> Option<tokio::process::Child> {
 
 /// Nimmt Verbindungen an, bis der Server gestoppt wird (die Aufgabe wird dann abgebrochen)
 pub async fn serve(ha: Arc<Ha>, listener: tokio::net::TcpListener, identity: Arc<tls::Identity>) {
-    let config = match rustls::ServerConfig::builder_with_provider(tls::provider()).with_safe_default_protocol_versions() {
-        Ok(b) => {
-            let mut c = b.with_no_client_auth().with_cert_resolver(identity.resolver());
-            c.alpn_protocols = vec![b"http/1.1".to_vec()];
-            c
-        }
+    let acceptor = match crate::https::acceptor(identity.resolver()) {
+        Ok(a) => a,
         Err(e) => {
             log::error!("Home Assistant: TLS: {e}");
             return;
         }
     };
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let router = router(ha.clone());
     let slots = Arc::new(tokio::sync::Semaphore::new(16));
     let mut conns = tokio::task::JoinSet::new();
@@ -859,14 +855,7 @@ pub async fn serve(ha: Arc<Ha>, listener: tokio::net::TcpListener, identity: Arc
                 let (acceptor, router) = (acceptor.clone(), router.clone());
                 conns.spawn(async move {
                     let _slot = slot;
-                    let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)).await else { return };
-                    let service = hyper_util::service::TowerToHyperService::new(router.layer(Extension(Peer(peer))));
-                    let conn = hyper::server::conn::http1::Builder::new()
-                        .timer(hyper_util::rt::TokioTimer::new())
-                        .header_read_timeout(Duration::from_secs(10))
-                        .serve_connection(hyper_util::rt::TokioIo::new(tls), service);
-                    // (eine Verbindung lebt höchstens 10 Minuten; Home Assistant baut dann eine neue auf)
-                    let _ = tokio::time::timeout(Duration::from_secs(600), conn).await;
+                    crate::https::connection(acceptor, stream, router.layer(Extension(Peer(peer)))).await;
                 });
             }
             _ = tick.tick() => {
@@ -1173,7 +1162,7 @@ mod tests {
     #[tokio::test]
     async fn pairing_over_real_tls() {
         let (ha, _rx) = test_ha("tls");
-        let identity = Arc::new(tls::Identity::load(&ha.dir, tls::wanted_names("box", &[])).unwrap());
+        let identity = Arc::new(tls::Identity::load(&ha.dir, tls::wanted_names("box", &[]), tls::Purpose::HomeAssistant).unwrap());
         *ha.identity.write().unwrap() = Some(identity.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

@@ -168,6 +168,7 @@ pub struct App {
     shared: Shared,
     last_volume_guard: Instant,
     ha: Arc<Ha>,
+    https: Arc<crate::https::Https>,
     /// Von Home Assistant gewünscht: die Folgen werden noch geladen, dann die neueste spielen
     pending_play: Option<String>,
     /// Einrichtungsassistent (neue Box)
@@ -194,6 +195,7 @@ pub struct Links {
     pub bt: Bt,
     pub ha: Arc<Ha>,
     pub suche: Arc<crate::suche::Suche>,
+    pub https: Arc<crate::https::Https>,
 }
 
 /// Was die Hauptschleife abhört
@@ -205,7 +207,7 @@ struct Inbox {
 }
 
 fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
-    let Links { auth, shared, remote, net, bt, ha, suche } = links;
+    let Links { auth, shared, remote, net, bt, ha, suche, https } = links;
     let media = MediaList::load(&config.media_file()).unwrap_or_else(|e| {
         log::error!("Medienliste: {e:#}");
         MediaList::default()
@@ -283,6 +285,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         shared,
         last_volume_guard: Instant::now(),
         ha,
+        https,
         pending_play: None,
         wizard: Wizard::new(setup),
         playtime,

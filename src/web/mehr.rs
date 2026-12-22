@@ -9,24 +9,13 @@ use super::*;
 
 // ---------- Sprachausgabe ----------
 
-/// Stimmen (und welche geladen sind); die Einstellungen selbst stehen in `/api/settings`
+/// Texte ab Werk; die Einstellungen selbst stehen in `/api/settings`
 pub async fn get_speech(State(web): Ctx, headers: HeaderMap) -> Response {
     if let Err(r) = guard(&web, &headers, false) {
         return r;
     }
-    let dir = web.config.voice_dir();
-    let voices: Vec<Value> = crate::sprache::VOICES
-        .iter()
-        .map(|v| {
-            let mut out = serde_json::to_value(v).unwrap_or_default();
-            out["installed"] = json!(crate::sprache::installed(&dir, v.key));
-            out
-        })
-        .collect();
     let texts = crate::config::SpeechConfig::default();
     Json(json!({
-        "voices": voices,
-        "job": crate::sprache::job(),
         "displayTexts": crate::config::DisplayTexts::standard(),
         "standard": { "rest": crate::config::SpeechConfig::REST, "bedtime": crate::config::SpeechConfig::BEDTIME, "sleep": crate::config::SpeechConfig::SLEEP, "templates": texts.templates },
     }))
@@ -34,50 +23,29 @@ pub async fn get_speech(State(web): Ctx, headers: HeaderMap) -> Response {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "lowercase")]
-pub enum SpeechBody {
-    Load { voice: String },
-    Remove { voice: String },
-    /// Hörprobe auf der Box (`voice` leer: die eingebaute Stimme, fehlt sie: die eingestellte)
-    Try {
-        text: String,
-        #[serde(default)]
-        voice: Option<String>,
-    },
+pub struct SpeechBody {
+    text: String,
 }
 
-pub async fn speech_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<SpeechBody>) -> Response {
+/// Probe auf der Box
+pub async fn try_speech(State(web): Ctx, headers: HeaderMap, Json(b): Json<SpeechBody>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
-    let dir = web.config.voice_dir();
-    match b {
-        SpeechBody::Load { voice } => match crate::sprache::load(web.http.clone(), dir, &voice, web.config.simulate) {
-            Ok(()) => ok(),
-            Err(e) => fail(StatusCode::CONFLICT, e),
-        },
-        SpeechBody::Remove { voice } => {
-            if crate::sprache::speaking() {
-                return fail(StatusCode::CONFLICT, "Die Box spricht gerade. Gleich noch einmal versuchen.");
-            }
-            if crate::sprache::remove(&dir, &voice) { ok() } else { fail(StatusCode::NOT_FOUND, "Diese Stimme ist nicht geladen.") }
-        }
-        SpeechBody::Try { text, voice } => {
-            let text = crate::ha::clean_text(&text, 300, false);
-            if text.is_empty() {
-                return bad("Bitte einen Text eingeben.");
-            }
-            if voice.as_deref().is_some_and(|v| !v.is_empty() && !crate::sprache::installed(&dir, v)) {
-                return bad("Diese Stimme ist nicht geladen.");
-            }
-            if crate::sprache::speaking() {
-                return fail(StatusCode::CONFLICT, "Die Box spricht gerade. Gleich noch einmal versuchen.");
-            }
-            let simulated = web.config.simulate;
-            tokio::spawn(async move { crate::sprache::say(&text, false, voice.as_deref(), simulated).await });
-            ok()
-        }
+    let text = crate::ha::clean_text(&b.text, 300, false);
+    if text.is_empty() {
+        return bad("Bitte einen Text eingeben.");
     }
+    if crate::sprache::speaking() {
+        return fail(StatusCode::CONFLICT, "Die Box spricht gerade. Gleich noch einmal versuchen.");
+    }
+    let simulated = web.config.simulate;
+    if let Err(e) = crate::sprache::prepare(&web.http, &text, simulated).await {
+        return fail(StatusCode::BAD_GATEWAY, e);
+    }
+    let http = web.http.clone();
+    tokio::spawn(async move { crate::sprache::say(&http, &text, false, simulated).await });
+    ok()
 }
 
 // ---------- Eigene Cover ----------

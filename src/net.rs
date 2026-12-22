@@ -419,6 +419,18 @@ impl Net {
 
     /// Mit einem Netz verbinden (neu, oder ein gespeichertes mit neuem Passwort)
     pub async fn connect(&self, ssid: &str, password: &str, secured: bool, saved: Option<&str>) -> anyhow::Result<()> {
+        let start = std::time::Instant::now();
+        let result = self.try_connect(ssid, password, secured, saved).await;
+        // (für die Diagnose nur, woran es lag – nie Name oder Passwort)
+        let ergebnis = match &result {
+            Ok(()) => crate::diagnose::ereignis::WlanErgebnis::Ok,
+            Err(e) => crate::diagnose::geraet::wlan_ergebnis(&format!("{e:#}")),
+        };
+        crate::diagnose::ereignis(crate::diagnose::ereignis::Ereignis::WlanVerbinden { ergebnis, ms: start.elapsed().as_millis() as u64 });
+        result
+    }
+
+    async fn try_connect(&self, ssid: &str, password: &str, secured: bool, saved: Option<&str>) -> anyhow::Result<()> {
         if !valid_ssid(ssid) || !valid_password(password, secured) {
             anyhow::bail!("Name oder Passwort ungültig");
         }

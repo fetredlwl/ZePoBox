@@ -65,33 +65,23 @@ KAS → Tools → Logfiles (bzw. Einstellungen der Domain/Subdomain):
 ## 7. Abholen und auswerten (auf deinem PC)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\diagnose-abholen.ps1 -Server <FTP-Server aus dem KAS>
+powershell -ExecutionPolicy Bypass -File tools\diagnose-abholen.ps1 -Einrichten
 ```
 
-Beim ersten Mal fragt es nach dem FTP-Zugang aus Schritt 6. Es holt alle Berichte, löscht sie danach auf dem
-Webspace, entschlüsselt sie (Passphrase aus Schritt 1) und schreibt `$HOME\.zepobox-diagnose\bericht.md`.
+Das fragt einmal nach dem FTP-Server aus dem KAS, dem FTP-Zugang aus Schritt 6 und der Passphrase aus Schritt 1
+und merkt sich alles verschlüsselt für dein Windows-Konto. Danach geht es ohne Nachfrage, auch als tägliche Aufgabe:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\diagnose-abholen.ps1 -Automatisch
+```
+
+Es holt alle Berichte, löscht sie danach auf dem
+Webspace, entschlüsselt sie und schreibt den Bericht (mit `-Automatisch` nach `dev-data\diagnose-berichte`, sonst
+`$HOME\.zepobox-diagnose\bericht.md`).
 Jede Zeile wird dabei streng geprüft: Was nicht genau dem Format entspricht, wird verworfen.
 
-Diese Datei `bericht.md` kann für die automatische Verbesserung der Software weitergegeben werden. Sie enthält
+Der Bericht kann für die automatische Verbesserung der Software weitergegeben werden. Sie enthält
 nur Fehler-Nummern, Abläufe und Häufigkeiten.
-
-## Rücksprung für Spotify (`spotify.html`)
-
-Zum Verbinden des Spotify-Kontos (Smart-Sync) verlangt Spotify eine https-Adresse, zu der es nach dem
-„Zustimmen“ zurückspringt. Die Eltern-Seite der Box läuft aber ohne https im Heimnetz. Darum liegt auf dem
-Webspace zusätzlich `spotify.html`: eine Seite ohne Speicher und ohne Nachladen. Sie liest die Antwort aus der
-Adresse und leitet den Browser sofort zur Box weiter (deren Adresse steht im `state`; nur Heimnetz-Adressen).
-Geht das nicht, zeigt sie den Text zum Kopieren.
-
-```
-/zepobox-diagnose/web/spotify.html
-/zepobox-diagnose/web/.htaccess        (neue Fassung: erlaubt auch spotify.html)
-```
-
-Prüfen: `https://diagnose.deine-domain.de/spotify.html` zeigt „Fast geschafft – Die Adresse der Box war nicht dabei.“
-
-Datenschutz: Der Code in der Adresse nützt ohne das Client Secret (nur in der Box) niemandem. Die Protokolle
-des Webservers (Abschnitt 5) sollten trotzdem aus sein, weil die Adresse den Code enthält.
 
 ## Was `empfang.php` tut
 

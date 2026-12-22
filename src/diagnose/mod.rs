@@ -14,6 +14,7 @@ pub mod anzeige;
 pub mod auswerten;
 pub mod datei;
 pub mod ereignis;
+pub mod geraet;
 pub mod muster;
 pub mod regeln;
 pub mod senden;
@@ -29,7 +30,7 @@ use crate::player::{EngineKind, SpotifyState};
 use crate::remote::Shared;
 use datei::Ablage;
 use ereignis::{
-    Ausgang, Befund, BefundZeile, DateiArt, Ereignis, Grund, Herkunft, Inhalt, Kopf, Muster, Quelle, SpotifyZ, Vorher, Zaehler, Zeile, Zustand,
+    Ausgang, Befund, BefundZeile, DateiArt, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Herkunft, Inhalt, Kopf, Muster, Quelle, SpotifyZ, Vorher, Zaehler, Zeile, Zustand,
 };
 use regeln::{Beobachter, Ergebnis, Signal};
 
@@ -39,6 +40,8 @@ static D: OnceLock<Diagnose> = OnceLock::new();
 const SCHREIBEN: Duration = Duration::from_secs(60);
 /// Zustand höchstens so oft als eigene Zeile (außer bei wichtigen Änderungen)
 const ZUSTAND_ZEILE: Duration = Duration::from_secs(300);
+/// Stand des Geräts höchstens so oft als eigene Zeile
+const GERAET_ZEILE: Duration = Duration::from_secs(600);
 /// Gleiche Meldung von Soloist/mpv innerhalb dieser Zeit: nur zählen
 const MELDUNG_WIEDERHOLT_MS: u64 = 60_000;
 /// Wenig freier Arbeitsspeicher
@@ -56,6 +59,7 @@ struct Inner {
     beob: Beobachter,
     zustand: Zustand,
     zustand_geschrieben: Option<(Zustand, Instant)>,
+    geraet: Option<(Geraet, Instant)>,
     puffer: Vec<Zeile>,
     sofort: bool,
     zaehler: Zaehler,
@@ -98,6 +102,7 @@ pub fn init(config: &Config) {
             beob: Beobachter::default(),
             zustand: Zustand::default(),
             zustand_geschrieben: None,
+            geraet: None,
             puffer: vec![Zeile { lauf: stand.lauf, t: 0, inhalt: Inhalt::Kopf(kopf) }],
             sofort: false,
             zaehler: Zaehler::default(),
@@ -183,6 +188,17 @@ pub async fn laufen(config: Config, shared: Shared) {
             let snap = shared.read().map(|s| (s.ip.clone(), s.headphones.clone())).unwrap_or_default();
             d.mit(|i, t| d.messung(i, t, m, !snap.0.is_empty(), !snap.1.is_empty(), internet));
         }
+        if n % 60 == 30 {
+            if let Some(g) = geraet::messen() {
+                d.mit(|i, t| d.geraet(i, t, g));
+            }
+            let mut stand = d.ablage.stand();
+            if let Some((zeit, e)) = geraet::update_ergebnis(stand.update) {
+                stand.update = zeit;
+                d.ablage.stand_speichern(&stand);
+                ereignis(Ereignis::UpdateErgebnis { ergebnis: e });
+            }
+        }
         let sofort = d.mit(|i, _| i.sofort).unwrap_or(false);
         if sofort || letztes_schreiben.elapsed() >= SCHREIBEN {
             letztes_schreiben = Instant::now();
@@ -235,6 +251,17 @@ impl Diagnose {
             i.puffer.push(self.zeile(t, Inhalt::Befund(zeile)));
             i.sofort = true;
         }
+    }
+
+    /// Stand des Geräts: beim ersten Mal gleich, danach nur bei Änderung und nicht zu oft
+    fn geraet(&self, i: &mut Inner, t: u64, g: Geraet) {
+        if i.geraet.as_ref().is_some_and(|(alt, at)| *alt == g || at.elapsed() < GERAET_ZEILE) {
+            return;
+        }
+        i.puffer.push(self.zeile(t, Inhalt::Geraet(g.clone())));
+        let r = i.beob.geraet(t, &g);
+        i.geraet = Some((g, Instant::now()));
+        self.ergebnis(i, t, r);
     }
 
     /// Neue Messung: Zustand bilden, Flanken als Ereignisse
@@ -319,6 +346,10 @@ pub fn schreiben() {
         senden::einreihen(&d.ablage, 1);
         let kopf = i.kopf.clone();
         i.puffer.insert(0, d.zeile(t, Inhalt::Kopf(kopf)));
+        // (jeder Tag soll für sich lesbar sein)
+        if let Some((g, _)) = i.geraet.clone() {
+            i.puffer.insert(1, d.zeile(t, Inhalt::Geraet(g)));
+        }
     }
     let zeilen = std::mem::take(&mut i.puffer);
     i.sofort = false;
@@ -344,6 +375,49 @@ pub fn signal(s: Signal) {
             d.ergebnis(i, t, r);
         });
     }
+}
+
+/// Antwort eines Dienstes im Internet: Ein Fehler wird vermerkt (nur welcher Dienst und welche Art), das Ergebnis geht
+/// unverändert weiter
+pub fn dienst<T>(d: Dienst, r: anyhow::Result<T>) -> anyhow::Result<T> {
+    if let Err(e) = &r {
+        match e.chain().find_map(|c| c.downcast_ref::<reqwest::Error>()) {
+            Some(e) => dienst_netz(d, e),
+            None => dienst_fehler(d, DienstFehlerArt::Antwort, None),
+        }
+    }
+    r
+}
+
+pub fn dienst_netz(d: Dienst, e: &reqwest::Error) {
+    let (was, status) = if let Some(s) = e.status() {
+        (DienstFehlerArt::Status, Some(s.as_u16()))
+    } else if e.is_timeout() {
+        (DienstFehlerArt::Zeit, None)
+    } else if e.is_decode() {
+        (DienstFehlerArt::Antwort, None)
+    } else {
+        (DienstFehlerArt::KeinNetz, None)
+    };
+    dienst_fehler(d, was, status);
+}
+
+pub fn dienst_fehler(dienst: Dienst, was: DienstFehlerArt, status: Option<u16>) {
+    ereignis(Ereignis::DienstFehler { dienst, was, status });
+}
+
+/// Programmfehler auf der Eltern-Seite; derselbe höchstens einmal in der Stunde, zusammen höchstens 20 je Programmstart
+/// (sonst füllte eine kaputte Seite die Datei)
+pub fn seite_fehler(stelle: ereignis::Stelle, zeile: Option<u32>) {
+    static GESEHEN: Mutex<Vec<(ereignis::Stelle, Option<u32>, Instant)>> = Mutex::new(Vec::new());
+    {
+        let mut g = GESEHEN.lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() >= 20 || g.iter().any(|(s, z, at)| *s == stelle && *z == zeile && at.elapsed() < Duration::from_secs(3600)) {
+            return;
+        }
+        g.push((stelle, zeile, Instant::now()));
+    }
+    ereignis(Ereignis::SeiteFehler { stelle, zeile });
 }
 
 /// Wer oder was hat bedient (vermeidet falsche „unerwartet gestoppt“)

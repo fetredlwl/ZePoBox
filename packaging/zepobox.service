@@ -14,7 +14,7 @@ SupplementaryGroups=audio video input render gpio
 Environment=XDG_RUNTIME_DIR=/run/user/@UID@
 Environment=RUST_LOG=info
 RuntimeDirectory=zepobox
-# Eltern-Seite auf Port 80 (ohne root)
+# Eltern-Seite auf den Ports 80 und 443 (ohne root)
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 # Schutz: das System ist für die Box nur lesbar, schreiben darf sie nur in ihre eigenen Ordner
 NoNewPrivileges=yes

@@ -97,3 +97,72 @@ nm() { timeout 10 nmcli "$@" 2>&1; }
 
 mv -f "${ZIEL}.neu" "${ZIEL}"
 sync
+
+# ------------------------------------------------------------------------------------------------
+# Für die Diagnose der Box (src/diagnose/geraet.rs): dasselbe nur als Zahlen und feste Wörter, im Arbeitsspeicher.
+# Die Box selbst darf Kernel-Meldungen und den Bildmodus nicht lesen. Keine Namen, keine Adressen.
+GERAET=/run/zepobox-geraet
+KERNEL=$(dmesg 2>/dev/null)
+zaehle() { grep -ciE "$1" <<<"${KERNEL}" || true; }
+
+anzeige_modus() {
+	# „mode: "800x480": 60 27777 800 859 …“ der laufenden Ausgabe: Breite, Höhe, Hz, Pixeltakt in kHz
+	cat /sys/kernel/debug/dri/*/state 2>/dev/null | awk '
+		/^crtc\[/ { an = 0 }
+		/^[ \t]*(enable|active)=1/ { an = 1 }
+		/^[ \t]*mode:/ && an && !fertig {
+			if (match($0, /"[0-9]+x[0-9]+[a-z]*": *[0-9]+ [0-9]+/)) {
+				s = substr($0, RSTART, RLENGTH); gsub(/["x:a-z]/, " ", s); split(s, w, " ")
+				print "breite=" w[1]; print "hoehe=" w[2]; print "hz=" w[3]; print "takt_khz=" w[4]; fertig = 1
+			}
+		}'
+}
+
+overlay() {
+	# (nur Zeilen, die gelten; welches Display, nicht der ganze Eintrag)
+	local zeilen
+	zeilen=$(grep -hE '^[[:space:]]*dtoverlay=' "${BOOT}/config.txt" 2>/dev/null | grep -iE 'dsi|waveshare|panel')
+	case "${zeilen}" in
+		"") echo keins ;;
+		*waveshare*) echo waveshare ;;
+		*7inch* | *rpi-display*) echo offiziell ;;
+		*) echo sonstiges ;;
+	esac
+}
+
+{
+	anzeige_modus
+	for b in /sys/class/backlight/*; do
+		[ -e "${b}/brightness" ] || continue
+		echo "licht=$(cat "${b}/brightness" 2>/dev/null)"
+		echo "licht_max=$(cat "${b}/max_brightness" 2>/dev/null)"
+		break
+	done
+	echo "overlay=$(overlay)"
+	if grep -qE '^[[:space:]]*display_auto_detect=1' "${BOOT}/config.txt" 2>/dev/null; then echo auto_erkennung=1; else echo auto_erkennung=0; fi
+	echo "dsi_fehler=$(zaehle '(dsi|panel).*(error|failed|timeout|timed out)|failed to add dsi')"
+	echo "grafik_fehler=$(zaehle '(vc4|v3d|drm).*(\*ERROR\*|error|failed|underrun|timed out|resetting gpu)')"
+	echo "usb_getrennt=$(zaehle 'usb.*(disconnect|device descriptor read.*error|not accepting address)')"
+	echo "firmware_fehlt=$(zaehle 'firmware.*(failed|not found|error -2)|direct firmware load')"
+	echo "karte_fehler=$(zaehle 'mmc[0-9].*(error|timeout)|EXT4-fs error|I/O error')"
+	if rfkill list wifi 2>/dev/null | grep -qE 'blocked: yes'; then echo funk_gesperrt=1; else echo funk_gesperrt=0; fi
+	# (der benutzte WLAN-Empfänger zuerst: der mit Verbindung, sonst der erste)
+	anzahl=0
+	benutzt=""
+	for d in /sys/class/net/*; do
+		[ -d "${d}/wireless" ] || [ -d "${d}/phy80211" ] || continue
+		anzahl=$((anzahl + 1))
+		if [ -z "${benutzt}" ] || [ "$(cat "${d}/operstate" 2>/dev/null)" = up ]; then benutzt="${d}"; fi
+	done
+	echo "wlan_empfaenger=${anzahl}"
+	if [ -n "${benutzt}" ]; then
+		echo "wlan_treiber=$(basename "$(readlink -f "${benutzt}/device/driver" 2>/dev/null)" 2>/dev/null)"
+		echo "wlan_anschluss=$(basename "$(readlink -f "${benutzt}/device/subsystem" 2>/dev/null)" 2>/dev/null)"
+	fi
+	WPA=$(journalctl -b -u wpa_supplicant.service --no-pager -o cat 2>/dev/null)
+	echo "wlan_abgelehnt=$(grep -cE 'CTRL-EVENT-(SSID-TEMP-DISABLED|ASSOC-REJECT|AUTH-REJECT)' <<<"${WPA}")"
+	echo "wlan_abbrueche=$(grep -c 'CTRL-EVENT-DISCONNECTED' <<<"${WPA}")"
+	echo "dienst_neustarts=$(systemctl show zepobox.service -p NRestarts --value 2>/dev/null)"
+} >"${GERAET}.neu" 2>/dev/null
+chmod 0644 "${GERAET}.neu"
+mv -f "${GERAET}.neu" "${GERAET}"

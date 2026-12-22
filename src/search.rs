@@ -8,6 +8,7 @@
 //! „Tiere“, ohne „explicit“), Radiosender nur mit einem Kinder-Stichwort bei radio-browser.info. Sendungen der
 //! ARD nur aus der Rubrik „Für Kinder“ oder mit einem passenden Namen. Dazu Vorschläge für Kinder, ohne Suchbegriff.
 
+use crate::diagnose::{dienst, ereignis::Dienst};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -108,6 +109,10 @@ pub fn parse_apple(body: &[u8], kids: bool) -> anyhow::Result<Vec<Hit>> {
 }
 
 async fn podcasts(http: &reqwest::Client, term: &str, kids: bool) -> anyhow::Result<Vec<Hit>> {
+    dienst(Dienst::Apple, apple_search(http, term, kids).await)
+}
+
+async fn apple_search(http: &reqwest::Client, term: &str, kids: bool) -> anyhow::Result<Vec<Hit>> {
     let limit = if kids { "100" } else { "25" };
     let body = http
         .get("https://itunes.apple.com/search")
@@ -148,7 +153,10 @@ async fn podcast_suggestions(http: &reqwest::Client) -> anyhow::Result<Vec<Hit>>
     for genre in ["1520", "1519"] {
         match get_bytes(http, &format!("https://itunes.apple.com/de/rss/toppodcasts/limit=25/genre={genre}/json")).await.and_then(|b| parse_chart_ids(&b)) {
             Ok(list) => ids.extend(list.into_iter().filter(|id| !ids.contains(id)).collect::<Vec<_>>()),
-            Err(e) => log::info!("Podcast-Charts ({genre}): {e:#}"),
+            Err(e) => {
+                log::info!("Podcast-Charts ({genre}): {e:#}");
+                let _ = dienst::<()>(Dienst::Apple, Err(e));
+            }
         }
     }
     let mut out = Vec::new();
@@ -288,6 +296,10 @@ async fn ard_kids(http: &reqwest::Client) -> anyhow::Result<Vec<Hit>> {
 }
 
 async fn ard_query(http: &reqwest::Client, body: serde_json::Value, kids: bool) -> anyhow::Result<Vec<Hit>> {
+    dienst(Dienst::Ard, ard_ask(http, body, kids).await)
+}
+
+async fn ard_ask(http: &reqwest::Client, body: serde_json::Value, kids: bool) -> anyhow::Result<Vec<Hit>> {
     let body = http
         .post(ARD_ENDPOINT)
         .json(&body)
@@ -379,7 +391,8 @@ async fn radio_query(http: &reqwest::Client, params: &[(&str, &str)]) -> anyhow:
             Err(e) => last = e,
         }
     }
-    Err(last)
+    // (erst, wenn keiner der Server ging)
+    dienst(Dienst::RadioBrowser, Err(last))
 }
 
 async fn radio(http: &reqwest::Client, term: &str, kids: bool) -> anyhow::Result<Vec<Hit>> {

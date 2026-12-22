@@ -6,7 +6,7 @@ const KIND = { artist: 'Künstler', album: 'Album', track: 'Song', playlist: 'Pl
 const TAB = { audiobook: 'Hörspiele', music: 'Musik', other: 'Radio & Podcasts' }
 const SIZES = [5, 10, 20, 50, 0]
 
-export function suchePages({ $, $$, esc, api, errText, toast, card, note, confirmSheet, go }) {
+export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, card, note, confirmSheet, go }) {
   const norm = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   const load = async () => {
     const r = await api('/api/suche')
@@ -196,10 +196,9 @@ export function suchePages({ $, $$, esc, api, errText, toast, card, note, confir
   /* ---------- Schalter ---------- */
 
   async function connect() {
-    const r = await api('/api/spotify/konto/start', { method: 'POST', body: { host: location.host } })
+    const r = await api('/api/spotify')
     if (!r.ok) return toast(errText(r), 'info')
-    sessionStorage.setItem('spWohin', 'suche')
-    location.href = r.body.url
+    connectSpotify(r.body.redirect, true)
   }
 
   async function pageSearch(main) {

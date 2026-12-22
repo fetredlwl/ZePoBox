@@ -20,6 +20,8 @@ pub struct Stand {
     pub lauf: u32,
     /// Heutiger Tag (nur zum Weiterschalten der Dateien)
     pub datum: String,
+    /// Zeitpunkt des Update-Ergebnisses, das schon aufgezeichnet ist (bleibt auf der Box)
+    pub update: u64,
 }
 
 pub struct Ablage {

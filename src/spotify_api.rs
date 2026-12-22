@@ -97,14 +97,25 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
     if let Some(b) = body {
         req = req.json(&b);
     }
-    let res = req.send().await.map_err(|_| ApiError::Offline)?;
+    use crate::diagnose::ereignis::{Dienst, DienstFehlerArt};
+    let res = req.send().await.map_err(|e| {
+        crate::diagnose::dienst_netz(Dienst::SpotifyApi, &e);
+        ApiError::Offline
+    })?;
+    // (401: der Zugang ist abgelaufen, die Box holt gleich einen neuen; 404: gibt es nicht mehr – beides normal)
+    if let status @ (400 | 403 | 405..=599) = res.status().as_u16() {
+        crate::diagnose::dienst_fehler(Dienst::SpotifyApi, DienstFehlerArt::Status, Some(status));
+    }
     match res.status().as_u16() {
         200..=299 => {
             let bytes = crate::episodes::read_limited(res, 16 * 1024 * 1024).await.map_err(|_| ApiError::Offline)?;
             if bytes.is_empty() {
                 return Ok(Value::Null);
             }
-            serde_json::from_slice(&bytes).map_err(|_| ApiError::Other("Spotify hat unverständlich geantwortet.".into()))
+            serde_json::from_slice(&bytes).map_err(|_| {
+                crate::diagnose::dienst_fehler(Dienst::SpotifyApi, DienstFehlerArt::Antwort, None);
+                ApiError::Other("Spotify hat unverständlich geantwortet.".into())
+            })
         }
         429 => {
             let secs = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(60).clamp(1, 86_400);

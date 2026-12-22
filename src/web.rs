@@ -31,8 +31,11 @@ use crate::state::{self, State as BoxState};
 
 mod mehr;
 mod suche;
+mod tls;
 
 const COOKIE: &str = "zepobox";
+/// Mit „Nur sichere Verbindung“: Dieses Cookie schickt der Browser nie unverschlüsselt
+const COOKIE_SECURE: &str = "__Host-zepobox";
 const SESSION_MAX_AGE: u64 = 180 * 86400;
 const MAX_ITEMS: usize = 2000;
 pub const REPO: &str = "fetredlwl/ZePoBox";
@@ -50,6 +53,7 @@ pub struct Web {
     /// Suche am Display: Vorrat, Wünsche, Playlists des Kindes
     pub suche: Arc<crate::suche::Suche>,
     pub ha: Arc<crate::ha::Ha>,
+    pub https: Arc<crate::https::Https>,
 }
 
 type Ctx = State<Arc<Web>>;
@@ -70,21 +74,27 @@ fn ok() -> Response {
 
 fn internal(e: impl std::fmt::Display) -> Response {
     log::warn!("Eltern-Seite: {e}");
+    crate::diagnose::seite_fehler(crate::diagnose::ereignis::Stelle::Server, None);
     fail(StatusCode::INTERNAL_SERVER_ERROR, "Das hat nicht geklappt.")
 }
 
 // ---------- Anmeldung ----------
 
-fn cookie_token(headers: &HeaderMap) -> Option<String> {
-    headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|part| {
+/// Alle Sitzungs-Cookies der Anfrage (nach dem Umschalten auf „Nur sichere Verbindung“ können es zwei sein)
+fn cookie_tokens(headers: &HeaderMap) -> impl Iterator<Item = String> {
+    headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).filter_map(|part| {
         let (name, value) = part.trim().split_once('=')?;
-        (name == COOKIE && value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())).then(|| value.to_string())
+        ((name == COOKIE || name == COOKIE_SECURE) && value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())).then(|| value.to_string())
     })
+}
+
+fn session_token(web: &Web, headers: &HeaderMap) -> Option<String> {
+    cookie_tokens(headers).find(|t| web.auth.check(t))
 }
 
 /// Angemeldet? Bei Änderungen (`write`) muss auch das CSRF-Token stimmen.
 fn guard(web: &Web, headers: &HeaderMap, write: bool) -> Result<String, Response> {
-    let Some(token) = cookie_token(headers).filter(|t| web.auth.check(t)) else {
+    let Some(token) = session_token(web, headers) else {
         return Err(fail(StatusCode::UNAUTHORIZED, "Bitte anmelden."));
     };
     if write {
@@ -96,8 +106,17 @@ fn guard(web: &Web, headers: &HeaderMap, write: bool) -> Result<String, Response
     Ok(token)
 }
 
-fn session_cookie(token: &str) -> HeaderValue {
-    HeaderValue::from_str(&format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE}")).expect("Cookie")
+fn session_cookie(token: &str, secure: bool) -> HeaderValue {
+    let (name, flag) = if secure { (COOKIE_SECURE, " Secure;") } else { (COOKIE, "") };
+    HeaderValue::from_str(&format!("{name}={token}; Path=/;{flag} HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE}")).expect("Cookie")
+}
+
+/// Sitzungs-Cookies löschen
+fn clear_cookies(res: &mut Response, plain_only: bool) {
+    res.headers_mut().append(header::SET_COOKIE, HeaderValue::from_static("zepobox=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"));
+    if !plain_only {
+        res.headers_mut().append(header::SET_COOKIE, HeaderValue::from_static("__Host-zepobox=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"));
+    }
 }
 
 fn logged_in(token: String, web: &Web, headers: &HeaderMap) -> Response {
@@ -105,19 +124,27 @@ fn logged_in(token: String, web: &Web, headers: &HeaderMap) -> Response {
     web.auth.set_device(&token, agent);
     let body = Json(json!({ "ok": true, "csrf": auth::csrf_of(&token), "hasPassword": web.auth.has_password() }));
     let mut res = body.into_response();
-    res.headers_mut().insert(header::SET_COOKIE, session_cookie(&token));
+    res.headers_mut().insert(header::SET_COOKIE, session_cookie(&token, web.https.only()));
     res
 }
 
 async fn session(State(web): Ctx, headers: HeaderMap) -> Response {
-    match cookie_token(&headers).filter(|t| web.auth.check(t)) {
-        Some(token) => Json(json!({ "loggedIn": true, "csrf": auth::csrf_of(&token), "hasPassword": web.auth.has_password() })).into_response(),
+    match session_token(&web, &headers) {
+        Some(token) => {
+            let mut res = Json(json!({ "loggedIn": true, "csrf": auth::csrf_of(&token), "hasPassword": web.auth.has_password() })).into_response();
+            // „Nur sichere Verbindung“ ist an: das bisherige Cookie gegen eines tauschen, das nur verschlüsselt mitgeht
+            if web.https.only() {
+                res.headers_mut().insert(header::SET_COOKIE, session_cookie(&token, true));
+                clear_cookies(&mut res, true);
+            }
+            res
+        }
         // („Anmeldung verlangen“ ist aus: jeder im Heimnetz bekommt eine Sitzung)
         None => match web.auth.guest() {
             Some(token) => {
                 let body = json!({ "loggedIn": true, "guest": true, "csrf": auth::csrf_of(&token), "hasPassword": web.auth.has_password() });
                 let mut res = Json(body).into_response();
-                res.headers_mut().insert(header::SET_COOKIE, session_cookie(&token));
+                res.headers_mut().insert(header::SET_COOKIE, session_cookie(&token, web.https.only()));
                 res
             }
             None => Json(json!({ "loggedIn": false, "hasPassword": web.auth.has_password() })).into_response(),
@@ -190,7 +217,7 @@ async fn logout(State(web): Ctx, headers: HeaderMap) -> Response {
     };
     web.auth.logout(&token);
     let mut res = ok();
-    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("zepobox=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"));
+    clear_cookies(&mut res, false);
     res
 }
 
@@ -226,6 +253,7 @@ async fn get_state(State(web): Ctx, headers: HeaderMap) -> Response {
     let snapshot = web.shared.read().map(|s| s.clone()).unwrap_or_default();
     let mut state = serde_json::to_value(&snapshot).unwrap_or_default();
     state["wishes_open"] = json!(web.suche.open_wishes());
+    state["tls_warning"] = json!(web.https.warning());
     Json(state).into_response()
 }
 
@@ -588,6 +616,32 @@ async fn post_diagnose_senden(State(web): Ctx, headers: HeaderMap, Json(v): Json
     }
 }
 
+#[derive(Deserialize)]
+struct SeiteBody {
+    datei: String,
+    zeile: u32,
+}
+
+/// Programmfehler auf der Eltern-Seite: nur welche Datei und Zeile, nie die Meldung (darin könnte ein Titel stehen)
+async fn post_diagnose_seite(State(web): Ctx, headers: HeaderMap, Json(b): Json<SeiteBody>) -> Response {
+    use crate::diagnose::ereignis::Stelle;
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let stelle = match b.datei.as_str() {
+        "app" => Stelle::App,
+        "suche" => Stelle::Suche,
+        "mehr" => Stelle::Mehr,
+        "https" => Stelle::Https,
+        "icons" => Stelle::Icons,
+        _ => Stelle::Sonstige,
+    };
+    let zeile = Some(b.zeile).filter(|z| (1..100_000).contains(z));
+    log::warn!("Eltern-Seite: Programmfehler in {stelle:?}, Zeile {}", zeile.unwrap_or(0));
+    crate::diagnose::seite_fehler(stelle, zeile);
+    ok()
+}
+
 /// Diagnose-Datei (7 Tage) zum Herunterladen: genau das, was auch gesendet würde (unverschlüsselt)
 async fn get_diagnose_datei(State(web): Ctx, headers: HeaderMap) -> Response {
     if let Err(r) = guard(&web, &headers, false) {
@@ -660,6 +714,9 @@ async fn announce(State(web): Ctx, headers: HeaderMap, Json(b): Json<AnnounceBod
     if crate::sprache::speaking() {
         return fail(StatusCode::CONFLICT, "Die Box spricht gerade. Gleich noch einmal versuchen.");
     }
+    if let Err(e) = crate::sprache::prepare(&web.http, &text, web.config.simulate).await {
+        return fail(StatusCode::BAD_GATEWAY, e);
+    }
     log::info!("Eltern-Seite: Durchsage ({} Zeichen)", text.chars().count());
     let _ = web.remote.send(Remote::Say(text));
     ok()
@@ -681,11 +738,12 @@ async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
     let has_key = std::fs::read_to_string(&web.config.spotify.api_key_file).is_ok_and(|k| !k.trim().is_empty());
     let search = crate::spotify_search::load(&web.config.spotify.search_file).is_some();
     let konto = crate::spotify_konto::load(&web.config.spotify.konto_file).map(|k| json!({ "name": k.name, "premium": k.premium, "since": k.verbunden }));
+    let (redirect, changed) = tls::redirect(&web, &headers);
     let sync = crate::spotify_sync::SyncSettings::load(&web.config.spotify.sync_file).clamped();
     let synced = MediaList::load(&web.config.media_file()).map(|l| l.items.iter().filter(|i| i.sync == crate::spotify_sync::MARK).count()).unwrap_or_default();
     Json(json!({
         "state": s.spotify, "detail": s.spotify_detail, "hasKey": has_key, "search": search, "deviceName": s.box_name,
-        "konto": konto, "redirect": crate::spotify_konto::REDIRECT,
+        "konto": konto, "redirect": redirect, "redirectChanged": changed,
         "sync": { "enabled": sync.enabled, "prefix": sync.prefix, "interval": sync.interval, "abos": sync.abos, "hidden": sync.hidden.len(), "items": synced },
         "status": crate::spotify_sync::status(),
     }))
@@ -694,8 +752,9 @@ async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
 
 #[derive(Deserialize)]
 struct KontoStartBody {
-    /// Adresse der Eltern-Seite, wie sie der Browser zeigt (`location.host`)
-    host: String,
+    /// Von „Suche am Display“ aus gestartet: danach dorthin zurück
+    #[serde(default)]
+    suche: bool,
 }
 
 /// Spotify-Konto verbinden, Schritt 1: Adresse der Spotify-Seite „Zustimmen“
@@ -707,7 +766,10 @@ async fn spotify_konto_start(State(web): Ctx, headers: HeaderMap, Json(b): Json<
         return bad("Zuerst Client ID und Client Secret eintragen (Karte „Suchen“).");
     };
     let scopes = crate::spotify_konto::scopes_for(&web.suche.settings());
-    match crate::spotify_konto::start(&keys, b.host.trim(), &scopes) {
+    if !web.https.listening() {
+        return fail(StatusCode::CONFLICT, "HTTPS läuft auf der Box gerade nicht. Bitte die Box neu starten.");
+    }
+    match crate::spotify_konto::start(&keys, &tls::redirect(&web, &headers).0, &scopes, if b.suche { "suche" } else { "" }) {
         Ok(url) => Json(json!({ "url": url })).into_response(),
         Err(e) => bad(&e),
     }
@@ -890,7 +952,7 @@ async fn set_spotify_search(State(web): Ctx, headers: HeaderMap, Json(b): Json<S
     if client_id == client_secret {
         return bad("Client ID und Client Secret sind gleich. Bitte beim zweiten Feld das Secret einfügen.");
     }
-    let keys = crate::spotify_search::Keys { client_id, client_secret };
+    let keys = crate::spotify_search::Keys { client_id, client_secret, redirect_host: tls::redirect_host(&web, &headers) };
     if !web.config.simulate
         && let Err(e) = crate::spotify_search::check(&web.http, &keys).await
     {
@@ -1074,6 +1136,12 @@ pub fn installed_version() -> String {
     std::fs::read_to_string("/opt/zepobox/VERSION").map(|s| s.trim().to_string()).unwrap_or_else(|_| "Entwicklung".into())
 }
 
+/// Eine Version, die auf dieser Box nicht lief (update.sh hat die vorige zurückgeholt); leer: keine
+fn broken_version() -> String {
+    let text = std::fs::read_to_string("/opt/zepobox/VERSION.fehlerhaft").unwrap_or_default();
+    text.trim().chars().take(7).filter(char::is_ascii_hexdigit).collect()
+}
+
 /// Die neueste Version auf GitHub (Kurz-Kennung, veröffentlicht am); None: GitHub nicht erreichbar,
 /// leere Kennung: noch keine Version veröffentlicht
 pub async fn latest_release_info(http: &reqwest::Client) -> Option<(String, String)> {
@@ -1082,11 +1150,18 @@ pub async fn latest_release_info(http: &reqwest::Client) -> Option<(String, Stri
         // (404: noch keine Version veröffentlicht – GitHub ist trotzdem erreichbar)
         Ok(res) if res.status() == StatusCode::NOT_FOUND => Value::Null,
         Ok(res) if res.status().is_success() => res.json().await.unwrap_or(Value::Null),
-        _ => return None,
+        Ok(res) => {
+            crate::diagnose::dienst_fehler(crate::diagnose::ereignis::Dienst::Github, crate::diagnose::ereignis::DienstFehlerArt::Status, Some(res.status().as_u16()));
+            return None;
+        }
+        Err(_) => return None,
     };
     let sha = latest["target_commitish"].as_str().unwrap_or_default();
     let short: String = sha.chars().take(7).filter(char::is_ascii_hexdigit).collect();
-    Some((short, latest["published_at"].as_str().unwrap_or_default().to_string()))
+    // (die Vorabversion bleibt bestehen, nur das Paket darin wird ausgetauscht: sein Datum zählt)
+    let package = latest["assets"].as_array().and_then(|a| a.iter().find(|a| a["name"] == "zepobox-aarch64.tar.gz"));
+    let date = package.map_or(&latest["published_at"], |p| &p["updated_at"]);
+    Some((short, date.as_str().unwrap_or_default().to_string()))
 }
 
 pub async fn latest_release(http: &reqwest::Client) -> Option<String> {
@@ -1124,6 +1199,8 @@ async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
         "published": published,
         "available": latest_short.len() == 7 && latest_short != installed,
         "reachable": found.is_some(),
+        // (lief hier schon einmal nicht: die Seite rät dann, auf die nächste zu warten)
+        "broken": !latest_short.is_empty() && broken_version() == latest_short,
     }))
     .into_response()
 }
@@ -1426,6 +1503,7 @@ asset!(app_js, "app.js", "text/javascript; charset=utf-8");
 asset!(icons_js, "icons.js", "text/javascript; charset=utf-8");
 asset!(suche_js, "suche.js", "text/javascript; charset=utf-8");
 asset!(mehr_js, "mehr.js", "text/javascript; charset=utf-8");
+asset!(https_js, "https.js", "text/javascript; charset=utf-8");
 asset!(app_css, "app.css", "text/css; charset=utf-8");
 asset!(tokens_css, "tokens.css", "text/css; charset=utf-8");
 asset!(fonts_css, "fonts.css", "text/css; charset=utf-8");
@@ -1554,7 +1632,7 @@ pub fn local_peer(ip: std::net::IpAddr) -> bool {
     }
 }
 
-async fn protect(req: Request, next: Next) -> Response {
+async fn protect(State(web): Ctx, req: Request, next: Next) -> Response {
     if let Some(ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<SocketAddr>>()
         && !local_peer(peer.ip())
     {
@@ -1562,19 +1640,36 @@ async fn protect(req: Request, next: Next) -> Response {
         return fail(StatusCode::FORBIDDEN, "Nur im Heimnetz");
     }
     let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-    if !allowed_host(&host, &net::hostname()) {
+    let name = tls::host_name(req.headers());
+    if !allowed_host(&host, &net::hostname()) && !web.https.knows(&name) {
         return fail(StatusCode::MISDIRECTED_REQUEST, "Unbekannte Adresse");
     }
-    let api = req.uri().path().starts_with("/api/");
+    let path = req.uri().path();
+    let api = path.starts_with("/api/");
+    let secure = req.extensions().get::<crate::https::Secure>().is_some();
+    // „Nur sichere Verbindung“ (das Zertifikat der Box muss ein neues Gerät trotzdem laden können)
+    if !secure && web.https.only() && path != "/api/tls/ca.crt" && !path.starts_with("/api/ha/v1") {
+        if api {
+            return fail(StatusCode::FORBIDDEN, "Die Eltern-Seite geht nur noch über https.");
+        }
+        let target = format!("{}{}", web.https.https_url(&name), req.uri().path_and_query().map_or("/", |p| p.as_str()));
+        return match HeaderValue::from_str(&target) {
+            Ok(v) => (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, v)]).into_response(),
+            Err(_) => bad("Ungültige Adresse"),
+        };
+    }
+    // (über http prüft die Seite, ob dieses Gerät der Box schon über https vertraut)
+    let link = web.https.settings().link_host;
+    let also = [name, link].iter().filter(|n| crate::https::valid_name(n)).map(|n| format!(" {}", web.https.https_url(n))).collect::<String>();
+    let csp = format!(
+        "default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; connect-src 'self'{also}; \
+         font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    );
     let mut res = next.run(req).await;
     let h = res.headers_mut();
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; connect-src 'self'; \
-             font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-        ),
-    );
+    if let Ok(v) = HeaderValue::from_str(&csp) {
+        h.insert(header::CONTENT_SECURITY_POLICY, v);
+    }
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
@@ -1591,6 +1686,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/icons.js", get(icons_js))
         .route("/suche.js", get(suche_js))
         .route("/mehr.js", get(mehr_js))
+        .route("/https.js", get(https_js))
         .route("/app.css", get(app_css))
         .route("/tokens.css", get(tokens_css))
         .route("/fonts.css", get(fonts_css))
@@ -1600,6 +1696,9 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/fonts/fredoka-latin-ext-wght-normal.woff2", get(font_fredoka_ext))
         .route("/fonts/nunito-sans-latin-wght-normal.woff2", get(font_nunito))
         .route("/fonts/nunito-sans-latin-ext-wght-normal.woff2", get(font_nunito_ext))
+        .route("/spotify-callback", get(tls::spotify_callback))
+        .route("/api/tls", get(tls::get_tls).post(tls::set_tls))
+        .route("/api/tls/ca.crt", get(tls::ca))
         .route("/api/session", get(session))
         .route("/api/login/link", post(login_link))
         .route("/api/login/password", post(login_password))
@@ -1646,7 +1745,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/name", post(set_name))
         .route("/api/update", get(get_update).post(start_update))
         .route("/api/logs", get(mehr::get_logs).post(mehr::set_debug))
-        .route("/api/speech", get(mehr::get_speech).post(mehr::speech_action))
+        .route("/api/speech", get(mehr::get_speech).post(mehr::try_speech))
         .route("/api/cover", post(mehr::put_cover).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
         .route("/api/cover/{name}", get(mehr::get_cover))
         .route("/api/cover-suche", post(mehr::search_cover))
@@ -1658,6 +1757,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/diagnose", get(get_diagnose))
         .route("/api/diagnose/datei", get(get_diagnose_datei))
         .route("/api/diagnose/senden", post(post_diagnose_senden))
+        .route("/api/diagnose/seite", post(post_diagnose_seite))
         .route("/api/backup", get(get_backup))
         .route("/api/restore", post(restore).layer(DefaultBodyLimit::max(32 * 1024 * 1024)))
         .route("/api/ha", get(get_ha))
@@ -1667,7 +1767,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/ha/v1", any(ha_plain))
         .route("/api/ha/v1/{*rest}", any(ha_plain))
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
-        .layer(middleware::from_fn(protect))
+        .layer(middleware::from_fn_with_state(web.clone(), protect))
         .with_state(web)
 }
 
@@ -1721,10 +1821,10 @@ mod tests {
         let mut headers = HeaderMap::new();
         let token = "ab".repeat(32);
         headers.insert(header::COOKIE, HeaderValue::from_str(&format!("x=1; zepobox={token}; y=2")).unwrap());
-        assert_eq!(cookie_token(&headers), Some(token));
+        assert_eq!(cookie_tokens(&headers).next(), Some(token));
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, HeaderValue::from_static("zepobox=../../etc"));
-        assert_eq!(cookie_token(&headers), None);
+        assert_eq!(cookie_tokens(&headers).next(), None);
     }
 
     #[test]
@@ -1778,6 +1878,7 @@ mod tests {
     use tower::ServiceExt;
 
     struct Box_ {
+        web: Arc<Web>,
         router: Router,
         auth: Auth,
         remote: tokio::sync::mpsc::UnboundedReceiver<Remote>,
@@ -1810,8 +1911,9 @@ mod tests {
             media_lock,
             suche,
             ha,
+            https: crate::https::tests::test_https(&dir),
         });
-        Box_ { router: router(web), auth, remote: rx, dir }
+        Box_ { router: router(web.clone()), web, auth, remote: rx, dir }
     }
 
     fn req(method: &str, path: &str, cookie: Option<&str>, csrf: Option<&str>, body: Option<&str>) -> Request {
@@ -1850,14 +1952,12 @@ mod tests {
         let get = |path: &str| req("GET", path, Some(&session), None, None);
         let post = |path: &str, body: &str| req("POST", path, Some(&session), Some(&csrf), Some(body));
         // jede Änderung braucht das CSRF-Token
-        for (path, body) in [("/api/speech", r#"{"action":"try","text":"x"}"#), ("/api/cover", "x"), ("/api/cover-suche", r#"{"q":"Lumi"}"#), ("/api/cover-holen", r#"{"image":"https://i.scdn.co/image/x"}"#), ("/api/logs", r#"{"an":true}"#), ("/api/sessions", r#"{"id":"x"}"#), ("/api/login-required", r#"{"required":false,"confirmed":true}"#), ("/api/reset", r#"{"what":"library"}"#)] {
+        for (path, body) in [("/api/speech", r#"{"text":"x"}"#), ("/api/cover", "x"), ("/api/cover-suche", r#"{"q":"Lumi"}"#), ("/api/cover-holen", r#"{"image":"https://i.scdn.co/image/x"}"#), ("/api/logs", r#"{"an":true}"#), ("/api/sessions", r#"{"id":"x"}"#), ("/api/login-required", r#"{"required":false,"confirmed":true}"#), ("/api/reset", r#"{"what":"library"}"#)] {
             assert_eq!(send(&b, req("POST", path, Some(&session), None, Some(body))).await.0, StatusCode::FORBIDDEN, "{path}");
         }
-        // Stimmen
-        assert!(send(&b, get("/api/speech")).await.2.contains("thorsten-medium"));
-        assert_eq!(send(&b, post("/api/speech", r#"{"action":"load","voice":"../boese"}"#)).await.0, StatusCode::CONFLICT);
-        assert_eq!(send(&b, post("/api/speech", r#"{"action":"try","text":"x","voice":"kerstin-medium"}"#)).await.0, StatusCode::BAD_REQUEST);
-        assert_eq!(send(&b, post("/api/speech", r#"{"action":"remove","voice":"kerstin-medium"}"#)).await.0, StatusCode::NOT_FOUND);
+        // Sprachausgabe: Texte ab Werk, Probe
+        assert!(send(&b, get("/api/speech")).await.2.contains("standard"));
+        assert_eq!(send(&b, post("/api/speech", r#"{"text":"  "}"#)).await.0, StatusCode::BAD_REQUEST);
         // eigenes Cover: hochladen, ansehen, im Eintrag nutzen, im Backup
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(500, 500, image::Rgb([200, 90, 20]))).write_to(&mut png, image::ImageFormat::Png).unwrap();
@@ -1907,10 +2007,10 @@ mod tests {
         assert_eq!(send(&b, post("/api/reset", r#"{"what":"alles"}"#)).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(send(&b, post("/api/reset", r#"{"what":"library"}"#)).await.0, StatusCode::OK);
         assert!(!send(&b, get("/api/media")).await.2.contains("Titel"));
-        let set = r#"{"volume_max":40,"diagnose_gefragt":true,"display":{"scrollbar":"full","resume_count":0,"episode_new_days":5},"speech":{"voice":"boese","level":3}}"#;
+        let set = r#"{"volume_max":40,"diagnose_gefragt":true,"display":{"scrollbar":"full","resume_count":0,"episode_new_days":5},"speech":{"names_music":"boese","level":3}}"#;
         let (_, _, body) = send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(set))).await;
         let v: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!((&v["display"]["resume_count"], &v["display"]["episode_new_days"], &v["speech"]["voice"], &v["speech"]["level"]), (&json!(1), &json!(7), &json!(""), &json!(100)));
+        assert_eq!((&v["display"]["resume_count"], &v["display"]["episode_new_days"], &v["speech"]["names_music"], &v["speech"]["level"]), (&json!(1), &json!(7), &json!("duck"), &json!(100)));
         assert_eq!(send(&b, post("/api/reset", r#"{"what":"settings"}"#)).await.0, StatusCode::OK);
         let v: Value = serde_json::from_str(&send(&b, get("/api/settings")).await.2).unwrap();
         assert_eq!((&v["volume_max"], &v["display"]["scrollbar"], &v["diagnose_gefragt"]), (&json!(70), &json!("standard"), &json!(true)));
@@ -2046,23 +2146,86 @@ mod tests {
         (session, csrf)
     }
 
+    /// Zertifikat, Name für Links und „Nur sichere Verbindung“
+    #[tokio::test]
+    async fn https_settings() {
+        let b = test_box("https");
+        let (session, csrf) = login(&b).await;
+        let post = |body: &str| req("POST", "/api/tls", Some(&session), Some(&csrf), Some(body));
+        // Das Zertifikat der Box darf jeder laden, den Rest nur Angemeldete; der Schlüssel steht nirgends
+        let (status, headers, ca) = send(&b, req("GET", "/api/tls/ca.crt", None, None, None)).await;
+        assert!(status == StatusCode::OK && ca.starts_with("-----BEGIN CERTIFICATE-----") && !ca.contains("KEY"));
+        assert_eq!(headers[header::CONTENT_TYPE], "application/x-x509-ca-cert");
+        assert_eq!(send(&b, req("GET", "/api/tls", None, None, None)).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send(&b, req("POST", "/api/tls", Some(&session), None, Some(r#"{"action":"box"}"#))).await.0, StatusCode::FORBIDDEN);
+        // Fremder Name: erst mit dem eigenen Zertifikat bekannt
+        let named = |name: &str| {
+            let mut r = req("GET", "/", None, None, None);
+            r.headers_mut().insert(header::HOST, HeaderValue::from_str(name).unwrap());
+            r
+        };
+        assert_eq!(send(&b, named("box.example.de")).await.0, StatusCode::MISDIRECTED_REQUEST);
+        let (cert, key) = crate::https::tests::pretend("box.example.de");
+        assert_eq!(send(&b, post(&json!({ "action": "upload", "cert": cert, "key": "x" }).to_string())).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post(&json!({ "action": "upload", "cert": cert, "key": key }).to_string())).await.0, StatusCode::OK);
+        assert_eq!(send(&b, named("box.example.de")).await.0, StatusCode::OK);
+        assert_eq!(send(&b, named("evil.example.de")).await.0, StatusCode::MISDIRECTED_REQUEST);
+        let (_, _, info) = send(&b, req("GET", "/api/tls", Some(&session), None, None)).await;
+        assert!(info.contains("box.example.de") && !info.contains("PRIVATE"));
+        // nie im Backup
+        assert!(!send(&b, req("GET", "/api/backup", Some(&session), None, None)).await.2.contains("PRIVATE KEY"));
+
+        // Nur sichere Verbindung: http leitet um, die Schnittstelle antwortet dort nicht mehr
+        assert_eq!(send(&b, post(r#"{"action":"only","on":true}"#)).await.0, StatusCode::OK);
+        let (status, headers, _) = send(&b, req("GET", "/?x=1", None, None, None)).await;
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(headers[header::LOCATION].to_str().unwrap(), b.web.https.https_url("192.168.178.42") + "/?x=1");
+        assert_eq!(send(&b, req("GET", "/api/state", Some(&session), None, None)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&b, req("GET", "/api/tls/ca.crt", None, None, None)).await.0, StatusCode::OK);
+        // verschlüsselt geht alles, und das Cookie wird gegen ein sicheres getauscht
+        let secure = |mut r: Request| {
+            r.extensions_mut().insert(crate::https::Secure);
+            r
+        };
+        let (status, headers, body) = send(&b, secure(req("GET", "/api/session", Some(&session), None, None))).await;
+        assert!(status == StatusCode::OK && body.contains("\"loggedIn\":true"));
+        let cookies: Vec<&str> = headers.get_all(header::SET_COOKIE).iter().map(|v| v.to_str().unwrap()).collect();
+        assert!(cookies[0].starts_with("__Host-zepobox=") && cookies[0].contains("Secure"));
+        assert!(cookies[1].starts_with("zepobox=;") && cookies[1].contains("Max-Age=0"));
+        let mut r = secure(req("GET", "/api/state", None, None, None));
+        r.headers_mut().insert(header::COOKIE, HeaderValue::from_str(&format!("__Host-zepobox={session}")).unwrap());
+        assert_eq!(send(&b, r).await.0, StatusCode::OK);
+        // zurück
+        let off = secure(req("POST", "/api/tls", Some(&session), Some(&csrf), Some(r#"{"action":"only","on":false}"#)));
+        assert_eq!(send(&b, off).await.0, StatusCode::OK);
+        assert_eq!(send(&b, post(r#"{"action":"box"}"#)).await.0, StatusCode::OK);
+        assert_eq!(send(&b, named("box.example.de")).await.0, StatusCode::MISDIRECTED_REQUEST);
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
     #[tokio::test]
     async fn spotify_konto_sync_and_abos() {
         let b = test_box("spotify-sync");
         let (session, csrf) = login(&b).await;
         let post = |path: &'static str, body: String| req("POST", path, Some(&session), Some(&csrf), Some(&body));
         // Ohne Zugangsdaten der Suche geht nichts
-        let (status, _, body) = send(&b, post("/api/spotify/konto/start", r#"{"host":"192.168.178.42"}"#.into())).await;
+        let (status, _, body) = send(&b, post("/api/spotify/konto/start", "{}".into())).await;
         assert!(status == StatusCode::BAD_REQUEST && body.contains("Client ID"));
         let keys = r#"{"clientId":"0123456789abcdef0123456789abcdef","clientSecret":"fedcba9876543210fedcba9876543210"}"#;
         assert_eq!(send(&b, post("/api/spotify/search", keys.into())).await.0, StatusCode::OK);
-        // Verbinden beginnen: nur über eine Adresse im Heimnetz
-        assert_eq!(send(&b, post("/api/spotify/konto/start", r#"{"host":"boese.example.com"}"#.into())).await.0, StatusCode::BAD_REQUEST);
-        let (status, _, body) = send(&b, post("/api/spotify/konto/start", r#"{"host":"192.168.178.42"}"#.into())).await;
+        // Verbinden beginnen: zurück geht es verschlüsselt zur Box, unter der Adresse vom Einrichten
+        let (_, _, info) = send(&b, req("GET", "/api/spotify", Some(&session), None, None)).await;
+        let redirect = b.web.https.https_url("192.168.178.42") + "/spotify-callback";
+        assert!(info.contains(&redirect) && info.contains("\"redirectChanged\":false"), "{info}");
+        let (status, _, body) = send(&b, post("/api/spotify/konto/start", r#"{"suche":true}"#.into())).await;
         assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("192.168.178.42") && body.contains("spotify-callback") && body.contains("%7Esuche"), "{body}");
+        // Rückweg: die Antwort von Spotify landet hinter dem „#“ der Eltern-Seite (auch ohne Anmeldung)
+        let (status, headers, _) = send(&b, req("GET", "/spotify-callback?code=abc&state=zb-1~", None, None, None)).await;
+        assert_eq!((status, headers[header::LOCATION].to_str().unwrap()), (StatusCode::SEE_OTHER, "/#spotify-back?code=abc&state=zb-1~"));
         assert!(body.contains("https://accounts.spotify.com/authorize?") && body.contains("playlist-read-private") && !body.contains("fedcba98"));
         // Rückkehr: abgebrochen, ohne Code, mit fremdem state
-        for back in ["error=access_denied&state=x", "state=x", "code=abc&state=zb1-erfunden~192.168.178.42"] {
+        for back in ["error=access_denied&state=x", "state=x", "code=abc&state=zb-erfunden~"] {
             let (status, _, _) = send(&b, post("/api/spotify/konto/finish", format!(r#"{{"back":"{back}"}}"#))).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{back}");
         }

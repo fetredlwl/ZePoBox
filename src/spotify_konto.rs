@@ -1,10 +1,9 @@
 //! Spotify-Konto der Box verbinden (wie „Zugang“ im MuPiBox-Fork): Damit darf die Box die Playlists des Kontos
 //! lesen (Smart-Sync, spotify_sync.rs). Abspielen bleibt bei Soloist.
 //!
-//! Spotify schickt nach dem „Zustimmen“ nur an https-Adressen zurück (oder an 127.0.0.1). Die Eltern-Seite der Box
-//! läuft aber ohne https im Heimnetz. Darum steht in der Spotify-App der Eltern eine feste Adresse der ZePoBox
-//! (`REDIRECT`, eine einfache Seite ohne Speicher): Sie leitet den Browser sofort zur Box zurück, deren Adresse im
-//! `state` steht. Geht das nicht, zeigt sie die Adresse zum Kopieren; die Eltern-Seite nimmt sie auch so an.
+//! Spotify schickt nach dem „Zustimmen“ nur an https-Adressen zurück. Darum geht der Rückweg wie im Fork über die
+//! verschlüsselte Eltern-Seite der Box selbst: `https://<Box>/spotify-callback` (https.rs). Diese Adresse steht in der
+//! Spotify-App der Eltern. Kommt der Browser nicht von selbst zurück, lässt sich die Adresse auch einfügen.
 //!
 //! Der Code allein nützt niemandem: Einlösen kann ihn nur, wer das Client Secret kennt (nur die Box).
 
@@ -18,8 +17,6 @@ use serde_json::Value;
 
 use crate::spotify_search::Keys;
 
-/// Rücksprung-Adresse, die die Eltern in ihrer Spotify-App eintragen (Seite: server/web/spotify.html)
-pub const REDIRECT: &str = "https://diagnose.zepobox.de/spotify.html";
 /// Nur lesen: eigene und gemeinsame Playlists, dazu Name und Abo-Art des Kontos
 pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-read-private";
 /// Playlists anlegen und Songs hineintun (nur mit „Kind darf Playlists anlegen“ bzw. „Einzelne Songs“)
@@ -67,53 +64,31 @@ pub fn load(path: &Path) -> Option<Konto> {
     (!k.refresh_token.is_empty()).then_some(k)
 }
 
-/// Offene Anmeldungen: state → angelegt
-static STATES: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+/// Offene Anmeldungen: state → angelegt, Rücksprung-Adresse
+static STATES: Mutex<Option<HashMap<String, (Instant, String)>>> = Mutex::new(None);
 /// Zugang des Kontos (eine Stunde gültig)
 static TOKEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
-/// Adresse der Eltern-Seite, wie der Browser sie aufgerufen hat: nur Heimnetz-Adressen und Namen im Heimnetz
-/// (dieselbe Prüfung macht die Weiterleitungs-Seite, damit sie nie woandershin schickt)
-pub fn host_ok(host: &str) -> bool {
-    let (name, port) = match host.rsplit_once(':') {
-        Some((n, p)) if !n.contains(':') => (n, Some(p)),
-        _ => (host, None),
-    };
-    if port.is_some_and(|p| !p.bytes().all(|b| b.is_ascii_digit()) || p.parse::<u16>().is_err()) {
-        return false;
-    }
-    if let Ok(ip) = name.parse::<std::net::Ipv4Addr>() {
-        return ip.is_private() || ip.is_loopback();
-    }
-    let name = name.to_ascii_lowercase();
-    (name == "localhost" || name.ends_with(".local") || (!name.contains('.') && !name.is_empty()))
-        && name.len() <= 63
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
-        && !name.starts_with('-')
-}
-
-/// Anmelden beginnen: Adresse der Spotify-Seite „Zustimmen“
-pub fn start(keys: &Keys, host: &str, scopes: &str) -> Result<String, String> {
-    if !host_ok(host) {
-        return Err("Bitte die Eltern-Seite über die Adresse der Box im Heimnetz öffnen.".into());
-    }
+/// Anmelden beginnen: Adresse der Spotify-Seite „Zustimmen“. `from`: Seite der Eltern-Seite, auf der es danach
+/// weitergeht (steht am Ende des `state`: http und https teilen sich keinen Speicher im Browser)
+pub fn start(keys: &Keys, redirect: &str, scopes: &str, from: &str) -> Result<String, String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|_| "Zufall nicht verfügbar".to_string())?;
-    let state = format!("zb1-{}~{host}", hex(&random));
+    let state = format!("zb-{}~{from}", hex(&random));
     {
         let mut states = STATES.lock().expect("states");
         let map = states.get_or_insert_with(HashMap::new);
-        map.retain(|_, at| at.elapsed() < STATE_TTL);
+        map.retain(|_, (at, _)| at.elapsed() < STATE_TTL);
         if map.len() > 20 {
             map.clear();
         }
-        map.insert(state.clone(), Instant::now());
+        map.insert(state.clone(), (Instant::now(), redirect.to_string()));
     }
     let mut url = reqwest::Url::parse("https://accounts.spotify.com/authorize").expect("url");
     url.query_pairs_mut()
         .append_pair("response_type", "code")
         .append_pair("client_id", &keys.client_id)
-        .append_pair("redirect_uri", REDIRECT)
+        .append_pair("redirect_uri", redirect)
         .append_pair("scope", scopes)
         .append_pair("state", &state)
         .append_pair("show_dialog", "true");
@@ -142,9 +117,10 @@ pub fn parse_return(text: &str) -> Option<(String, String)> {
     (!code.is_empty() && code.len() <= 2048 && code.bytes().all(|b| b.is_ascii_graphic())).then_some((code, state))
 }
 
-fn use_state(state: &str) -> bool {
+/// Gilt einmal: die Rücksprung-Adresse zu dieser Anmeldung
+fn use_state(state: &str) -> Option<String> {
     let mut states = STATES.lock().expect("states");
-    states.as_mut().and_then(|m| m.remove(state)).is_some_and(|at| at.elapsed() < STATE_TTL)
+    states.as_mut().and_then(|m| m.remove(state)).filter(|(at, _)| at.elapsed() < STATE_TTL).map(|(_, redirect)| redirect)
 }
 
 #[derive(Deserialize)]
@@ -174,6 +150,7 @@ async fn token_request(http: &reqwest::Client, keys: &Keys, body: String) -> Res
         .map_err(|_| "Spotify ist nicht erreichbar. Ist die Box mit dem Internet verbunden?".to_string())?;
     let status = res.status();
     if !status.is_success() {
+        crate::diagnose::dienst_fehler(crate::diagnose::ereignis::Dienst::SpotifyAnmeldung, crate::diagnose::ereignis::DienstFehlerArt::Status, Some(status.as_u16()));
         let text = res.text().await.unwrap_or_default();
         log::warn!("Spotify-Konto: {status} {}", text.chars().filter(|c| !c.is_control()).take(120).collect::<String>());
         return Err(if text.contains("invalid_grant") {
@@ -181,7 +158,7 @@ async fn token_request(http: &reqwest::Client, keys: &Keys, body: String) -> Res
         } else if text.contains("invalid_client") {
             "Client ID oder Client Secret stimmt nicht.".into()
         } else if text.contains("redirect_uri") {
-            format!("In der Spotify-App fehlt die Adresse {REDIRECT} unter „Redirect URIs“.")
+            "In der Spotify-App fehlt die Adresse der Box unter „Redirect URIs“.".into()
         } else {
             "Spotify hat die Anmeldung nicht angenommen.".into()
         });
@@ -197,10 +174,10 @@ fn form(pairs: &[(&str, &str)]) -> String {
 
 /// Anmeldung abschließen: Code gegen den dauerhaften Zugang tauschen, Konto lesen
 pub async fn finish(http: &reqwest::Client, keys: &Keys, code: &str, state: &str) -> Result<Konto, String> {
-    if !use_state(state) {
+    let Some(redirect) = use_state(state) else {
         return Err("Diese Anmeldung ist abgelaufen oder schon benutzt. Bitte noch einmal „Mit Spotify verbinden“.".into());
-    }
-    let answer = token_request(http, keys, form(&[("grant_type", "authorization_code"), ("code", code), ("redirect_uri", REDIRECT)])).await?;
+    };
+    let answer = token_request(http, keys, form(&[("grant_type", "authorization_code"), ("code", code), ("redirect_uri", &redirect)])).await?;
     let refresh = answer.refresh_token.filter(|t| !t.is_empty()).ok_or("Spotify hat keinen dauerhaften Zugang geschickt.")?;
     remember(&answer.access_token, answer.expires_in);
     let me = me(http, &answer.access_token).await.unwrap_or(Value::Null);
@@ -254,41 +231,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hosts_only_home_network() {
-        for ok in ["192.168.178.23", "10.0.0.5:8080", "172.16.1.1", "zepobox", "zepobox.local", "localhost:8080", "127.0.0.1"] {
-            assert!(host_ok(ok), "{ok}");
-        }
-        for bad in ["evil.com", "8.8.8.8", "172.32.0.1", "zepobox.local:99999", "a b", "", "x.local:", "[::1]", "-x"] {
-            assert!(!host_ok(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn start_and_return() {
-        let keys = Keys { client_id: "0123456789abcdef0123456789abcdef".into(), client_secret: "s".into() };
-        assert!(start(&keys, "evil.com", SCOPES).is_err());
-        let url = start(&keys, "192.168.1.2", SCOPES).unwrap();
+        const REDIRECT: &str = "https://192.168.1.2/spotify-callback";
+        let keys = Keys { client_id: "0123456789abcdef0123456789abcdef".into(), client_secret: "s".into(), ..Keys::default() };
+        let url = start(&keys, REDIRECT, SCOPES, "suche").unwrap();
         assert!(url.starts_with("https://accounts.spotify.com/authorize?"));
-        assert!(url.contains("redirect_uri=https%3A%2F%2Fdiagnose.zepobox.de%2Fspotify.html"));
+        assert!(url.contains("redirect_uri=https%3A%2F%2F192.168.1.2%2Fspotify-callback"));
         let state = reqwest::Url::parse(&url).unwrap().query_pairs().find(|(k, _)| k == "state").unwrap().1.to_string();
-        assert!(state.starts_with("zb1-") && state.ends_with("~192.168.1.2"));
+        assert!(state.starts_with("zb-") && state.ends_with("~suche"));
         // die ganze Adresse aus der Adresszeile oder nur der Teil nach „?“
         let back = format!("{REDIRECT}?code=AQBx-9_z&state={}", urlencode(&state));
         assert_eq!(parse_return(&back), Some(("AQBx-9_z".to_string(), state.clone())));
         assert_eq!(parse_return("error=access_denied&state=x"), None);
         // ein state gilt einmal
-        assert!(use_state(&state));
-        assert!(!use_state(&state));
-        assert!(!use_state("zb1-erfunden~192.168.1.2"));
-    }
-
-    #[test]
-    fn redirect_page_and_parents_page_agree() {
-        // dieselbe Adresse auf der Eltern-Seite (Einrichtung) und hier; die Seite liegt dem Repository bei
-        assert!(include_str!("../web/app.js").contains(&format!("'{REDIRECT}'")));
-        let page = include_str!("../server/web/spotify.html");
-        assert!(page.contains("zb1-[0-9a-f]{32}~") && page.contains("#spotify-back?"));
-        assert!(include_str!("../server/web/.htaccess").contains("spotify\\.html"));
+        assert_eq!(use_state(&state).as_deref(), Some(REDIRECT));
+        assert!(use_state(&state).is_none());
+        assert!(use_state("zb-erfunden~").is_none());
     }
 
     fn urlencode(s: &str) -> String {

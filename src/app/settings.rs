@@ -122,8 +122,7 @@ impl App {
         if ip.is_empty() {
             return None;
         }
-        let port = self.config.web.port;
-        Some(if port == 80 { format!("http://{ip}") } else { format!("http://{ip}:{port}") })
+        Some(self.https.base(ip))
     }
 
     /// Neuer Einmal-Link für das Handy (ohne WLAN: keiner)
@@ -133,7 +132,7 @@ impl App {
         let code = self.auth.magic_code();
         Some(crate::ui::LoginLink {
             url: format!("{base}/#login={token}"),
-            address: base.trim_start_matches("http://").to_string(),
+            address: base.trim_start_matches("http://").trim_start_matches("https://").to_string(),
             code: format!("{} {}", &code[..3], &code[3..]),
         })
     }
@@ -282,7 +281,21 @@ impl App {
                 net::Net::wifi_devices().await.into_iter().filter(net::Device::usable).map(|d| d.name).collect()
             };
             let msg = |m| Internal::Settings(m);
-            match crate::wps::push_button(&ifaces, simulated, cancel_rx).await {
+            let wps = crate::wps::push_button(&ifaces, simulated, cancel_rx).await;
+            {
+                use crate::diagnose::ereignis::{Ereignis, WpsErgebnis as W};
+                use crate::wps::WpsError as E;
+                let ergebnis = match &wps {
+                    Ok(_) => W::Ok,
+                    Err(E::Timeout) => W::Zeit,
+                    Err(E::Cancelled) => W::Abgebrochen,
+                    Err(E::Overlap) => W::MehrereRouter,
+                    Err(E::NoDevice) => W::KeinEmpfaenger,
+                    Err(E::Failed(_)) => W::Fehler,
+                };
+                crate::diagnose::ereignis(Ereignis::Wps { ergebnis });
+            }
+            match wps {
                 Ok(c) => {
                     let _ = tx.send(msg(SettingsMsg::WpsGot(c.ssid.clone())));
                     let secured = !c.key.is_empty();

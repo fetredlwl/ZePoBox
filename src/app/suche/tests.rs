@@ -40,7 +40,8 @@ pub(in crate::app) fn play(name: &str, search: SearchConfig) -> Play {
     let (shared, bt) = (Shared::default(), Bt::new(true));
     let suche = Arc::new(Suche::new(config.clone(), http.clone(), tx.clone(), Arc::new(tokio::sync::Mutex::new(()))));
     let ha = Ha::new(config.clone(), shared.clone(), tx, bt.clone(), http, Ui::detached(), suche.clone());
-    let links = Links { auth: Auth::load(Some(dir.join("auth.json"))), shared, remote, net: Net::new(true), bt, ha, suche };
+    let https = crate::https::Https::new(&config);
+    let links = Links { auth: Auth::load(Some(dir.join("auth.json"))), shared, remote, net: Net::new(true), bt, ha, suche, https };
     let (app, inbox) = build(config, Ui::detached(), links);
     let mut p = Play { app, inbox, dir };
     p.app.spotify_state = SpotifyState::Ready;

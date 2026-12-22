@@ -35,7 +35,9 @@ page.on('console', (m) => {
   // (abgewiesene Anfragen 4xx gehören zu den Prüfungen; alles andere ist ein Fehler)
   // (die übergroße Anfrage unten: die Box darf die Leitung trennen, bevor alles gesendet ist)
   const getrennt = m.location().url.endsWith('/api/media/resolve') && /ERR_CONNECTION/.test(m.text())
-  if (m.type() === 'error' && !getrennt && !/status of 4\d\d/.test(m.text())) fehler.push(`Konsole: ${m.text()}`)
+  // (die Seite Verschlüsselung probiert, ob das Gerät dem Zertifikat der Box traut: hier noch nicht)
+  const probe = m.location().url.endsWith('/manifest.webmanifest') && /ERR_CERT_AUTHORITY_INVALID/.test(m.text())
+  if (m.type() === 'error' && !getrennt && !probe && !/status of 4\d\d/.test(m.text())) fehler.push(`Konsole: ${m.text()}`)
 })
 page.on('response', (r) => {
   if (r.status() >= 500 && !r.url().includes('/api/diagnose/senden')) fehler.push(`Antwort ${r.status()}: ${new URL(r.url()).pathname}`)
@@ -160,12 +162,9 @@ try {
   pruefe(e.display.episode_progress === false && e.display.episode_days === 0, 'Podcasts: Hörstand aus, Stelle unbegrenzt')
   pruefe(e.volume_fixed_start === false && e.bt_auto === true, 'Lautstärke wie zuletzt, Bluetooth von selbst')
 
-  // Sprachausgabe: Stimme laden (am PC nur so getan), Vorlage, Restzeit
+  // Sprachausgabe: Vorlage, Restzeit
   await oeffne('sprachausgabe')
-  await page.click('[data-load="eva_k-x_low"]')
-  await page.waitForSelector('[data-rm="eva_k-x_low"]', { timeout: 15000 })
-  await warte(900)
-  pruefe((await stand()).speech.voice === 'eva_k-x_low', 'Sprachausgabe: geladene Stimme wird benutzt')
+  pruefe((await text()).includes('Google'), 'Sprachausgabe: sagt, wer spricht')
   await page.fill('#sp-tpl', 'Oma ist da!')
   await page.click('#sp-tpl-add')
   await warte(900)
@@ -206,6 +205,30 @@ try {
   pruefe(danachEintrag?.options?.sorting === 'old' && danachEintrag.options.pick === 'span:1-3' && danachEintrag.cover.startsWith('eigen:'), 'Eintrag: eigenes Cover, Reihenfolge und Auswahl gespeichert')
   const bild = await page.evaluate((c) => fetch(`/api/cover/${c.slice(6)}`).then((r) => r.status), danachEintrag.cover)
   pruefe(bild === 200, 'eigenes Cover abrufbar')
+
+  // Verschlüsselung: Seite, Adresse für Links, unpassendes Zertifikat, https antwortet wirklich
+  await oeffne('https')
+  await warte(1500)
+  pruefe((await text()).includes('vertraut der Box noch nicht'), 'HTTPS: das Gerät kennt das Zertifikat noch nicht')
+  pruefe(await page.locator('#tls-only').isDisabled(), 'HTTPS: Umleiten erst, wenn das Gerät vertraut')
+  await page.fill('#tls-host', 'http://boese/x')
+  await page.click('#tls-host-save')
+  await warte(500)
+  const tls = () => page.evaluate(async () => (await (await fetch('/api/tls')).json()))
+  pruefe((await tls()).linkHost === '', 'HTTPS: unpassende Adresse abgewiesen')
+  await page.click('details:has(#tls-upload) summary')
+  await page.fill('#tls-crt', 'kein Zertifikat')
+  await page.fill('#tls-key', 'kein Schlüssel')
+  await page.click('#tls-upload')
+  await warte(500)
+  pruefe((await tls()).own === null, 'HTTPS: unbrauchbares Zertifikat abgewiesen')
+  const sicher = await browser.newContext({ ignoreHTTPSErrors: true })
+  const adresse = new URL(BASE)
+  const antwort = await sicher.request.get(`https://${adresse.hostname}:${Number(adresse.port) + 1000}/`)
+  pruefe(antwort.status() === 200, `HTTPS: die Seite antwortet verschlüsselt (${antwort.status()})`)
+  const ca = await sicher.request.get(`${BASE}/api/tls/ca.crt`)
+  pruefe((await ca.body()).length > 200, 'HTTPS: Zertifikat der Box lässt sich laden')
+  await sicher.close()
 
   // Suche in den Einstellungen, Geräteliste
   await oeffne('einstellungen')

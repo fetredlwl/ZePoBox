@@ -5,6 +5,8 @@ die Display-Seiten (`frontend-box`), die Display-Prüfung (`tools/display-check`
 Home-Assistant-Schnittstelle (`ha/ha-api.ts`). Maßstab: **wie bei der MuPiBox**; anders nur, wenn es einfacher,
 leichter zu bedienen oder stabiler ist.
 
+Was noch fehlt, steht gesammelt in [fehlt-gegenueber-mupibox.md](fehlt-gegenueber-mupibox.md).
+
 Zeichen: ✅ fertig · 🧩 aufwendig, eigene Stufe (noch offen) · ➖ entfällt (Entscheidung 20.12.2026)
 
 Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus dem Handbuch des Forks, Eltern-Seite im Browser
@@ -37,7 +39,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Ansicht: Bühne oder drei gleich große Cover, Scrollleiste, Kopfband, Fläche im Player | ✅ | Band und Fläche nur bei Farb-Themes; „Vollbild per Wischgeste“ und „Namen anzeigen“ gehören im Fork zum Theme „coverflow“, das es hier nicht gibt |
 | Eigene Texte (Limit erreicht, Ruhezeit, QR-Code für Eltern) | ✅ | |
 | Podcasts: an der letzten Stelle weiter, neue Folgen markieren, Hörstand | ✅ | Fristen wie im Fork |
-| Ansagen: Restzeit, Ruhezeit, Ende des Schlaftimers; Musik dabei leiser, angehalten oder unverändert | ✅ | natürliche Stimmen von Piper zum Nachladen, sonst die eingebaute; Google-Stimmen bewusst nicht (jeder Text ginge an Google) |
+| Ansagen: Restzeit, Ruhezeit, Ende des Schlaftimers; Musik dabei leiser, angehalten oder unverändert | ✅ | Stimme von Google; jede Ansage wird einmal geholt und bleibt auf der Box |
 | Akku-Anzeige | ➖ | neue Box hat keinen Akku |
 
 ## Eltern-App (Aussehen wie die MuPiBox-App)
@@ -54,7 +56,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Bibliothek: Auf Spotify suchen | ✅ | Alles, Künstler, Alben, Playlists, Podcasts, Titel; eigene „App“ bei Spotify mit Schritt-für-Schritt-Einrichtung und Kopier-Knöpfen |
 | Bibliothek: Eintrag bearbeiten | ✅ | Cover suchen (iTunes, Deezer, Spotify) oder eigenes vom Handy, Bild des Künstlers, Reihenfolge, Zufall (Spotify), welche Folgen das Display zeigt |
 | Wünsche des Kindes, Vorrat | ✅ | freigeben, ablehnen, widerrufen |
-| Spotify: Konto verbinden, Smart-Sync | ✅ | wie im Fork: Playlists mit Präfix (ab Werk „ZePoBox“) landen als Kacheln auf der Box, je Album bzw. Podcast; Rubrik aus dem Namen der Playlist oder `[zepobox:category=…]`; Abstand 5 min–4 h, „Jetzt abgleichen“; von den Eltern gelöschte Einträge kommen nicht wieder (zurückholbar). Rücksprung von Spotify über `spotify.html` auf dem eigenen Webspace (Spotify verlangt https), sonst Adresse einfügen |
+| Spotify: Konto verbinden, Smart-Sync | ✅ | wie im Fork: Playlists mit Präfix (ab Werk „ZePoBox“) landen als Kacheln auf der Box, je Album bzw. Podcast; Rubrik aus dem Namen der Playlist oder `[zepobox:category=…]`; Abstand 5 min–4 h, „Jetzt abgleichen“; von den Eltern gelöschte Einträge kommen nicht wieder (zurückholbar). Rücksprung von Spotify wie im Fork direkt zur Box über https; ohne installiertes Zertifikat warnt der Browser dabei einmal |
 | Spotify: Künstler-Abos („Verwaltete Inhalte“) | ✅ | wie im Fork: alle Alben eines Künstlers, wahlweise Folge von–bis, einzelne Alben ausschließen, neue kommen von selbst; geht ohne verbundenes Konto |
 | Spotify einrichten (Assistent, Bauplan 3.1a) | ✅ | Schlüssel einfügen, Soloist startet neu, Seite wird grün, sobald gekoppelt |
 | Einrichtung fortsetzen (nach dem QR-Code einer neuen Box) | ✅ | neu: Liste Spotify, Inhalte, Passwort; „Einrichtung abschließen“ schaltet das Display auf die Startseite |
@@ -66,19 +68,20 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Einstellungen › Display & Bedienung | ✅ | Helligkeit (ab Werk 100 %), „Abends dunkler“ (von–bis, eigene Helligkeit), Rubriken am Display ausblenden, Haltezeiten, Anzahl „Weiterhören“, Podcasts, hängenden Titel neu laden; Drehung und Auflösung entfallen (ein Display-Modell) |
 | Start: Sofort-Aktionen (+15 min, Ruhe sofort, Durchsage) | ✅ | wie im Fork; Durchsage spricht die Box laut, mit Vorlagen |
 | Einstellungen › Bluetooth, WLAN | ✅ | dieselben Funktionen wie am Display; Bluetooth verbindet auf Wunsch von selbst |
-| Einstellungen › Sprachausgabe | ✅ | Stimmen, Ansagen mit eigenem Text, Durchsagen, vorgelesene Namen |
+| Einstellungen › Sprachausgabe | ✅ | Probe, Ansagen mit eigenem Text, Durchsagen, vorgelesene Namen |
 | Einstellungen › Suche | ✅ | findet die Seite zu einem Stichwort |
 | Einstellungen › Home Assistant (Kopplung) | ✅ | wie im Fork: Schalter, Schlüssel kopieren, „Koppeln erlauben (60 s)“, Gekoppelt-Liste mit „Entfernen“ |
 | Einstellungen › Passwort & Anmeldung | ✅ | angemeldete Geräte einzeln oder alle abmelden; „Anmeldung verlangen“ abschaltbar (nach Bestätigung) |
 | Einstellungen › Backup (herunterladen, einspielen, zurücksetzen) | ✅ | Medienliste, eigene Cover, Einstellungen, Weiterhören, Spielzeit, Smart-Sync und Künstler-Abos (ohne Passwort, Schlüssel und Spotify-Zugang) |
-| Einstellungen › Updates | ✅ | eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten |
+| Einstellungen › Updates | ✅ | eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten; läuft die neue Version nicht, kommt die vorige von selbst zurück |
 | Einstellungen › Neu starten & Ausschalten, Über die Box, Rechtliches | ✅ | |
 | Einstellungen › Protokolle | ✅ | je Dienst, Suche, Mitlaufen, Herunterladen, ausführlich |
 | Einstellungen › Display live | ✅ | nie, solange Code, QR-Code oder WLAN-Passwort zu sehen sind |
 | Einstellungen › Zustand & Fehlerberichte (Diagnose) | ✅ | neu (nicht im Fork): Ampel je Bereich, Befunde der letzten 7 Tage mit Tipp, Diagnose-Datei herunterladen; anonyme, verschlüsselte Fehlerberichte (Vorgabe an, bei der Einrichtung einmal gefragt, abschaltbar); „Problem jetzt melden“ sendet einmal sofort, auch wenn das automatische Senden aus ist. Konzept: `docs/diagnose-konzept.md` |
 | Einstellungen › Theme, Ansicht, Displaytexte | ✅ | |
 | Einstellungen › Start- und Wartungsbilder | 🧩 | Bild beim Hochfahren braucht root und eine Prüfung auf der Box |
-| Soundkarte, Drehregler, MuPiHAT, Lüfter, LAN, Freigaben, HTTPS, Chromium, Experten, Sprache | ➖ | gibt es auf der neuen Box nicht oder nicht nötig |
+| Einstellungen › Verschlüsselung (HTTPS) | ✅ | wie im Fork: Zertifikat der Box (gilt nur im Heimnetz) mit Anleitung je Gerät, eigenes Zertifikat hochladen, „http auf https umleiten“, Adresse für Links |
+| Soundkarte, Drehregler, MuPiHAT, Lüfter, LAN, Freigaben, Chromium, Experten, Sprache | ➖ | gibt es auf der neuen Box nicht oder nicht nötig |
 | Telegram, MQTT, WLED, TIDAL, NAS, Upload eigener Dateien | ➖ | entschieden 20.12.2026 |
 
 ## Home Assistant (`/api/ha/v1`, Integration „MuPiBox“ über HACS)
@@ -120,7 +123,8 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 | Browser | strenge Content-Security-Policy (nur eigene Skripte, keine fremden Rahmen), `nosniff`, kein Referrer |
 | Dienst | `NoNewPrivileges`, System nur lesbar (`ProtectSystem=strict`), schreiben nur in die eigenen Ordner; Port 80 ohne root |
 | Home Assistant | aus, bis die Eltern es einschalten; nur Heimnetz, nur HTTPS (TLS 1.2/1.3, eigene CA der Box); Koppeln nur 60 s nach „Koppeln erlauben“ und mit dem Code vom Display, nach 5 falschen Codes Schluss; Rechte „Nachrichten“ und „Ausschalten“ nur nach „Alles erlauben“ am Display; Token zufällig, gespeichert nur als SHA-256 (0600); unbekannte Rechte werden nicht vergeben |
-| Ansagen | ein Text, der mit „-“ beginnt, wird nie zur Option von pico2wave/espeak-ng |
+| Ansagen | der Text geht nur an Google (https), nie ins Protokoll; die fertige Ansage liegt unter einer Prüfsumme als Name im Zwischenspeicher (höchstens 40 MB) |
+| Eltern-Seite über https | eigene CA der Box, die nur für Heimnetz-Adressen und `.local` gilt; der Schlüssel verlässt die Box nie; „http auf https umleiten“ auf Wunsch |
 | Spielzeit | gesperrt nimmt die Box nichts Neues an – auch nicht über die Eltern-Seite oder Home Assistant (Antwort 409); Pause, Stopp und Lautstärke gehen immer; Regeln werden auf der Box geprüft (Uhrzeiten, Grenzen, Bezeichnung ohne Steuerzeichen, höchstens 80 Zeichen) |
 | Spotify-Konto | dauerhafter Zugang nur für die Box lesbar (0600), nie angezeigt, nie im Backup; Verbinden nur mit einmaligem `state` (15 min) und Rücksprung nur zu Heimnetz-Adressen; neue Client ID trennt das Konto |
 | Fremde Inhalte | Antworten fremder Server (Feeds, Cover, Suche) nur bis zu einer festen Größe; Bilder mit riesigen Abmessungen werden nicht ausgepackt; Folgen nur mit http(s)-Adresse |

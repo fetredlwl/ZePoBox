@@ -22,6 +22,7 @@ auto_update = false
 kind = "simulated"
 [web]
 port = $PORT
+https_port = $((PORT + 1000))
 ENDE
 "$PROGRAMM" --ohne-display "$E/config.toml" > "$E/box.log" 2>&1 &
 BOX=$!

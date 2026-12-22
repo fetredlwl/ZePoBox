@@ -25,9 +25,9 @@ einer echten Box prüfen lässt, steht in einer festen Liste (Ebene 7).
 | 1 Statisch | Clippy mit `-D warnings`, `node --check` für die Skripte der Eltern-Seite und den Browser-Test, `bash -n` für alle Shell-Skripte | GitHub Actions, am PC | jeder Push |
 | 2 Einheiten | `cargo test`: Regeln, Grenzen, Umwandlungen (siehe unten) | GitHub Actions (aarch64), am PC | jeder Push |
 | 3 Schnittstellen | `cargo test`: die ganze Eltern-Seite von außen (axum ohne Netz), Home Assistant über echtes TLS | GitHub Actions, am PC | jeder Push |
-| 4 Display | `zepobox --screenshots`: alle Seiten in 800×480 und 1024×600 als Bilder (Artefakt „display-bilder“, 3 Tage) | GitHub Actions | jeder Push |
+| 4 Display | `zepobox --screenshots`: alle Seiten in 800×480 und 1024×600 als Bilder (als Artefakt nur, wenn der Lauf fehlschlägt) | GitHub Actions | jeder Push |
 | 5 Eltern-Seite im Browser | `tests/e2e/eltern.mjs` (Playwright, Chromium) gegen eine Box ohne Display | GitHub Actions | jeder Push |
-| 6 Paket und Abbild | Paket bauen, SD-Karten-Abbild bauen (Raspberry Pi OS Lite + ZePoBox) | GitHub Actions (nur `main`) | jeder Push auf `main` |
+| 6 Paket und Abbild | Paket bauen; SD-Karten-Abbild (Raspberry Pi OS Lite + ZePoBox) | GitHub Actions (nur `main`) | Paket: jeder Push auf `main`; Abbild: nach Änderungen in `packaging/`, montags, von Hand |
 | 7 Echte Box | Checkliste unten | Testbox (Pi 3B+, Waveshare 4,3″, MupiHAT) | vor dem Weitergeben einer Version, nach Änderungen an Hardware-Teilen |
 
 ### Ebene 2: Einheiten (Auswahl, was abgedeckt ist)
@@ -41,6 +41,8 @@ einer echten Box prüfen lässt, steht in einer festen Liste (Ebene 7).
 | Smart-Sync | Rubrik aus dem Namen, Alben/Podcasts aus Playlists, Künstler-Abo von–bis, Löschen der Eltern bleibt gelöscht, unvollständiger Abgleich löscht nichts, Höchstzahl |
 | Display-Einstellungen | Helligkeit, abends dunkler (auch über Mitternacht), Grenzen, nie alle Rubriken ausgeblendet |
 | Netz | eingebautes WLAN nur aus, solange ein USB-Stick steckt |
+| HTTPS | Zertifikat der Box gilt nur im Heimnetz, eigenes Zertifikat (passt, passt nicht, abgelaufen), echte TLS-Verbindung |
+| Sprache | lange Texte teilen, gemerkte Ansagen ohne Internet, Platz begrenzt, Fehlerseiten sind keine Ansage |
 | Diagnose | Format jeder Zeile, keine Namen/Inhalte, Verschlüsselung, Auswertung |
 | Konfiguration | Teil-Dateien behalten Vorgaben, eigener Datenordner nimmt die Spotify-Dateien mit, Anzeige-Schalter nur erlaubte Schlüssel |
 | Cover | große Bilder werden klein gerechnet, eigene Cover nur mit gültigem Namen |
@@ -63,7 +65,7 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 - **Spotify:** Verbinden nur mit Zugangsdaten und Heimnetz-Adresse; Abbruch, fehlender Code, fremder `state`
   abgewiesen; neue Client ID trennt das Konto; Smart-Sync-Einstellungen begrenzt; Künstler-Abos geprüft.
 - **Spielzeit, Verlauf, Einstellungen, Themes, Backup/Einspielen, Home Assistant:** je eigene Tests.
-- **Sprachausgabe, eigene Cover, Geräteliste, „Anmeldung verlangen“, Zurücksetzen:** unbekannte Stimmen und
+- **Sprachausgabe, eigene Cover, Geräteliste, „Anmeldung verlangen“, Zurücksetzen:** leere Texte und fremde
   Pfade abgewiesen, ohne „Verstanden“ bleibt die Anmeldung an, wieder an heißt: Gäste sind sofort draußen.
 
 ### Ebene 5: Eltern-Seite im Browser
@@ -74,7 +76,7 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 2. Anmelden mit dem Einmal-Link, neue Box landet in der Einrichtung;
 3. **jede Seite** aus `PAGES` öffnen: zeigt Inhalt, keine Fehlermeldung, kein JavaScript-Fehler, keine Antwort 5xx;
 4. Abläufe: Eintrag umbenennen und zurück (Speichern mit Stand), Helligkeit speichern, +15 min, Durchsage,
-   Spotify-Einrichtung sichtbar, Wünsche freigeben/ablehnen/widerrufen, Ansicht, Displaytexte, Stimme laden,
+   Spotify-Einrichtung sichtbar, Wünsche freigeben/ablehnen/widerrufen, Ansicht, Displaytexte, Sprachausgabe, Verschlüsselung (unpassendes Zertifikat, Adresse für Links),
    eigenes Cover, Auswahl der Folgen, Suche in den Einstellungen, Geräteliste;
 5. Schutz: ohne CSRF 403, zu groß abgewiesen, ohne Anmeldung 401, fremder Host 421;
 6. Abmelden, danach gilt die Sitzung nicht mehr.
@@ -90,13 +92,14 @@ Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als B
 | Bedienung | Reiter, Bühne wischen, Albumliste, Player (Pause, Titel, spulen, lauter/leiser bis zum Maximum), Weiterhören nach Neustart |
 | Ton | Lautsprecher, Bluetooth-Kopfhörer koppeln, Hörschutz mit Kopfhörer |
 | WLAN | Netz wählen mit Passwort, WPS-Taste, eingebautes WLAN aus mit USB-Stick, Adresse auf dem Display |
-| Spotify | Schlüssel einfügen → grün, Album spielen, Suche einrichten, Konto verbinden (Rücksprung über die Webspace-Seite), Smart-Sync mit einer Playlist „ZePoBox Test“, Künstler-Abo mit von–bis |
+| Spotify | Schlüssel einfügen → grün, Album spielen, Suche einrichten, Konto verbinden (Rücksprung zur Box über https, einmal mit Warnung), Smart-Sync mit einer Playlist „ZePoBox Test“, Künstler-Abo mit von–bis |
 | Podcasts, ARD, Radio | je ein Eintrag spielt, Folgenliste, Fortschritt |
 | Spielzeit | Limit 1 Minute → Sperrbildschirm, +15 min hebt auf, Ruhezeit |
 | Eltern-Seite | QR-Code, 6-stelliger Code, Durchsage, Backup herunterladen und einspielen |
-| Sprachausgabe | Stimme laden und anhören, Durchsage bei laufender Musik (leiser bzw. Pause und weiter), Restzeit-Ansage |
+| Verschlüsselung | Zertifikat auf dem Handy installieren, Seite über https ohne Warnung, Umleitung an und wieder aus |
+| Sprachausgabe | Probe anhören, dieselbe Ansage ohne Internet noch einmal, Durchsage bei laufender Musik (leiser bzw. Pause und weiter), Restzeit-Ansage |
 | Eigene Cover | Foto vom Handy hochladen, erscheint am Display |
-| Update | Update auf der Eltern-Seite, Box startet bei geänderten Boot-Einstellungen selbst neu |
+| Update | Update auf der Eltern-Seite, danach läuft die neue Version, Box startet bei geänderten Boot-Einstellungen selbst neu |
 | Strom | Ausschalten am MupiHAT-Taster, automatisch aus ohne Wiedergabe |
 | Home Assistant | koppeln, steuern, Ansage, Kamera zeigt nie Codes |
 | Diagnose | Zustand-Seite grün, „Problem jetzt melden“ kommt an (nur auf der echten Box) |
@@ -130,8 +133,11 @@ $env:BROWSER = "msedge"; bash tests/e2e/lauf.sh ./target/debug/zepobox.exe
 Das Repository ist öffentlich: Die Standard-Rechner von GitHub (auch `ubuntu-24.04-arm`) sind dafür kostenlos und
 ohne Minutenbegrenzung. Grenzen, auf die geachtet wird:
 
-- **Speicher für Artefakte: 500 MB** (frei). Darum heben die Läufe ihre Artefakte nur 1–3 Tage auf; Paket und
+- **Speicher für Artefakte: 500 MB** (frei). Darum entstehen Artefakte nur, wenn sie gebraucht werden
+  (Bilder nach einem Fehler, Paket für das Abbild), und nur für 1–2 Tage. Die Boxen laden nie von dort: Paket und
   Abbild liegen in der Vorabversion „dev“ (Dateien bis 2 GiB, Gesamtgröße und Download unbegrenzt).
+- **Updates ohne Lücke:** Das neue Paket wird erst vollständig hochgeladen und dann ausgetauscht; vorher müssen alle
+  Prüfungen bestanden sein. Das Abbild (700 MB) wird nur nach Änderungen in `packaging/`, montags und von Hand gebaut.
 - **Laufzeit:** höchstens 6 Stunden je Job; ein Lauf braucht etwa 15–25 Minuten.
 - **Gleichzeitig:** neue Pushes brechen den laufenden Lauf ab (`concurrency`), Änderungen nur an Texten
   (`docs/`, `*.md`) bauen nicht.

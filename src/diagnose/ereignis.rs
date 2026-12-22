@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26,6 +26,7 @@ pub enum Inhalt {
     Kopf(Kopf),
     Ereignis(Ereignis),
     Zustand(Zustand),
+    Geraet(Geraet),
     Befund(BefundZeile),
     Zaehler(Zaehler),
 }
@@ -233,6 +234,176 @@ pub enum Muster {
     Unbekannt,
 }
 
+/// Eintrag für das Display in der config.txt
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Overlay {
+    Waveshare,
+    Offiziell,
+    Keins,
+    Sonstiges,
+}
+
+/// Wer die Bilder zeichnet
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Zeichnet {
+    Grafikeinheit,
+    Prozessor,
+}
+
+/// Wo der WLAN-Empfänger steckt
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Anschluss {
+    Usb,
+    Eingebaut,
+    Sonstiger,
+}
+
+/// Bauart des WLAN-Empfängers (aus dem Namen des Treibers)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Empfaenger {
+    Broadcom,
+    Rtl8822bu,
+    Rtl8821cu,
+    Rtl8812au,
+    Rtl8188,
+    Realtek,
+    Mediatek,
+    Atheros,
+    Sonstiger,
+}
+
+/// Wie der Versuch ausging, sich mit einem WLAN zu verbinden
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WlanErgebnis {
+    Ok,
+    Passwort,
+    NichtGefunden,
+    Adresse,
+    KeinEmpfaenger,
+    Gesperrt,
+    Zeit,
+    Sonstiges,
+}
+
+/// Wie WPS (Taste am Router) ausging
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WpsErgebnis {
+    Ok,
+    Zeit,
+    Abgebrochen,
+    MehrereRouter,
+    KeinEmpfaenger,
+    Fehler,
+}
+
+/// Wie ein Update ausging (`Zurueck`: die neue Version lief nicht, die vorige ist wieder da)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateErgebnis {
+    Ok,
+    Laden,
+    Einspielen,
+    Zurueck,
+}
+
+/// Dienste im Internet, die die Box fragt (nur welcher, nie wonach)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dienst {
+    SpotifyApi,
+    SpotifyAnmeldung,
+    GoogleStimme,
+    Apple,
+    Ard,
+    RadioBrowser,
+    Podcast,
+    CoverSuche,
+    Github,
+}
+
+/// Was nicht klappte: keine Verbindung, zu langsam, Fehler-Status, unverständliche Antwort
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DienstFehlerArt {
+    KeinNetz,
+    Zeit,
+    Status,
+    Antwort,
+}
+
+/// Wo auf der Eltern-Seite ein Programmfehler war (`Server`: in der Box)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stelle {
+    Server,
+    App,
+    Suche,
+    Mehr,
+    Https,
+    Icons,
+    Sonstige,
+}
+
+/// Gerät: Anzeige, WLAN-Empfänger, Meldungen des Kernels (geraet.rs); bei Änderung und einmal am Tag
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Geraet {
+    /// Bildmodus, wie er wirklich läuft
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breite: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hoehe: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takt_khz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zeichnet: Option<Zeichnet>,
+    /// Helligkeit und größter Wert (Stufen des Displays)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub licht: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub licht_max: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<Overlay>,
+    /// `display_auto_detect` in der config.txt
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_erkennung: Option<bool>,
+    /// Meldungen des Kernels seit dem Hochfahren (nur die Anzahl)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dsi_fehler: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grafik_fehler: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usb_getrennt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware_fehlt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub karte_fehler: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funk_gesperrt: Option<bool>,
+    /// Anzahl der WLAN-Empfänger; Bauart und Anschluss des benutzten
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wlan_empfaenger: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wlan_treiber: Option<Empfaenger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wlan_anschluss: Option<Anschluss>,
+    /// So oft hat das WLAN die Anmeldung abgelehnt bzw. getrennt (seit dem Hochfahren)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wlan_abgelehnt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wlan_abbrueche: Option<u32>,
+    /// So oft hat das System die ZePoBox neu gestartet
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dienst_neustarts: Option<u32>,
+}
+
 /// Was passiert ist (Flugschreiber)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "e", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -306,11 +477,29 @@ pub enum Ereignis {
     SpeicherKnapp { frei_mb: u32 },
     OomKill { anzahl: u32 },
     Ausgang { ausgang: Ausgang },
+    WlanVerbinden { ergebnis: WlanErgebnis, ms: u64 },
+    Wps { ergebnis: WpsErgebnis },
+    /// Ein Dienst im Internet antwortete nicht wie erwartet
+    DienstFehler {
+        dienst: Dienst,
+        was: DienstFehlerArt,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<u16>,
+    },
+    /// Der Ton einer Ansage ließ sich nicht abspielen
+    AnsageStumm,
+    /// Programmfehler auf der Eltern-Seite (Datei und Zeile)
+    SeiteFehler {
+        stelle: Stelle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zeile: Option<u32>,
+    },
 
     // ----- Selbstheilung -----
     Heilung { fuer: Befund, massnahme: Massnahme },
     HeilungErgebnis { fuer: Befund, massnahme: Massnahme, geholfen: bool, ms: u64 },
     UpdateGestartet,
+    UpdateErgebnis { ergebnis: UpdateErgebnis },
 
     // ----- Eltern -----
     /// Die Eltern melden ein akutes Problem und senden die Diagnose einmal sofort
@@ -345,6 +534,12 @@ pub enum Befund {
     UnsauberBeendet,
     UiHaengt,
     SdFehler,
+    AnzeigeFehler,
+    WlanVerbindenFehler,
+    DienstGestoert,
+    AnsageStumm,
+    SeiteFehler,
+    UpdateFehler,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -366,6 +561,11 @@ pub enum Ursache {
     TonAusgang,
     SdKarte,
     Programmfehler,
+    FalschesPasswort,
+    NichtGefunden,
+    KeinEmpfaenger,
+    Gegenstelle,
+    AnzeigeTreiber,
     Unklar,
 }
 

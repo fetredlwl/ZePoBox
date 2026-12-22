@@ -1,9 +1,13 @@
 name: Bauen
 
 # Baut die Box-Version (aarch64, für Raspberry Pi OS Trixie) direkt auf einem ARM-Rechner von GitHub,
-# prüft sie (Clippy, Tests, Display-Bilder) und legt sie als Vorabversion „dev“ ab, dazu ein fertiges
-# SD-Karten-Abbild (Raspberry Pi OS Lite mit der ZePoBox darauf).
-# Das Installationsskript lädt sie von dort (ohne Anmeldung, das Repository ist öffentlich).
+# prüft sie (Clippy, Tests, Display-Bilder) und legt sie als Vorabversion „dev“ ab. Von dort laden die Boxen
+# ihre Updates (ohne Anmeldung, das Repository ist öffentlich). Die Vorabversion bleibt dabei immer bestehen:
+# Erst wenn alles geprüft ist, wird das Paket ausgetauscht – eine Box findet zu jeder Zeit ein vollständiges Paket.
+#
+# Das SD-Karten-Abbild (Raspberry Pi OS Lite mit der ZePoBox darauf, 700 MB) ist nur für neue Karten. Es wird neu
+# gebaut, wenn sich etwas in packaging/ ändert, einmal in der Woche und von Hand; sonst bleibt das vorige.
+# Eine neue Karte holt sich die neueste Version bei der Einrichtung selbst.
 
 on:
   push:
@@ -14,6 +18,9 @@ on:
       - '**/*.md'
   pull_request:
   workflow_dispatch:
+  schedule:
+    # (montags früh: neues Abbild mit den aktuellen Paketen von Raspberry Pi OS)
+    - cron: '20 3 * * 1'
 
 permissions:
   contents: write
@@ -27,8 +34,29 @@ jobs:
     name: Box (aarch64)
     # Ubuntu 24.04 hat glibc 2.39, Trixie 2.41: was hier gebaut wird, läuft auf der Box
     runs-on: ubuntu-24.04-arm
+    outputs:
+      abbild: ${{ steps.abbild.outputs.bauen }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Braucht es ein neues SD-Karten-Abbild?
+        id: abbild
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VORHER: ${{ github.event.before }}
+        run: |
+          bauen=ja
+          if [ "${GITHUB_EVENT_NAME}" = push ] && git cat-file -e "${VORHER}^{commit}" 2>/dev/null; then
+            # (install.sh, Dienste, Overlay …; das Programm selbst holt sich eine neue Karte bei der Einrichtung)
+            if git diff --quiet "${VORHER}" "${GITHUB_SHA}" -- packaging; then bauen=nein; fi
+            # (kein Abbild da, z. B. weil der vorige Lauf abgebrochen wurde: dann doch)
+            gh release view dev --json assets --jq '.assets[].name' | grep -qx zepobox-sd-karte.img.xz || bauen=ja
+          fi
+          echo "bauen=${bauen}" >> "$GITHUB_OUTPUT"
+          echo "Abbild bauen: ${bauen}"
 
       - name: Pakete zum Bauen
         run: |
@@ -64,11 +92,7 @@ jobs:
 
       - name: Skripte prüfen (Eltern-Seite, Browser-Test, Shell)
         run: |
-          node --check web/app.js
-          node --check web/icons.js
-          node --check web/suche.js
-          node --check web/mehr.js
-          node --check tests/e2e/eltern.mjs
+          for f in web/*.js tests/e2e/*.mjs; do node --check "$f"; done
           for f in packaging/*.sh; do bash -n "$f"; done
 
       - name: Tests
@@ -94,13 +118,15 @@ jobs:
           (cd tests/e2e && npm install --no-audit --no-fund --no-save playwright@1.66.1 && npx playwright install --with-deps chromium)
           bash tests/e2e/lauf.sh ./target/release/zepobox
 
-      # (Artefakte nur kurz aufheben: GitHub erlaubt für alle zusammen wenig Speicher, und gebraucht werden
-      # sie nur in diesem Lauf bzw. zum Anschauen der Display-Bilder)
+      # (Artefakte sind nur Zwischenablage: Bilder zum Nachsehen, wenn etwas schiefging, und das Paket für das
+      # Abbild. Die Boxen laden nie von hier, sondern aus der Vorabversion.)
       - uses: actions/upload-artifact@v4
+        if: failure()
         with:
           name: display-bilder
           path: screenshots/
-          retention-days: 3
+          if-no-files-found: ignore
+          retention-days: 2
 
       - name: Paket
         run: |
@@ -111,9 +137,11 @@ jobs:
           cp packaging/bericht.sh packaging/zepobox-bericht.service packaging/zepobox-bericht.timer dist/
           echo "${GITHUB_SHA::7}" > dist/VERSION
           tar -czf zepobox-aarch64.tar.gz -C dist .
+          gzip -t zepobox-aarch64.tar.gz
           ls -l zepobox-aarch64.tar.gz
 
       - uses: actions/upload-artifact@v4
+        if: steps.abbild.outputs.bauen == 'ja'
         with:
           name: zepobox-aarch64
           path: zepobox-aarch64.tar.gz
@@ -124,17 +152,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete dev --yes --cleanup-tag || true
-          gh release create dev zepobox-aarch64.tar.gz \
-            --prerelease --target "$GITHUB_SHA" \
-            --title "Entwicklungsstand" \
-            --notes "Automatisch gebaut aus ${GITHUB_SHA::7}. Nur zum Testen."
+          set -euo pipefail
+          api="repos/${GITHUB_REPOSITORY}"
+          text="Automatisch gebaut aus ${GITHUB_SHA::7}. Nur zum Testen."
+          if ! gh release view dev >/dev/null 2>&1; then
+            gh release create dev zepobox-aarch64.tar.gz --prerelease --target "$GITHUB_SHA" --title "Entwicklungsstand" --notes "$text"
+            exit 0
+          fi
+          # Erst vollständig unter anderem Namen hochladen, dann austauschen: Das Paket fehlt nur einen Augenblick
+          # (update.sh versucht es dann noch einmal), auch wenn der Lauf beim Hochladen abbricht
+          cp zepobox-aarch64.tar.gz neu-zepobox-aarch64.tar.gz
+          gh release upload dev neu-zepobox-aarch64.tar.gz --clobber
+          id() { gh api "${api}/releases/tags/dev" --jq ".assets[] | select(.name == \"$1\") | .id"; }
+          neu=$(id neu-zepobox-aarch64.tar.gz)
+          alt=$(id zepobox-aarch64.tar.gz)
+          if [ -n "${alt}" ]; then gh api -X DELETE "${api}/releases/assets/${alt}"; fi
+          gh api -X PATCH "${api}/releases/assets/${neu}" -f name=zepobox-aarch64.tar.gz --jq .name
+          # Jetzt erst die Kennung: Die Boxen vergleichen sie mit ihrer eigenen
+          gh api -X PATCH "${api}/git/refs/tags/dev" -f sha="$GITHUB_SHA" -F force=true --jq .object.sha \
+            || echo "::warning title=Vorabversion::Die Marke dev ließ sich nicht verschieben (die Boxen stört das nicht)"
+          release=$(gh api "${api}/releases/tags/dev" --jq .id)
+          gh api -X PATCH "${api}/releases/${release}" -f target_commitish="$GITHUB_SHA" -f body="$text" --jq .target_commitish
+          steht=$(gh api "${api}/releases/tags/dev" --jq .target_commitish)
+          if [ "${steht}" != "$GITHUB_SHA" ]; then
+            echo "::error title=Vorabversion::GitHub nennt noch die alte Kennung (${steht::7})"
+            exit 1
+          fi
 
   abbild:
     name: SD-Karten-Abbild
     # Raspberry Pi OS Lite mit der ZePoBox darauf: im Imager unter „Eigenes Image“ auf die Karte schreiben
     needs: box
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: needs.box.outputs.abbild == 'ja'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:

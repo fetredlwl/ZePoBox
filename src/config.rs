@@ -203,8 +203,6 @@ impl DisplayTexts {
 pub struct SpeechConfig {
     /// Die Box spricht (Ansagen, Durchsagen, vorgelesene Namen)
     pub on: bool,
-    /// Stimme von Piper (Kennung aus sprache.rs); leer: die eingebaute
-    pub voice: String,
     /// Durchsagen vom Handy erlauben
     pub parents: bool,
     /// Für Ansagen die Wiedergabe anhalten (sonst wird sie nur leiser)
@@ -232,7 +230,6 @@ impl Default for SpeechConfig {
     fn default() -> Self {
         SpeechConfig {
             on: true,
-            voice: String::new(),
             parents: true,
             announce_pause: true,
             templates: ["Essen ist fertig!", "Zähne putzen!", "Bitte einmal kommen!"].map(String::from).to_vec(),
@@ -264,9 +261,6 @@ impl SpeechConfig {
         }
         if !["duck", "pause", "over"].contains(&self.names_music.as_str()) {
             self.names_music = "duck".into();
-        }
-        if crate::sprache::voice(&self.voice).is_none() {
-            self.voice.clear();
         }
         self.templates = self.templates.iter().map(|t| crate::ha::clean_text(t, 300, false)).filter(|t| !t.is_empty()).take(20).collect();
         for t in [&mut self.text_rest, &mut self.text_bedtime, &mut self.text_sleep] {
@@ -371,11 +365,14 @@ impl Default for DiagnoseConfig {
 pub struct WebConfig {
     /// Port der Eltern-Seite (auf der Box 80: dann reicht „http://Adresse“)
     pub port: u16,
+    /// Port für die verschlüsselte Eltern-Seite (auf der Box 443; 0: aus)
+    pub https_port: u16,
 }
 
 impl Default for WebConfig {
     fn default() -> Self {
-        WebConfig { port: if cfg!(target_os = "linux") { 80 } else { 8080 } }
+        let box_ = cfg!(target_os = "linux");
+        WebConfig { port: if box_ { 80 } else { 8080 }, https_port: if box_ { 443 } else { 8444 } }
     }
 }
 
@@ -640,7 +637,7 @@ impl Config {
                 self.bt_auto = p.bt_auto;
                 self.power.button_hold_seconds = p.button_hold;
                 crate::system::set_button_hold(p.button_hold);
-                crate::sprache::configure(self.voice_dir(), &self.speech.voice, self.speech.level);
+                crate::sprache::configure(self.speech_dir(), self.speech.level);
                 crate::soloist::set_stall_retry(self.display.stall_retry);
             }
             Err(e) => log::warn!("settings.json unlesbar: {e}"),
@@ -687,9 +684,9 @@ impl Config {
         self.data_dir.join("playtime-state.json")
     }
 
-    /// Piper und seine Stimmen (Eltern-Seite › Sprachausgabe)
-    pub fn voice_dir(&self) -> PathBuf {
-        self.data_dir.join("stimmen")
+    /// Gemerkte Ansagen (sprache.rs)
+    pub fn speech_dir(&self) -> PathBuf {
+        self.cache_dir.join("ansagen")
     }
 
     pub fn soloist_data_dir(&self) -> PathBuf {

@@ -3,8 +3,6 @@
 // app.js gibt seine Bausteine hinein.
 import { icon } from './icons.js'
 
-const mb = (n) => `${Math.round(n / 1e6)} MB`
-
 export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirmSheet, openSheet, go, every, loadSettings, saveSettings, currentId, pages, app }) {
   // Zeile mit Schalter
   const sw = (id, label, help, on, off = false) =>
@@ -43,34 +41,15 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       if (saved) Object.assign(s, saved.speech)
       return saved
     }
-    const own = info.voices.find((v) => v.key === s.voice && v.installed)
-    const name = (v) => `${v.name} (${v.quality})`
-    const job = info.job?.running ? info.job : null
-    const row = (v) => {
-      const right =
-        job?.voice === v.key
-          ? `<span class="chip" id="v-job">lädt … ${Math.round((job.done / job.total) * 100)} %</span>`
-          : v.installed
-            ? `${v.key === s.voice ? '<span class="chip ok">aktiv</span>' : `<button class="btn sm" data-use="${esc(v.key)}">Verwenden</button>`}<button class="btn danger sm" data-rm="${esc(v.key)}">Löschen</button>`
-            : `<button class="btn sm" data-load="${esc(v.key)}" ${job ? 'disabled' : ''}>Laden</button>`
-      return `<div class="entry"><span class="lbl"><b>${esc(v.name)}</b><small>Qualität ${esc(v.quality)} · ${mb(v.size)}</small></span>${right}</div>`
-    }
     const text = (id, value, standard, hint) =>
       `<div class="field"><label for="${id}">Text</label><div class="field-pick"><input class="input" id="${id}" maxlength="300" value="${esc(value)}" placeholder="${esc(standard)}"><button type="button" class="btn" data-try="${id}">${icon('vol', 16)}Probe</button></div><small>${esc(hint)}Leer: der graue Text.</small></div>`
-    const voices = [['', 'Eingebaute Stimme'], ...info.voices.filter((v) => v.installed).map((v) => [v.key, name(v)])]
     main.innerHTML =
       card(
         'Stimme',
         sw('sp-on', 'Die Box spricht', 'Ansagen, Durchsagen und vorgelesene Namen. Aus: Die Box bleibt stumm.', s.on) +
-          `<div class="status-line"><span>${s.on ? (own ? `Die Box spricht mit <b>${esc(own.name)}</b> – ohne Internet.` : 'Die Box spricht mit der eingebauten Stimme. Natürlicher klingen die Stimmen unten.') : 'Die Box spricht nicht.'}</span></div>`,
-      ) +
-      card(
-        'Stimmen',
-        `<p class="help">Natürliche Stimmen von Piper. Jede wird einmal aus dem Internet geladen, danach spricht die Box ohne Internet: Was sie sagt, bleibt auf der Box.</p>
-        <div class="rows"><div class="entry"><span class="lbl"><b>Eingebaut</b><small>immer da, klingt nach Computer</small></span>${own ? '<button class="btn sm" data-use="">Verwenden</button>' : '<span class="chip ok">aktiv</span>'}</div>${info.voices.map(row).join('')}</div>
-        ${info.job?.error ? note(esc(info.job.error), true) : ''}
-        <div class="field"><label for="sp-try">Probe auf der Box</label><textarea class="input say" id="sp-try" rows="2" maxlength="300">Hallo! Ich bin deine Musikbox.</textarea></div>
-        <div class="field-pick"><select class="input" id="sp-try-voice" aria-label="Stimme">${voices.map(([v, l]) => `<option value="${esc(v)}" ${v === (own ? s.voice : '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><button class="btn primary" id="sp-try-go">${icon('vol', 16)}Anhören</button></div>`,
+          `<p class="help">Die Box spricht mit der Stimme von <b>Google</b>. Der Text geht dafür einmal an Google; die fertige Ansage bleibt auf der Box. Ohne Internet sagt sie nur, was sie schon einmal gesagt hat.</p>
+          <div class="field"><label for="sp-try">Probe auf der Box</label><textarea class="input say" id="sp-try" rows="2" maxlength="300">Hallo! Ich bin deine Musikbox.</textarea></div>
+          <div class="btns"><button class="btn primary" id="sp-try-go">${icon('vol', 16)}Anhören</button></div>`,
       ) +
       card(
         'Automatische Ansagen',
@@ -98,8 +77,8 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
         `${sw('sp-auto', 'Namen vorlesen, wenn das Cover stehen bleibt', st.display.stage ? 'Beim Wischen, sobald ein Cover in der Mitte stehen bleibt.' : 'Nur mit der Bühne – die ist gerade aus (Einstellungen › Ansicht).', st.display.auto_read)}
         <div class="field"><label>Musik währenddessen</label>${seg('sp-names', [['duck', 'Leiser'], ['pause', 'Anhalten'], ['over', 'Unverändert']], s.names_music)}<small id="sp-names-help">${esc(MUSIC_HELP[s.names_music])}</small></div>`,
       )
-    const speak = async (words, voice) => {
-      const res = await api('/api/speech', { method: 'POST', body: { action: 'try', text: words, ...(voice === undefined ? {} : { voice }) } })
+    const speak = async (words) => {
+      const res = await api('/api/speech', { method: 'POST', body: { text: words } })
       toast(res.ok ? 'Die Box spricht …' : errText(res), res.ok ? 'ok' : 'info')
     }
     $('#sp-on', main).onchange = async (e) => (await save({ on: e.target.checked }), again())
@@ -123,7 +102,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
         const el = $(`#${b.dataset.try}`, main)
         speak((el.value || el.placeholder).replace('{min}', '5').replace('{name}', 'Schlafenszeit'))
       }
-    $('#sp-try-go', main).onclick = () => speak($('#sp-try', main).value, $('#sp-try-voice', main).value)
+    $('#sp-try-go', main).onclick = () => speak($('#sp-try', main).value)
     for (const b of $$('[data-say]', main))
       b.onclick = async () => {
         const res = await api('/api/announce', { method: 'POST', body: { text: s.templates[Number(b.dataset.say)] } })
@@ -136,45 +115,6 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       if (s.templates.length >= 20) return toast('Höchstens 20 Vorlagen.', 'info')
       await save({ templates: [...s.templates, v] })
       again()
-    }
-    for (const b of $$('[data-use]', main)) b.onclick = async () => (await save({ voice: b.dataset.use }), again())
-    for (const b of $$('[data-load]', main))
-      b.onclick = async () => {
-        const res = await api('/api/speech', { method: 'POST', body: { action: 'load', voice: b.dataset.load } })
-        if (!res.ok) return toast(errText(res), 'info')
-        toast('Die Stimme wird geladen …')
-        again()
-      }
-    for (const b of $$('[data-rm]', main))
-      b.onclick = () => {
-        const v = info.voices.find((x) => x.key === b.dataset.rm)
-        confirmSheet('Stimme löschen', `„${v.name}“ von der Box löschen? Sie lässt sich jederzeit neu laden.`, 'Löschen', async () => {
-          if (s.voice === v.key) await save({ voice: '' })
-          const res = await api('/api/speech', { method: 'POST', body: { action: 'remove', voice: v.key } })
-          if (!res.ok) toast(errText(res), 'info')
-          again()
-        })
-      }
-    // Fortschritt: nur die Zahl; ist die Stimme da, die Seite neu (die erste geladene gleich verwenden)
-    if (job && !main.dataset.poll) {
-      main.dataset.poll = '1'
-      const first = !own
-      const t = setInterval(async () => {
-        if (currentId() !== 'sprachausgabe') return stop()
-        const now = (await api('/api/speech')).body?.job
-        const chip = $('#v-job', main)
-        if (now?.running) {
-          if (chip) chip.textContent = `lädt … ${Math.round((now.done / now.total) * 100)} %`
-          return
-        }
-        stop()
-        if (now && !now.error && first) await save({ voice: now.voice })
-        again()
-      }, 1000)
-      const stop = () => {
-        clearInterval(t)
-        delete main.dataset.poll
-      }
     }
   }
 
@@ -440,9 +380,9 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     ['ARD Audiothek', 'Suche und Folgen von ARD-Sendungen', 'https://www.ardaudiothek.de/'],
     ['Apple Podcasts', 'Podcast-Suche und Vorschläge', 'https://www.apple.com/legal/internet-services/itunes/'],
     ['radio-browser.info', 'Suche nach Radiosendern', 'https://www.radio-browser.info/'],
-    ['Hugging Face', 'Stimmen von Piper (wenn du eine lädst)', 'https://huggingface.co/terms-of-service'],
+    ['Google', 'Gesprochene Ansagen', 'https://policies.google.com/terms'],
     ['iTunes und Deezer', 'Cover-Suche', 'https://www.deezer.com/legal/cgu'],
-    ['GitHub', 'Updates und das Programm Piper', 'https://docs.github.com/site-policy/github-terms/github-terms-of-service'],
+    ['GitHub', 'Updates', 'https://docs.github.com/site-policy/github-terms/github-terms-of-service'],
   ]
 
   async function pageLegal(main) {
@@ -450,7 +390,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     main.innerHTML =
       card(
         'Lizenzen',
-        `<p class="help">ZePoBox ist freie Software: eigener Code unter MIT, das Box-Programm mit der Oberfläche Slint unter GPLv3. Aufbau und Aussehen folgen der MuPiBox (MIT, Copyright MuPiBox.de). Schriften Fredoka und Nunito Sans: SIL Open Font License. Spotify-Wiedergabe mit Spotify Soloist (lädt die Box direkt von Spotify). Stimmen: Piper (MIT) und rhasspy/piper-voices.</p>
+        `<p class="help">ZePoBox ist freie Software: eigener Code unter MIT, das Box-Programm mit der Oberfläche Slint unter GPLv3. Aufbau und Aussehen folgen der MuPiBox (MIT, Copyright MuPiBox.de). Schriften Fredoka und Nunito Sans: SIL Open Font License. Spotify-Wiedergabe mit Spotify Soloist (lädt die Box direkt von Spotify).</p>
         <div class="btns">${ext('https://github.com/fetredlwl/ZePoBox', 'Quelltext auf GitHub')}${ext('https://mupibox.de', 'mupibox.de')}</div>`,
       ) +
       card(
@@ -460,8 +400,8 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
         <ul class="help steps"><li>Spotify: die Anmeldung und was abgespielt, gesucht oder abgeglichen wird.</li>
           <li>Podcasts und Radio: der Abruf der eingetragenen Feeds, Folgen, Cover und Sender.</li>
           <li>Suchen (Apple, ARD, radio-browser.info; Cover: Apple, Deezer und Spotify): der Suchbegriff.</li>
-          <li>GitHub: die Frage nach Updates und die Updates selbst; beim ersten Laden einer Stimme das Programm Piper.</li>
-          <li>Hugging Face: nur, wenn du eine Stimme lädst. Was die Box sagt, bleibt auf der Box.</li>
+          <li>GitHub: die Frage nach Updates und die Updates selbst.</li>
+          <li>Google: der Text einer gesprochenen Ansage, einmal; auch die Namen, wenn die Box sie vorliest. Die Ansage bleibt danach auf der Box.</li>
           <li>Anonyme Fehlerberichte: nur, wenn eingeschaltet (Einstellungen › Zustand & Fehlerberichte).</li></ul>`,
       ) +
       card('Externe Dienste', `<div class="rows">${SERVICES.map(([n, what, href]) => `<div class="entry"><span class="lbl"><b>${esc(n)}</b><small>${esc(what)}</small></span>${ext(href, 'Ansehen')}</div>`).join('')}</div>`) +
@@ -480,11 +420,12 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     suche: 'Lupe|Wünsche aus Spotify|Einzelne Songs|Playlists anlegen|Podcasts für Kinder|Radio für Kinder|Startseite sortieren',
     lautstaerke: 'Maximum (Hörschutz)|Beim Start auf festen Wert setzen|Lautstärke beim Einschalten',
     bluetooth: 'Kopfhörer koppeln|Automatisch verbinden',
-    sprachausgabe: 'Stimme|Piper|Restzeit ansagen|Ruhezeit ansagen|Ende des Schlaftimers ansagen|Durchsagen und Vorlagen|Gong|Namen vorlesen',
+    sprachausgabe: 'Stimme|Google|Restzeit ansagen|Ruhezeit ansagen|Ende des Schlaftimers ansagen|Durchsagen und Vorlagen|Gong|Namen vorlesen',
     autoaus: 'Ausschalten nach|Display aus nach|Taster gedrückt halten',
     neustart: 'Neu starten|Ausschalten',
     wlan: 'Netz hinzufügen|Netzname (SSID)|WPS|Gespeicherte Netze|Eingebautes WLAN',
     homeassistant: 'Koppeln|Schlüssel',
+    https: 'Zertifikat|SSL|Nur sichere Verbindung|Adresse für Links',
     passwort: 'Passwort ändern|Anmeldung verlangen|Angemeldete Geräte|Alle anderen abmelden',
     zustand: 'Temperatur|Unterspannung|SD-Karte|Speicherplatz|Fehlerberichte|Problem melden|Diagnose-Datei',
     ueber: 'Name der Box|Version|IP-Adresse',

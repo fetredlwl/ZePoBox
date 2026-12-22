@@ -71,14 +71,12 @@ apt-get update -q
 apt-get install -y -q --no-install-recommends \
 	pipewire wireplumber pipewire-pulse pipewire-alsa libspa-0.2-bluetooth dbus-user-session \
 	mpv libinput10 libxkbcommon0 libudev1 libssl3t64 libfontconfig1 fonts-dejavu-core avahi-daemon avahi-utils \
-	network-manager bluez rfkill espeak-ng \
+	network-manager bluez rfkill \
 	gpiod polkitd ca-certificates curl tar \
 	libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri
 # Firmware für WLAN-Sticks (Realtek, MediaTek, Atheros); ohne sie bleibt ein Stick stumm, obwohl der Treiber da ist
 apt-get install -y -q --no-install-recommends firmware-realtek firmware-misc-nonfree firmware-atheros 2>/dev/null \
 	|| warnung "Firmware für WLAN-Sticks nicht verfügbar (non-free-firmware fehlt in den Paketquellen?)"
-# Freundlichere Stimme für Ansagen (aus „non-free“; fehlt sie, spricht espeak-ng)
-apt-get install -y -q --no-install-recommends libttspico-utils 2>/dev/null || echo "(pico2wave nicht verfügbar, es spricht espeak-ng)"
 
 # ------------------------------------------------------------------------------------------------
 schritt "Benutzer zepobox"

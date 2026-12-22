@@ -308,7 +308,7 @@ impl Ha {
         }
         let names = tls::wanted_names(&crate::net::hostname(), &local_ips().await);
         let dir = self.dir.clone();
-        let identity = Arc::new(tokio::task::spawn_blocking(move || tls::Identity::load(&dir, names)).await??);
+        let identity = Arc::new(tokio::task::spawn_blocking(move || tls::Identity::load(&dir, names, tls::Purpose::HomeAssistant)).await??);
         if let Ok(mut i) = self.identity.write() {
             *i = Some(identity.clone());
         }

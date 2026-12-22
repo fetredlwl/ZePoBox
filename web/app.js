@@ -3,6 +3,7 @@
 import { icon } from './icons.js'
 import { suchePages } from './suche.js'
 import { mehrPages } from './mehr.js'
+import { httpsPage, trusts } from './https.js'
 
 const $ = (s, el = document) => el.querySelector(s)
 const $$ = (s, el = document) => [...el.querySelectorAll(s)]
@@ -61,8 +62,15 @@ async function api(path, opts = {}) {
   }
   return { ok: res.ok, status: res.status, body }
 }
+/* Programmfehler dieser Seite: Die Box vermerkt nur Datei und Zeile für die Diagnose, nie die Meldung selbst */
+function reportError(e) {
+  const at = /(app|suche|mehr|https|icons)\.js[^:\s]*:(\d+)/.exec(e?.stack || '')
+  if (app.csrf && at) api('/api/diagnose/seite', { method: 'POST', body: { datei: at[1], zeile: Number(at[2]) } })
+}
+addEventListener('error', (e) => reportError(e.error))
+addEventListener('unhandledrejection', (e) => reportError(e.reason))
 const errText = (r) => r.body?.error || 'Das hat nicht geklappt.'
-const suche = suchePages({ $, $$, esc, api, errText, toast, card: (...a) => card(...a), note: (...a) => note(...a), confirmSheet, go })
+const suche = suchePages({ connectSpotify: (...a) => connectSpotify(...a), $, $$, esc, api, errText, toast, card: (...a) => card(...a), note: (...a) => note(...a), confirmSheet, go })
 
 const mehr = mehrPages({
   $, $$, esc, api, errText, toast, confirmSheet, openSheet, go, every, loadSettings, saveSettings, app,
@@ -71,6 +79,7 @@ const mehr = mehrPages({
   currentId: () => currentId(),
   pages: () => PAGES,
 })
+const pageHttps = httpsPage({ $, $$, esc, api, errText, toast, confirmSheet, every, card: (...a) => card(...a), note: (...a) => note(...a), currentId: () => currentId() })
 // Adresse eines Covers für die Eltern-Seite: aus dem Internet oder ein eigenes Bild (liegt auf der Box)
 const coverSrc = (c) => (/^https?:\/\//.test(c || '') ? c : /^eigen:[0-9a-f]{16}\.(jpg|png)$/.test(c || '') ? `/api/cover/${c.slice(6)}` : '')
 
@@ -106,6 +115,7 @@ const PAGES = {
   neustart: { parent: 'einstellungen', title: 'Neu starten & Ausschalten', icon: 'power', sub: 'Die ganze Box', render: pagePower },
   wlan: { parent: 'einstellungen', title: 'WLAN', icon: 'wifi', sub: 'Netze und Adresse der Box', render: pageWifi },
   passwort: { parent: 'einstellungen', title: 'Passwort & Anmeldung', icon: 'lock', sub: 'Passwort, angemeldete Geräte', render: mehr.pageSecurity },
+  https: { parent: 'einstellungen', title: 'Verschlüsselung (HTTPS)', icon: 'lock', sub: 'Zertifikat, sichere Verbindung', render: pageHttps },
   ueber: { parent: 'einstellungen', title: 'Über die Box', icon: 'info', sub: 'Name, Version, Adresse', render: pageAbout },
   updates: { parent: 'einstellungen', title: 'Updates', icon: 'sync', sub: 'Neue Version holen', render: pageUpdates },
   backup: { parent: 'einstellungen', title: 'Backup', icon: 'save', sub: 'Sichern, zurückholen, zurücksetzen', render: pageBackup },
@@ -120,7 +130,7 @@ const GROUPS = [
   ['Strom', ['autoaus', 'neustart']],
   ['Netzwerk', ['wlan']],
   ['Dienste', ['homeassistant']],
-  ['Sicherheit', ['passwort']],
+  ['Sicherheit', ['passwort', 'https']],
   ['System', ['zustand', 'ueber', 'updates', 'backup', 'protokolle', 'rechtliches']],
 ]
 
@@ -163,6 +173,8 @@ async function route() {
     await PAGES[id].render(main)
   } catch (e) {
     console.error(e)
+    // (ein einfacher Error ist eine Absage der Box, z. B. ohne Internet – kein Programmfehler)
+    if (e?.constructor !== Error) reportError(e)
     main.innerHTML = `<div class="card"><div class="note warn">${icon('info', 18)}<span>Die Seite lässt sich gerade nicht laden.</span></div><div class="btns"><button class="btn primary" id="again">Nochmal</button></div></div>`
     $('#again').onclick = () => route()
   }
@@ -172,7 +184,8 @@ async function route() {
 function renderChrome(id) {
   const page = PAGES[id]
   const area = areaOf(id)
-  const title = page.title || app.snap?.box_name || 'ZePoBox'
+  // (weiche Trennstelle: das lange Wort passt am Handy sonst nicht in die Kopfzeile)
+  const title = (page.title || app.snap?.box_name || 'ZePoBox').replace('Verschlüsselung', 'Verschlüsse\u00adlung')
   $('#topbar').innerHTML = `
     ${page.parent ? `<button class="icon-btn" id="back" aria-label="Zurück">${icon('back')}</button>` : `<div class="brand-dot"><img src="logo.svg" alt=""></div>`}
     <div class="title">${esc(title)}</div>
@@ -495,6 +508,7 @@ async function refreshStart() {
     ${!s.setup && !s.items ? `<button class="notice-body notice" data-go="inhalte">${icon('bulb', 20)}<span><b>Noch keine Hörspiele auf der Box</b><small>Hier tippen: so kommen Hörspiele, Musik und Radio drauf.</small></span></button>` : ''}
     ${s.wishes_open ? `<button class="notice-body notice" data-go="wuensche">${icon('bulb', 20)}<span><b>${s.wishes_open === 1 ? 'Ein Wunsch wartet' : `${s.wishes_open} Wünsche warten`}</b><small>Hier tippen: ansehen und freigeben.</small></span></button>` : ''}
     ${!s.setup && !s.diagnose_gefragt ? `<button class="notice-body notice" data-go="zustand">${icon('pulse', 20)}<span><b>Neu: anonyme Fehlerberichte</b><small>Hier tippen: ansehen, was gesendet wird, und ja oder nein sagen.</small></span></button>` : ''}
+    ${s.tls_warning ? `<button class="notice-body notice" data-go="https">${icon('lock', 20)}<span><b>Zertifikat</b><small>${esc(s.tls_warning)}</small></span></button>` : ''}
     ${spotifyWarn && !s.setup ? `<button class="notice-body notice" data-go="spotify">${icon('music', 20)}<span><b>Spotify: ${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</b><small>Hier tippen, um Spotify einzurichten.</small></span></button>` : ''}
     ${nowCard(s)}
     ${sleepCard(s)}
@@ -1357,20 +1371,19 @@ function openAddSheet(main, kind = '', after = null) {
 /* ---------- Spotify-Suche einrichten: eigene App im Spotify-Entwicklerbereich (wie die MuPiBox) ---------- */
 
 const SP_CREATE = 'https://developer.spotify.com/dashboard/create'
-// Rücksprung nach dem Verbinden des Kontos (Smart-Sync): eine kleine Seite, die sofort zur Box zurückleitet
-const SP_REDIRECT = 'https://diagnose.zepobox.de/spotify.html'
-const SP_APP = [
+// (Redirect URI: die verschlüsselte Adresse der Box; dorthin schickt Spotify nach dem Verbinden des Kontos zurück)
+const spApp = (redirect) => [
   ['App name', 'ZePoBox Suche'],
   ['App description', 'Suche für meine ZePoBox'],
-  ['Redirect URIs', SP_REDIRECT],
+  ['Redirect URIs', redirect],
 ]
 
-function spotifySearchSetup(el, done) {
+function spotifySearchSetup(el, redirect, done) {
   el.innerHTML = `<ol class="help steps">
       <li>„Spotify-Seite öffnen“ antippen und mit dem <b>Spotify-Konto der Box</b> anmelden – wie beim Schlüssel für den Player.
         <div class="btns"><a class="btn" href="${SP_CREATE}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a></div></li>
       <li>Im Formular „Create app“ diese drei Felder ausfüllen. Antippen kopiert den Text:
-        <div class="sp-copy">${SP_APP.map(([label, text]) => `<div><small>${esc(label)}</small><button class="btn" data-copy="${esc(text)}">${icon('copy', 16)}<span class="mono">${esc(text)}</span></button></div>`).join('')}</div>
+        <div class="sp-copy">${spApp(redirect).map(([label, text]) => `<div><small>${esc(label)}</small><button class="btn" data-copy="${esc(text)}">${icon('copy', 16)}<span class="mono">${esc(text)}</span></button></div>`).join('')}</div>
         Nach der Adresse bei „Redirect URIs“ auf „Add“ tippen. Über sie kommst du später zur Box zurück, wenn du das Spotify-Konto für Smart-Sync verbindest.</li>
       <li>Fragt Spotify nach der Schnittstelle („Which API/SDKs…“): <b>Web API</b> ankreuzen. Den Bedingungen zustimmen und „Save“ tippen.</li>
       <li>Auf der Seite der neuen App steht die <b>Client ID</b>: kopieren und unten einfügen. Dann „View client secret“ antippen und das <b>Client Secret</b> genauso.</li>
@@ -1406,9 +1419,7 @@ async function pageSpotify(main) {
     if (r.ok) toast(r.body.name ? `Mit Spotify verbunden: ${r.body.name}` : 'Mit Spotify verbunden')
     else toast(errText(r), 'info')
     // (von „Suche am Display“ aus neu verbunden: dorthin zurück)
-    const there = sessionStorage.getItem('spWohin')
-    sessionStorage.removeItem('spWohin')
-    if (r.ok && there) return go(there)
+    if (r.ok && /(~|%7E)suche(&|$)/i.test(back)) return go('suche')
   }
   const draw = async (keepInput = false) => {
     if (currentId() !== 'spotify') return
@@ -1444,8 +1455,8 @@ async function pageSpotify(main) {
         shownReady = false
         draw()
       }
-      if (!sp.search) spotifySearchSetup($('#sp-setup'), again)
-      if ($('#sp-new')) $('#sp-new').onclick = () => spotifySearchSetup($('#sp-setup'), again)
+      if (!sp.search) spotifySearchSetup($('#sp-setup'), sp.redirect, again)
+      if ($('#sp-new')) $('#sp-new').onclick = () => spotifySearchSetup($('#sp-setup'), sp.redirect, again)
       if ($('#sp-off'))
         $('#sp-off').onclick = () =>
           confirmSheet('Suche ausschalten', 'Ohne Client ID und Secret gehen auch Smart-Sync und die Künstler-Abos nicht mehr. Die Kacheln auf der Box bleiben.', 'Ausschalten', async () => {
@@ -1511,6 +1522,7 @@ function spotifySyncHtml(sp) {
     return card(
       'Smart-Sync',
       `<p class="help">Playlists in deinem Spotify-Konto, deren Name mit <b>„${esc(s.prefix)}“</b> beginnt (z. B. „${esc(s.prefix)} Hörspiele“), landen von selbst auf der Box – jedes Album darin als eigene Kachel. Neue Alben in der Playlist kommen dazu, entfernte gehen. Dafür verbindest du das Spotify-Konto einmal mit der Box.</p>
+      ${sp.redirectChanged ? note('Die Adresse der Box hat sich geändert. Bitte die neue Adresse aus Schritt 1 bei Spotify eintragen.', true) : ''}
       <ol class="help steps">
         <li>Auf der Spotify-Seite deine App öffnen (z. B. „ZePoBox Suche“), „Settings“ › „Edit“. Bei „Redirect URIs“ diese Adresse eintragen, „Add“ und ganz unten „Save“ tippen. Steht sie schon dort: weiter mit Schritt 2.
           <div class="sp-copy"><div><button class="btn" data-copy="${esc(sp.redirect)}">${icon('copy', 16)}<span class="mono">${esc(sp.redirect)}</span></button></div></div>
@@ -1554,6 +1566,30 @@ function spotifyAbosHtml(sp) {
   )
 }
 
+// Zu Spotify „Zustimmen“. Zurück geht es über https zur Box: Traut dieses Gerät ihrem Zertifikat noch nicht, zeigt der
+// Browser dabei eine Warnung – das sagt die Seite vorher.
+async function connectSpotify(redirect, search) {
+  const r = await api('/api/spotify/konto/start', { method: 'POST', body: { suche: search } })
+  if (!r.ok) return toast(errText(r), 'info')
+  if (await trusts(new URL(redirect).origin)) {
+    location.href = r.body.url
+    return
+  }
+  openSheet(
+    `<h2>Gleich kommt eine Warnung</h2>
+    <p class="help">Nach dem „Zustimmen“ bei Spotify schreibt der Browser „Verbindung ist nicht privat“ oder „nicht sicher“. Das ist deine Box: Sie hat ihr Zertifikat selbst ausgestellt, und dieses Gerät kennt es noch nicht.</p>
+    <p class="help">Tippe dort auf <b>„Erweitert“</b> (iPhone: „Details einblenden“) und dann auf <b>„Weiter zu ${esc(new URL(redirect).hostname)}“</b> (iPhone: „diese Website besuchen“).</p>
+    <div class="btns"><button class="btn primary" id="sp-ok">Verstanden, weiter zu Spotify</button><button class="btn" id="sp-cert">Lieber erst das Zertifikat einrichten</button></div>`,
+    (s, close) => {
+      $('#sp-ok', s).onclick = () => (location.href = r.body.url)
+      $('#sp-cert', s).onclick = () => {
+        close()
+        go('https')
+      }
+    },
+  )
+}
+
 function wireSpotifySync(main, sp, again) {
   for (const b of $$('[data-copy]', main)) b.onclick = () => copyText(b.dataset.copy, b)
   const action = async (body, okText) => {
@@ -1562,11 +1598,7 @@ function wireSpotifySync(main, sp, again) {
     toast(okText)
     again()
   }
-  $('#sp-connect')?.addEventListener('click', async () => {
-    const r = await api('/api/spotify/konto/start', { method: 'POST', body: { host: location.host } })
-    if (!r.ok) return toast(errText(r), 'info')
-    location.href = r.body.url
-  })
+  $('#sp-connect')?.addEventListener('click', () => connectSpotify(sp.redirect, false))
   $('#sp-back-go')?.addEventListener('click', async () => {
     const r = await api('/api/spotify/konto/finish', { method: 'POST', body: { back: $('#sp-back').value } })
     if (!r.ok) return toast(errText(r), 'info')
@@ -2202,7 +2234,7 @@ async function pageUpdates(main) {
   if (!r.ok) throw new Error(errText(r))
   const u = r.body
   main.innerHTML = card('', `${kv([['Installiert', u.installed], ['Neueste', u.latest || '–'], ['Erschienen', u.published ? new Date(u.published).toLocaleString('de-DE') : '–']])}
-    ${!u.reachable ? note('GitHub ist gerade nicht erreichbar. Ist die Box online?', true) : !u.latest ? note('Es gibt noch keine veröffentlichte Version.') : u.available ? note('Eine neue Version ist da.') : note('Die Box ist auf dem neuesten Stand.')}
+    ${!u.reachable ? note('GitHub ist gerade nicht erreichbar. Ist die Box online?', true) : !u.latest ? note('Es gibt noch keine veröffentlichte Version.') : u.broken ? note('Diese Version lief auf deiner Box nicht. Sie ist von selbst zur vorigen zurückgekehrt. Am besten auf die nächste Version warten.', true) : u.available ? note('Eine neue Version ist da.') : note('Die Box ist auf dem neuesten Stand.')}
     <div class="btns">${u.available ? `<button class="btn primary" id="upd">${icon('download', 18)}Jetzt aktualisieren</button>` : ''}<button class="btn" id="chk">Nochmal prüfen</button></div>`)
   $('#chk').onclick = () => pageUpdates(main)
   $('#upd')?.addEventListener('click', () =>
@@ -2263,7 +2295,7 @@ const DIAG_KURZ = 'Wenn etwas hakt (z. B. Spotify hört auf), merkt sich die Box
 const DIAG_DETAIL = `
   <h2>Was wird gesendet?</h2>
   <p class="help">Einmal am Tag die Diagnose-Datei des Vortags, verschlüsselt. Lesen kann sie nur, wer den privaten Schlüssel der Entwickler hat.</p>
-  <p class="help"><b>Enthalten:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“), die Abläufe davor in Millisekunden seit dem Start, gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung), die Art des Gespielten (z. B. „Spotify-Album“, „Podcast“), Programmversion und Gerätetyp.</p>
+  <p class="help"><b>Enthalten:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“), die Abläufe davor in Millisekunden seit dem Start, gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung), Bildmodus des Displays, Bauart des WLAN-Empfängers, welcher Dienst nicht antwortete (nie, wonach gesucht wurde), die Art des Gespielten (z. B. „Spotify-Album“, „Podcast“), Programmversion und Gerätetyp.</p>
   <p class="help"><b>Nie enthalten:</b> Titel, Sender, Podcasts, Kacheln, Suchbegriffe, Namen (auch nicht der Box), WLAN-Name, Adressen, Uhrzeiten, Datum, Spielzeit-Regeln, Lautstärke, Protokolle. Es gibt keine Kennung der Box und keine Seriennummer.</p>
   <p class="help">Die Box nimmt über diesen Weg nichts an – keine Befehle, keinen Fernzugang. Ausschalten löscht noch nicht gesendete Berichte sofort.</p>
   <p class="help">Die Datei kannst du jederzeit selbst herunterladen und ansehen: genau so (unverschlüsselt) wird sie gesendet.</p>`

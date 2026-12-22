@@ -15,10 +15,13 @@ use serde_json::{Value, json};
 use crate::search::Hit;
 use crate::spotify_api::{self, ApiError};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Keys {
     pub client_id: String,
     pub client_secret: String,
+    /// Name der Box in der Rücksprung-Adresse, die beim Einrichten in der Spotify-App eingetragen wurde
+    #[serde(default)]
+    pub redirect_host: String,
 }
 
 /// Kennung oder Geheimnis aus dem Spotify-Bereich: 32 Zeichen aus 0–9 und a–f (Leerzeichen beim Kopieren
@@ -56,6 +59,9 @@ pub async fn token(http: &reqwest::Client, keys: &Keys) -> Result<String, String
         .await
         .map_err(|_| "Spotify ist nicht erreichbar. Ist die Box mit dem Internet verbunden?".to_string())?;
     let status = res.status();
+    if !status.is_success() {
+        crate::diagnose::dienst_fehler(crate::diagnose::ereignis::Dienst::SpotifyAnmeldung, crate::diagnose::ereignis::DienstFehlerArt::Status, Some(status.as_u16()));
+    }
     if status.as_u16() == 400 || status.as_u16() == 401 {
         return Err("Client ID oder Client Secret stimmt nicht. Bitte beide noch einmal kopieren.".into());
     }

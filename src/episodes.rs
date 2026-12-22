@@ -2,6 +2,7 @@
 //!
 //! Die ARD-Abfrage folgt `ard-sounds.ts` der MuPiBox (Copyright MuPiBox.de, MIT).
 
+use crate::diagnose::{dienst, ereignis::Dienst};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -70,12 +71,12 @@ pub async fn load_podcast(client: &reqwest::Client, feed: &str, cache_dir: &Path
         };
         parse_rss(&bytes)
     };
-    with_cache(fresh.await, &cache).await
+    with_cache(dienst(Dienst::Podcast, fresh.await), &cache).await
 }
 
 pub async fn load_ard(client: &reqwest::Client, show_id: &str, cache_dir: &Path) -> anyhow::Result<Show> {
     let cache = cache_file(cache_dir, "ard", show_id);
-    with_cache(fetch_ard(client, show_id).await, &cache).await
+    with_cache(dienst(Dienst::Ard, fetch_ard(client, show_id).await), &cache).await
 }
 
 async fn with_cache(fresh: anyhow::Result<Show>, cache: &Path) -> anyhow::Result<Show> {
