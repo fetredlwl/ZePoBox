@@ -77,7 +77,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Einstellungen › Home Assistant (Kopplung) | ✅ | wie im Fork: Schalter, Schlüssel kopieren, „Koppeln erlauben (60 s)“, Gekoppelt-Liste mit „Entfernen“ |
 | Einstellungen › Passwort & Anmeldung | ✅ | angemeldete Geräte einzeln oder alle abmelden; „Anmeldung verlangen“ abschaltbar (nach Bestätigung) |
 | Einstellungen › Backup (herunterladen, einspielen, zurücksetzen) | ✅ | Medienliste, eigene Cover, Einstellungen, Weiterhören, Spielzeit, Smart-Sync und Künstler-Abos (ohne Passwort, Schlüssel und Spotify-Zugang) |
-| Einstellungen › Updates | ✅ | eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten; läuft die neue Version nicht, kommt die vorige von selbst zurück |
+| Einstellungen › Updates | ✅ | neben jeder Version ihr Datum; eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten; läuft die neue Version nicht, kommt die vorige von selbst zurück |
 | Einstellungen › Neu starten & Ausschalten, Über die Box, Rechtliches | ✅ | Über die Box zeigt auch den Speicherplatz der SD-Karte |
 | Einstellungen › Protokolle | ✅ | je Dienst, Suche, Mitlaufen, Herunterladen, ausführlich |
 | Einstellungen › Display live | ✅ | nie, solange Code, QR-Code oder WLAN-Passwort zu sehen sind |

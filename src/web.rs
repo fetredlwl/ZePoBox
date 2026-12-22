@@ -1139,13 +1139,25 @@ pub fn installed_version() -> String {
     std::fs::read_to_string("/opt/zepobox/VERSION").map(|s| s.trim().to_string()).unwrap_or_else(|_| "Entwicklung".into())
 }
 
+/// Von wann die installierte Version ist (Zeitpunkt des Commits, beim Bauen eingesetzt); leer: unbekannt.
+/// Steht im Programm selbst: So stimmt es auch, wenn update.sh die vorige Version zurückholt.
+fn installed_date() -> &'static str {
+    option_env!("ZEPOBOX_STAND").unwrap_or_default()
+}
+
+/// Dasselbe Datum für die Version auf GitHub: „Stand: …“ im Text der Vorabversion (siehe build.yml)
+fn release_date(body: &str) -> Option<&str> {
+    let date = body.split("Stand: ").nth(1)?.split_whitespace().next()?;
+    chrono::DateTime::parse_from_rfc3339(date).is_ok().then_some(date)
+}
+
 /// Eine Version, die auf dieser Box nicht lief (update.sh hat die vorige zurückgeholt); leer: keine
 fn broken_version() -> String {
     let text = std::fs::read_to_string("/opt/zepobox/VERSION.fehlerhaft").unwrap_or_default();
     text.trim().chars().take(7).filter(char::is_ascii_hexdigit).collect()
 }
 
-/// Die neueste Version auf GitHub (Kurz-Kennung, veröffentlicht am); None: GitHub nicht erreichbar,
+/// Die neueste Version auf GitHub (Kurz-Kennung, Datum); None: GitHub nicht erreichbar,
 /// leere Kennung: noch keine Version veröffentlicht
 pub async fn latest_release_info(http: &reqwest::Client) -> Option<(String, String)> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/tags/dev");
@@ -1161,10 +1173,11 @@ pub async fn latest_release_info(http: &reqwest::Client) -> Option<(String, Stri
     };
     let sha = latest["target_commitish"].as_str().unwrap_or_default();
     let short: String = sha.chars().take(7).filter(char::is_ascii_hexdigit).collect();
-    // (die Vorabversion bleibt bestehen, nur das Paket darin wird ausgetauscht: sein Datum zählt)
+    // (ohne „Stand“ im Text: wann das Paket hochgeladen wurde, denn die Vorabversion selbst bleibt immer dieselbe)
     let package = latest["assets"].as_array().and_then(|a| a.iter().find(|a| a["name"] == "zepobox-aarch64.tar.gz"));
     let date = package.map_or(&latest["published_at"], |p| &p["updated_at"]);
-    Some((short, date.as_str().unwrap_or_default().to_string()))
+    let date = release_date(latest["body"].as_str().unwrap_or_default()).or(date.as_str()).unwrap_or_default();
+    Some((short, date.to_string()))
 }
 
 pub async fn latest_release(http: &reqwest::Client) -> Option<String> {
@@ -1180,6 +1193,7 @@ async fn get_info(State(web): Ctx, headers: HeaderMap) -> Response {
         "name": s.box_name,
         "version": env!("CARGO_PKG_VERSION"),
         "build": installed_version(),
+        "date": installed_date(),
         // (am PC nicht den Namen des Rechners zeigen)
         "host": if web.config.simulate { "zepobox".to_string() } else { net::hostname() },
         "ip": s.ip,
@@ -1199,6 +1213,7 @@ async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
     let (latest_short, published) = found.clone().unwrap_or_default();
     Json(json!({
         "installed": installed,
+        "installed_date": if installed_date().is_empty() && installed == latest_short { published.as_str() } else { installed_date() },
         "latest": latest_short,
         "published": published,
         "available": latest_short.len() == 7 && latest_short != installed,
@@ -1969,6 +1984,15 @@ mod tests {
         let session = b.auth.redeem(&b.auth.magic_link()).unwrap();
         let csrf = auth::csrf_of(&session);
         (session, csrf)
+    }
+
+    #[test]
+    fn date_of_a_release() {
+        assert_eq!(release_date("Automatisch gebaut aus 31df63a. Nur zum Testen. Stand: 2026-12-22T21:00:00Z"), Some("2026-12-22T21:00:00Z"));
+        assert_eq!(release_date("Automatisch gebaut aus 31df63a. Nur zum Testen."), None);
+        assert_eq!(release_date("Stand: gestern"), None);
+        // (was build.yml einsetzt, muss lesbar sein; am PC ist es leer)
+        assert!(installed_date().is_empty() || chrono::DateTime::parse_from_rfc3339(installed_date()).is_ok());
     }
 
     #[tokio::test]

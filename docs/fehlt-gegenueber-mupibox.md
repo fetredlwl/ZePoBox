@@ -51,6 +51,7 @@ Rückkehr zur vorigen Version nach einem missglückten Update.
 
 | Datum | Neu in der ZePoBox |
 |---|---|
+| 22.12.2026 | Datum neben den Versionen (Updates und „Über die Box“) |
 | 22.12.2026 | Start- und Wartungsbilder: 24 eigene Szenen mit dem Namen der Box, zufällig (bis alle dran waren) oder fest, eigenes Foto, Vorschau; auch bei Update, Neustart und Ausschalten |
 | 22.12.2026 | „Startet mit“: welcher Reiter nach dem Einschalten offen ist |
 | 22.12.2026 | Betriebssystem aktualisieren (Seite Updates) |

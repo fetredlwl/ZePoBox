@@ -336,6 +336,16 @@ try {
   await warte(1200)
   pruefe((await page.locator('[data-pic="eigenes"]').count()) === 0 && (await page.locator('[data-pic="zufall"]').getAttribute('aria-pressed')) === 'true', 'Startbilder: Foto gelöscht, wieder zufällig')
 
+  // Updates: neben jeder Version ihr Datum (Antwort von GitHub vorgegeben)
+  await page.route('**/api/update', (r) => r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: 'bbbbbbb', published: '2026-12-15T12:00:00Z', available: true, reachable: true, broken: false } }))
+  await page.evaluate(() => (location.hash = '#/start'))
+  await warte(500)
+  await page.evaluate(() => (location.hash = '#/updates'))
+  await page.waitForSelector('#upd', { timeout: 15000 })
+  const versionen = await page.locator('#upd-box').innerText()
+  pruefe(/aaaaaaa · 01\.12\.2026/.test(versionen) && /bbbbbbb · 15\.12\.2026/.test(versionen), 'Updates: Datum neben beiden Versionen')
+  await page.unroute('**/api/update')
+
   // --- 5. Schutz der Schnittstellen (aus der angemeldeten Seite heraus)
   const schutz = await page.evaluate(async () => {
     const ohneCsrf = await fetch('/api/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"action":"stop"}' })

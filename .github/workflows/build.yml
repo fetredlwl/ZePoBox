@@ -106,7 +106,12 @@ jobs:
           fi
 
       - name: Bauen
-        run: cargo build --release
+        # (das Datum des Commits kommt ins Programm; die Eltern-Seite zeigt es neben der Version)
+        run: |
+          export ZEPOBOX_STAND=$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
+          echo "Stand: ${ZEPOBOX_STAND}"
+          echo "ZEPOBOX_STAND=${ZEPOBOX_STAND}" >> "$GITHUB_ENV"
+          cargo build --release
 
       - name: Display-Prüfung (Bilder aller Seiten)
         run: ./target/release/zepobox --screenshots screenshots
@@ -156,7 +161,7 @@ jobs:
         run: |
           set -euo pipefail
           api="repos/${GITHUB_REPOSITORY}"
-          text="Automatisch gebaut aus ${GITHUB_SHA::7}. Nur zum Testen."
+          text="Automatisch gebaut aus ${GITHUB_SHA::7}. Nur zum Testen. Stand: ${ZEPOBOX_STAND}"
           if ! gh release view dev >/dev/null 2>&1; then
             gh release create dev zepobox-aarch64.tar.gz --prerelease --target "$GITHUB_SHA" --title "Entwicklungsstand" --notes "$text"
             exit 0

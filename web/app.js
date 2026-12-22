@@ -219,6 +219,11 @@ function navRow(id, sub = '') {
 }
 const card = (title, body, cls = '') => `<section class="card ${cls}">${title ? `<h2>${esc(title)}</h2>` : ''}${body}</section>`
 const note = (text, warn = false) => `<div class="note${warn ? ' warn' : ''}">${icon('info', 18)}<span>${text}</span></div>`
+// Version mit Datum daneben: „31df63a · 22.12.2026, 22:04“
+const versionText = (version, date) => {
+  const d = new Date(date || NaN)
+  return Number.isNaN(d.getTime()) ? version : `${version} · ${d.toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })}`
+}
 const kv = (rows) => `<dl class="kv">${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v || '–')}</dd></div>`).join('')}</dl>`
 function slider(key, label, value, min, max, step, fmt = (v) => `${v} %`) {
   return `<div class="field"><div class="slider-head"><label for="k-${key}">${esc(label)}</label><span class="value-pill" data-out="${key}">${esc(fmt(value))}</span></div>
@@ -2250,7 +2255,7 @@ async function pageAbout(main) {
   main.innerHTML = `${card('Name der Box', `<p class="help">So heißt die Box überall: in der Spotify-App, am Display (Update, Neustart, Ausschalten), hier auf der Eltern-Seite und in Home Assistant. Zum Übernehmen startet die Box kurz neu.</p>
       <div class="field"><label for="box-name">Name</label><input class="input" id="box-name" maxlength="30" value="${esc(i.name)}" autocomplete="off"></div>
       <div class="btns"><button class="btn primary" id="name-save">Speichern</button></div>`)}
-    ${card('', kv([['Version', `${i.version} (${i.build})`], ['Adresse', i.ip], ['WLAN', i.ssid], ['Name im Netz', `${i.host}.local`], ['Angemeldete Geräte', String(i.sessions)]]))}
+    ${card('', kv([['Version', versionText(`${i.version} (${i.build})`, i.date)], ['Adresse', i.ip], ['WLAN', i.ssid], ['Name im Netz', `${i.host}.local`], ['Angemeldete Geräte', String(i.sessions)]]))}
     ${storageCard(i.storage)}
     ${card('', `<div class="navlist">${navRow('rechtliches')}</div>`, 'nav-card')}`
   for (const el of $$('[data-w]', main)) el.style.setProperty('--w', `${el.dataset.w}%`)
@@ -2309,7 +2314,7 @@ async function zepoboxUpdateCard(main) {
   const r = await api('/api/update')
   if (!r.ok) throw new Error(errText(r))
   const u = r.body
-  main.innerHTML = card('ZePoBox', `${kv([['Installiert', u.installed], ['Neueste', u.latest || '–'], ['Erschienen', u.published ? new Date(u.published).toLocaleString('de-DE') : '–']])}
+  main.innerHTML = card('ZePoBox', `${kv([['Installiert', versionText(u.installed, u.installed_date)], ['Neueste', u.latest ? versionText(u.latest, u.published) : '–']])}
     ${!u.reachable ? note('GitHub ist gerade nicht erreichbar. Ist die Box online?', true) : !u.latest ? note('Es gibt noch keine veröffentlichte Version.') : u.broken ? note('Diese Version lief auf deiner Box nicht. Sie ist von selbst zur vorigen zurückgekehrt. Am besten auf die nächste Version warten.', true) : u.available ? note('Eine neue Version ist da.') : note('Die Box ist auf dem neuesten Stand.')}
     <div class="btns">${u.available ? `<button class="btn primary" id="upd">${icon('download', 18)}Jetzt aktualisieren</button>` : ''}<button class="btn" id="chk">Nochmal prüfen</button></div>`)
   $('#chk').onclick = () => zepoboxUpdateCard(main)
