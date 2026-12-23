@@ -1,6 +1,6 @@
 # Funktionsliste: ZePoBox gegenüber dem MuPiBox-Fork
 
-Stand: 22.12.2026. Grundlage: Handbuch des Forks (Inhaltsverzeichnis), die Seiten der Eltern-App (`schema.json`),
+Stand: 23.12.2026. Grundlage: Handbuch des Forks (Inhaltsverzeichnis), die Seiten der Eltern-App (`schema.json`),
 die Display-Seiten (`frontend-box`), die Display-Prüfung (`tools/display-check`, Regeln R1–R18) und die
 Home-Assistant-Schnittstelle (`ha/ha-api.ts`). Maßstab: **wie bei der MuPiBox**; anders nur, wenn es einfacher,
 leichter zu bedienen oder stabiler ist.
@@ -84,7 +84,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Einstellungen › Display live | ✅ | nie, solange Code, QR-Code oder WLAN-Passwort zu sehen sind |
 | Einstellungen › Zustand & Fehlerberichte (Diagnose) | ✅ | neu (nicht im Fork): Ampel je Bereich, Befunde der letzten 7 Tage mit Tipp, Diagnose-Datei herunterladen; anonyme, verschlüsselte Fehlerberichte (Vorgabe an, bei der Einrichtung einmal gefragt, abschaltbar); „Problem jetzt melden“ sendet einmal sofort, auch wenn das automatische Senden aus ist. Konzept: `docs/diagnose-konzept.md` |
 | Einstellungen › Theme, Ansicht, Displaytexte | ✅ | |
-| Einstellungen › Start- und Wartungsbilder | 🧩 | Bild beim Hochfahren braucht root und eine Prüfung auf der Box |
+| Einstellungen › Start- und Wartungsbilder | ✅ | 24 Szenen oder eigenes Foto, zufällig oder fest, mit Vorschau; auf der Box noch zu prüfen |
 | Einstellungen › Verschlüsselung (HTTPS) | ✅ | wie im Fork: Zertifikat der Box (gilt nur im Heimnetz) mit Anleitung je Gerät, eigenes Zertifikat hochladen, „http auf https umleiten“, Adresse für Links |
 | Soundkarte, Drehregler, MuPiHAT, Lüfter, LAN, Freigaben, Chromium, Experten, Sprache | ➖ | gibt es auf der neuen Box nicht oder nicht nötig |
 | Telegram, MQTT, WLED, TIDAL, NAS, Upload eigener Dateien | ➖ | entschieden 20.12.2026 |
@@ -137,9 +137,9 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 | Tests | siehe [testkonzept.md](testkonzept.md): `cargo test` (u. a. die ganze Eltern-Seite von außen), Browser-Test jeder Seite bei jedem Build, RustSec-Prüfung der Bibliotheken |
 | Bekannt | WLAN-Passwort und Soloist-Schlüssel stehen beim Start von `nmcli`/Soloist kurz in der Prozessliste (nur für Benutzer der Box sichtbar) |
 
-## Noch offen (eigene Stufen)
+## Noch offen
 
-1. Eigene Start- und Wartungsbilder (Plymouth, nur auf der Box zu prüfen).
+Alles, was noch fehlt, steht in [fehlt-gegenueber-mupibox.md](fehlt-gegenueber-mupibox.md).
 
 Nicht nötig: „Kontingente trennen“ (Spotify). Die Wiedergabe läuft über Soloist und bleibt bei einer Sperre der Suche
 ohnehin unberührt.

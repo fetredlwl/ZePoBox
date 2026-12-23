@@ -1,6 +1,6 @@
 # Was die MuPiBox (Fork) kann und die ZePoBox noch nicht
 
-Stand: 22.12.2026, verglichen mit dem Fork vom 20.12.2026 (alle Seiten der Eltern-App und das Handbuch).
+Stand: 23.12.2026, verglichen mit dem Fork vom 20.12.2026 (Seiten und Schalter der Eltern-App, Player am Display, Handbuch).
 Diese Liste wird bei **jedem Update** mitgepflegt: Was dazukommt, wandert nach unten in „Erledigt“.
 Was die ZePoBox schon kann, steht in der [Funktionsliste](funktionsliste.md).
 
@@ -20,6 +20,33 @@ Was die ZePoBox schon kann, steht in der [Funktionsliste](funktionsliste.md).
 | **Support-Infos** zum Kopieren (ohne Passwörter und Konten) | Diagnose-Datei und Protokolle zum Herunterladen | klein |
 | **Stromsparen des USB-WLAN-Sticks** aus/an, Treiber wählen | Vorgabe des Systems | klein |
 | **Ein-/Ausschalter**: LED-Pin und LED-Helligkeit | nur die Haltezeit des Tasters | klein |
+
+**Ton und Kopfhörer**
+
+| Funktion im Fork | Was in der ZePoBox stattdessen gilt | Aufwand |
+|---|---|---|
+| **Eigene Grenze für Kopfhörer**: ein eigenes Maximum, solange über Bluetooth gespielt wird | ein Maximum für alles | klein |
+| **Zufall-Knopf im Player** (Spotify, in Musik und Sonstiges) | Zufall stellen nur die Eltern am Eintrag ein | klein |
+| **Zurück im Player**: Musik läuft weiter oder hört auf | sie läuft immer weiter | klein |
+| **Ton beim Einschalten und beim Ausschalten** | kein Ton | klein |
+| **Lautstärke angleichen** (sanft oder kräftig) für Podcasts und Radio | jede Quelle so laut, wie sie kommt | mittel |
+| **Akkustand der Kopfhörer** am Display und in der App | wird nicht angezeigt | klein |
+| **„Hören mit“ am Display abschalten** | das Feld ist immer da, sobald ein Kopfhörer gekoppelt ist | klein |
+| **Bluetooth-Chip ganz abschalten** | nur Bluetooth an/aus | klein |
+| **Kopfhörerbuchse oder HDMI** als zusätzlicher Ausgang | Lautsprecher und Bluetooth | mittel |
+
+**Eltern-Seite**
+
+| Funktion im Fork | Was in der ZePoBox stattdessen gilt | Aufwand |
+|---|---|---|
+| **Hinweis auf der Startseite**, wenn es eine neue Version gibt | steht nur auf der Seite Updates | klein |
+| **Erinnerung vor Ablauf der Spotify-Anmeldung** (gilt 6 Monate; 14 und 3 Tage vorher) | keine Erinnerung | klein |
+| **Smart-Sync: Konflikte** zeigen und einen von Hand hinzugefügten Eintrag dem Abgleich übergeben | gibt es nicht | klein |
+| **Spotify-Hörbuch über den Link** hinzufügen | Album, Playlist, Künstler, Podcast, Folge und Titel | klein |
+| **Abends dunkler**: sanft über 15, 30 oder 60 Minuten, auch während der Ruhezeiten | schaltet zur eingestellten Uhrzeit um | klein |
+| **WLAN**: verstecktes Netz eintragen, Passwort eines gespeicherten Netzes ändern, WLAN neu starten | Netze aus der Liste; für ein neues Passwort „Vergessen“ und neu verbinden | klein |
+| **Über die Box**: Laufzeit, Dauer des Starts, Auslastung und ein Verlauf der Werte über 24 Stunden | Name, Version, Adresse, Speicherplatz; dazu die Ampel unter „Zustand“ | mittel |
+| **Handbuch** in der App | „Ideen und Anleitung“ für die Inhalte | mittel |
 
 ## 2. Entfällt (entschieden am 20.12.2026)
 
