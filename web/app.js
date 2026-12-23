@@ -489,11 +489,17 @@ function wireNow(main) {
   }
   const vol = $('#vol', main)
   if (vol) {
+    vol.onpointerdown = () => (volDragging = true)
     vol.oninput = () => {
+      volDragging = true
       $('#vol-out').textContent = `${vol.value} %`
       vol.style.setProperty('--fill', `${(vol.value / vol.max) * 100}%`)
     }
-    vol.onchange = () => api('/api/control', { method: 'POST', body: { action: 'volume', value: Number(vol.value) } })
+    vol.onchange = () => {
+      // (losgelassen: die Seite darf wieder nachsehen, auch wenn der Regler den Fokus behält)
+      volDragging = false
+      api('/api/control', { method: 'POST', body: { action: 'volume', value: Number(vol.value) } })
+    }
   }
   for (const b of $$('[data-sleep]', main)) {
     b.onclick = async () => {
@@ -568,11 +574,13 @@ function updateNotice() {
 }
 
 let startBusy = false
+// Der Lautstärke-Regler wird gerade bewegt (zwischen Berühren und Loslassen)
+let volDragging = false
 async function refreshStart() {
   const main = $('#content')
   if (currentId() !== 'start' || startBusy) return
   // (nicht neu zeichnen, während der Lautstärke-Regler bewegt wird)
-  if (document.activeElement?.type === 'range') return
+  if (volDragging) return
   startBusy = true
   const s = await loadSnap()
   startBusy = false
@@ -618,9 +626,11 @@ function quickCard(s) {
   const p = s.playtime || {}
   const now = Date.now() / 1000
   const quiet = p.block_until > now
+  // (+15 min nur mit Tageslimit, wie die MuPiBox: ohne Limit gäbe es nichts zu verlängern)
+  const bonus = p.limit_enabled ? `<button class="btn" id="q-bonus">${icon('time', 18)}+15 min</button>` : ''
   return card(
     'Sofort-Aktionen',
-    `<div class="btns"><button class="btn" id="q-bonus">${icon('time', 18)}+15 min</button>
+    `<div class="btns">${bonus}
       <button class="btn" id="q-quiet" data-on="${quiet ? 1 : 0}">${icon('moon', 18)}${quiet ? 'Ruhe beenden' : 'Ruhe sofort'}</button>
       <button class="btn" id="q-say">${icon('text', 18)}Durchsage</button></div>`,
   )
@@ -1351,9 +1361,9 @@ function openItemSheet(item, after, back = null) {
     }
     if ($('#i-eps', s)) $('#i-eps', s).onclick = () => openEpisodes(item)
     $('#i-play', s)?.addEventListener('click', async () => {
-      await api('/api/control', { method: 'POST', body: { action: 'play', id: item.id } })
+      const r = await api('/api/control', { method: 'POST', body: { action: 'play', id: item.id } })
       close()
-      toast('Läuft auf der Box')
+      toast(r.ok ? 'Läuft auf der Box' : errText(r), r.ok ? 'ok' : 'info')
     })
     $('#i-del', s).onclick = () =>
       confirmSheet('Löschen', `„${item.title}“ von der Box nehmen?`, 'Löschen', async () => {
@@ -1798,9 +1808,10 @@ async function loadSettings() {
   if (!r.ok) throw new Error(errText(r))
   return r.body
 }
+// Nur die Änderung schicken (auch in display, led, speech nur die geänderten Felder): Die Box arbeitet sie in ihren
+// aktuellen Stand ein, so überschreiben sich zwei Handys nichts
 async function saveSettings(change) {
-  const now = await loadSettings()
-  const r = await api('/api/settings', { method: 'PUT', body: { ...now, ...change } })
+  const r = await api('/api/settings', { method: 'PUT', body: change })
   if (r.ok) toast('Gespeichert')
   else toast(errText(r), 'info')
   return r.ok ? r.body : null
@@ -1829,7 +1840,7 @@ async function pageVolume(main) {
   $('#vol-bt', main).onchange = async (e) => (await saveSettings({ volume_bt_max: e.target.checked ? Math.min(60, st.volume_max) : null })) && pageVolume(main)
   $('#vol-loud', main).onchange = async (e) => (await saveSettings({ loudness: e.target.checked ? 'soft' : 'off' })) && pageVolume(main)
   mehr.onSeg(main, 'vol-mode', async (v) => (await saveSettings({ loudness: v })) && pageVolume(main))
-  mehr.onSeg(main, 'vol-back', async (v) => (await saveSettings({ display: { ...st.display, player_back: v } })) && pageVolume(main))
+  mehr.onSeg(main, 'vol-back', async (v) => (await saveSettings({ display: { player_back: v } })) && pageVolume(main))
   $('#vol-fixed', main).onchange = async (e) => (await saveSettings({ volume_fixed_start: e.target.checked })) && pageVolume(main)
   const pct = (v) => `${v} %`
   wireSlider(main, 'vol', pct, (v) => api('/api/control', { method: 'POST', body: { action: 'volume', value: v } }))
@@ -1967,7 +1978,7 @@ async function pageAutoOff(main) {
   const pick = (list, v) => Math.max(0, list.findIndex((x) => x >= v))
   const led = { pin: 0, max: 100, min: 10, ...st.led }
   const saveLed = async (change) => {
-    const saved = await saveSettings({ led: { ...led, ...change } })
+    const saved = await saveSettings({ led: change })
     if (saved) Object.assign(led, saved.led)
     return saved
   }
@@ -1998,7 +2009,7 @@ async function pageDisplay(main) {
   const d = { brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40, hidden: [], ...st.display }
   const hours = (sel) => Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === sel ? 'selected' : ''}>${h} Uhr</option>`).join('')
   const save = async (change) => {
-    const saved = await saveSettings({ display: { ...d, ...change } })
+    const saved = await saveSettings({ display: change })
     if (saved) Object.assign(d, saved.display)
     return saved
   }

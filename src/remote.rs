@@ -32,6 +32,8 @@ pub enum Control {
 pub enum Remote {
     /// Eintrag der Medienliste spielen (an der gemerkten Stelle weiter)
     Play(String),
+    /// Dasselbe von der Eltern-Seite, mit Antwort: Err sagt, warum es nicht geht (gesperrt, Spotify, Eintrag fehlt)
+    PlayAnswer(String, tokio::sync::oneshot::Sender<Result<(), String>>),
     /// Eine Folge einer Sendung (`show`: ihr Name)
     PlayEpisode { item: String, show: String, episode: Box<crate::episodes::Episode> },
     TogglePlay,

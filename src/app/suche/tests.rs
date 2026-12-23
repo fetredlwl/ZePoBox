@@ -302,3 +302,30 @@ async fn child_sorts_the_start_page() {
     p.cmd(Command::SortReset).await;
     assert_eq!(home(&p), ["Lumi", "Tilo"]);
 }
+/// Tester-Befund: Während „Wünschen“ noch läuft, geht das Kind zurück und öffnet etwas anderes.
+/// Die späte Antwort darf die neue Seite nicht schließen.
+#[tokio::test]
+async fn b11_zurueck_waehrend_eine_aktion_laeuft() {
+    let mut p = play("b11", all_on());
+    p.cmd(Command::Search).await;
+    p.tap("Spotify").await;
+    p.write("BANDE").await;
+    p.cmd(Command::SearchKey("OK".into())).await;
+    p.tap("Folge 3: Der Test").await;
+    p.tap("Wünschen").await;
+    let at = p.names().iter().position(|n| n == "Hörspiele").unwrap();
+    // antippen, aber die Antwort noch nicht abwarten
+    p.app.on_command(Command::SearchTap(at)).await;
+    for _ in 0..3 {
+        if !p.app.search.pages.is_empty() {
+            p.app.on_command(Command::Back).await;
+        }
+    }
+    assert!(p.app.search.pages.is_empty(), "zurück bei den Treffern");
+    let at = p.names().iter().position(|n| n == "Folge 4: Der Test").unwrap();
+    p.app.on_command(Command::SearchTap(at)).await;
+    assert_eq!(p.app.search.pages.len(), 1, "Folge 4 ist offen");
+    p.cmd(Command::Wake).await;
+    p.cmd(Command::Wake).await;
+    assert_eq!(p.app.search.pages.len(), 1, "die Seite von Folge 4 ist von selbst zugegangen");
+}

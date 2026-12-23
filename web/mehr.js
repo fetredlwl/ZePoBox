@@ -37,7 +37,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     const s = st.speech
     const again = () => currentId() === 'sprachausgabe' && pageSpeech(main)
     const save = async (change) => {
-      const saved = await saveSettings({ speech: { ...s, ...change } })
+      const saved = await saveSettings({ speech: change })
       if (saved) Object.assign(s, saved.speech)
       return saved
     }
@@ -95,7 +95,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       $('#sp-names-help', main).textContent = MUSIC_HELP[v]
       save({ names_music: v })
     })
-    $('#sp-auto', main).onchange = (e) => saveSettings({ display: { ...st.display, auto_read: e.target.checked } })
+    $('#sp-auto', main).onchange = (e) => saveSettings({ display: { auto_read: e.target.checked } })
     for (const key of ['text_rest', 'text_bedtime', 'text_sleep']) $(`#${key}`, main).onchange = (e) => save({ [key]: e.target.value })
     for (const b of $$('[data-try]', main))
       b.onclick = () => {
@@ -124,7 +124,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     const st = await loadSettings()
     const d = st.display
     const save = async (change) => {
-      const saved = await saveSettings({ display: { ...d, ...change } })
+      const saved = await saveSettings({ display: change })
       if (saved) Object.assign(d, saved.display)
     }
     main.innerHTML =
@@ -186,7 +186,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
           own[el.dataset.dt] = el.value
           preview()
         }
-      $('#dt-save', main).onclick = () => saveSettings({ display: { ...st.display, texts: own } })
+      $('#dt-save', main).onclick = () => saveSettings({ display: { texts: own } })
     }
     draw()
   }
@@ -435,7 +435,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     let kind = 'start'
     const src = (id) => (id === 'eigenes' ? `/api/bilder/eigenes.jpg?t=${stamp}` : `/api/bilder/${id}.svg`)
     const save = async (change) => {
-      const saved = await saveSettings({ display: { ...d, ...change } })
+      const saved = await saveSettings({ display: change })
       if (saved) Object.assign(d, saved.display)
       draw()
     }

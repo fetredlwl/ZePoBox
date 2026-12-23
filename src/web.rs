@@ -283,7 +283,18 @@ async fn control(State(web): Ctx, headers: HeaderMap, Json(b): Json<ControlBody>
         "volume" => Remote::Volume(b.value.unwrap_or(0).clamp(0, 100) as u8),
         "sleep" => Remote::Sleep(b.value.unwrap_or(0).clamp(0, 600) as u32),
         "play" => match b.id {
-            Some(id) if valid_id(&id) => Remote::Play(id),
+            Some(id) if valid_id(&id) => {
+                // mit Antwort: die Seite meldet nur „Läuft auf der Box“, wenn wirklich etwas startet
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                if web.remote.send(Remote::PlayAnswer(id, tx)).is_err() {
+                    return internal("Kern antwortet nicht");
+                }
+                return match tokio::time::timeout(Duration::from_secs(5), rx).await {
+                    Ok(Ok(Ok(()))) => ok(),
+                    Ok(Ok(Err(e))) => fail(StatusCode::CONFLICT, &e),
+                    _ => internal("Kern antwortet nicht"),
+                };
+            }
             _ => return bad("Unbekannter Eintrag"),
         },
         "reboot" => Remote::Power(true),
@@ -607,18 +618,50 @@ async fn get_settings(State(web): Ctx, headers: HeaderMap) -> Response {
     Json(ParentSettings::from_config(&config)).into_response()
 }
 
-async fn put_settings(State(web): Ctx, headers: HeaderMap, Json(s): Json<ParentSettings>) -> Response {
+/// Nur die geänderten Felder kommen an und werden unter einer Sperre in den aktuellen Stand eingearbeitet: Zwei
+/// Handys, die gleichzeitig verschiedene Seiten offen haben, überschreiben sich so nichts.
+async fn put_settings(State(web): Ctx, headers: HeaderMap, Json(change): Json<Value>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
-    let s = s.clamped();
-    let text = serde_json::to_vec_pretty(&s).unwrap_or_default();
-    if let Err(e) = state::write_atomic(&web.config.parent_settings_file(), &text) {
-        return internal(e);
+    if !change.is_object() {
+        return bad("Ungültige Einstellungen");
     }
+    static SPERRE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let s = {
+        let _sperre = SPERRE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut config = web.config.clone();
+        config.apply_parent_settings();
+        let mut stand = serde_json::to_value(ParentSettings::from_config(&config)).unwrap_or_default();
+        einarbeiten(&mut stand, change);
+        let s = match serde_json::from_value::<ParentSettings>(stand) {
+            Ok(s) => s.clamped(),
+            Err(e) => {
+                log::info!("Einstellungen: {e}");
+                return bad("Ungültige Einstellungen");
+            }
+        };
+        let text = serde_json::to_vec_pretty(&s).unwrap_or_default();
+        if let Err(e) = state::write_atomic(&web.config.parent_settings_file(), &text) {
+            return internal(e);
+        }
+        s
+    };
     crate::diagnose::senden_einstellen(s.diagnose_senden);
     let _ = web.remote.send(Remote::Reload);
     Json(s).into_response()
+}
+
+/// Änderung in einen JSON-Stand einarbeiten: Objekte Feld für Feld, alles andere (Zahlen, Listen, null) ersetzt
+fn einarbeiten(stand: &mut Value, change: Value) {
+    match (stand, change) {
+        (Value::Object(stand), Value::Object(change)) => {
+            for (k, v) in change {
+                einarbeiten(stand.entry(k).or_insert(Value::Null), v);
+            }
+        }
+        (stand, change) => *stand = change,
+    }
 }
 
 /// Diagnose: Ampel, Befunde der letzten 7 Tage, Einstellung „Fehlerberichte senden“
@@ -1925,6 +1968,15 @@ pub async fn serve(web: Arc<Web>, port: u16) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn einstellungen_werden_eingearbeitet() {
+        // Handy A hat den Hörschutz gesenkt, Handy B schickt nur seine Abschaltzeit und einen Display-Schalter
+        let mut stand = json!({ "volume_max": 55, "idle_off_minutes": 30, "display": { "player_back": "stop", "auto_read": false } });
+        super::einarbeiten(&mut stand, json!({ "idle_off_minutes": 15, "display": { "auto_read": true }, "volume_bt_max": null }));
+        assert_eq!(stand, json!({ "volume_max": 55, "idle_off_minutes": 15, "display": { "player_back": "stop", "auto_read": true }, "volume_bt_max": null }));
+    }
+
+
     fn item(source: Source) -> MediaItem {
         MediaItem { id: "a1".into(), artist: String::new(), title: "Titel".into(), category: "audiobook".into(), cover: String::new(), options: Default::default(), source, sync: String::new(), kid: None }
     }
@@ -2588,7 +2640,8 @@ mod tests {
         // alles weg, dann einspielen: Einträge, Einstellungen und der Zugang zu Spotify sind wieder da
         std::fs::write(b.dir.join("media.json"), r#"{"items":[]}"#).unwrap();
         std::fs::remove_file(&b.web.config.spotify.search_file).unwrap();
-        assert_eq!(send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(r#"{"diagnose_gefragt":true}"#))).await.0, StatusCode::OK);
+        // (Einstellungen zurück auf ab Werk; die Seite schickt nur Änderungen, also direkt in die Datei)
+        std::fs::write(b.web.config.parent_settings_file(), r#"{"diagnose_gefragt":true}"#).unwrap();
         assert_eq!(einspielen(&b, zip.to_vec(), None).await.0, StatusCode::FORBIDDEN);
         assert_eq!(einspielen(&b, b"kein zip".to_vec(), Some(&csrf)).await.0, StatusCode::BAD_REQUEST);
         while b.remote.try_recv().is_ok() {}

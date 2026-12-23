@@ -226,3 +226,20 @@ async fn b23_fehler_bei_bluetooth_und_wlan_kommen_ans_display() {
     p.app.on_settings(settings::SettingsMsg::Forgot(Ok(()))).await;
     assert_eq!(p.app.popups.lock().unwrap().len(), vorher);
 }
+
+#[tokio::test]
+async fn b14_abspielen_bei_sperre_meldet_den_grund() {
+    let mut p = play("b14", SearchConfig::default());
+    p.app.playtime_cmd(PlaytimeCmd::Quiet(10)).await.unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    p.app.on_remote(Remote::PlayAnswer("r1".into(), tx)).await;
+    let antwort = rx.await.unwrap();
+    assert!(antwort.is_err(), "gesperrt, aber die Seite bekäme „Läuft auf der Box“");
+    assert!(p.app.current.is_none());
+    // Gegenprobe: ohne Sperre läuft es und die Antwort ist Ok
+    p.app.playtime_cmd(PlaytimeCmd::Clear).await.unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    p.app.on_remote(Remote::PlayAnswer("r1".into(), tx)).await;
+    assert!(rx.await.unwrap().is_ok());
+    assert!(p.app.current.is_some());
+}

@@ -956,13 +956,12 @@ impl App {
         });
         match r {
             Remote::Play(id) => {
-                if self.media.item(&id).is_some_and(|i| self.opens(i)) {
-                    if let Err(e) = self.play_any(&id) {
-                        self.popup(&e);
-                    }
-                } else if self.media.item(&id).is_some() {
-                    self.play_item(&id, true, Screen::Home);
+                if let Err(e) = self.play_from_parents(&id) {
+                    self.popup(&e);
                 }
+            }
+            Remote::PlayAnswer(id, reply) => {
+                let _ = reply.send(self.play_from_parents(&id));
             }
             Remote::PlayEpisode { item, show, episode } => self.play_episode(&item, *episode, show, Screen::Home),
             Remote::TogglePlay => self.toggle_play(),
@@ -1166,9 +1165,30 @@ impl App {
     }
 
     /// Einen Eintrag spielen, auch Podcasts und ARD-Sendungen (angefangene Folge, sonst die neueste)
+    /// „Abspielen“ von der Eltern-Seite: Err sagt ehrlich, warum nichts läuft (statt „Läuft auf der Box“)
+    fn play_from_parents(&mut self, id: &str) -> Result<(), String> {
+        let Some(item) = self.media.item(id).cloned() else {
+            return Err("Diesen Eintrag gibt es nicht mehr.".into());
+        };
+        if self.playtime.locked(chrono::Local::now().timestamp()) {
+            return Err("Die Box ist gerade gesperrt (Spielzeit).".into());
+        }
+        if matches!(item.source, Source::Spotify { .. })
+            && let Some(problem) = self.spotify_problem()
+        {
+            return Err(problem.replace('\n', " "));
+        }
+        if self.opens(&item) {
+            self.play_any(id)
+        } else {
+            self.play_item(id, true, Screen::Home);
+            Ok(())
+        }
+    }
+
     fn play_any(&mut self, id: &str) -> Result<(), String> {
         let Some(item) = self.media.item(id).cloned() else {
-            return Err("This entry is no longer in the library".into());
+            return Err("Diesen Eintrag gibt es nicht mehr.".into());
         };
         if self.has_episodes(&item) {
             if let Some(r) = self.state.resume.get(id).cloned()
@@ -2012,6 +2032,10 @@ impl App {
     async fn playtime_cmd(&mut self, cmd: PlaytimeCmd) -> Result<(), String> {
         let now = chrono::Local::now();
         match cmd {
+            PlaytimeCmd::Bonus(_) if !self.playtime.rules.limit.enabled => {
+                // (sonst meldete die Seite „15 Minuten mehr“, und nichts ändert sich)
+                return Err("Ohne Tageslimit gibt es keine Bonus-Zeit.".into());
+            }
             PlaytimeCmd::Bonus(m) => self.playtime.add_bonus(&now, m.clamp(1, 1440)),
             PlaytimeCmd::Allow(m) => self.playtime.allow_for(now.timestamp(), m.clamp(1, 1440)),
             PlaytimeCmd::Quiet(m) => self.playtime.block_for(now.timestamp(), m.clamp(1, 1440)),
