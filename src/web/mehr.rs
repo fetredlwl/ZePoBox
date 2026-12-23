@@ -17,7 +17,7 @@ pub async fn get_speech(State(web): Ctx, headers: HeaderMap) -> Response {
     let texts = crate::config::SpeechConfig::default();
     Json(json!({
         "displayTexts": crate::config::DisplayTexts::standard(),
-        "standard": { "rest": crate::config::SpeechConfig::REST, "bedtime": crate::config::SpeechConfig::BEDTIME, "sleep": crate::config::SpeechConfig::SLEEP, "templates": texts.templates },
+        "standard": { "rest": crate::config::SpeechConfig::REST, "bedtime": crate::config::SpeechConfig::BEDTIME, "sleep": crate::config::SpeechConfig::SLEEP, "hint": crate::config::SpeechConfig::HINT, "templates": texts.templates },
     }))
     .into_response()
 }

@@ -14,6 +14,8 @@ pub(super) enum Kind {
     Auto,
     /// Ende des Schlaftimers: ohne Gong, die Musik nur leiser
     SleepEnd,
+    /// Satz zu einem Hinweis am Display („Hol bitte Mama oder Papa“): ohne Gong
+    Hint,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +48,7 @@ impl App {
         if playing && !fading && self.speech.music.is_none() {
             let pause = match kind {
                 Kind::Name => c.names_music == "pause",
-                Kind::Parents | Kind::Auto => c.announce_pause,
+                Kind::Parents | Kind::Auto | Kind::Hint => c.announce_pause,
                 Kind::SleepEnd => false,
             };
             if pause {

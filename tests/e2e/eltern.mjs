@@ -579,13 +579,14 @@ try {
   e = await stand()
   pruefe(e.led.pin === 12 && e.led.min === 25, `Lampe im Schalter: gespeichert (${e.led.pin}, ${e.led.min})`)
 
-  // WLAN: verstecktes Netz, Passwort eines gespeicherten, neu starten
+  // WLAN: verstecktes WLAN (unter „Anderes WLAN“), Passwort eines gespeicherten, neu starten
   await oeffne('wlan')
+  await page.click('#w-other')
   await page.click('#w-hidden')
   await page.fill('#w-ssid', 'Unsichtbar')
   await page.fill('#w-pw', 'kurz')
   await page.click('#w-go')
-  pruefe((await toasts()).includes('mindestens 8 Zeichen'), 'WLAN: zu kurzes Passwort abgewiesen')
+  pruefe((await page.locator('#w-msg').innerText()).includes('mindestens 8 Zeichen'), 'WLAN: zu kurzes Passwort abgewiesen')
   await page.fill('#w-pw', 'erfunden123')
   await page.click('#w-go')
   await page.waitForFunction(() => document.querySelector('#content').innerText.includes('Unsichtbar'), null, { timeout: 15000 }).catch(() => {})

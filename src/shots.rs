@@ -154,7 +154,7 @@ fn base() -> Vec<UiMsg> {
         UiMsg::Parents(None),
         UiMsg::Busy(String::new()),
         UiMsg::Wps(0),
-        UiMsg::Output { field: false, state: 0, choosable: false, battery: None },
+        UiMsg::Output { field: false, state: 0, choosable: false, battery: None, devices: vec![] },
         UiMsg::Screen(Screen::Home),
     ]
 }
@@ -305,17 +305,17 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("neustart", vec![UiMsg::Goodbye(true, true), picture("eisenbahn", crate::bilder::Anlass::Neustart)]),
         ("update-laeuft", vec![UiMsg::Updating(true), picture("burg", crate::bilder::Anlass::Update)]),
         ("update-laeuft-ohne-bild", vec![UiMsg::Updating(true)]),
-        ("hoeren-mit-kopfhoerer", vec![UiMsg::Output { field: true, state: 1, choosable: true, battery: Some(80) }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
+        ("hoeren-mit-kopfhoerer", vec![UiMsg::Output { field: true, state: 1, choosable: true, battery: Some(80), devices: vec![] }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
         (
             "player-zufall",
             vec![
                 look(|d| d.player_back = "stop".into()),
-                UiMsg::Output { field: true, state: 1, choosable: false, battery: Some(10) },
+                UiMsg::Output { field: true, state: 1, choosable: false, battery: Some(10), devices: vec![] },
                 UiMsg::Now(NowData { shuffle: Some(true), ..now("spotify") }),
                 UiMsg::Screen(Screen::Player),
             ],
         ),
-        ("einstellungen", vec![UiMsg::SettingsTitle("Einstellungen: zepobox - 192.168.178.42".into()), UiMsg::Screen(Screen::Settings)]),
+        ("einstellungen", vec![UiMsg::SettingsTitle("zepobox · 192.168.178.42".into()), UiMsg::Screen(Screen::Settings)]),
         ("ausschalten", vec![UiMsg::Screen(Screen::Settings)]),
         ("eltern-qr", vec![UiMsg::Screen(Screen::Settings), UiMsg::Parents(Some(crate::ui::LoginLink {
                 url: format!("http://192.168.178.42/#login={}", "0".repeat(64)),
@@ -370,7 +370,7 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("wlan", vec![UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi)]),
         ("wlan-loeschen", vec![UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi)]),
         ("wlan-passwort", vec![UiMsg::WifiForm { title: "Nachbar-WLAN".into(), ssid: "Nachbar-WLAN".into(), ask_ssid: false, secured: true }, UiMsg::Screen(Screen::WifiForm)]),
-        ("wlan-neu", vec![UiMsg::WifiForm { title: "Netz hinzufügen".into(), ssid: String::new(), ask_ssid: true, secured: true }, UiMsg::Screen(Screen::WifiForm)]),
+        ("wlan-neu", vec![UiMsg::WifiForm { title: "WLAN hinzufügen".into(), ssid: String::new(), ask_ssid: true, secured: true }, UiMsg::Screen(Screen::WifiForm)]),
         ("wlan-verbinde", vec![UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi), UiMsg::Busy("Verbinde mit „Nachbar-WLAN“ …".into())]),
         ("bluetooth", vec![UiMsg::Bt { powered: true, paired: headphones(true), found: vec![], scanning: false }, UiMsg::Screen(Screen::Bluetooth)]),
         ("bluetooth-suche", vec![UiMsg::Bt { powered: true, paired: headphones(false), found: vec![BtData { name: "Kopfhörer im Kopplungsmodus".into(), mac: "66:77:88:99:AA:BB".into(), connected: false, busy: false }], scanning: true }, UiMsg::Screen(Screen::Bluetooth)]),
@@ -598,7 +598,7 @@ mod tests {
     #[test]
     fn b24_verbinden_liegt_ueber_der_tastatur() {
         let (window, ui, mut rx) = fenster();
-        let form = UiMsg::WifiForm { title: "Netz hinzufügen".into(), ssid: String::new(), ask_ssid: true, secured: true };
+        let form = UiMsg::WifiForm { title: "WLAN hinzufügen".into(), ssid: String::new(), ask_ssid: true, secured: true };
         for m in base().into_iter().chain([form, UiMsg::Screen(Screen::WifiForm)]) {
             apply_now(&ui, m);
         }
@@ -622,5 +622,155 @@ mod tests {
             }
         }
         assert_eq!(gesendet.as_deref(), Some("Erfundenes-WLAN"), "„Verbinden“ über der Tastatur nicht erreichbar");
+    }
+
+    /// Jede Stelle des Bildschirms (Raster) einmal antippen, bis `fertig` gilt; danach die Befehle bis dahin
+    fn tippe_bis(window: &MinimalSoftwareWindow, rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::ui::Command>, ys: std::ops::Range<i32>, mut fertig: impl FnMut(&[crate::ui::Command]) -> bool) -> Vec<crate::ui::Command> {
+        let mut befehle = Vec::new();
+        for y in ys.step_by(6) {
+            for x in (4..800).step_by(8) {
+                tipp(window, x, y);
+                while let Ok(c) = rx.try_recv() {
+                    befehle.push(c);
+                }
+                if fertig(&befehle) {
+                    return befehle;
+                }
+            }
+        }
+        befehle
+    }
+
+    fn zwei_geraete() -> Vec<BtData> {
+        vec![
+            BtData { name: "Beispiel-Kopfhörer".into(), mac: "00:11:22:33:44:55".into(), connected: false, busy: false },
+            BtData { name: "Beispiel-Lautsprecher".into(), mac: "66:77:88:99:AA:BB".into(), connected: true, busy: false },
+        ]
+    }
+
+    /// U-01: Auf der Bluetooth-Seite verbindet ein Tipp auf die Zeile oder auf „Verbinden“; der Papierkorb fragt nach
+    #[test]
+    fn u01_bluetooth_zeile_verbindet() {
+        let (window, ui, mut rx) = fenster();
+        for m in base().into_iter().chain([UiMsg::Bt { powered: true, paired: zwei_geraete(), found: vec![], scanning: false }, UiMsg::Screen(Screen::Bluetooth)]) {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 60);
+        let erste = |c: &crate::ui::Command| matches!(c, crate::ui::Command::BtChoose(m) if m == "00:11:22:33:44:55");
+        // (die Zeile links, wo nur der Name steht)
+        tipp(&window, 120, 150);
+        assert!(rx.try_recv().is_ok_and(|c| erste(&c)), "Tipp auf die Zeile verbindet nicht");
+        // „Verbinden“ rechts, Papierkorb daneben: jeder Tipp rechts in der Zeile verbindet oder fragt nach dem Löschen
+        let (mut verbinden, mut loeschen) = (0, 0);
+        for x in (560..800).step_by(4) {
+            tipp(&window, x, 154);
+            while let Ok(c) = rx.try_recv() {
+                verbinden += usize::from(erste(&c));
+            }
+            if ui.get_confirm_kind() == 2 {
+                assert_eq!(ui.get_confirm_id(), "00:11:22:33:44:55");
+                loeschen += 1;
+                ui.set_confirm_kind(0);
+            }
+        }
+        assert!(verbinden > 0 && loeschen > 0, "Verbinden {verbinden}×, Löschen {loeschen}×");
+    }
+
+    /// U-08: Ab zwei Kopfhörern öffnet das Zeichen im Player „Hören mit“; eine Kachel wählt das Gerät
+    #[test]
+    fn u08_hoeren_mit_auswahl() {
+        let (window, ui, mut rx) = fenster();
+        let output = |devices| UiMsg::Output { field: true, state: 1, choosable: true, battery: None, devices };
+        for m in base().into_iter().chain([output(zwei_geraete()), UiMsg::Screen(Screen::Player)]) {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 60);
+        for y in (0..100).step_by(6) {
+            for x in (4..800).step_by(8) {
+                tipp(&window, x, y);
+                if ui.get_out_pick_open() {
+                    break;
+                }
+            }
+            if ui.get_out_pick_open() {
+                break;
+            }
+        }
+        assert!(ui.get_out_pick_open(), "„Hören mit“ geht nicht auf");
+        while let Ok(c) = rx.try_recv() {
+            assert!(!matches!(c, crate::ui::Command::OutputToggle), "wechselt direkt statt zu fragen");
+        }
+        // (ein Tipp neben die Karte schließt sie: dann wieder öffnen und weitersuchen)
+        let mut gewaehlt = Vec::new();
+        'suche: for y in (100..400).step_by(6) {
+            for x in (4..800).step_by(8) {
+                ui.set_out_pick_open(true);
+                tipp(&window, x, y);
+                while let Ok(c) = rx.try_recv() {
+                    if let crate::ui::Command::OutputPick(m) = c {
+                        gewaehlt.push(m);
+                    }
+                }
+                if gewaehlt.iter().any(|m| m == "00:11:22:33:44:55") {
+                    break 'suche;
+                }
+            }
+        }
+        // (links neben dem Kopfhörer liegt die Kachel „Box“: leer heißt Lautsprecher der Box)
+        assert!(gewaehlt.iter().all(|m| m.is_empty() || m == "00:11:22:33:44:55"), "{gewaehlt:?}");
+        assert!(gewaehlt.iter().any(|m| m.is_empty()) && gewaehlt.last().is_some_and(|m| m == "00:11:22:33:44:55"), "Kacheln Box und Kopfhörer: {gewaehlt:?}");
+        assert!(!ui.get_out_pick_open(), "nach der Wahl schließt die Karte");
+        // mit einem Kopfhörer wie bisher: ein Tipp wechselt
+        apply_now(&ui, output(vec![]));
+        let befehle = tippe_bis(&window, &mut rx, 0..100, |b| b.iter().any(|c| matches!(c, crate::ui::Command::OutputToggle)));
+        assert!(befehle.iter().any(|c| matches!(c, crate::ui::Command::OutputToggle)) && !ui.get_out_pick_open());
+    }
+
+    /// U-03: Ab dem zweiten Schritt der Einrichtung führt ein Pfeil oben links zurück, auch beim Namen
+    #[test]
+    fn u03_einrichtung_hat_einen_zurueck_pfeil() {
+        let (window, ui, mut rx) = fenster();
+        let zurueck = |b: &[crate::ui::Command]| b.iter().any(|c| matches!(c, crate::ui::Command::SetupPrev));
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        for (step, soll) in [(0, false), (1, true), (2, true), (3, true), (4, true), (5, false)] {
+            for m in base().into_iter().chain(setup(step, |_| {})) {
+                apply_now(&ui, m);
+            }
+            frames(&window, &mut buffer, 30);
+            while rx.try_recv().is_ok() {}
+            tipp(&window, 34, 28);
+            let mut befehle = Vec::new();
+            while let Ok(c) = rx.try_recv() {
+                befehle.push(c);
+            }
+            assert_eq!(zurueck(&befehle), soll, "Schritt {step}");
+        }
+    }
+
+    /// U-02: Beim verbundenen WLAN warnt die Nachfrage, dass die Box danach offline ist; beim anderen nicht
+    #[test]
+    fn u02_warnung_beim_verbundenen_wlan() {
+        let (window, ui, _rx) = fenster();
+        for m in base().into_iter().chain([UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi)]) {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 60);
+        let mut texte = std::collections::BTreeMap::new();
+        for y in (212..480).step_by(8) {
+            for x in (400..800).step_by(8) {
+                tipp(&window, x, y);
+                if ui.get_confirm_kind() == 1 {
+                    texte.insert(ui.get_confirm_id().to_string(), ui.get_confirm_text().to_string());
+                    ui.set_confirm_kind(0);
+                }
+            }
+        }
+        let warnung = "Die Box ist dann ohne Internet und vom Handy nicht mehr erreichbar. Neu verbinden geht nur am Display der Box.";
+        assert!(texte["Beispiel-WLAN"].contains(warnung), "{texte:?}");
+        assert!(!texte["Nachbar-WLAN"].contains("ohne Internet"), "{texte:?}");
+        assert!(texte.values().all(|t| t.contains("löschen?") && !t.contains("vergessen")));
     }
 }

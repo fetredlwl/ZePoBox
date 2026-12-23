@@ -14,7 +14,7 @@ use crate::ui::{BtData, NetData, Screen, UiMsg, WifiData};
 pub enum SettingsMsg {
     Net(Status),
     Networks(Result<Vec<Network>, String>),
-    Connected { ssid: String, result: Result<(), String> },
+    Connected { ssid: String, secured: bool, result: Result<(), String> },
     /// „WLAN vergessen“ ist fertig (Err: es ging nicht)
     Forgot(Result<(), String>),
     /// Bluetooth an/aus oder Entfernen ging nicht: neuer Stand und was das Display sagt
@@ -55,6 +55,8 @@ pub struct SettingsState {
     pub pairing: Option<String>,
     /// „Hören mit“ wechselt gerade
     pub switching: bool,
+    /// … zu diesem Kopfhörer (leer: zum Lautsprecher der Box)
+    pub switching_mac: String,
     /// Kopfhörer sollte verbunden werden, ging aber nicht
     pub not_found: bool,
     pub last_net_check: Option<Instant>,
@@ -118,7 +120,8 @@ impl App {
 
     fn push_settings_title(&self) {
         let n = &self.settings.net;
-        let title = if n.ip.is_empty() { "Einstellungen".to_string() } else { format!("Einstellungen: {} - {}", n.host, n.ip) };
+        // (die Überschrift heißt immer „Einstellungen“; Name und Adresse stehen klein unten)
+        let title = if n.ip.is_empty() { String::new() } else { format!("{} · {}", n.host, n.ip) };
         self.ui.send(UiMsg::SettingsTitle(title));
     }
 
@@ -265,7 +268,7 @@ impl App {
         let net = self.net.clone();
         self.spawn_settings(async move {
             let result = net.connect(&ssid, &password, secured, saved.as_deref()).await;
-            SettingsMsg::Connected { ssid, result: result.map_err(|e| format!("{e:#}")) }
+            SettingsMsg::Connected { ssid, secured, result: result.map_err(|e| format!("{e:#}")) }
         });
     }
 
@@ -307,7 +310,7 @@ impl App {
                     let _ = tx.send(msg(SettingsMsg::WpsGot(c.ssid.clone())));
                     let secured = !c.key.is_empty();
                     let result = net.connect(&c.ssid, &c.key, secured, None).await;
-                    let _ = tx.send(msg(SettingsMsg::Connected { ssid: c.ssid, result: result.map_err(|e| format!("{e:#}")) }));
+                    let _ = tx.send(msg(SettingsMsg::Connected { ssid: c.ssid, secured, result: result.map_err(|e| format!("{e:#}")) }));
                 }
                 Err(e) => {
                     let _ = tx.send(msg(SettingsMsg::WpsFailed(e)));
@@ -334,7 +337,7 @@ impl App {
 
     fn push_bt(&self) {
         let s = &self.settings;
-        let paired = s.bt.paired.iter().map(|d| BtData { name: d.name.clone(), mac: d.mac.clone(), connected: d.connected, busy: false }).collect();
+        let paired = s.bt.paired.iter().map(|d| BtData { name: d.name.clone(), mac: d.mac.clone(), connected: d.connected, busy: s.switching && s.switching_mac == d.mac }).collect();
         let found = s
             .found
             .iter()
@@ -359,7 +362,13 @@ impl App {
         };
         // (dürfen die Kinder nicht wechseln, zeigt das Feld nur noch, dass über Kopfhörer gespielt wird)
         let battery = playing.and_then(|d| d.battery).filter(|_| state == 1);
-        self.ui.send(UiMsg::Output { field: choosable || playing.is_some(), state, choosable, battery });
+        // ab zwei Kopfhörern: Auswahl „Hören mit“ (wie im Fork eine Kachel je Gerät); bei einem wie bisher
+        let devices = if choosable && s.bt.paired.len() >= 2 {
+            s.bt.paired.iter().map(|d| BtData { name: d.name.clone(), mac: d.mac.clone(), connected: d.connected, busy: s.switching && s.switching_mac == d.mac }).collect()
+        } else {
+            Vec::new()
+        };
+        self.ui.send(UiMsg::Output { field: choosable || playing.is_some(), state, choosable, battery, devices });
     }
 
     pub(super) fn bt_power(&mut self, on: bool) {
@@ -405,6 +414,46 @@ impl App {
                 return SettingsMsg::BtFehler(bt.status().await, "Das Gerät ließ sich nicht entfernen.");
             }
             SettingsMsg::Bt(bt.status().await)
+        });
+    }
+
+    /// Über diesen Kopfhörer hören (ein anderer verbundener trennt sich vorher); ist er schon verbunden oder
+    /// `mac` leer: über den Lautsprecher der Box. `kind`: aus „Hören mit“ im Player (nur, wenn die Kinder wechseln dürfen).
+    pub(super) fn bt_choose(&mut self, mac: &str, kind: bool) {
+        let s = &self.settings;
+        if s.switching || !s.bt.powered || (kind && !self.config.display.output_picker) {
+            return;
+        }
+        let target = s.bt.paired.iter().find(|d| d.mac == mac).cloned();
+        if !mac.is_empty() && target.is_none() {
+            return;
+        }
+        let connected = s.bt.paired.iter().find(|d| d.connected).cloned();
+        // (im Player heißt ein Tipp auf das schon gewählte Gerät: dabei bleiben)
+        if kind && connected.as_ref().map(|d| d.mac.as_str()).unwrap_or("") == mac {
+            return;
+        }
+        let bt = self.bt.clone();
+        self.settings.switching = true;
+        self.settings.switching_mac = mac.to_string();
+        self.settings.not_found = false;
+        self.push_output();
+        self.push_bt();
+        self.spawn_settings(async move {
+            let result = async {
+                if let Some(d) = &connected {
+                    bt.disconnect(&d.mac).await?;
+                    if target.as_ref().is_some_and(|t| t.mac == d.mac) {
+                        return Ok(false);
+                    }
+                }
+                match &target {
+                    Some(t) => bt.connect(&t.mac).await.map(|_| true),
+                    None => Ok(false),
+                }
+            }
+            .await;
+            SettingsMsg::Output(result.map_err(|e: anyhow::Error| format!("{e:#}")))
         });
     }
 
@@ -468,7 +517,7 @@ impl App {
                 }
                 self.push_wifi();
             }
-            SettingsMsg::Connected { ssid, result } => {
+            SettingsMsg::Connected { ssid, secured, result } => {
                 self.ui.send(UiMsg::Busy(String::new()));
                 match result {
                     Ok(()) => {
@@ -483,7 +532,7 @@ impl App {
                     }
                     Err(e) => {
                         log::warn!("WLAN verbinden: {e}");
-                        self.popup(&net::connect_error_text(&e, &ssid));
+                        self.popup(&net::connect_error_text(&e, &ssid, secured));
                         self.refresh_net();
                     }
                 }
@@ -552,9 +601,13 @@ impl App {
             }
             SettingsMsg::Output(result) => {
                 self.settings.switching = false;
+                self.settings.switching_mac.clear();
                 if let Err(e) = result {
                     log::info!("Hören mit: {e}");
                     self.settings.not_found = true;
+                    if self.screen == Screen::Bluetooth {
+                        self.popup("Der Kopfhörer hat sich nicht verbunden.\nIst er an und in der Nähe?");
+                    }
                 }
                 // kurz warten, bis PipeWire den Ausgang gewechselt hat
                 let bt = self.bt.clone();

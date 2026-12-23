@@ -153,7 +153,7 @@ const GROUPS = [
   ['Display', ['aussehen', 'ansicht', 'startbilder', 'texte', 'display', 'suche', 'displaylive']],
   ['Audio', ['lautstaerke', 'bluetooth', 'sprachausgabe']],
   ['Strom', ['autoaus', 'neustart']],
-  ['Netzwerk', ['wlan']],
+  ['WLAN', ['wlan']],
   ['Dienste', ['homeassistant']],
   ['Sicherheit', ['passwort', 'https']],
   ['System', ['zustand', 'ueber', 'updates', 'backup', 'protokolle', 'handbuch', 'rechtliches']],
@@ -372,7 +372,7 @@ function renderLogin(message = '') {
       <div class="input-wrap"><input class="input" id="pw" type="password" autocomplete="current-password" required></div></div>
       <button class="btn primary block" type="submit">Anmelden</button></form>` : ''}
     <div class="login-other"><p class="eyebrow">So kommst du an den Code</p>
-      <div class="entry">${icon('mobile', 22)}<span class="lbl"><b>QR-Code oder Code am Display</b><small>Am Display lange (3 Sekunden) auf das WLAN-Zeichen oben rechts drücken, dann „Eltern-WebApp“ antippen. Den QR-Code mit dem Handy scannen – oder den Code darunter hier eingeben.</small></span></div>
+      <div class="entry">${icon('mobile', 22)}<span class="lbl"><b>QR-Code oder Code am Display</b><small>Am Display lange (3 Sekunden) auf das WLAN-Zeichen oben rechts drücken, dann „Eltern-Seite“ antippen. Den QR-Code mit dem Handy scannen – oder den Code darunter hier eingeben.</small></span></div>
     </div></div>`
   $('#code-form').addEventListener('submit', async (e) => {
     e.preventDefault()
@@ -542,7 +542,7 @@ function ptTiles(p) {
 const day = (secs) => new Date(secs * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })
 // Spotify lässt eine Anmeldung 180 Tage gelten. Verlängern kann die Box sie nicht, das muss ein Mensch tun
 const LOGIN_TITLE = { soon: 'Spotify-Anmeldung läuft bald ab', urgent: 'Spotify-Anmeldung läuft in wenigen Tagen ab', refused: 'Spotify-Anmeldung abgelaufen' }
-const loginText = (l) => (l.state === 'refused' ? 'Smart-Sync und die Playlists des Kindes stehen still. Bitte neu verbinden.' : `Sie gilt bis ${day(l.until)}. Einmal neu verbinden, dann hält sie wieder ein halbes Jahr.`)
+const loginText = (l) => (l.state === 'refused' ? 'Das automatische Holen von Spotify und die Playlists des Kindes stehen still. Bitte neu verbinden.' : `Sie gilt bis ${day(l.until)}. Einmal neu verbinden, dann hält sie wieder ein halbes Jahr.`)
 const loginNotice = (l) => `<button class="notice-body notice" data-go="spotify">${icon('sync', 20)}<span><b>${LOGIN_TITLE[l.state] || ''}</b><small>${esc(loginText(l))}</small></span></button>`
 
 // (im privaten Modus mancher Browser geht das Merken nicht)
@@ -599,6 +599,7 @@ async function refreshStart() {
     ${s.spotify_login ? loginNotice(s.spotify_login) : ''}
     ${updateNotice()}
     ${spotifyWarn && !s.setup ? `<button class="notice-body notice" data-go="spotify">${icon('music', 20)}<span><b>Spotify: ${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</b><small>Hier tippen, um Spotify einzurichten.</small></span></button>` : ''}
+    ${unlockCard(s)}
     ${nowCard(s)}
     ${sleepCard(s)}
     ${quickCard(s)}
@@ -625,13 +626,22 @@ async function refreshStart() {
   wireQuick(main)
 }
 
+// Tageslimit aufgebraucht: nur eine Frage, die immer wirkt (gibt für so lange frei, wie „Sperren aufheben“)
+const limitReached = (p) => p?.state === 'blocked' && p.block_source === 'playtime'
+function unlockCard(s) {
+  if (!limitReached(s.playtime)) return ''
+  return `<section class="card unlock" id="unlock"><h2>Für heute ist Schluss</h2><p class="help">Das Tageslimit ist aufgebraucht. Weiter hören lassen?</p>
+    <div class="btns">${[15, 30, 60].map((m) => `<button class="btn primary" data-unlock="${m}">${m} min</button>`).join('')}</div></section>`
+}
+
 // Sofort-Aktionen wie auf der Startseite des Forks: +15 min, Ruhe sofort (bzw. beenden), Durchsage
 function quickCard(s) {
   const p = s.playtime || {}
   const now = Date.now() / 1000
   const quiet = p.block_until > now
-  // (+15 min nur mit Tageslimit, wie die MuPiBox: ohne Limit gäbe es nichts zu verlängern)
-  const bonus = p.limit_enabled ? `<button class="btn" id="q-bonus">${icon('time', 18)}+15 min</button>` : ''
+  // (+15 min nur mit Tageslimit, wie die MuPiBox: ohne Limit gäbe es nichts zu verlängern; ist es aufgebraucht,
+  // fragt oben „Weiter hören lassen?“)
+  const bonus = p.limit_enabled && !limitReached(p) ? `<button class="btn" id="q-bonus">${icon('time', 18)}+15 min</button>` : ''
   return card(
     'Sofort-Aktionen',
     `<div class="btns">${bonus}
@@ -649,6 +659,7 @@ function wireQuick(main) {
   }
   const bonus = $('#q-bonus', main)
   if (bonus) bonus.onclick = () => act('bonus', 15, '15 Minuten mehr für heute')
+  for (const b of $$('[data-unlock]', main)) b.onclick = () => act('allow', Number(b.dataset.unlock), `Die Box spielt jetzt ${b.dataset.unlock} Minuten weiter`)
   const quiet = $('#q-quiet', main)
   if (quiet)
     quiet.onclick = () =>
@@ -1398,7 +1409,7 @@ const SP_CREATE = 'https://developer.spotify.com/dashboard/create'
 const spApp = (redirect) => [
   ['App name', 'ZePoBox Suche'],
   ['App description', 'Suche für meine ZePoBox'],
-  ['Redirect URIs', redirect],
+  ['Redirect URIs (Rücksprung-Adresse)', redirect],
 ]
 
 function spotifySearchSetup(el, redirect, done) {
@@ -1407,11 +1418,11 @@ function spotifySearchSetup(el, redirect, done) {
         <div class="btns"><a class="btn" href="${SP_CREATE}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a></div></li>
       <li>Im Formular „Create app“ diese drei Felder ausfüllen. Antippen kopiert den Text:
         <div class="sp-copy">${spApp(redirect).map(([label, text]) => `<div><small>${esc(label)}</small><button class="btn" data-copy="${esc(text)}">${icon('copy', 16)}<span class="mono">${esc(text)}</span></button></div>`).join('')}</div>
-        Nach der Adresse bei „Redirect URIs“ auf „Add“ tippen. Über sie kommst du später zur Box zurück, wenn du das Spotify-Konto für Smart-Sync verbindest.</li>
+        Nach der Adresse bei „Redirect URIs“ auf „Add“ tippen. Über sie kommst du später zur Box zurück, wenn du das Spotify-Konto verbindest, damit die Box Playlists automatisch von Spotify holt.</li>
       <li>Fragt Spotify nach der Schnittstelle („Which API/SDKs…“): <b>Web API</b> ankreuzen. Den Bedingungen zustimmen und „Save“ tippen.</li>
-      <li>Auf der Seite der neuen App steht die <b>Client ID</b>: kopieren und unten einfügen. Dann „View client secret“ antippen und das <b>Client Secret</b> genauso.</li>
+      <li>Auf der Seite der neuen App steht die <b>Client ID</b> (die Kennung deiner App): kopieren und unten einfügen. Dann „View client secret“ antippen und das <b>Client Secret</b> genauso.</li>
     </ol>
-    <div class="field"><label for="sp-id">Client ID</label><input class="input mono" id="sp-id" autocomplete="off" spellcheck="false" placeholder="32 Zeichen"></div>
+    <div class="field"><label for="sp-id">Client ID (Kennung der App)</label><input class="input mono" id="sp-id" autocomplete="off" spellcheck="false" placeholder="32 Zeichen"></div>
     <div class="field"><label for="sp-secret">Client Secret</label><input class="input mono" id="sp-secret" autocomplete="off" spellcheck="false" placeholder="32 Zeichen"></div>
     <div class="btns"><button class="btn primary" id="sp-save">Prüfen und speichern</button></div>`
   for (const b of $$('[data-copy]', el)) b.onclick = () => copyText(b.dataset.copy, b)
@@ -1466,7 +1477,7 @@ async function pageSpotify(main) {
           'Suchen',
           sp.search
             ? `<p class="help">Die Suche ist eingerichtet: Bibliothek › Hinzufügen › Auf Spotify suchen.</p><div class="btns"><button class="btn" id="sp-new">Neue Zugangsdaten</button><button class="btn" id="sp-off">Suche ausschalten</button></div><div id="sp-setup"></div>`
-            : `<p class="help">Der Player spielt nur ab. Zum Suchen wie in der MuPiBox braucht die Box einmal eine eigene „App“ bei Spotify (kostet nichts, etwa drei Minuten). Damit gehen dann auch Smart-Sync und Künstler-Abos.</p><div id="sp-setup"></div>`,
+            : `<p class="help">Der Player spielt nur ab. Zum Suchen wie in der MuPiBox braucht die Box einmal eine eigene „App“ bei Spotify (kostet nichts, etwa drei Minuten). Damit gehen dann auch „Automatisch von Spotify holen“ und Künstler-Abos.</p><div id="sp-setup"></div>`,
         ) +
         (sp.search ? spotifySyncHtml(sp) + spotifyAbosHtml(sp) : '')
       $('#newkey').onclick = () => {
@@ -1482,7 +1493,7 @@ async function pageSpotify(main) {
       if ($('#sp-new')) $('#sp-new').onclick = () => spotifySearchSetup($('#sp-setup'), sp.redirect, again)
       if ($('#sp-off'))
         $('#sp-off').onclick = () =>
-          confirmSheet('Suche ausschalten', 'Ohne Client ID und Secret gehen auch Smart-Sync und die Künstler-Abos nicht mehr. Die Kacheln auf der Box bleiben.', 'Ausschalten', async () => {
+          confirmSheet('Suche ausschalten', 'Ohne Client ID und Secret gehen auch das automatische Holen von Spotify und die Künstler-Abos nicht mehr. Die Kacheln auf der Box bleiben.', 'Ausschalten', async () => {
             const r = await api('/api/spotify/search', { method: 'POST', body: { clientId: '', clientSecret: '' } })
             if (!r.ok) return toast(errText(r), 'info')
             toast('Spotify-Suche ausgeschaltet')
@@ -1520,7 +1531,7 @@ async function pageSpotify(main) {
   every(3000, () => draw(true))
 }
 
-/* ---------- Smart-Sync und Künstler-Abos (wie im Fork) ---------- */
+/* ---------- Automatisch von Spotify holen (Smart-Sync im Fork) und Künstler-Abos ---------- */
 
 const SYNC_INTERVALS = [5, 15, 30, 60, 120, 240]
 const catName = (c) => (CATS.find((x) => x[0] === c) || CATS[0])[1]
@@ -1537,7 +1548,7 @@ function spotifySyncHtml(sp) {
   const s = sp.sync
   if (!sp.konto)
     return card(
-      'Smart-Sync',
+      'Automatisch von Spotify holen',
       `<p class="help">Playlists in deinem Spotify-Konto, deren Name mit <b>„${esc(s.prefix)}“</b> beginnt (z. B. „${esc(s.prefix)} Hörspiele“), landen von selbst auf der Box – jedes Album darin als eigene Kachel. Neue Alben in der Playlist kommen dazu, entfernte gehen. Dafür verbindest du das Spotify-Konto einmal mit der Box.</p>
       ${sp.redirectChanged ? note('Die Adresse der Box hat sich geändert. Bitte die neue Adresse aus Schritt 1 bei Spotify eintragen.', true) : ''}
       <ol class="help steps">
@@ -1554,12 +1565,12 @@ function spotifySyncHtml(sp) {
     )
   const lists = sp.status?.playlists || []
   return card(
-    'Smart-Sync',
+    'Automatisch von Spotify holen',
     `<div class="row"><span class="lbl"><b>Verbunden${sp.konto.name ? ` als ${esc(sp.konto.name)}` : ''}</b><small id="sync-status">${esc(syncStatusText(sp))}</small></span></div>
     ${sp.konto.login.state === 'ok' ? (sp.konto.login.until ? `<p class="help">Die Anmeldung gilt bis ${day(sp.konto.login.until)}. Die Box erinnert dich vorher.</p>` : '') : `${note(`<b>${LOGIN_TITLE[sp.konto.login.state]}.</b> ${esc(loginText(sp.konto.login))}`, true)}<div class="btns"><button class="btn primary" id="sp-connect">Neu mit Spotify verbinden</button></div>`}
     ${lists.length ? `<p class="help tight">Gefundene Playlists:</p>${lists.map(([name, cat, n]) => `<div class="row"><span class="lbl"><b>${esc(name)}</b><small>${esc(catName(cat))} · ${n} ${n === 1 ? 'Eintrag' : 'Einträge'}</small></span></div>`).join('')}` : ''}
     <div class="row"><span class="lbl"><b>Playlists abgleichen</b><small>Aus: Es kommt nichts mehr dazu, vorhandene Kacheln bleiben.</small></span><label class="switch"><input type="checkbox" id="sync-on" ${s.enabled ? 'checked' : ''} aria-label="Playlists abgleichen"><span></span></label></div>
-    <div class="field"><label for="sync-prefix">Playlist-Präfix</label><input class="input" id="sync-prefix" maxlength="40" value="${esc(s.prefix)}" autocomplete="off"></div>
+    <div class="field"><label for="sync-prefix">Wörter am Anfang des Playlist-Namens</label><input class="input" id="sync-prefix" maxlength="40" value="${esc(s.prefix)}" autocomplete="off"></div>
     <div class="field"><label for="sync-int">Abgleichen alle</label><select class="input" id="sync-int">${SYNC_INTERVALS.map((m) => `<option value="${m}" ${m === s.interval ? 'selected' : ''}>${m < 60 ? `${m} Minuten` : m === 60 ? '1 Stunde' : `${m / 60} Stunden`}</option>`).join('')}</select></div>
     <p class="help">Rubrik: Steht im Namen der Playlist „Hörspiel“ oder „Hörbuch“, kommen die Alben zu den Hörspielen, bei „Podcast“ oder „Radio“ zu Radio & Podcasts, sonst zur Musik.</p>
     <div class="btns"><button class="btn primary" id="sync-save">Speichern</button><button class="btn" id="sync-now">Jetzt abgleichen</button><button class="btn" id="sp-disconnect">Konto trennen</button></div>
@@ -1572,7 +1583,7 @@ const conflictsHtml = (list) =>
   list.length
     ? card(
         'Konflikte',
-        `<p class="help">Diese Einträge hast du von Hand auf die Box gebracht, sie stehen aber auch in einer deiner Playlists. Smart-Sync lässt sie in Ruhe. „Vom Sync verwalten“: Sie bleiben, gehen aber von der Box, sobald du sie aus der Playlist nimmst.</p>
+        `<p class="help">Diese Einträge hast du von Hand auf die Box gebracht, sie stehen aber auch in einer deiner Playlists. Das automatische Holen lässt sie in Ruhe. „Vom Sync verwalten“: Sie bleiben, gehen aber von der Box, sobald du sie aus der Playlist nimmst.</p>
         <div class="rows">${list.map((c, i) => `<div class="entry"><span class="lbl"><b>${esc([c.artist, c.title].filter(Boolean).join(' – '))}</b><small>auch in ${esc(c.playlists.join(', ') || 'einer Playlist')}</small></span><button class="btn" data-adopt="${i}">Vom Sync verwalten</button></div>`).join('')}</div>`,
       )
     : ''
@@ -1633,7 +1644,7 @@ function wireSpotifySync(main, sp, again) {
     again()
   })
   $('#sync-now')?.addEventListener('click', () => action({ action: 'now' }, 'Abgleich gestartet'))
-  for (const b of $$('[data-adopt]', main)) b.onclick = () => action({ action: 'adopt', uri: sp.conflicts[Number(b.dataset.adopt)].uri }, 'Verwaltet jetzt Smart-Sync')
+  for (const b of $$('[data-adopt]', main)) b.onclick = () => action({ action: 'adopt', uri: sp.conflicts[Number(b.dataset.adopt)].uri }, 'Kommt jetzt automatisch von Spotify')
   $('#sync-unhide')?.addEventListener('click', () => action({ action: 'unhide' }, 'Kommen beim nächsten Abgleich wieder'))
   $('#sp-disconnect')?.addEventListener('click', () =>
     confirmSheet('Konto trennen', 'Die Box liest die Playlists dann nicht mehr. Die Kacheln, die schon auf der Box sind, bleiben.', 'Trennen', async () => {
@@ -2040,7 +2051,7 @@ async function pageDisplay(main) {
       ${slider('setHold', 'Haltezeit für den Einstellungszugang', d.settings_hold, 10, 100, 10, tenths)}<small class="help">So lange das WLAN-Zeichen oben rechts drücken, bis die Einstellungen aufgehen.</small>`) +
     card('Kopfhörer', mehr.sw('out-pick', 'Box oder Kopfhörer am Display wählen', 'Ein Tipp auf das Zeichen neben der Lautstärke im Player wechselt zwischen Lautsprecher und Kopfhörer, wenn ein Bluetooth-Gerät gekoppelt ist. Hier in der App geht es immer.', d.output_picker)) +
     card('Podcasts', `<p class="help">Wo eine Folge aufgehört wurde, was neu ist und wie weit gehört.</p>
-      ${mehr.sw('ep-resume', 'An der letzten Stelle weiterhören', '', d.episode_resume)}
+      ${mehr.sw('ep-resume', 'An der letzten Stelle weiterhören', 'Gilt für die Folgenliste. Unter „Weiterhören“ am Display geht es immer an der gemerkten Stelle weiter.', d.episode_resume)}
       <div class="field"><label for="ep-days">Stelle merken für</label><select class="input" id="ep-days">${EP_DAYS.map(([l, v]) => `<option value="${v}" ${v === d.episode_days ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       ${mehr.sw('ep-new', 'Neue Folgen markieren', 'Ein Punkt auf dem Podcast und der neuen Folge. Weg, sobald die Folge angespielt wurde oder die Zeit um ist.', d.episode_new)}
       <div class="field"><label>Als neu markieren für</label>${mehr.seg('ep-new-days', [3, 7, 14].map((n) => [n, `${n} Tage`]), d.episode_new_days)}</div>
@@ -2186,14 +2197,16 @@ function drawBt(main, bt, found, scanning = false) {
 
 async function pageWifi(main) {
   const r = await api('/api/wifi')
+  // (inzwischen auf einer anderen Seite, z. B. während die Box sich verbunden hat: nichts mehr zeichnen)
+  if (currentId() !== 'wlan') return
   if (!r.ok) throw new Error(errText(r))
   const w = r.body
-  main.innerHTML = `${card('', kv([['Verbunden mit', w.ssid || 'keinem WLAN'], ['Adresse der Box', w.ip], ['Router', w.gateway], ['Name der Box', w.host]]))}
-    ${note('Wechselst du hier das WLAN, verliert dieses Handy die Verbindung zur Box, wenn es nicht im selben Netz ist.')}
-    ${card('Netze', `<div class="rows">${w.networks.map((n, i) => `<div class="entry"><span class="avatar">${icon('wifi', 18)}</span>
+  main.innerHTML = `${card('', kv([['Verbunden mit', w.ssid || 'keinem WLAN'], ['Adresse der Box', w.ip], ['Name der Box', w.host]]))}
+    ${note('Wechselst du hier das WLAN, verliert dieses Handy die Verbindung zur Box, wenn es nicht im selben WLAN ist.')}
+    ${card('WLANs in der Nähe', `<div class="rows">${w.networks.map((n, i) => `<div class="entry"><span class="avatar">${icon('wifi', 18)}</span>
         <span class="lbl"><b>${esc(n.ssid)}${n.secured ? ' 🔒' : ''}</b><small>${esc([n.current ? 'verbunden' : n.saved ? 'gespeichert' : '', n.signal != null ? `Signal ${n.signal} %` : 'nicht in Reichweite'].filter(Boolean).join(' · '))}</small></span>
-        ${n.current ? '' : `<button class="btn" data-net="${i}">Verbinden</button>`}${n.saved && n.secured ? `<button class="btn" data-pw="${i}">Passwort</button>` : ''}${n.saved ? `<button class="icon-btn" data-forget="${i}" aria-label="Vergessen">${icon('close', 18)}</button>` : ''}</div>`).join('')}</div>
-      <div class="btns"><button class="btn" id="w-reload">${icon('search', 18)}Neu suchen</button><button class="btn" id="w-hidden">Verstecktes Netz eingeben</button><button class="btn" id="w-restart">${icon('sync', 18)}WLAN neu starten</button></div>`)}
+        ${n.current ? '' : `<button class="btn" data-net="${i}">Verbinden</button>`}${n.saved && n.secured ? `<button class="btn" data-pw="${i}">Passwort</button>` : ''}${n.saved ? `<button class="icon-btn" data-forget="${i}" aria-label="Löschen">${icon('close', 18)}</button>` : ''}</div>`).join('')}</div>
+      <div class="btns"><button class="btn" id="w-reload">${icon('search', 18)}Neu suchen</button><button class="btn" id="w-other">${icon('plus', 18)}Anderes WLAN</button><button class="btn" id="w-restart">${icon('sync', 18)}WLAN neu starten</button></div>`)}
     ${
       w.onboard && (w.stick || w.onboardOff)
         ? card(
@@ -2203,67 +2216,94 @@ async function pageWifi(main) {
           )
         : ''
     }`
-  $('#w-reload').onclick = () => pageWifi(main)
-  $('#w-hidden').onclick = () =>
-    openSheet(`<h2>Verstecktes Netz</h2><p class="help tight">Für ein WLAN, das seinen Namen nicht zeigt. Groß- und Kleinschreibung zählen.</p>
-      <div class="field"><label for="w-ssid">Name des WLANs</label><input class="input" id="w-ssid" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="32"></div>
-      <div class="field"><label for="w-pw">Passwort (leer: offenes Netz)</label><input class="input" id="w-pw" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64"></div>
-      <div class="btns"><button class="btn primary" id="w-go">Verbinden</button></div>`, (s, close) => {
-      $('#w-go', s).onclick = () => {
-        const ssid = $('#w-ssid', s).value
-        const password = $('#w-pw', s).value
-        if (!ssid.trim()) return toast('Bitte den Namen des WLANs eingeben.', 'info')
-        if (password && password.length < 8) return toast('Ein WLAN-Passwort hat mindestens 8 Zeichen.', 'info')
-        close()
-        wifiConnect(main, { ssid, password, secured: password !== '', saved: w.networks.find((n) => n.ssid === ssid)?.saved ?? null })
-      }
-    })
-  $('#w-restart').onclick = () =>
+  // WLAN-Passwort: Das Fenster bleibt offen, bis die Box verbunden ist; die Meldung steht direkt darunter.
+  // `ssid` null: Name eingeben (verstecktes WLAN); `open`: ohne Passwort geht auch (offenes WLAN)
+  const connectSheet = ({ title, help = '', ssid = null, saved = null, open = false, button = 'Verbinden' }) =>
+    openSheet(
+      `<h2>${esc(title)}</h2>${help ? `<p class="help tight">${esc(help)}</p>` : ''}
+      ${ssid === null ? `<div class="field"><label for="w-ssid">Name des WLANs</label><input class="input" id="w-ssid" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="32"><small>Genau wie am Router, auch Groß- und Kleinschreibung.</small></div>` : ''}
+      <div class="field"><label for="w-pw">${open ? 'WLAN-Passwort (leer: offenes WLAN)' : 'WLAN-Passwort'}</label><input class="input" id="w-pw" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="63"><small>Mindestens 8 Zeichen. Groß- und Kleinschreibung zählen.</small></div>
+      <p class="help tight wifi-msg" id="w-msg" role="status" aria-live="polite"></p>
+      <div class="btns"><button class="btn primary" id="w-go">${esc(button)}</button></div>`,
+      (s, close) => {
+        const say = (text, bad = false) => {
+          const m = $('#w-msg', s)
+          m.textContent = text
+          m.classList.toggle('bad', bad)
+        }
+        $('#w-go', s).onclick = async () => {
+          const name = ssid ?? $('#w-ssid', s).value
+          const password = $('#w-pw', s).value
+          if (!name.trim()) return say('Bitte den Namen des WLANs eingeben.', true)
+          if ((password || !open) && password.length < 8) return say('Ein WLAN-Passwort hat mindestens 8 Zeichen.', true)
+          const go = $('#w-go', s)
+          go.disabled = true
+          say(`Verbinde mit „${name}“ … Das dauert bis zu einer halben Minute.`)
+          const res = await api('/api/wifi/connect', { method: 'POST', body: { ssid: name, password, secured: password !== '', saved: saved ?? w.networks.find((n) => n.ssid === name)?.saved ?? null } })
+          go.disabled = false
+          if (!res.ok) return say(errText(res), true)
+          close()
+          toast('Verbunden')
+          pageWifi(main)
+        }
+      },
+    )
+  $('#w-reload', main).onclick = () => pageWifi(main)
+  // Anderes WLAN: eins, das seinen Namen nicht zeigt, oder per WPS-Taste am Router (wie am Display)
+  $('#w-other', main).onclick = () =>
+    openSheet(
+      `<h2>Anderes WLAN</h2>
+      <div class="navlist"><button class="navrow" id="w-hidden"><span class="tile">${icon('wifi', 18)}</span><span class="lbl"><b>Verstecktes WLAN</b><small>Das WLAN zeigt seinen Namen nicht: Name und Passwort eingeben.</small></span></button>
+      <button class="navrow" id="w-wps"><span class="tile">${icon('wifi', 18)}</span><span class="lbl"><b>WPS</b><small>Ohne Passwort: Die Box wartet 2 Minuten, bis du am Router die WPS-Taste drückst.</small></span></button></div>`,
+      (s) => {
+        $('#w-hidden', s).onclick = () => connectSheet({ title: 'Verstecktes WLAN', help: 'Für ein WLAN, das seinen Namen nicht zeigt.', open: true })
+        $('#w-wps', s).onclick = async () => {
+          const res = await api('/api/wifi/wps', { method: 'POST' })
+          if (!res.ok) return toast(errText(res), 'info')
+          openSheet(
+            `<h2>WPS</h2><p class="help tight">Drücke jetzt am Router die WPS-Taste (bei der Fritz!Box: „WPS“ oder „Connect“ kurz drücken). Die Box wartet 2 Minuten und zeigt am Display, wie lange noch.</p>
+            <p class="help tight">Ist die Box danach in einem anderen WLAN als dieses Handy, ist sie hier nicht mehr erreichbar.</p>
+            <div class="btns"><button class="btn primary" id="w-ok">OK</button></div>`,
+            (s2, close) => ($('#w-ok', s2).onclick = () => (close(), pageWifi(main))),
+          )
+        }
+      },
+    )
+  $('#w-restart', main).onclick = () =>
     confirmSheet('WLAN neu starten', 'Die Verbindung ist für einen Moment weg. Danach verbindet sich die Box von selbst wieder, das dauert etwa eine halbe Minute.', 'Neu starten', async () => {
-      const r = await api('/api/wifi/restart', { method: 'POST' })
-      toast(r.ok ? 'Das WLAN der Box startet neu …' : errText(r), r.ok ? 'ok' : 'info')
+      const res = await api('/api/wifi/restart', { method: 'POST' })
+      toast(res.ok ? 'Das WLAN der Box startet neu …' : errText(res), res.ok ? 'ok' : 'info')
     })
   for (const b of $$('[data-pw]', main)) {
     const n = w.networks[Number(b.dataset.pw)]
-    b.onclick = () =>
-      openSheet(`<h2>${esc(n.ssid)}</h2><p class="help tight">Neues Passwort, zum Beispiel nach einer Änderung am Router. Die Box verbindet sich gleich damit.</p>
-        <div class="field"><label for="w-pw">WLAN-Passwort</label><input class="input" id="w-pw" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64"></div>
-        <div class="btns"><button class="btn primary" id="w-go">Speichern und verbinden</button></div>`, (s, close) => {
-        $('#w-go', s).onclick = () => {
-          const password = $('#w-pw', s).value
-          if (password.length < 8) return toast('Ein WLAN-Passwort hat mindestens 8 Zeichen.', 'info')
-          close()
-          wifiConnect(main, { ssid: n.ssid, password, secured: true, saved: n.saved })
-        }
-      })
+    b.onclick = () => connectSheet({ title: n.ssid, help: 'Neues Passwort, zum Beispiel nach einer Änderung am Router. Die Box verbindet sich gleich damit.', ssid: n.ssid, saved: n.saved, button: 'Speichern und verbinden' })
   }
-  $('#w-onboard')?.addEventListener('change', async (e) => {
-    const r = await api('/api/wifi/onboard', { method: 'POST', body: { off: !e.target.checked } })
-    if (!r.ok) toast(errText(r), 'info')
+  $('#w-onboard', main)?.addEventListener('change', async (e) => {
+    const res = await api('/api/wifi/onboard', { method: 'POST', body: { off: !e.target.checked } })
+    if (!res.ok) toast(errText(res), 'info')
     else toast(e.target.checked ? 'Eingebautes WLAN ist an' : 'Eingebautes WLAN ist aus')
     pageWifi(main)
   })
   for (const b of $$('[data-net]', main)) {
     const n = w.networks[Number(b.dataset.net)]
-    b.onclick = () => {
-      if (n.saved || !n.secured) return wifiConnect(main, { ssid: n.ssid, password: '', secured: false, saved: n.saved })
-      openSheet(`<h2>${esc(n.ssid)}</h2><div class="field"><label for="w-pw">WLAN-Passwort</label><input class="input" id="w-pw" type="text" autocomplete="off" spellcheck="false" maxlength="64"></div>
-        <div class="btns"><button class="btn primary" id="w-go">Verbinden</button></div>`, (s, close) => {
-        $('#w-go', s).onclick = () => {
-          close()
-          wifiConnect(main, { ssid: n.ssid, password: $('#w-pw', s).value, secured: true, saved: null })
-        }
-      })
-    }
+    // (gespeicherte und offene WLANs ohne Passwort-Frage)
+    b.onclick = () => (n.saved || !n.secured ? wifiConnect(main, { ssid: n.ssid, password: '', secured: false, saved: n.saved }) : connectSheet({ title: n.ssid, ssid: n.ssid }))
   }
   for (const b of $$('[data-forget]', main)) {
     const n = w.networks[Number(b.dataset.forget)]
     b.onclick = () =>
-      confirmSheet('Vergessen', `„${n.ssid}“ vergessen?`, 'Vergessen', async () => {
-        const r = await api('/api/wifi/forget', { method: 'POST', body: { name: n.saved } })
-        if (!r.ok) toast(errText(r), 'info')
-        pageWifi(main)
-      })
+      confirmSheet(
+        'WLAN löschen',
+        n.current
+          ? `„${n.ssid}“ löschen? Die Box ist dann ohne Internet und vom Handy nicht mehr erreichbar. Neu verbinden geht nur am Display der Box.`
+          : `„${n.ssid}“ löschen? Die Box verbindet sich dann nicht mehr von selbst damit.`,
+        'Löschen',
+        async () => {
+          const res = await api('/api/wifi/forget', { method: 'POST', body: { name: n.saved } })
+          if (!res.ok) toast(errText(res), 'info')
+          pageWifi(main)
+        },
+      )
   }
 }
 async function wifiConnect(main, body) {
@@ -2444,7 +2484,7 @@ async function pageBackup(main) {
   })
   const RESET = {
     settings: ['Einstellungen zurücksetzen', 'Aussehen, Display, Suche, Lautstärke, Sprachausgabe und Ausschaltzeiten auf den Stand ab Werk?', 'Zurücksetzen', 'Einstellungen zurückgesetzt'],
-    library: ['Bibliothek leeren', 'Alle Einträge von der Box nehmen? Das lässt sich nur mit einem Backup zurückholen. Einträge aus Smart-Sync und Künstler-Abos kommen erst über Spotify › „Zurückholen“ wieder.', 'Alles löschen', 'Bibliothek geleert'],
+    library: ['Bibliothek leeren', 'Alle Einträge von der Box nehmen? Das lässt sich nur mit einem Backup zurückholen. Automatisch von Spotify geholte Einträge und Künstler-Abos kommen erst über Spotify › „Zurückholen“ wieder.', 'Alles löschen', 'Bibliothek geleert'],
   }
   for (const b of $$('[data-reset]', main))
     b.onclick = () => {
@@ -2464,7 +2504,7 @@ async function pageBackup(main) {
         const r = await api('/api/restore/mupibox', { method: 'POST', raw: f })
         if (!r.ok) return toast(errText(r), 'info')
         const b = r.body
-        const lines = [`<b>${b.items}</b> ${b.items === 1 ? 'Eintrag' : 'Einträge'} übernommen, dazu Einstellungen, Spielzeit, Wünsche und Smart-Sync.`]
+        const lines = [`<b>${b.items}</b> ${b.items === 1 ? 'Eintrag' : 'Einträge'} übernommen, dazu Einstellungen, Spielzeit, Wünsche und was automatisch von Spotify kommt.`]
         for (const x of b.skipped) lines.push(`Nicht dabei: ${x.count} × ${esc(x.what)}`)
         lines.push(...b.notes.map(esc))
         if (b.spotify === 'neu') lines.push('Der Spotify-Zugang der MuPiBox ist eingetragen.')

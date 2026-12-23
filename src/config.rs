@@ -208,7 +208,7 @@ impl DisplayTexts {
             blocked_heading: "Heute war genug Musik".into(),
             blocked_sub: "Morgen geht's weiter".into(),
             quiet_sub: "Bald gibt es wieder Musik".into(),
-            parents_title: "Eltern-Setup".into(),
+            parents_title: "Eltern-Seite".into(),
             parents_hint: "Mit der Handy-Kamera scannen. Ohne Kamera: im Browser öffnen und den Code eingeben:".into(),
             parents_countdown: "Verschwindet in {s} Sek".into(),
             parents_close: "Schließen".into(),
@@ -274,6 +274,9 @@ pub struct SpeechConfig {
     pub text_rest: String,
     pub text_bedtime: String,
     pub text_sleep: String,
+    /// Bei einem Hinweis am Display (etwas klappt nicht) einen Satz für das Kind sagen
+    pub hint: bool,
+    pub text_hint: String,
 }
 
 impl Default for SpeechConfig {
@@ -293,6 +296,8 @@ impl Default for SpeechConfig {
             text_rest: String::new(),
             text_bedtime: String::new(),
             text_sleep: String::new(),
+            hint: true,
+            text_hint: String::new(),
         }
     }
 }
@@ -301,6 +306,7 @@ impl SpeechConfig {
     pub const REST: &str = "Noch {min} Minuten, dann ist für heute Schluss.";
     pub const BEDTIME: &str = "Gute Nacht! Jetzt ist {name}.";
     pub const SLEEP: &str = "Gleich ist Schluss. Schlaf gut!";
+    pub const HINT: &str = "Das geht gerade nicht. Hol bitte Mama oder Papa.";
 
     pub fn clamped(mut self) -> SpeechConfig {
         if ![2, 5, 10, 15].contains(&self.rest_minutes) {
@@ -313,7 +319,7 @@ impl SpeechConfig {
             self.names_music = "duck".into();
         }
         self.templates = self.templates.iter().map(|t| crate::ha::clean_text(t, 300, false)).filter(|t| !t.is_empty()).take(20).collect();
-        for t in [&mut self.text_rest, &mut self.text_bedtime, &mut self.text_sleep] {
+        for t in [&mut self.text_rest, &mut self.text_bedtime, &mut self.text_sleep, &mut self.text_hint] {
             *t = t.chars().filter(|c| !c.is_control()).take(300).collect::<String>().trim().to_string();
         }
         self
@@ -333,6 +339,10 @@ impl SpeechConfig {
 
     pub fn sleep_text(&self) -> String {
         Self::or(&self.text_sleep, Self::SLEEP).to_string()
+    }
+
+    pub fn hint_text(&self) -> String {
+        Self::or(&self.text_hint, Self::HINT).to_string()
     }
 }
 

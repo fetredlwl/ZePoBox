@@ -166,6 +166,23 @@ impl App {
         }
     }
 
+    /// Pfeil oben links: einen Schritt zurück, z. B. um den Namen oder das WLAN zu ändern. Nicht während ein
+    /// Update lädt, und nicht auf „Fertig“ (dann ist die Box schon eingerichtet).
+    pub(super) fn setup_prev(&mut self) {
+        let prev = match self.wizard.setup.step {
+            Step::Wifi => Step::Welcome,
+            Step::Name => Step::Wifi,
+            Step::Update if self.wizard.update == UpdateState::Running => return,
+            Step::Update => Step::Name,
+            Step::Phone => Step::Update,
+            Step::Welcome | Step::Done => return,
+        };
+        if !self.setup_active() {
+            return;
+        }
+        self.enter(prev);
+    }
+
     pub(super) fn setup_wifi(&mut self) {
         self.settings_tile(0);
     }

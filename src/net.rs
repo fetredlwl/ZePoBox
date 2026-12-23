@@ -188,7 +188,8 @@ pub fn onboard_plan(devices: &[Device], off: bool) -> Vec<(String, bool)> {
 }
 
 /// Ein Satz für das Display, wenn das Verbinden nicht geklappt hat (aus der Meldung von nmcli)
-pub fn connect_error_text(error: &str, ssid: &str) -> String {
+/// `secured`: mit Passwort (bei einem offenen WLAN nicht nach dem Passwort fragen)
+pub fn connect_error_text(error: &str, ssid: &str, secured: bool) -> String {
     for own in [NO_DEVICE, BLOCKED] {
         if error.contains(own) {
             return own.into();
@@ -203,6 +204,9 @@ pub fn connect_error_text(error: &str, ssid: &str) -> String {
     }
     if e.contains("timeout") || e.contains("timed out") || e.contains("antwortet nicht") {
         return format!("„{ssid}“ antwortet nicht.\nSteht die Box nah genug am Router?");
+    }
+    if !secured {
+        return format!("Mit „{ssid}“ hat es nicht geklappt.\nBitte gleich noch einmal versuchen.");
     }
     format!("Mit „{ssid}“ hat es nicht geklappt.\nStimmt das Passwort?")
 }
@@ -806,12 +810,14 @@ mod tests {
 
     #[test]
     fn connect_errors() {
-        assert!(connect_error_text("nmcli --wait: Error: No network with SSID 'Haus' found.", "Haus").contains("nicht in Reichweite"));
-        assert!(connect_error_text("Error: Connection activation failed: Secrets were required, but not provided.", "Haus").contains("Passwort"));
-        assert!(connect_error_text("Error: Timeout expired (40 seconds)", "Haus").contains("antwortet nicht"));
-        assert_eq!(connect_error_text("Error: No Wi-Fi device found.", "Haus"), NO_DEVICE);
-        assert_eq!(connect_error_text(NO_DEVICE, "Haus"), NO_DEVICE);
-        assert_eq!(connect_error_text(&format!("x: {BLOCKED}"), "Haus"), BLOCKED);
+        assert!(connect_error_text("nmcli --wait: Error: No network with SSID 'Haus' found.", "Haus", true).contains("nicht in Reichweite"));
+        assert!(connect_error_text("Error: Connection activation failed: Secrets were required, but not provided.", "Haus", true).contains("Passwort"));
+        assert!(connect_error_text("Error: Timeout expired (40 seconds)", "Haus", true).contains("antwortet nicht"));
+        assert_eq!(connect_error_text("Error: No Wi-Fi device found.", "Haus", true), NO_DEVICE);
+        assert_eq!(connect_error_text(NO_DEVICE, "Haus", true), NO_DEVICE);
+        assert_eq!(connect_error_text(&format!("x: {BLOCKED}"), "Haus", true), BLOCKED);
+        // U-15: bei einem offenen WLAN nicht nach dem Passwort fragen
+        assert!(!connect_error_text("Error: Connection activation failed.", "Cafe", false).contains("Passwort"));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 # Browser-Tests der Eltern-Seite: startet für jedes Prüfskript eine frische Box ohne Display mit erfundenen Daten.
 #   eltern.mjs   jede Seite, die wichtigsten Abläufe, Schutz der Schnittstellen
 #   befunde.mjs  behobene Fehler (jeder soll nur einmal vorkommen)
+#   usability.mjs  Punkte aus dem Usability-Report (Eltern-Seite)
 # Aufruf im Projektordner: tests/e2e/lauf.sh PROGRAMM [PORT]   (Playwright liegt in tests/e2e/node_modules)
 set -euo pipefail
 PROGRAMM=$1
@@ -50,6 +51,6 @@ ENDE
 }
 
 # (NUR=befunde.mjs: nur dieses Skript)
-for skript in ${NUR:-eltern.mjs befunde.mjs}; do
+for skript in ${NUR:-eltern.mjs befunde.mjs usability.mjs}; do
   pruefen "$skript"
 done

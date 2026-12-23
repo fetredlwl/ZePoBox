@@ -25,7 +25,7 @@ export const KAPITEL = [
       h('Die Eltern-Seite öffnen') +
       ol(
         'Am Display 3 Sekunden lang auf das <b>WLAN-Zeichen</b> oben rechts drücken.',
-        '<b>„Eltern-WebApp“</b> antippen.',
+        '<b>„Eltern-Seite“</b> antippen.',
         'Den QR-Code scannen, oder die Adresse im Browser öffnen und den 6-stelligen Code eingeben.',
       ) +
       p('Das Gerät bleibt danach angemeldet. Wer sich ohne Display anmelden möchte, setzt unter Einstellungen › Passwort &amp; Anmeldung ein Passwort. Im Heimnetz reicht meist die Adresse <b>http://zepobox.local</b>.') +
@@ -39,7 +39,7 @@ export const KAPITEL = [
     'Startseite, Player, Weiterhören',
     h('Startseite') +
       li(
-        'Oben wählt das Kind <b>Hörspiele, Musik oder Sonstiges</b>. Nicht gebrauchte Rubriken lassen sich ausblenden.',
+        'Oben wählt das Kind <b>Hörspiele, Musik oder Radio & Podcasts</b>. Nicht gebrauchte Rubriken lassen sich ausblenden.',
         'Durch die Cover wischen. Ein Tipp auf das große Cover spielt es ab oder öffnet einen Ordner: Alben eines Künstlers, Folgen eines Podcasts, Treffer einer Spotify-Suche.',
         'Ein Tipp auf den <b>Namen</b> unter dem Cover liest ihn vor.',
         'Das <b>Uhr-Zeichen</b> öffnet „Weiterhören“: was zuletzt lief, geht an derselben Stelle weiter.',
@@ -49,7 +49,7 @@ export const KAPITEL = [
       li(
         'In der Mitte Pause und Weiter, daneben Titel zurück und vor, 30 Sekunden spulen und leiser oder lauter.',
         '<b>Titelliste</b>: ein Tipp auf „3 / 8“ oder langes Drücken auf das Cover.',
-        '<b>Zufall</b> (gekreuzte Pfeile): mischt die Titel. Zu sehen bei Spotify in Musik und Sonstiges, nicht bei Hörspielen.',
+        '<b>Zufall</b> (gekreuzte Pfeile): mischt die Titel. Zu sehen bei Spotify in Musik und Radio & Podcasts, nicht bei Hörspielen.',
         '<b>Hören mit</b>: wechselt zwischen Lautsprecher und Bluetooth-Kopfhörer. Daneben steht der Akkustand, wenn der Kopfhörer ihn meldet.',
         '<b>Zurück</b>: Ob die Musik dabei weiterläuft oder aufhört, stellst du unter Einstellungen › Lautstärke ein.',
       ) +
@@ -79,18 +79,18 @@ export const KAPITEL = [
     'spotify',
     'music',
     'Spotify',
-    'Verbinden, Smart-Sync, Abos, Anmeldung',
+    'Verbinden, automatisch holen, Abos, Anmeldung',
     h('Damit die Box Spotify spielt') +
       p('Nötig ist <b>Spotify Premium</b>. Unter Bibliothek › Spotify führt die Box durch die Einrichtung: Schlüssel eintragen, dann in der Spotify-App das Gerät mit dem Namen der Box wählen und kurz etwas abspielen.') +
       h('Suchen') +
       p('Für die Suche braucht die Box eine eigene, kostenlose „App“ bei Spotify (Client ID und Client Secret). Die Seite zeigt jeden Schritt.') +
-      h('Smart-Sync') +
+      h('Automatisch von Spotify holen') +
       p('Playlists in deinem Spotify-Konto, deren Name mit „ZePoBox“ beginnt, landen von selbst auf der Box, jedes Album als eigene Kachel. Steht „Hörspiel“ im Namen, kommen sie zu den Hörspielen.') +
-      li('<b>Konflikte</b>: Einträge, die du von Hand angelegt hast und die auch in einer Playlist stehen. Smart-Sync lässt sie in Ruhe, bis du „Vom Sync verwalten“ antippst.', 'Löschst du einen abgeglichenen Eintrag, kommt er nicht wieder. „Zurückholen“ macht das rückgängig.') +
+      li('<b>Konflikte</b>: Einträge, die du von Hand angelegt hast und die auch in einer Playlist stehen. Das automatische Holen lässt sie in Ruhe, bis du „Vom Sync verwalten“ antippst.', 'Löschst du einen abgeglichenen Eintrag, kommt er nicht wieder. „Zurückholen“ macht das rückgängig.') +
       h('Künstler-Abo') +
       p('Neue Alben einer Hörspielreihe kommen von selbst dazu: Künstler suchen, öffnen, „Ganzen Künstler abonnieren“. Bei Musik kommen auch Singles und EPs mit; umstellen lässt sich das im Abo unter „Auch Singles und EPs“.') +
       h('Anmeldung nach einem halben Jahr erneuern') +
-      p('Spotify lässt die Verbindung für Smart-Sync 180 Tage gelten. Verlängern kann das nur ein Mensch, nicht die Box. Sie erinnert dich 14 Tage vorher auf der Startseite; dann einmal „Neu mit Spotify verbinden“ antippen.'),
+      p('Spotify lässt die Verbindung für das automatische Holen 180 Tage gelten. Verlängern kann das nur ein Mensch, nicht die Box. Sie erinnert dich 14 Tage vorher auf der Startseite; dann einmal „Neu mit Spotify verbinden“ antippen.'),
   ],
   [
     'spielzeit',
@@ -161,8 +161,8 @@ export const KAPITEL = [
     p('Einstellungen › WLAN:') +
       li(
         '<b>Verbinden</b>: Netz antippen und das Passwort eingeben. Die Box merkt es sich.',
-        '<b>Verstecktes Netz eingeben</b>: für ein WLAN, das seinen Namen nicht zeigt.',
-        '<b>Passwort</b>: das Passwort eines gespeicherten Netzes ändern, z. B. nach einem neuen Router.',
+        '<b>Anderes WLAN</b>: ein WLAN, das seinen Namen nicht zeigt, oder per WPS-Taste am Router.',
+        '<b>Passwort</b>: das Passwort eines gespeicherten WLANs ändern, z. B. nach einem neuen Router.',
         '<b>WLAN neu starten</b>: hilft, wenn die Box das Netz verloren hat. Hängt es, versucht sie das auch von selbst.',
       ) +
       h('Sicherheit') +
@@ -192,7 +192,7 @@ export const KAPITEL = [
     'Wenn etwas nicht geht',
     'Kein Ton, kein WLAN, Spotify spielt nicht',
     h('Die Eltern-Seite öffnet sich nicht') +
-      ol('Ist die Box an und das Handy im selben WLAN (nicht im Gast-WLAN)?', 'Am Display unter „Eltern-WebApp“ steht die richtige Adresse. Sie kann sich ändern.', 'Router und Box einmal neu starten.') +
+      ol('Ist die Box an und das Handy im selben WLAN (nicht im Gast-WLAN)?', 'Am Display unter „Eltern-Seite“ steht die richtige Adresse. Sie kann sich ändern.', 'Router und Box einmal neu starten.') +
       h('Kein Ton') +
       li('Lautstärke und Maximum ansehen.', 'Im Player prüfen, ob „Hören mit“ auf einem Kopfhörer steht.', 'Die Box neu starten.') +
       h('Spotify spielt nicht') +
@@ -200,7 +200,7 @@ export const KAPITEL = [
       h('Ein Podcast lädt nicht') +
       li('Der Anbieter kann kurz nicht erreichbar sein. Später noch einmal versuchen.', 'Gespeicherte Folgen spielen auch ohne WLAN.') +
       h('Neue Playlist taucht nicht auf') +
-      li('Beginnt ihr Name mit dem Präfix von Smart-Sync?', 'Bibliothek › Spotify › „Jetzt abgleichen“.') +
+      li('Beginnt ihr Name mit den Wörtern, die du unter „Automatisch von Spotify holen“ eingestellt hast?', 'Bibliothek › Spotify › „Jetzt abgleichen“.') +
       h('Nichts davon hilft') +
       p('Einstellungen › <b>Zustand &amp; Fehlerberichte</b> zeigt, wo es hakt, und „Problem jetzt melden“ schickt einen anonymen Bericht. Unter „Protokolle“ steht, was die Box zuletzt gemeldet hat. Bleibt der Ton weg, obwohl etwas läuft: noch nicht neu starten, sondern dort zuerst „Ton“ herunterladen.'),
   ],

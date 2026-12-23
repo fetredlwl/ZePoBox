@@ -47,6 +47,8 @@ pub enum Remote {
     Sleep(u32),
     /// Medienliste und Einstellungen neu lesen
     Reload,
+    /// WLAN per WPS-Taste am Router (von der Eltern-Seite)
+    Wps,
     /// Neu starten (true) oder ausschalten
     Power(bool),
     /// Der Einmal-Link vom Display wurde benutzt: QR-Code schließen

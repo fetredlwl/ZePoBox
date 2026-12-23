@@ -45,7 +45,7 @@ pub enum Command {
     Wake,
     PopupOk,
     PowerButton,
-    /// Kachel der Einstellungen: 0 Netzwerk, 1 Bluetooth, 3 Eltern-WebApp (2 ist die Nachfrage am Display)
+    /// Kachel der Einstellungen: 0 WLAN, 1 Bluetooth, 3 Eltern-Seite (2 ist die Nachfrage am Display)
     SettingsTile(usize),
     /// Neu starten (true) oder ausschalten
     Power(bool),
@@ -67,6 +67,10 @@ pub enum Command {
     BtRemove(String),
     /// „Hören mit“: Lautsprecher ↔ Kopfhörer
     OutputToggle,
+    /// Bluetooth-Seite: diesen gekoppelten Kopfhörer verbinden, ist er schon verbunden: trennen
+    BtChoose(String),
+    /// „Hören mit“ (ab zwei Kopfhörern): über diesen hören; leer: Lautsprecher der Box
+    OutputPick(String),
     /// Zufall-Knopf im Player
     Shuffle,
     ParentsClose,
@@ -76,6 +80,8 @@ pub enum Command {
     HaCancel,
     /// Einrichtung: weiter zum nächsten Schritt
     SetupNext,
+    /// Einrichtung: einen Schritt zurück (ab dem zweiten Schritt)
+    SetupPrev,
     /// Einrichtung: WLAN wählen
     SetupWifi,
     /// Einrichtung: Name der Box übernehmen
@@ -328,7 +334,7 @@ pub enum UiMsg {
     BoxName(String),
     /// „Update läuft – bitte nicht ausschalten“
     Updating(bool),
-    /// Kopf der Einstellungen: „Einstellungen: Name - Adresse“
+    /// Name und Adresse der Box, klein unten auf der Seite der Einstellungen (leer: ohne WLAN)
     SettingsTitle(String),
     /// WLAN-Zeichen oben rechts (verbunden?)
     WifiOn(bool),
@@ -339,7 +345,7 @@ pub enum UiMsg {
     Bt { powered: bool, paired: Vec<BtData>, found: Vec<BtData>, scanning: bool },
     /// „Hören mit“: Feld zeigen? 0 Lautsprecher, 1 Kopfhörer, 2 verbindet, 3 nicht gefunden
     /// `choosable`: das Kind darf wechseln; `battery`: Akku der Kopfhörer (None: unbekannt)
-    Output { field: bool, state: i32, choosable: bool, battery: Option<u8> },
+    Output { field: bool, state: i32, choosable: bool, battery: Option<u8>, devices: Vec<BtData> },
     /// QR-Code mit Einmal-Link (None: zu)
     Parents(Option<LoginLink>),
     /// „Bitte warten“ (leer: weg)
@@ -964,7 +970,8 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_bt_found(rows(found));
             w.set_bt_scanning(scanning);
         }
-        UiMsg::Output { field, state, choosable, battery } => {
+        UiMsg::Output { field, state, choosable, battery, devices } => {
+            w.set_out_devices(model(devices.into_iter().map(|d| BtRow { name: d.name.into(), mac: d.mac.into(), connected: d.connected, busy: d.busy }).collect()));
             w.set_out_field(field);
             w.set_out_state(state);
             w.set_out_choosable(choosable);
@@ -1225,11 +1232,14 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_bt_pair, |i| Command::BtPair(i.max(0) as usize));
     on!(on_bt_remove, |id| Command::BtRemove(id.to_string()));
     on!(on_output_toggle, | | Command::OutputToggle);
+    on!(on_bt_choose, |mac| Command::BtChoose(mac.to_string()));
+    on!(on_output_pick, |mac| Command::OutputPick(mac.to_string()));
     on!(on_shuffle, | | Command::Shuffle);
     on!(on_parents_close, | | Command::ParentsClose);
     on!(on_ha_decide, |all| Command::HaDecide(all));
     on!(on_ha_cancel, | | Command::HaCancel);
     on!(on_setup_next, | | Command::SetupNext);
+    on!(on_setup_prev, | | Command::SetupPrev);
     on!(on_setup_choose_wifi, | | Command::SetupWifi);
     on!(on_setup_new_qr, | | Command::SetupQr);
     on!(on_search, | | Command::Search);

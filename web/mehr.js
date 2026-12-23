@@ -61,6 +61,8 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
         <div class="dep" data-dep="sp-bed" ${s.bedtime ? '' : 'hidden'}>${text('text_bedtime', s.text_bedtime, info.standard.bedtime, '{name} ist der Name der Ruhezeit. ')}</div>
         ${sw('sp-sleep', 'Ende des Schlaftimers ansagen', 'Eine Minute, bevor der Schlaftimer die Box ausschaltet.', s.sleep_end)}
         <div class="dep" data-dep="sp-sleep" ${s.sleep_end ? '' : 'hidden'}>${text('text_sleep', s.text_sleep, info.standard.sleep, '')}</div>
+        ${sw('sp-hint', 'Bei einem Hinweis am Display etwas sagen', 'Klappt etwas nicht, erscheint am Display ein Hinweis mit Bild. Kinder, die noch nicht lesen, hören dazu diesen Satz.', s.hint)}
+        <div class="dep" data-dep="sp-hint" ${s.hint ? '' : 'hidden'}>${text('text_hint', s.text_hint, info.standard.hint, '')}</div>
         <div class="field"><label>Lautstärke der Ansagen</label>${seg('sp-level', [[40, 'Leise'], [70, 'Mittel'], [100, 'Wie die Musik']], s.level)}<small>Nie lauter, als die Box gerade ist (Hörschutz).</small></div>`,
       ) +
       card(
@@ -82,7 +84,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       toast(res.ok ? 'Die Box spricht …' : errText(res), res.ok ? 'ok' : 'info')
     }
     $('#sp-on', main).onchange = async (e) => (await save({ on: e.target.checked }), again())
-    for (const [id, key] of [['sp-rest', 'rest'], ['sp-bed', 'bedtime'], ['sp-sleep', 'sleep_end'], ['sp-parents', 'parents'], ['sp-gong', 'gong'], ['sp-pause', 'announce_pause']])
+    for (const [id, key] of [['sp-rest', 'rest'], ['sp-bed', 'bedtime'], ['sp-sleep', 'sleep_end'], ['sp-hint', 'hint'], ['sp-parents', 'parents'], ['sp-gong', 'gong'], ['sp-pause', 'announce_pause']])
       $(`#${id}`, main).onchange = async (e) => {
         const on = e.target.checked
         const dep = $(`[data-dep="${id}"]`, main)
@@ -96,7 +98,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       save({ names_music: v })
     })
     $('#sp-auto', main).onchange = (e) => saveSettings({ display: { auto_read: e.target.checked } })
-    for (const key of ['text_rest', 'text_bedtime', 'text_sleep']) $(`#${key}`, main).onchange = (e) => save({ [key]: e.target.value })
+    for (const key of ['text_rest', 'text_bedtime', 'text_sleep', 'text_hint']) $(`#${key}`, main).onchange = (e) => save({ [key]: e.target.value })
     for (const b of $$('[data-try]', main))
       b.onclick = () => {
         const el = $(`#${b.dataset.try}`, main)
@@ -130,7 +132,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     main.innerHTML =
       card(
         'Startseite',
-        sw('vw-stage', 'Cover-Flow-Ansicht (Bühne)', 'Ein großes Cover in der Mitte, die anderen kleiner daneben. Aus: drei gleich große Cover nebeneinander.', d.stage) +
+        sw('vw-stage', 'Cover im Bogen (Bühne)', 'Ein großes Cover in der Mitte, die anderen kleiner daneben. Aus: drei gleich große Cover nebeneinander.', d.stage) +
           `<div class="field"><label>Scrollleiste unter den Covern</label>${seg('vw-bar', [['standard', 'Standard'], ['full', 'Breit'], ['hide', 'Keine']], d.scrollbar)}<small>Breit: über die ganze Seite und dicker, leichter zu treffen.</small></div>`,
       ) +
       card(
@@ -245,7 +247,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     main.innerHTML =
       card(
         'Passwort',
-        `<p class="help">Ohne Passwort meldest du dich mit dem QR-Code am Display an (lange auf das WLAN-Zeichen drücken › „Eltern-WebApp“). Mit Passwort geht es auch am PC ohne Kamera.</p>
+        `<p class="help">Ohne Passwort meldest du dich mit dem QR-Code am Display an (lange auf das WLAN-Zeichen drücken › „Eltern-Seite“). Mit Passwort geht es auch am PC ohne Kamera.</p>
         <div class="field"><label for="pw1">${d.hasPassword ? 'Neues Passwort' : 'Passwort (mindestens 6 Zeichen)'}</label><input class="input" id="pw1" type="password" autocomplete="new-password" maxlength="200"></div>
         <div class="field"><label for="pw2">Noch einmal</label><input class="input" id="pw2" type="password" autocomplete="new-password" maxlength="200"></div>
         <div class="btns"><button class="btn primary" id="pw-save">${d.hasPassword ? 'Passwort ändern' : 'Passwort festlegen'}</button>${d.hasPassword ? '<button class="btn danger" id="pw-del">Passwort entfernen</button>' : ''}</div>
@@ -377,7 +379,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
   /* ---------- Rechtliches ---------- */
 
   const SERVICES = [
-    ['Spotify', 'Anmeldung, Wiedergabe, Suche, Smart-Sync, Cover', 'https://www.spotify.com/legal/end-user-agreement/'],
+    ['Spotify', 'Anmeldung, Wiedergabe, Suche, automatisch holen, Cover', 'https://www.spotify.com/legal/end-user-agreement/'],
     ['ARD Audiothek', 'Suche und Folgen von ARD-Sendungen', 'https://www.ardaudiothek.de/'],
     ['Apple Podcasts', 'Podcast-Suche und Vorschläge', 'https://www.apple.com/legal/internet-services/itunes/'],
     ['radio-browser.info', 'Suche nach Radiosendern', 'https://www.radio-browser.info/'],
@@ -513,7 +515,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
   // Was auf den Seiten steht (Wort für die Suche → Seite)
   const FIND = {
     aussehen: 'Theme|Farben|Hintergrund',
-    ansicht: 'Cover-Flow|Bühne|Drei Cover nebeneinander|Scrollleiste|Kopfzeile|Player-Fläche',
+    ansicht: 'Cover im Bogen|Cover-Flow|Bühne|Drei Cover nebeneinander|Scrollleiste|Kopfzeile|Player-Fläche',
     startbilder: 'Startbild|Bootscreen|Wartungsbild|Bild beim Ausschalten|Eigenes Foto|Zufälliges Bild',
     texte: 'Limit erreicht|Ruhezeit-Text|QR-Code für Eltern|Countdown',
     display: 'Helligkeit|Abends dunkler|Rubriken ausblenden|Startet mit|Weiterhören: Anzahl der Einträge|Haltezeit Titelliste|Haltezeit Einstellungen|Podcasts weiterhören|Neue Folgen markieren|Hörstand zeigen|Hängenden Titel neu laden|Box oder Kopfhörer am Display wählen',
@@ -524,12 +526,12 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     sprachausgabe: 'Stimme|Google|Restzeit ansagen|Ruhezeit ansagen|Ende des Schlaftimers ansagen|Durchsagen und Vorlagen|Gong|Namen vorlesen',
     autoaus: 'Ausschalten nach|Automatisch ausschalten|Display aus nach|Taster gedrückt halten|Lampe im Schalter (LED-Pin)|LED-Helligkeit',
     neustart: 'Neu starten|Ausschalten|Spotify neu starten|Display neu starten',
-    wlan: 'Netz hinzufügen|Verstecktes Netz|Netzname (SSID)|WLAN-Passwort ändern|WLAN neu starten|Gespeicherte Netze|Eingebautes WLAN',
+    wlan: 'WLAN hinzufügen|Anderes WLAN|Verstecktes WLAN|WPS|Name des WLANs|WLAN-Passwort ändern|WLAN löschen|WLAN neu starten|Gespeicherte WLANs|Eingebautes WLAN',
     homeassistant: 'Koppeln|Schlüssel',
     https: 'Zertifikat|SSL|Nur sichere Verbindung|Adresse für Links',
     passwort: 'Passwort ändern|Anmeldung verlangen|Angemeldete Geräte|Alle anderen abmelden',
     zustand: 'Temperatur|Unterspannung|SD-Karte|Fehlerberichte|Problem melden|Diagnose-Datei',
-    ueber: 'Name der Box|Version|IP-Adresse|Speicherplatz',
+    ueber: 'Name der Box|Version|Adresse der Box|Speicherplatz',
     updates: 'Neue Version|Update-Kanal|Stabile Version|Entwicklungsversion|Letzter Tag|Betriebssystem aktualisieren|apt',
     backup: 'Sichern|Einspielen|Backup von einer MuPiBox|Backup für eine MuPiBox|Zurücksetzen auf Werkseinstellungen|Bibliothek leeren',
     protokolle: 'Log|Fehlersuche|Ausführliches Protokoll',
@@ -537,7 +539,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     handbuch: 'Hilfe|Anleitung|Kein Ton|Spotify spielt nicht',
     spielzeit: 'Tageslimit|Ruhezeiten|Bonus|Schlaftimer|Tageswechsel',
     verlauf: 'Hör-Verlauf|Meistgehört',
-    spotify: 'Spotify-Konto|Client ID|Smart-Sync|Konflikte|Spotify-Anmeldung erneuern|Playlist-Präfix|Künstler-Abos|Schlüssel für den Player',
+    spotify: 'Spotify-Konto|Client ID|Automatisch von Spotify holen|Smart-Sync|Konflikte|Spotify-Anmeldung erneuern|Wörter am Anfang|Künstler-Abos|Schlüssel für den Player',
     bibliothek: 'Eigenes Cover|Cover suchen|Folge anhören vor dem Hinzufügen|Reihenfolge der Folgen',
     inhalte: 'Von einer MuPiBox übernehmen|data.json',
     wuensche: 'Wünsche freigeben',

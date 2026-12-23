@@ -96,7 +96,7 @@ export global Opt {
     in-out property <color> panel-btn-ink;
     in-out property <duration> list-hold: 2.5s;
     in-out property <duration> settings-hold: 3s;
-    in-out property <string> parents-title: "Eltern-Setup";
+    in-out property <string> parents-title: "Eltern-Seite";
     in-out property <string> parents-hint;
     in-out property <string> parents-before;
     in-out property <string> parents-after;
@@ -110,6 +110,8 @@ global Icons {
     out property <string> plus: "M 12 4 L 12 20 M 4 12 L 20 12";
     out property <string> star: "M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z";
     out property <string> back-one: "M 15 5.5 L 8.5 12 L 15 18.5";
+    // Hinweis für Kinder: Wolke mit traurigem Gesicht und Strich (etwas geht gerade nicht)
+    out property <string> sad-cloud: "M 6.5 19 A 4.5 4.5 0 0 1 6 10 A 6 6 0 0 1 17.5 8.5 A 5.25 5.25 0 0 1 17.5 19 Z M 9.2 12.6 L 9.2 13 M 14.8 12.6 L 14.8 13 M 9.5 16.6 Q 12 14.6 14.5 16.6 M 3 3 L 21 21";
     // ionicons shuffle-outline
     out property <string> shuffle: "M 18.8 14.3 L 21 16.5 L 18.8 18.7 M 18.8 5.3 L 21 7.5 L 18.8 9.7 M 3 7.5 L 6.9 7.5 C 8.1 7.5 9.2 8.1 9.9 9.1 L 13.2 14.9 C 13.9 15.9 15 16.5 16.2 16.5 L 20.6 16.5 M 3 16.5 L 6.9 16.5 C 8.1 16.5 9.2 15.9 9.9 14.9 L 10.3 14.2 M 12.8 9.8 L 13.2 9.1 C 13.9 8.1 15 7.5 16.2 7.5 L 20.6 7.5";
     out property <string> minimize: "M 5.5 9 L 12 15.5 L 18.5 9";
@@ -1737,7 +1739,8 @@ export component AppWindow inherits Window {
     callback popup-ok;
 
     // ---------- Einstellungen ----------
-    in property <string> settings-title: "Einstellungen";
+    // Name und Adresse der Box, klein unten auf der Seite der Einstellungen (leer: ohne WLAN)
+    in property <string> settings-title;
     in-out property <bool> power-dialog;
     in property <string> wifi-name;
     in property <string> wifi-detail;
@@ -1761,6 +1764,9 @@ export component AppWindow inherits Window {
     in property <bool> out-field;
     in property <int> out-state;
     in property <bool> out-choosable;
+    // „Hören mit“ ab zwei gekoppelten Kopfhörern (leer: das Feld wechselt wie bisher direkt)
+    in property <[BtRow]> out-devices;
+    in-out property <bool> out-pick-open;
     in property <int> out-battery: -1;
     in property <bool> parents-visible;
     in property <string> parents-url;
@@ -1794,7 +1800,7 @@ export component AppWindow inherits Window {
     in property <int> chip-minutes;
     // 0 normal, 1 bald (≤ 10 min), 2 gleich (< 5 min)
     in property <int> chip-level;
-    // Nachfrage vor dem Löschen: 0 keine, 1 WLAN vergessen, 2 Bluetooth-Gerät entfernen
+    // Nachfrage vor dem Löschen: 0 keine, 1 WLAN löschen, 2 Bluetooth-Gerät entfernen
     in-out property <int> confirm-kind;
     // (wen die Nachfrage meint: SSID bzw. Bluetooth-Adresse, nicht die Zeile, denn die Liste kann sich inzwischen ändern)
     in-out property <string> confirm-id;
@@ -1814,6 +1820,8 @@ export component AppWindow inherits Window {
     callback bt-pair(int);
     callback bt-remove(string);
     callback output-toggle;
+    callback output-pick(string);
+    callback bt-choose(string);
     callback shuffle;
     callback parents-close;
     callback ha-decide(bool);
@@ -1836,6 +1844,7 @@ export component AppWindow inherits Window {
     in property <string> setup-spotify-text;
     in property <int> setup-items;
     callback setup-next;
+    callback setup-prev;
     // WPS: Sekunden, bis die Box aufgibt (0: kein Hinweis)
     in property <int> wps-seconds;
     callback wifi-wps;
@@ -2362,7 +2371,11 @@ export component AppWindow inherits Window {
                 choosable: root.out-choosable;
                 battery: root.out-battery;
                 toggle => {
-                    root.output-toggle();
+                    if (root.out-devices.length >= 2) {
+                        root.out-pick-open = true;
+                    } else {
+                        root.output-toggle();
+                    }
                 }
             }
             StatusGroup {
@@ -2854,6 +2867,107 @@ export component AppWindow inherits Window {
         }
     }
 
+    // ---------- „Hören mit“ (ab zwei Kopfhörern; output-switch des Forks: eine Kachel je Gerät) ----------
+    if root.screen == 2 && root.out-pick-open && root.out-devices.length >= 2: Rectangle {
+        background: #0a081499;
+        TouchArea {
+            clicked => {
+                root.out-pick-open = false;
+            }
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(parent.width - 40px, pick-row.preferred-width + 48px);
+            height: 250px;
+            border-radius: 32px;
+            background: T.night-2;
+            TouchArea { }
+            Text {
+                y: 18px;
+                width: parent.width;
+                text: "Hören mit";
+                font-size: 24px;
+                font-weight: 700;
+                color: T.on-band;
+                horizontal-alignment: center;
+            }
+            pick-row := HorizontalLayout {
+                x: 24px;
+                y: 70px;
+                height: 150px;
+                spacing: 16px;
+                alignment: center;
+                // der Lautsprecher der Box
+                PressButton {
+                    width: 150px;
+                    height: 150px;
+                    fill: root.out-state == 0 ? T.apricot : T.night;
+                    shadow: 5px;
+                    shadow-color: root.out-state == 0 ? T.apricot-shadow : T.shadow;
+                    clicked => {
+                        root.out-pick-open = false;
+                        root.output-pick("");
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Glyph {
+                                d: Icons.speaker;
+                                ink: T.ink;
+                                size: 56px;
+                                solid: true;
+                            }
+                        }
+                        Text {
+                            text: "Box";
+                            font-size: 20px;
+                            font-weight: 700;
+                            color: T.ink;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+                for d in root.out-devices: PressButton {
+                    width: 150px;
+                    height: 150px;
+                    fill: d.connected ? T.apricot : T.night;
+                    shadow: 5px;
+                    shadow-color: d.connected ? T.apricot-shadow : T.shadow;
+                    clicked => {
+                        root.out-pick-open = false;
+                        root.output-pick(d.mac);
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Glyph {
+                                d: DIcons.headphones;
+                                ink: T.ink;
+                                size: 56px;
+                                line: 2.2;
+                            }
+                        }
+                        Text {
+                            text: d.busy ? "…" : d.name;
+                            font-size: 18px;
+                            font-weight: 700;
+                            color: T.ink;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // ---------- Spielzeit: Restzeit oben rechts (playtime-chip, km-Runde 2: unter der Kopfzeile) ----------
     if root.chip-visible && !root.lock-visible && root.screen < 4: Rectangle {
         x: parent.width - self.width - 14px;
@@ -3036,7 +3150,7 @@ export component AppWindow inherits Window {
         DarkHeader {
             y: 0px;
             width: parent.width;
-            title: root.settings-title;
+            title: "Einstellungen";
             back => {
                 root.back();
             }
@@ -3048,10 +3162,10 @@ export component AppWindow inherits Window {
             }
         }
         for tile[i] in [
-            { icon: DIcons.wifi, name: "Netzwerk" },
+            { icon: DIcons.wifi, name: "WLAN" },
             { icon: DIcons.bluetooth, name: "Bluetooth" },
             { icon: DIcons.power, name: "Neustart / Ausschalten" },
-            { icon: DIcons.parents, name: "Eltern-WebApp" },
+            { icon: DIcons.parents, name: "Eltern-Seite" },
         ]: Rectangle {
             property <length> half: parent.width / 2;
             width: Math.min(320px, self.half - 40px);
@@ -3094,6 +3208,15 @@ export component AppWindow inherits Window {
                 }
             }
         }
+        // Name und Adresse der Box, klein unten (statt in der Überschrift)
+        if root.settings-title != "": Text {
+            y: parent.height - 34px;
+            width: parent.width;
+            text: root.settings-title;
+            color: D.muted;
+            font-size: 14px;
+            horizontal-alignment: center;
+        }
     }
 
     // ---------- WLAN ----------
@@ -3108,7 +3231,7 @@ export component AppWindow inherits Window {
                 root.back();
             }
         }
-        // Zustand: Netz, Adresse der Box, Router
+        // Zustand: WLAN und Adresse der Box
         Rectangle {
             x: 12px;
             y: 80px;
@@ -3147,7 +3270,7 @@ export component AppWindow inherits Window {
                 width: 220px;
                 alignment: center;
                 Text {
-                    text: "IP-Adresse der Box";
+                    text: "Adresse der Box";
                     color: D.muted;
                     font-size: 12px;
                     horizontal-alignment: right;
@@ -3157,12 +3280,6 @@ export component AppWindow inherits Window {
                     color: D.text;
                     font-size: 22px;
                     font-weight: 600;
-                    horizontal-alignment: right;
-                }
-                Text {
-                    text: "Router: " + (root.wifi-gateway != "" ? root.wifi-gateway : "—");
-                    color: D.muted;
-                    font-size: 12px;
                     horizontal-alignment: right;
                 }
             }
@@ -3202,7 +3319,7 @@ export component AppWindow inherits Window {
             }
             DButton {
                 y: 2px;
-                text: "Netz hinzufügen";
+                text: "WLAN hinzufügen";
                 icon: DIcons.plus;
                 clicked => {
                     root.wifi-add();
@@ -3293,7 +3410,10 @@ export component AppWindow inherits Window {
                         clicked => {
                             root.confirm-kind = 1;
                             root.confirm-id = net.ssid;
-                            root.confirm-text = "„" + net.ssid + "“ vergessen? Die Box verbindet sich dann nicht mehr von selbst damit.";
+                            // (beim verbundenen WLAN deutlich sagen, dass die Box danach offline ist)
+                            root.confirm-text = net.current
+                                ? "„" + net.ssid + "“ löschen? Die Box ist dann ohne Internet und vom Handy nicht mehr erreichbar. Neu verbinden geht nur am Display der Box."
+                                : "„" + net.ssid + "“ löschen? Die Box verbindet sich dann nicht mehr von selbst damit.";
                         }
                     }
                 }
@@ -3343,7 +3463,7 @@ export component AppWindow inherits Window {
                 alignment: start;
                 if root.form-ask-ssid: DField {
                     text: root.form-ssid;
-                    placeholder: "WLAN-Name (SSID)";
+                    placeholder: "Name des WLANs";
                     focused: root.form-focus == 0;
                     tapped => {
                         root.form-focus = 0;
@@ -3469,28 +3589,47 @@ export component AppWindow inherits Window {
                     }
                 }
                 for d[i] in root.bt-paired: Rectangle {
-                    height: 64px;
-                    background: D.card;
+                    height: 72px;
+                    background: row-touch.pressed ? D.tile : D.card;
+                    // (ein Tipp auf die Zeile verbindet oder trennt, wie „Verbinden“ / „Trennen“ rechts)
+                    row-touch := TouchArea {
+                        enabled: !d.busy;
+                        clicked => {
+                            root.bt-choose(d.mac);
+                        }
+                    }
                     VerticalLayout {
                         x: 16px;
-                        width: parent.width - 100px;
+                        width: parent.width - 16px - 230px;
                         alignment: center;
                         Text {
-                            text: d.name + (d.connected ? "  · verbunden" : "");
+                            text: d.name;
                             color: D.text;
                             font-size: 18px;
                             font-weight: 600;
                             overflow: elide;
                         }
                         Text {
-                            text: d.mac;
-                            color: D.muted;
-                            font-size: 13px;
+                            text: d.busy ? "verbindet …" : d.connected ? "verbunden" : "nicht verbunden";
+                            color: d.connected ? D.success : D.muted;
+                            font-size: 14px;
+                        }
+                    }
+                    DButton {
+                        x: parent.width - self.width - 16px - 52px - 24px;
+                        y: 12px;
+                        width: 130px;
+                        height: 48px;
+                        text: d.connected ? "Trennen" : "Verbinden";
+                        outline: d.connected;
+                        busy: d.busy;
+                        clicked => {
+                            root.bt-choose(d.mac);
                         }
                     }
                     DButton {
                         x: parent.width - self.width - 16px;
-                        y: 14px;
+                        y: 18px;
                         width: 52px;
                         text: "";
                         icon: DIcons.trash;
@@ -3602,8 +3741,30 @@ export component AppWindow inherits Window {
     }
 
     // ---------- Einrichtung einer neuen Box (Willkommen, WLAN, Update, Handy, Fertig) ----------
-    if root.screen == 8 && root.setup-step != 2: Rectangle {
+    if root.screen == 8 && root.setup-step != 2: setup-page := Rectangle {
+        // (ab dem zweiten Schritt ein Pfeil zurück oben links: Platz über der Karte)
+        property <bool> with-back: root.setup-step >= 1 && root.setup-step <= 4 && root.setup-update != 2;
         TouchArea { }
+        if setup-page.with-back: PressButton {
+            x: 12px;
+            y: 4px;
+            width: 48px;
+            height: 48px;
+            fill: T.btn;
+            shadow: 0px;
+            pressed-scale: 0.9;
+            clicked => {
+                root.setup-prev();
+            }
+            Glyph {
+                d: Icons.back;
+                ink: T.on-btn;
+                size: 24px;
+                line: 2.4;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
         // wo wir sind: sechs Punkte
         HorizontalLayout {
             y: 16px;
@@ -3618,9 +3779,9 @@ export component AppWindow inherits Window {
         }
         Rectangle {
             width: Math.min(740px, parent.width - 40px);
-            height: Math.min(420px, parent.height - 60px);
+            height: Math.min(setup-page.with-back ? 408px : 420px, parent.height - 60px);
             x: (parent.width - self.width) / 2;
-            y: 44px + (parent.height - 44px - self.height - 16px) / 2;
+            y: (setup-page.with-back ? 56px : 44px) + (parent.height - (setup-page.with-back ? 56px : 44px) - self.height - 16px) / 2;
             border-radius: 32px;
             background: T.cream;
             drop-shadow-color: T.shadow;
@@ -3945,7 +4106,7 @@ export component AppWindow inherits Window {
                         spacing: 6px;
                         for line[i] in [
                             "3 Sekunden auf das WLAN-Zeichen oben drücken",
-                            "„Eltern-WebApp“ antippen",
+                            "„Eltern-Seite“ antippen",
                             "Den Code mit der Handy-Kamera scannen",
                         ]: HorizontalLayout {
                             spacing: 12px;
@@ -4006,8 +4167,29 @@ export component AppWindow inherits Window {
             width: parent.width;
             height: 56px;
             background: D.bar;
+            Rectangle {
+                x: 6px;
+                y: 4px;
+                width: 48px;
+                height: 48px;
+                border-radius: 24px;
+                background: name-back.pressed ? #ffffff1f : transparent;
+                Glyph {
+                    d: Icons.back;
+                    ink: D.text;
+                    size: 26px;
+                    line: 2.2;
+                    x: 11px;
+                    y: 11px;
+                }
+                name-back := TouchArea {
+                    clicked => {
+                        root.setup-prev();
+                    }
+                }
+            }
             Text {
-                x: 20px;
+                x: 64px;
                 text: "Wie soll die Box heißen?";
                 color: D.text;
                 font-size: 20px;
@@ -4154,7 +4336,7 @@ export component AppWindow inherits Window {
                 height: 48px;
                 alignment: end;
                 spacing: 4px;
-                for b[i] in ["Abbrechen", root.confirm-kind == 1 ? "Vergessen" : "Entfernen"]: Rectangle {
+                for b[i] in ["Abbrechen", root.confirm-kind == 1 ? "Löschen" : "Entfernen"]: Rectangle {
                     width: ctext.preferred-width + 28px;
                     border-radius: 4px;
                     background: ctouch.pressed ? #ffffff1a : transparent;
@@ -4393,14 +4575,24 @@ export component AppWindow inherits Window {
         TouchArea { }
         Rectangle {
             x: 60px;
-            y: 70px;
+            y: max(16px, (parent.height - self.height) / 2);
             width: parent.width - 120px;
             height: popup-col.preferred-height;
             border-radius: 32px;
             background: T.night-2;
             popup-col := VerticalLayout {
                 padding: 24px;
-                spacing: 20px;
+                spacing: 14px;
+                // großes Bild: Kinder, die noch nicht lesen, sehen sofort „geht gerade nicht“
+                HorizontalLayout {
+                    alignment: center;
+                    Glyph {
+                        d: Icons.sad-cloud;
+                        ink: T.apricot;
+                        size: 96px;
+                        line: 1.6;
+                    }
+                }
                 Text {
                     text: root.popup-text;
                     font-size: 22px;

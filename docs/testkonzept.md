@@ -92,7 +92,7 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 
 `tests/e2e/befunde.mjs` prüft gegen eine zweite, frische Box die behobenen Fehler der Eltern-Seite (Lautstärkeregler,
 Minutenfeld, zwei Handys, „Zurück“, Hell/Dunkel, Link kopieren, Update-Seite, 320 px). `tests/e2e/lauf.sh` startet
-beide nacheinander; `NUR=befunde.mjs` nur eines.
+sie nacheinander, dazu `tests/e2e/usability.mjs` (Punkte aus dem Usability-Report); `NUR=befunde.mjs` nur eines.
 
 ### Ebene 7: Checkliste auf der echten Box
 
@@ -130,8 +130,10 @@ Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als B
 ### Ebene 8: Die Box testet sich selbst (Poweruser-Modus)
 
 Auf der Box des Entwicklers, mit echtem Display, Ton, WLAN und Spotify: 42 Tests je Runde, Ergebnisse in der Diagnose.
-Siehe [poweruser-konzept.md](poweruser-konzept.md). Bei jedem Build laufen dazu `tests/poweruser.sh` (Umschalten, exakt
-zurück, Stromausfall an jeder Stelle) und `tests/e2e/runde.sh` (eine Runde mit Ersatz-Abspielern).
+Siehe [poweruser-konzept.md](poweruser-konzept.md). Bei jedem Build läuft dazu `tests/poweruser.sh` (Umschalten, exakt
+zurück, Stromausfall an jeder Stelle). `tests/e2e/runde.sh` (eine Runde mit Ersatz-Abspielern) läuft vor jedem Release am
+PC, nicht bei GitHub (Entscheidung 23.12.2026). Für normale Änderungen reichen clippy, `cargo test` und der Browser-Test
+des betroffenen Bereichs; alles zusammen vor einem Release.
 
 ## Am PC ausführen
 
@@ -192,6 +194,24 @@ zurücknimmt (Gegenprobe vom 23.12.2026). Alle laufen bei jedem Build.
 | 39 Ausschalten nach Update | befund.rs b39_nachgeholtes_ausschalten_wartet_auf_die_pruefung |
 
 Nicht automatisch: **BUG-25** (Start wartet eventuell auf das WLAN) lässt sich nur auf der echten Box prüfen.
+
+## Usability-Report und seine Tests
+
+Umgesetzt am 23.12.2026 (Entscheidung im Usability-Report). Jeder Test scheitert, wenn man die Änderung
+zurücknimmt (Gegenprobe vom 23.12.2026).
+
+| Punkt | Test |
+|---|---|
+| U-01 Kopfhörer auf der Bluetooth-Seite verbinden | `src/app/usability.rs` u01_*, `src/shots.rs` u01_bluetooth_zeile_verbindet |
+| U-02 Warnung vor dem Löschen des verbundenen WLANs | shots.rs u02_warnung_beim_verbundenen_wlan, `tests/e2e/usability.mjs` |
+| U-03 Zurück in der Einrichtung | usability.rs u03_*, shots.rs u03_einrichtung_hat_einen_zurueck_pfeil |
+| U-04 Einheitliche Wörter | usability.rs u04_einheitliche_woerter (Wache über Display und Eltern-Seite) |
+| U-07 Hinweis mit Bild und Satz | usability.rs u07_*, `src/web.rs` u07_satz_zum_hinweis_im_backup, usability.mjs |
+| U-08 „Hören mit“ ab zwei Kopfhörern | usability.rs u08_*, shots.rs u08_hoeren_mit_auswahl |
+| U-12 Tageslimit wieder freigeben | usability.mjs (2 Prüfungen) |
+| U-13 „Weiterhören“ an der Stelle | usability.rs u13_*, usability.mjs |
+| U-14 Anderes WLAN, WPS am Handy | web.rs u14_wps_vom_handy, usability.mjs (2 Prüfungen) |
+| U-15 WLAN-Passwort | `src/net.rs` connect_errors, usability.mjs (2 Prüfungen) |
 
 ## Was die Automatik nicht kann (bewusst)
 

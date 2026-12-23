@@ -951,7 +951,7 @@ async fn set_spotify_sync(State(web): Ctx, headers: HeaderMap, Json(b): Json<Syn
         return r;
     }
     if b.prefix.trim().chars().count() < 2 {
-        return bad("Das Präfix braucht mindestens zwei Zeichen.");
+        return bad("Die Wörter am Anfang brauchen mindestens zwei Zeichen.");
     }
     let _lock = web.media_lock.lock().await;
     let file = &web.config.spotify.sync_file;
@@ -1221,7 +1221,7 @@ async fn wifi_connect(State(web): Ctx, headers: HeaderMap, Json(b): Json<WifiBod
         Ok(()) => ok(),
         Err(e) => {
             log::warn!("WLAN (Eltern-Seite): {e:#}");
-            bad("Verbinden hat nicht geklappt. Stimmt das Passwort?")
+            bad(&net::connect_error_text(&format!("{e:#}"), &b.ssid, b.secured).replace('\n', " "))
         }
     }
 }
@@ -1242,6 +1242,17 @@ async fn wifi_restart(State(web): Ctx, headers: HeaderMap) -> Response {
         tokio::time::sleep(Duration::from_secs(1)).await;
         net.restart().await;
     });
+    ok()
+}
+
+/// WPS wie am Display: Die Box wartet 2 Minuten auf die Taste am Router (das Display zählt herunter)
+async fn wifi_wps(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    if web.remote.send(Remote::Wps).is_err() {
+        return internal("Box antwortet nicht");
+    }
     ok()
 }
 
@@ -2013,6 +2024,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/wifi/connect", post(wifi_connect))
         .route("/api/wifi/forget", post(wifi_forget))
         .route("/api/wifi/restart", post(wifi_restart))
+        .route("/api/wifi/wps", post(wifi_wps))
         .route("/api/bt", get(get_bt).post(bt_action))
         .route("/api/info", get(get_info))
         .route("/api/name", post(set_name))
@@ -2277,6 +2289,41 @@ mod tests {
         assert!(neu_geladen, "Bibliothek ersetzt, aber die Box lädt nicht neu");
     }
 
+    /// U-14: WPS geht auch vom Handy: die Box wartet dann wie am Display auf die Taste am Router
+    #[tokio::test]
+    async fn u14_wps_vom_handy() {
+        let mut b = test_box("u14-wps");
+        let (session, csrf) = log_in(&b);
+        assert_eq!(send(&b, req("POST", "/api/wifi/wps", Some(&session), None, None)).await.0, StatusCode::FORBIDDEN);
+        while b.remote.try_recv().is_ok() {}
+        let (status, _, text) = send(&b, req("POST", "/api/wifi/wps", Some(&session), Some(&csrf), None)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert!(matches!(b.remote.try_recv(), Ok(Remote::Wps)), "die Box bekommt WPS nicht");
+    }
+
+    /// U-07: Der Satz zum Hinweis ist einstellbar und geht mit Backup und Wiederherstellen mit (ein Update behält
+    /// die Einstellungen ohnehin)
+    #[tokio::test]
+    async fn u07_satz_zum_hinweis_im_backup() {
+        let mut b = test_box("u07-satz");
+        kern_bestaetigt(&mut b);
+        let (session, csrf) = log_in(&b);
+        let set = r#"{"speech":{"hint":false,"text_hint":"Ruf bitte Oma."}}"#;
+        let (status, _, body) = send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(set))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, _, backup) = send(&b, req("GET", "/api/backup", Some(&session), None, None)).await;
+        assert!(backup.contains("Ruf bitte Oma."), "nicht im Backup");
+        // zurück auf ab Werk, dann das Backup einspielen
+        let ab_werk = r#"{"speech":{"hint":true,"text_hint":""}}"#;
+        assert_eq!(send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(ab_werk))).await.0, StatusCode::OK);
+        let (status, _, text) = send(&b, req("POST", "/api/restore", Some(&session), Some(&csrf), Some(&backup))).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let v: Value = serde_json::from_str(&send(&b, req("GET", "/api/settings", Some(&session), None, None)).await.2).unwrap();
+        assert_eq!((&v["speech"]["hint"], &v["speech"]["text_hint"]), (&json!(false), &json!("Ruf bitte Oma.")));
+        let (_, _, standard) = send(&b, req("GET", "/api/speech", Some(&session), None, None)).await;
+        assert!(standard.contains("Hol bitte Mama oder Papa."), "Satz ab Werk fehlt: {standard}");
+    }
+
     /// Angemeldet: Sitzung und CSRF-Token
     fn log_in(b: &Box_) -> (String, String) {
         let session = b.auth.redeem(&b.auth.magic_link()).unwrap();
@@ -2463,7 +2510,7 @@ mod tests {
         assert!(alle.len() > 90, "Adressen nicht gefunden: {}", alle.len());
         let mut falsch = Vec::new();
         // (lesen keinen Inhalt: ein unlesbarer stört sie nicht)
-        let ohne_inhalt = ["/api/logout", "/api/logout-others", "/api/setup/done", "/api/spotify/konto/end", "/api/wifi/restart", "/api/update", "/api/system-update", "/api/bilder-foto", "/api/ha/pairing", "/api/ha/clients/x", "/api/offline", "/api/entwickler/anfrage"];
+        let ohne_inhalt = ["/api/logout", "/api/logout-others", "/api/setup/done", "/api/spotify/konto/end", "/api/wifi/restart", "/api/wifi/wps", "/api/update", "/api/system-update", "/api/bilder-foto", "/api/ha/pairing", "/api/ha/clients/x", "/api/offline", "/api/entwickler/anfrage"];
         let geprueft = |p: &str| p.starts_with("/api/") && !OFFEN.contains(&p) && !p.starts_with("/api/ha/v1");
         for (methode, pfad) in alle.iter().filter(|(_, p)| geprueft(p)) {
             let ohne = send(&b, req(methode, pfad, None, None, None)).await.0;

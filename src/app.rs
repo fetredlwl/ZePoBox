@@ -18,6 +18,8 @@ mod suche;
 mod wizard;
 #[cfg(test)]
 mod befund;
+#[cfg(test)]
+mod usability;
 
 use crate::auth::Auth;
 use crate::bt::Bt;
@@ -86,6 +88,8 @@ enum Internal {
     UpdateEnded(bool),
     /// Eine Ansage ist zu Ende gesprochen
     Spoken,
+    /// Ein Hinweis ist aufgegangen, wo das Kind ihn sieht: den Satz dazu sagen
+    HintShown,
 }
 
 struct Sleep {
@@ -693,6 +697,10 @@ impl App {
         #[cfg(test)]
         self.popups.lock().expect("popups").push(text.to_string());
         self.ui.send(UiMsg::Popup(Some(text.to_string())));
+        // (Kinder können den Text nicht lesen: dazu ein Satz, wenn die Box spricht; nicht in Einstellungen und Einrichtung)
+        if matches!(self.screen, Screen::Home | Screen::List | Screen::Player | Screen::Resume | Screen::Search) {
+            let _ = self.internal.send(Internal::HintShown);
+        }
     }
 
     // ---------- Befehle der Oberfläche ----------
@@ -900,10 +908,13 @@ impl App {
             Command::BtPair(i) => self.bt_pair(i),
             Command::BtRemove(mac) => self.bt_remove(&mac),
             Command::OutputToggle => self.output_toggle(),
+            Command::BtChoose(mac) => self.bt_choose(&mac, false),
+            Command::OutputPick(mac) => self.bt_choose(&mac, true),
             Command::ParentsClose => self.close_parents(),
             Command::HaDecide(all) => self.ha.decide(all),
             Command::HaCancel => self.ha.end_pairing(),
             Command::SetupNext => self.setup_next().await,
+            Command::SetupPrev => self.setup_prev(),
             Command::SetupWifi => self.setup_wifi(),
             Command::SetupName(name) => self.setup_name(name),
             Command::SetupQr => self.setup_qr(),
@@ -983,6 +994,7 @@ impl App {
             }
             Remote::Sleep(minutes) => self.set_sleep(minutes),
             Remote::Reload => self.reload().await,
+            Remote::Wps => self.wifi_wps(),
             Remote::Power(reboot) => self.shutdown(if reboot { "Neustart (Eltern-Seite)" } else { "Ausschalten (Eltern-Seite)" }, reboot).await,
             Remote::LinkUsed => {
                 self.ui.send(UiMsg::Parents(None));
@@ -1449,7 +1461,7 @@ impl App {
         }
         self.save_progress(true);
         // eine angefangene Folge läuft weiter
-        let start_ms = self.episode_start(item_id, &episode.id);
+        let start_ms = self.episode_start_with(item_id, &episode.id, from == Screen::Resume);
         if spotify {
             self.mpv.send(MpvCmd::Stop);
             self.shuffle = false;
@@ -1636,6 +1648,13 @@ impl App {
             // (kommen in der Hauptschleife zu on_settings bzw. setup_update_result)
             Internal::Settings(_) | Internal::Search(_) | Internal::Update(_) | Internal::UpdateEnded(_) => {}
             Internal::Spoken => self.spoken(),
+            Internal::HintShown => {
+                let c = &self.config.speech;
+                if c.hint {
+                    let text = c.hint_text();
+                    self.speak(ansagen::Kind::Hint, text);
+                }
+            }
             Internal::ShowLoaded { item, result } => {
                 match result {
                     Ok(show) => {

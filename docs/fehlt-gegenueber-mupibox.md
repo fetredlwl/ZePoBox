@@ -66,6 +66,7 @@ Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf de
 
 | Datum | Neu in der ZePoBox |
 |---|---|
+| 23.12.2026 | **Usability-Report** (10 Punkte): Kopfhörer auf der Bluetooth-Seite am Display verbinden und trennen (die MuPiBox kann dort nur löschen); „Hören mit“ ab zwei Kopfhörern mit einer Kachel je Gerät wie im Fork; Zurück-Pfeil in der Einrichtung; Warnung, bevor das verbundene WLAN gelöscht wird; Hinweise am Display mit großem Bild und einem Satz für Kinder („Hol bitte Mama oder Papa“, einstellbar); aufgebrauchtes Tageslimit mit einer Frage „Weiter hören lassen? 15 / 30 / 60 min“; „Weiterhören“ immer an der gemerkten Stelle; „Anderes WLAN“ (versteckt, WPS) am Handy; WLAN-Passwort-Fenster bleibt offen, bis die Box verbunden ist; überall dieselben Wörter (Eltern-Seite, WLAN, Automatisch von Spotify holen …) |
 | 23.12.2026 | Künstler mit Singles und EPs: für die Suche freigegebene, „Alles von …“ am Display und (Schalter, bei Musik an) Abos. Die MuPiBox holt nur Alben |
 | 23.12.2026 | Titel in der Liste antippen: springt im laufenden Album direkt dorthin, ohne das Album neu zu starten |
 | 23.12.2026 | Protokolle: „Ton“ (Meldungen von PipeWire, Zustand des Ausgangs); Geräte- und IP-Adressen geschwärzt |

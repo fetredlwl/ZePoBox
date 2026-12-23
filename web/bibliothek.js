@@ -4,7 +4,7 @@
 import { icon } from './icons.js'
 
 const CATS = [
-  ['audiobook', 'Hörbuch/Hörspiel', 'Hörspiel'],
+  ['audiobook', 'Hörspiele', 'Hörspiele'],
   ['music', 'Musik', 'Musik'],
   ['other', 'Radio & Podcasts', 'Radio & Podcasts'],
 ]
@@ -12,12 +12,12 @@ const catShort = (c) => CATS.find(([id]) => id === c)?.[2] ?? ''
 const SOURCES = [
   ['all', 'Alle Quellen'],
   ['spotify', 'Spotify'],
-  ['sync', 'Smart-Sync'],
+  ['sync', 'Automatisch von Spotify'],
   ['podcast', 'Podcasts'],
   ['radio', 'Radio'],
 ]
 const COLORS = ['#F2B45A', '#7FC7F0', '#9ED8A6', '#F4A3B4', '#C9B6F2', '#8FD6C8', '#F6C58A', '#A8C6F5']
-const POOL_HELP = '„Nur in der Suche“: nicht auf der Startseite. Das Kind findet es mit der Suche am Display, kann es abspielen und selbst unter einen Reiter holen.'
+const POOL_HELP = '„Nur in der Suche“: nicht auf der Startseite. Das Kind findet es mit der Suche am Display, kann es abspielen und selbst in eine Rubrik holen.'
 const POOL_IN = 'In der Suche am Display. „Aus der Suche nehmen“: das Kind findet es nicht mehr – was es schon auf die Startseite geholt hat, bleibt dort.'
 
 export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, openSheet, confirmSheet, go, every, app, currentId, loadMedia, newId, coverSrc, spotifyText, itemForm, readForm, wireSeg, openItemSheet, pickFields, readOptions, wirePick, spotifySearchSetup }) {
@@ -532,9 +532,9 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     if (!el || !search.mine) return
     if (!search.mine.length) return (el.innerHTML = '<p class="help tight">In deinem Spotify-Konto sind noch keine Playlists.</p>')
     const mine = search.mine.map((p) => ({
-      ...playlist(p, [p.own ? 'Eigene Playlist' : p.bySpotify ? 'von Spotify' : p.owner ? `von ${p.owner}` : '', p.tracks ? `${p.tracks} Titel` : '', p.viaSync ? 'kommt über Smart-Sync' : p.bySpotify ? 'spielt evtl. nicht' : '']),
+      ...playlist(p, [p.own ? 'Eigene Playlist' : p.bySpotify ? 'von Spotify' : p.owner ? `von ${p.owner}` : '', p.tracks ? `${p.tracks} Titel` : '', p.viaSync ? 'kommt automatisch von Spotify' : p.bySpotify ? 'spielt evtl. nicht' : '']),
       note: p.viaSync
-        ? 'Diese Playlist bringt Smart-Sync schon auf die Box. Zusätzlich hinzugefügt stünde sie dort zweimal.'
+        ? 'Diese Playlist kommt schon automatisch von Spotify auf die Box. Zusätzlich hinzugefügt stünde sie dort zweimal.'
         : p.bySpotify
           ? 'Eine Playlist von Spotify selbst (z. B. ein Mix): Spotify gibt sie anderen Geräten oft nicht heraus – sie spielt dann nicht.'
           : '',
@@ -749,9 +749,9 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
   }
   const WHAT = { album: 'Album', playlist: 'Playlist', show: 'Podcast', audiobook: 'Hörbuch', track: 'Titel', episode: 'Folge', search: 'Suche' }
   function sub(g) {
-    if (!g.items.length) return 'Abo · noch keine Folgen · Spotify · Smart-Sync'
+    if (!g.items.length) return 'Abo · noch keine Folgen · Spotify · automatisch'
     const first = g.items[0]
-    const src = { spotify: g.sync ? 'Spotify · Smart-Sync' : 'Spotify', podcast: 'Podcast', ard: 'Podcast · ARD Audiothek', radio: 'Radio' }[first.source.kind]
+    const src = { spotify: g.sync ? 'Spotify · automatisch' : 'Spotify', podcast: 'Podcast', ard: 'Podcast · ARD Audiothek', radio: 'Radio' }[first.source.kind]
     if (g.items.length > 1) return `${g.items.length} ${g.cat === 'music' ? 'Alben' : 'Folgen'} · ${src}`
     const kind = spotifyKey(first)?.[1]
     if (kind === 'artist') return `${g.cat === 'music' ? 'Alle Alben' : 'Alle Folgen'} · ${src}`
@@ -764,7 +764,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     const n = know.abos.size
     const albums = app.media.items.filter(singleAlbum).length
     const tiles = [
-      ['spotify', 'music', 'Spotify', sp?.state !== 'ready' ? spotifyText(sp?.state) : !sp.search ? 'Suche nicht eingerichtet' : sp.konto ? `Smart-Sync ${sp.sync.enabled ? 'an' : 'aus'}` : 'Suche eingerichtet'],
+      ['spotify', 'music', 'Spotify', sp?.state !== 'ready' ? spotifyText(sp?.state) : !sp.search ? 'Suche nicht eingerichtet' : sp.konto ? `Automatisch holen ${sp.sync.enabled ? 'an' : 'aus'}` : 'Suche eingerichtet'],
       ['verwaltet', 'lib', 'Verwaltete Inhalte', `${n} ${n === 1 ? 'Abo' : 'Abos'} · ${albums} ${albums === 1 ? 'Album' : 'Alben'}`],
       ['wuensche', 'bulb', 'Wünsche', know.wishes ? `${know.wishes} offen` : 'Keine offenen'],
       ['freigaben', 'search', 'Für die Suche freigegeben', `${know.released} freigegeben · ${know.kid} vom Kind geholt`],

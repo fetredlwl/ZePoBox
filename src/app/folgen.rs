@@ -21,14 +21,21 @@ impl App {
         ((m.position_ms as f32 / total as f32).clamp(0.02, 1.0), false)
     }
 
-    /// Hier geht die Folge weiter (0: von vorn)
+    /// Hier geht die Folge weiter (0: von vorn), aus der Folgenliste
+    #[cfg(test)]
     pub(super) fn episode_start(&self, item: &str, episode: &str) -> u64 {
+        self.episode_start_with(item, episode, false)
+    }
+
+    /// `weiterhoeren`: aus „Weiterhören“ geöffnet. Dort steht die Folge mit Balken, also geht sie auch immer an der
+    /// Stelle weiter; der Schalter „An der letzten Stelle weiterhören“ (und wie lange gemerkt) gilt nur für die Folgenliste.
+    pub(super) fn episode_start_with(&self, item: &str, episode: &str, weiterhoeren: bool) -> u64 {
         let d = &self.config.display;
-        if !d.episode_resume {
+        if !d.episode_resume && !weiterhoeren {
             return 0;
         }
         let Some(m) = self.state.episodes.get(&State::episode_key(item, episode)) else { return 0 };
-        let old = d.episode_days > 0 && crate::state::now_secs().saturating_sub(m.updated) > u64::from(d.episode_days) * 86_400;
+        let old = !weiterhoeren && d.episode_days > 0 && crate::state::now_secs().saturating_sub(m.updated) > u64::from(d.episode_days) * 86_400;
         // Wie die MuPiBox: kaum angehört (höchstens 10 s) oder fast fertig (unter 30 s übrig) beginnt von vorn
         let kaum = m.position_ms <= 10_000;
         let fast_fertig = m.duration_ms > 0 && m.position_ms + 30_000 > m.duration_ms;

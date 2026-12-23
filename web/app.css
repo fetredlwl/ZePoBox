@@ -691,3 +691,7 @@ details.more > * + * { margin-top: 12px; }
 .kanal .lbl b { overflow-wrap: anywhere; }
 .kanal small b { font-size: inherit; }
 .probe audio { width: 100%; margin-top: 8px; }
+
+/* WLAN-Passwort: Meldung direkt unter dem Feld */
+.wifi-msg:empty { display: none; }
+.wifi-msg.bad { color: var(--mp-danger); }

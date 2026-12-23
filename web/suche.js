@@ -84,7 +84,7 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
     const decided = d.wishes.filter((w) => w.stand !== 'open')
     const again = () => pageWishes(main)
     const target = (w) => (w.playlist ? `in Playlist „${w.playlist.name}“` : TAB[w.category])
-    main.innerHTML = `<p class="page-intro">Was das Kind in der Suche am Display bei Spotify gefunden und sich gewünscht hat. Freigegeben kommt es auf die Startseite – unter den Reiter, den das Kind gewählt hat. Die Freigabe bleibt: Das Kind kann es selbst entfernen und über die Suche wieder holen, bis du sie widerrufst.</p>
+    main.innerHTML = `<p class="page-intro">Was das Kind in der Suche am Display bei Spotify gefunden und sich gewünscht hat. Freigegeben kommt es auf die Startseite – in die Rubrik, die das Kind gewählt hat. Die Freigabe bleibt: Das Kind kann es selbst entfernen und über die Suche wieder holen, bis du sie widerrufst.</p>
       ${d.settings.display && d.settings.wishes ? '' : note('Wünsche sind ausgeschaltet: Einstellungen › Suche am Display › „Wünsche aus Spotify“.')}
       ${d.wishes.length + d.archive.length > 5 ? card('', controls(wishView, 'In den Wünschen suchen')) : ''}
       ${card('Offene Wünsche', `<div id="rows-open"></div>${open.length > 1 ? `<div class="btns"><button class="btn primary" id="w-all">${icon('check', 18)}Alle freigeben</button></div>` : ''}`)}
@@ -136,7 +136,7 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
       every.onclick = () =>
         confirmSheet(
           'Alle freigeben?',
-          `Alle ${open.length} offenen Wünsche werden freigegeben – Songs kommen in die gewünschte Playlist, alles andere auf die Startseite unter den gewählten Reiter.`,
+          `Alle ${open.length} offenen Wünsche werden freigegeben – Songs kommen in die gewünschte Playlist, alles andere auf die Startseite in die gewählte Rubrik.`,
           'Alle freigeben',
           async () => {
             every.disabled = true
@@ -211,17 +211,17 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
     main.innerHTML =
       card(
         'Suche',
-        sw('display', 'Suche auf dem Display', 'Eine Lupe oben links auf der Startseite öffnet eine Suche mit Bildschirmtastatur. Gesucht wird in der Bibliothek der Box – in den Reitern, die sichtbar sind – und im Vorrat.') +
+        sw('display', 'Suche auf dem Display', 'Eine Lupe oben links auf der Startseite öffnet eine Suche mit Bildschirmtastatur. Gesucht wird in der Bibliothek der Box – in den Rubriken, die sichtbar sind – und im Vorrat.') +
           sw('pool', '„Nur in der Suche“ in der App', 'Zeigt beim Hinzufügen den Knopf „Nur in der Suche“. Aus: ausgeblendet, der Vorrat bleibt erhalten – die Suche am Display findet ihn weiter, solange sie an ist.') +
           `<div class="btns"><button class="btn" data-go="wuensche">Wünsche</button><button class="btn" data-go="freigaben">Für die Suche freigegeben</button></div>`,
       ) +
       card(
         'Spotify',
         (d.keys ? '' : note('Dafür braucht die Box zuerst die Spotify-Suche: Bibliothek › Spotify › Suchen.', true)) +
-          sw('wishes', 'Wünsche aus Spotify', 'In der Suche am Display sucht eine Kachel „Bei Spotify suchen“ nach Alben, Künstlern und Podcasts. Das Kind kann sich etwas wünschen und den Reiter wählen; du gibst es hier frei (Bibliothek › Wünsche). Spotify wird erst beim Tippen auf die Kachel gefragt, jeweils 10 Treffer, weitere erst beim Weiterblättern; jede Seite merkt sich die Box einen Tag.', spotifyOff) +
+          sw('wishes', 'Wünsche aus Spotify', 'In der Suche am Display sucht eine Kachel „Bei Spotify suchen“ nach Alben, Künstlern und Podcasts. Das Kind kann sich etwas wünschen und die Rubrik wählen; du gibst es hier frei (Bibliothek › Wünsche). Spotify wird erst beim Tippen auf die Kachel gefragt, jeweils 10 Treffer, weitere erst beim Weiterblättern; jede Seite merkt sich die Box einen Tag.', spotifyOff) +
           sw('tracks', 'Einzelne Songs aus Spotify', 'Die Spotify-Suche am Display findet auch einzelne Songs (Songs mit anstößigem Text nie). Kann das Kind den Song schon hören, legt es ihn gleich in eine seiner Playlists auf der Startseite; sonst wünscht es ihn sich für eine davon. Braucht „Wünsche aus Spotify“.', spotifyOff || !s.wishes) +
           sw('playlists', 'Playlists in der Suche', 'Eine Kachel „Playlists“ zeigt die Playlists, die du für die Suche freigegeben hast (Hinzufügen › Auf Spotify suchen › Meine Playlists › „Nur in der Suche“). Das Kind hört sie an und holt sie selbst auf die Startseite. Songs kommen nur in Playlists, die dem Konto der Box selbst gehören.', spotifyOff) +
-          sw('playlist_create', 'Kind darf Playlists anlegen', 'Hinter der Kachel „Playlists“ legt das Kind mit „Neue Playlist“ eine eigene, private Playlist im Spotify-Konto der Box an und holt sie unter einen Reiter seiner Wahl.', spotifyOff || !s.playlists) +
+          sw('playlist_create', 'Kind darf Playlists anlegen', 'Hinter der Kachel „Playlists“ legt das Kind mit „Neue Playlist“ eine eigene, private Playlist im Spotify-Konto der Box an und holt sie in eine Rubrik seiner Wahl.', spotifyOff || !s.playlists) +
           (lists
             ? sw('playlist_delete', 'Kind darf eigene Playlists löschen', 'Nur Playlists, die das Kind am Display selbst angelegt hat: Unter „Einträge verwalten“ gibt es dann „Ganz löschen“ (einmal nachgefragt). Aus: Das Kind kann sie nur von der Startseite nehmen.', spotifyOff) +
               `<div class="field"><label for="s-day">Neue Playlists pro Tag</label><select class="input" id="s-day">${Array.from({ length: 20 }, (_, i) => `<option ${i + 1 === s.playlists_per_day ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></div>`
