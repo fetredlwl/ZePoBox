@@ -1,0 +1,4 @@
+# Passt am besten zum bisherigen Stil (Qualitätsbericht 23.12.2026: 200 statt 1829 Abweichungen).
+# Noch nicht angewandt: Einmal formatieren, wenn keine andere Arbeit offen ist, dann `cargo fmt --check` in Actions.
+max_width = 180
+use_small_heuristics = "Max"

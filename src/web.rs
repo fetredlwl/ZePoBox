@@ -2348,6 +2348,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 
+    /// Folgen einer Sendung auf der Eltern-Seite: ansehen, auf der Box spielen, behalten und wieder löschen
+    #[tokio::test]
+    async fn folgen_ansehen_spielen_behalten() {
+        let mut b = test_box("folgen");
+        let (session, csrf) = log_in(&b);
+        let liste = r#"{"items":[{"id":"p1","title":"Forscherfunk","category":"other","source":{"kind":"podcast","feed":"fixtures/podcast-beispiel.xml"}},{"id":"r1","title":"Wellenfunk","category":"other","source":{"kind":"radio","stream":"https://example.org/x.mp3"}}]}"#;
+        std::fs::write(b.dir.join("media.json"), liste).unwrap();
+        let get = |path: &str| req("GET", path, Some(&session), None, None);
+        let post = |body: &str| req("POST", "/api/episodes", Some(&session), Some(&csrf), Some(body));
+        let (status, _, body) = send(&b, get("/api/episodes?id=p1")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let folgen = v["episodes"].as_array().unwrap();
+        assert_eq!(folgen.len(), 3);
+        assert_eq!((&folgen[0]["saveable"], &folgen[0]["saved"], &folgen[0]["done"]), (&json!(true), &json!(false), &json!(false)));
+        let erste = folgen[0]["id"].as_str().unwrap().to_string();
+        // ohne Folgen oder nicht da
+        for id in ["r1", "weg"] {
+            assert_eq!(send(&b, get(&format!("/api/episodes?id={id}"))).await.0, StatusCode::BAD_REQUEST, "{id}");
+        }
+        // spielen: geht an den Kern
+        while b.remote.try_recv().is_ok() {}
+        let spielen = format!(r#"{{"id":"p1","episode":"{erste}","action":"play"}}"#);
+        assert_eq!(send(&b, post(&spielen)).await.0, StatusCode::OK);
+        assert!(matches!(b.remote.try_recv(), Ok(Remote::PlayEpisode { item, .. }) if item == "p1"));
+        // behalten: wartet auf das Laden; löschen nimmt es wieder heraus
+        let (status, _, body) = send(&b, post(&spielen.replace("play", "keep"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["offline"]["queued"], json!(1));
+        assert_eq!(send(&b, post(&spielen.replace("play", "delete"))).await.0, StatusCode::OK);
+        // Unsinn
+        assert_eq!(send(&b, post(&spielen.replace("play", "tanzen"))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post(&spielen.replace(&erste, "gibt-es-nicht"))).await.0, StatusCode::BAD_REQUEST);
+        // Zustand der Karte
+        let (status, _, body) = send(&b, get("/api/offline")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("\"files\""), "{body}");
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
     #[tokio::test]
     async fn page_is_locked_until_login() {
         let b = test_box("locked");
