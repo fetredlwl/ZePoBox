@@ -90,6 +90,8 @@ export global Opt {
     // Farb-Themes: Band hinter der Kopfzeile, Fläche hinter den Knöpfen des Players
     in-out property <bool> band: true;
     in-out property <bool> panel: true;
+    // Zurück im Player hält die Musik an (Pfeil nach links statt nach unten)
+    in-out property <bool> player-stops;
     in-out property <color> panel-ink;
     in-out property <color> panel-btn-ink;
     in-out property <duration> list-hold: 2.5s;
@@ -107,6 +109,9 @@ global Icons {
     out property <string> back: "M 19 12 L 5 12 M 11 6 L 5 12 L 11 18";
     out property <string> plus: "M 12 4 L 12 20 M 4 12 L 20 12";
     out property <string> star: "M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z";
+    out property <string> back-one: "M 15 5.5 L 8.5 12 L 15 18.5";
+    // ionicons shuffle-outline
+    out property <string> shuffle: "M 18.8 14.3 L 21 16.5 L 18.8 18.7 M 18.8 5.3 L 21 7.5 L 18.8 9.7 M 3 7.5 L 6.9 7.5 C 8.1 7.5 9.2 8.1 9.9 9.1 L 13.2 14.9 C 13.9 15.9 15 16.5 16.2 16.5 L 20.6 16.5 M 3 16.5 L 6.9 16.5 C 8.1 16.5 9.2 15.9 9.9 14.9 L 10.3 14.2 M 12.8 9.8 L 13.2 9.1 C 13.9 8.1 15 7.5 16.2 7.5 L 20.6 7.5";
     out property <string> minimize: "M 5.5 9 L 12 15.5 L 18.5 9";
     // ionicons book-outline, musical-notes-outline, radio-outline (vereinfacht)
     out property <string> book: "M 12 6.5 C 10 5 6.5 4.3 3 4.8 L 3 18.6 C 6.5 18.1 10 18.7 12 20.2 C 14 18.7 17.5 18.1 21 18.6 L 21 4.8 C 17.5 4.3 14 5 12 6.5 Z M 12 6.5 L 12 20.2";
@@ -1417,6 +1422,10 @@ component OutputCapsule inherits Rectangle {
     in property <bool> field;
     // 0 Lautsprecher, 1 Kopfhörer verbunden, 2 verbindet, 3 Kopfhörer nicht gefunden
     in property <int> state;
+    // das Kind darf wechseln; sonst zeigt das Feld nur, wo es spielt
+    in property <bool> choosable: true;
+    // Akku der Kopfhörer in Prozent (-1: unbekannt)
+    in property <int> battery: -1;
     callback toggle;
     height: 64px;
     width: root.field ? 4px + 56px + 2px + 1px + 2px + 82px : 98px;
@@ -1429,7 +1438,7 @@ component OutputCapsule inherits Rectangle {
         height: 56px;
         border-radius: 28px;
         background: root.state == 1 ? T.apricot : transparent;
-        property <float> s: otouch.pressed ? 0.9 : 1;
+        property <float> s: otouch.pressed && root.choosable ? 0.9 : 1;
         Glyph {
             d: root.state == 0 ? Icons.speaker : DIcons.bt-line;
             ink: root.state == 1 ? T.ink : T.on-pill;
@@ -1468,9 +1477,46 @@ component OutputCapsule inherits Rectangle {
             background: root.state == 3 ? #e5484d : #3ccb7f;
             visible: root.state == 3;
         }
+        // Akku der Kopfhörer (output-switch: grün, ab 20 % gelb, ab 10 % rot)
+        if root.state == 1 && root.battery >= 0: Rectangle {
+            property <color> line: root.battery <= 10 ? #e5484d : root.battery <= 20 ? #c98a00 : T.ink;
+            x: 31px;
+            y: 4px;
+            width: 24px;
+            height: 15px;
+            border-radius: 5px;
+            background: T.night-2;
+            Rectangle {
+                x: 2px;
+                y: 2px;
+                width: 20px;
+                height: 11px;
+                border-radius: 3px;
+                border-width: 1.6px;
+                border-color: root.battery <= 20 ? parent.line : T.on-pill;
+                Rectangle {
+                    x: 3px;
+                    y: 3px;
+                    width: 14px * max(22, min(100, root.battery)) / 100;
+                    height: 5px;
+                    border-radius: 1px;
+                    background: root.battery <= 10 ? #e5484d : root.battery <= 20 ? #f5b82e : #3ccb7f;
+                }
+            }
+            Rectangle {
+                x: 22px;
+                y: 5.5px;
+                width: 2px;
+                height: 4px;
+                border-radius: 1px;
+                background: root.battery <= 20 ? parent.line : T.on-pill;
+            }
+        }
         otouch := TouchArea {
             clicked => {
-                root.toggle();
+                if (root.choosable) {
+                    root.toggle();
+                }
             }
         }
     }
@@ -1647,6 +1693,8 @@ export component AppWindow inherits Window {
     in property <bool> now-live;
     in property <string> now-counter;
     in property <bool> now-can-skip;
+    // Zufall-Knopf: 0 keiner, 1 aus, 2 an
+    in property <int> now-shuffle;
     in property <[TrackRow]> tracks;
     in property <int> track-index;
     in-out property <bool> track-list-open;
@@ -1711,6 +1759,8 @@ export component AppWindow inherits Window {
     in property <bool> bt-scanning;
     in property <bool> out-field;
     in property <int> out-state;
+    in property <bool> out-choosable;
+    in property <int> out-battery: -1;
     in property <bool> parents-visible;
     in property <string> parents-url;
     in property <image> parents-qr;
@@ -1762,6 +1812,7 @@ export component AppWindow inherits Window {
     callback bt-pair(int);
     callback bt-remove(int);
     callback output-toggle;
+    callback shuffle;
     callback parents-close;
     callback ha-decide(bool);
     callback ha-cancel;
@@ -2273,7 +2324,7 @@ export component AppWindow inherits Window {
             padding-bottom: 4px;
             spacing: 10px;
             RoundHeaderButton {
-                icon: Icons.minimize;
+                icon: Opt.player-stops ? Icons.back-one : Icons.minimize;
                 clicked => {
                     root.back();
                 }
@@ -2301,6 +2352,8 @@ export component AppWindow inherits Window {
                 volume: root.volume;
                 field: root.out-field;
                 state: root.out-state;
+                choosable: root.out-choosable;
+                battery: root.out-battery;
                 toggle => {
                     root.output-toggle();
                 }
@@ -2621,6 +2674,23 @@ export component AppWindow inherits Window {
                         ink: T.on-seek;
                         size: 26px;
                         solid: true;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+                if root.now-shuffle > 0: PressButton {
+                    width: 72px;
+                    height: 60px;
+                    fill: root.now-shuffle == 2 ? T.apricot : T.seek;
+                    shadow: 0px;
+                    clicked => {
+                        root.shuffle();
+                    }
+                    Glyph {
+                        d: Icons.shuffle;
+                        ink: root.now-shuffle == 2 ? T.ink : T.on-seek;
+                        size: 26px;
+                        line: 2.2;
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
                     }

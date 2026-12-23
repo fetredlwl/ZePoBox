@@ -1,8 +1,9 @@
-//! Die Kachel eines Spotify-Künstlers am Display: Sie öffnet sich und zeigt seine Alben (wie `getMediaByArtistID`
-//! im Fork). Jedes Album ist für die Box ein eigener Eintrag, der nicht in der Bibliothek steht – so gehen Abspielen,
+//! Kacheln, die sich am Display zu Alben öffnen: ein Spotify-Künstler (wie `getMediaByArtistID` im Fork) und ein fester
+//! Suchbegriff bei Spotify (`getMediaByQuery`). Jedes Album ist für die Box ein eigener Eintrag, der nicht in der Bibliothek steht – so gehen Abspielen,
 //! Titelliste und „Weiterhören“ je Album wie bei jedem anderen.
 
 use super::*;
+use crate::kuenstler::Woher;
 use crate::suche::Album;
 
 /// Nummer des Eintrags zu einem Album des Künstlers `parent`
@@ -11,14 +12,19 @@ fn album_id(parent: &str, album: &str) -> String {
 }
 
 impl App {
-    /// Künstler-Kachel, deren Alben die Box holen kann (ohne die Spotify-Suche spielt sie wie ein Album)
-    pub(super) fn is_artist_tile(&self, item: &MediaItem) -> bool {
-        item.source.artist_id().is_some() && crate::spotify_search::load(&self.config.spotify.search_file).is_some()
+    /// Kachel, deren Alben die Box holen kann (ohne die Spotify-Suche spielt die eines Künstlers wie ein Album)
+    pub(super) fn is_album_tile(&self, item: &MediaItem) -> bool {
+        Woher::von(&item.source).is_some() && crate::spotify_search::load(&self.config.spotify.search_file).is_some()
+    }
+
+    /// Podcast, ARD-Sendung oder Spotify-Podcast (der ohne die Spotify-Suche wie ein Album spielt)
+    pub(super) fn has_episodes(&self, item: &MediaItem) -> bool {
+        item.source.has_episodes() || item.source.show_id().is_some() && crate::spotify_search::load(&self.config.spotify.search_file).is_some()
     }
 
     /// Öffnet sich ein Eintrag zu einer Liste (Folgen, Alben), statt gleich zu spielen?
     pub(super) fn opens(&self, item: &MediaItem) -> bool {
-        item.source.has_episodes() || self.is_artist_tile(item)
+        self.has_episodes(item) || self.is_album_tile(item)
     }
 
     /// Alles da oder schon vergeblich versucht?
@@ -28,7 +34,7 @@ impl App {
 
     /// Beim Start und nach Änderungen: gemerkte Alben einsetzen, fehlende holen
     pub(super) fn artist_tiles(&mut self) {
-        let tiles: Vec<MediaItem> = self.media.items.iter().filter(|i| i.source.artist_id().is_some()).cloned().collect();
+        let tiles: Vec<MediaItem> = self.media.items.iter().filter(|i| Woher::von(&i.source).is_some()).cloned().collect();
         self.artist_albums.retain(|id, _| tiles.iter().any(|t| t.id == *id));
         self.media.extra.retain(|i| i.id.split_once('~').is_none_or(|(p, _)| tiles.iter().any(|t| t.id == p)));
         if crate::spotify_search::load(&self.config.spotify.search_file).is_none() {
@@ -37,7 +43,7 @@ impl App {
         for tile in &tiles {
             let known = match self.artist_albums.get(&tile.id) {
                 Some(Some(albums)) => Some(albums.clone()),
-                _ => crate::kuenstler::gemerkt(&self.config.cache_dir, tile.source.artist_id().unwrap_or_default()),
+                _ => Woher::von(&tile.source).and_then(|w| crate::kuenstler::gemerkt(&self.config.cache_dir, &w)),
             };
             match known {
                 Some(albums) => self.set_albums(tile, albums),
@@ -61,6 +67,12 @@ impl App {
             kid: None,
             options: crate::media::Options { shuffle: tile.options.shuffle, ..Default::default() },
         }));
+        // (zu einem Suchbegriff gibt es bei Spotify kein Bild: das des neuesten Albums)
+        if tile.source.search_term().is_some()
+            && let Some(a) = albums.iter().find(|a| !a.cover.is_empty())
+        {
+            self.item_covers.insert(tile.id.clone(), a.cover.clone());
+        }
         self.artist_albums.insert(tile.id.clone(), Some(albums));
     }
 
@@ -82,10 +94,10 @@ impl App {
     }
 
     pub(super) fn load_albums_of(&self, tile: &MediaItem) {
-        let (Some(artist), Some(keys)) = (tile.source.artist_id().map(str::to_string), crate::spotify_search::load(&self.config.spotify.search_file)) else { return };
+        let (Some(woher), Some(keys)) = (Woher::von(&tile.source), crate::spotify_search::load(&self.config.spotify.search_file)) else { return };
         let (http, cache, tx, item) = (self.http.clone(), self.config.cache_dir.clone(), self.internal.clone(), tile.id.clone());
         tokio::spawn(async move {
-            let result = crate::kuenstler::alben(&http, &keys, &cache, &artist).await.map_err(|e| e.text());
+            let result = crate::kuenstler::alben(&http, &keys, &cache, &woher).await.map_err(|e| e.text());
             let _ = tx.send(Internal::AlbumsLoaded { item, result });
         });
     }
@@ -141,7 +153,7 @@ mod tests {
             tokio::select! {
                 Some(m) = p.inbox.internal.recv() => p.app.on_internal(m),
                 Some(e) = p.inbox.events.recv() => p.app.on_event(e),
-                () = tokio::time::sleep(Duration::from_millis(250)) => break,
+                () = tokio::time::sleep(Duration::from_millis(800)) => break,
             }
         }
     }
@@ -220,6 +232,53 @@ mod tests {
         p.app.open_list(p.app.home[0].clone(), Screen::Home);
         assert_eq!(titles(&p), ["Folge 14: Der Test", "Folge 13: Der Test", "Folge 12: Der Test"]);
         assert!(p.app.media.item("k1~Artist1Album14").unwrap().options.shuffle);
+    }
+
+    #[tokio::test]
+    async fn search_word_opens_albums() {
+        let mut p = play("suchkachel", SearchConfig::default());
+        let tile = TILE.replace("spotify:artist:Artist1", "spotify:search:Erfundene%20Bande");
+        std::fs::write(p.app.config.media_file(), format!(r#"{{"items":[{tile}]}}"#)).unwrap();
+        p.app.reload().await;
+        p.app.on_command(Command::OpenHome(0)).await;
+        settle(&mut p).await;
+        assert_eq!((p.app.screen, titles(&p).len()), (Screen::List, 14));
+        p.app.on_command(Command::OpenList(0)).await;
+        assert_eq!(p.app.current.as_ref().map(|c| c.item.as_str()), Some("k1~Artist1Album1"));
+
+        // ohne Zugangsdaten gibt es nichts zu spielen
+        std::fs::remove_file(&p.app.config.spotify.search_file).unwrap();
+        p.app.on_command(Command::Stop).await;
+        p.app.go(Screen::Home);
+        p.app.on_command(Command::OpenHome(0)).await;
+        assert!(p.app.current.is_none());
+    }
+
+    #[tokio::test]
+    async fn spotify_podcast_opens_episodes() {
+        let mut p = play("spotify-podcast", SearchConfig::default());
+        let tile = TILE.replace("spotify:artist:Artist1", "spotify:show:Show1");
+        std::fs::write(p.app.config.media_file(), format!(r#"{{"items":[{tile}]}}"#)).unwrap();
+        p.app.reload().await;
+        p.app.on_command(Command::OpenHome(0)).await;
+        settle(&mut p).await;
+        let show = p.app.shows.get("k1").cloned().flatten().expect("Folgen da");
+        assert_eq!((show.title.as_str(), show.episodes.len()), ("Erfundenes Wissen", 23));
+        assert_eq!(p.app.list.as_ref().unwrap().entries.len(), 23, "Folgen statt einer Kachel, die gleich spielt");
+        p.app.on_command(Command::OpenList(1)).await;
+        settle(&mut p).await;
+        let c = p.app.current.clone().expect("spielt");
+        assert_eq!((c.engine, c.list, c.episode.as_ref().unwrap().url.as_str()), (EngineKind::Spotify, false, "spotify:episode:Show1Folge22"));
+
+        // gemerkt je Folge, und „Weiterhören“ spielt sie über Spotify weiter
+        p.app.now.position_ms = 60_000;
+        p.app.now.duration_ms = 600_000;
+        p.app.save_progress(true);
+        assert_eq!(p.app.episode_start("k1", "Show1Folge22"), 57_000);
+        p.app.on_command(Command::Stop).await;
+        p.app.on_remote(Remote::Play("k1".into())).await;
+        assert_eq!(p.app.current.as_ref().unwrap().engine, EngineKind::Spotify);
+        assert_eq!(p.app.current.as_ref().unwrap().episode.as_ref().unwrap().id, "Show1Folge22");
     }
 
     #[tokio::test]

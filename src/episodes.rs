@@ -14,15 +14,18 @@ const MAX_EPISODES: usize = 300;
 /// Breite der ARD-Bilder in Pixeln (die Kacheln sind kleiner)
 const ARD_PICTURE_WIDTH: u32 = 400;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Show {
     pub title: String,
     pub image: String,
     /// Neueste zuerst
     pub episodes: Vec<Episode>,
+    /// Nicht frisch geholt, sondern die zuletzt gemerkte Liste (z. B. ohne Internet)
+    #[serde(skip)]
+    pub gemerkt: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Episode {
     pub id: String,
     pub title: String,
@@ -35,6 +38,12 @@ pub struct Episode {
     pub duration: u64,
     pub url: String,
     pub image: String,
+    /// ARD: von hier darf die Folge heruntergeladen werden (leer: nur hören)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub download: String,
+    /// ARD: so lange ist sie online (Sekunden seit 1970, 0 = unbegrenzt)
+    #[serde(default)]
+    pub until: u64,
 }
 
 pub fn http_client() -> reqwest::Client {
@@ -79,6 +88,84 @@ pub async fn load_ard(client: &reqwest::Client, show_id: &str, cache_dir: &Path)
     with_cache(dienst(Dienst::Ard, fetch_ard(client, show_id).await), &cache).await
 }
 
+/// So lange gilt die gemerkte Folgenliste eines Spotify-Podcasts, ohne nachzufragen
+const SPOTIFY_FRISCH: Duration = Duration::from_secs(1800);
+
+/// Folgen eines Spotify-Podcasts (braucht die Zugangsdaten der Spotify-Suche). Kennt die Box die Sendung schon, holt
+/// sie nur so viele Seiten, bis eine bekannte Folge kommt.
+pub async fn load_spotify(client: &reqwest::Client, keys: &crate::spotify_search::Keys, show_id: &str, cache_dir: &Path) -> anyhow::Result<Show> {
+    anyhow::ensure!(crate::spotify_sync::valid_spotify_id(show_id), "keine Nummer einer Spotify-Sendung");
+    let cache = cache_file(cache_dir, "spotify", show_id);
+    let old = tokio::fs::read(&cache).await.ok().and_then(|b| serde_json::from_slice::<Show>(&b).ok());
+    let age = std::fs::metadata(&cache).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    if let Some(show) = old.as_ref().filter(|_| age.is_some_and(|a| a < SPOTIFY_FRISCH)) {
+        return Ok(show.clone());
+    }
+    let fresh = fetch_spotify(client, keys, show_id, old.as_ref()).await.map_err(|e| anyhow::anyhow!(e.text()));
+    with_cache(fresh, &cache).await
+}
+
+async fn fetch_spotify(client: &reqwest::Client, keys: &crate::spotify_search::Keys, id: &str, old: Option<&Show>) -> Result<Show, crate::spotify_api::ApiError> {
+    use crate::spotify_api::{ApiError, PAGE};
+    use crate::spotify_search::{catalog, cover};
+    let (title, image) = match old {
+        Some(s) => (s.title.clone(), s.image.clone()),
+        None => {
+            let v = catalog(client, keys, &format!("/shows/{id}?market=DE")).await?;
+            (v["name"].as_str().unwrap_or("Podcast").trim().chars().take(200).collect(), cover(&v["images"]))
+        }
+    };
+    let mut episodes: Vec<Episode> = Vec::new();
+    // (50 auf einmal, wo Spotify das noch erlaubt)
+    let (mut size, mut offset) = (50, 0);
+    loop {
+        let v = match catalog(client, keys, &format!("/shows/{id}/episodes?market=DE&limit={size}&offset={offset}")).await {
+            Err(ApiError::Other(_)) if size > PAGE => {
+                size = PAGE;
+                continue;
+            }
+            r => r?,
+        };
+        let nodes = v["items"].as_array().cloned().unwrap_or_default();
+        offset += nodes.len();
+        for e in nodes.iter().filter_map(|e| spotify_episode(e, &image)) {
+            if let Some(at) = old.and_then(|s| s.episodes.iter().position(|o| o.id == e.id)) {
+                // (ab hier ist alles bekannt)
+                episodes.extend(old.into_iter().flat_map(|s| s.episodes[at..].iter().cloned()));
+                episodes.truncate(MAX_EPISODES);
+                return Ok(Show { title, image, episodes, gemerkt: false });
+            }
+            episodes.push(e);
+        }
+        if nodes.is_empty() || !v["next"].is_string() || offset >= MAX_EPISODES {
+            episodes.truncate(MAX_EPISODES);
+            return Ok(Show { title, image, episodes, gemerkt: false });
+        }
+        if !crate::spotify_api::simulated() {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    }
+}
+
+fn spotify_episode(v: &serde_json::Value, show_image: &str) -> Option<Episode> {
+    let id = v["id"].as_str().filter(|i| crate::spotify_sync::valid_spotify_id(i))?;
+    if v["is_playable"] == false {
+        return None;
+    }
+    let day = v["release_date"].as_str().unwrap_or_default();
+    let image = crate::spotify_search::cover(&v["images"]);
+    Some(Episode {
+        id: id.into(),
+        title: crate::search::clean(v["name"].as_str().unwrap_or("Folge"), 300),
+        date: iso_day(day),
+        published: day.parse::<chrono::NaiveDate>().ok().and_then(|d| d.and_hms_opt(12, 0, 0)).map_or(0, |d| d.and_utc().timestamp().max(0) as u64),
+        duration: v["duration_ms"].as_u64().unwrap_or(0) / 1000,
+        url: format!("spotify:episode:{id}"),
+        image: if image.is_empty() { show_image.into() } else { image },
+        ..Episode::default()
+    })
+}
+
 async fn with_cache(fresh: anyhow::Result<Show>, cache: &Path) -> anyhow::Result<Show> {
     match fresh {
         Ok(show) => {
@@ -90,7 +177,7 @@ async fn with_cache(fresh: anyhow::Result<Show>, cache: &Path) -> anyhow::Result
         Err(e) => match tokio::fs::read(cache).await.ok().and_then(|b| serde_json::from_slice::<Show>(&b).ok()) {
             Some(show) => {
                 log::warn!("Folgen nicht geholt ({e:#}), nehme die gespeicherte Liste");
-                Ok(show)
+                Ok(Show { gemerkt: true, ..show })
             }
             None => Err(e),
         },
@@ -136,12 +223,13 @@ pub fn parse_rss(bytes: &[u8]) -> anyhow::Result<Show> {
             duration: itunes.and_then(|i| i.duration()).map(parse_duration).unwrap_or(0),
             image: itunes.and_then(|i| i.image()).map(str::to_string).unwrap_or_else(|| channel_image.clone()),
             url,
+            ..Episode::default()
         });
         if episodes.len() >= MAX_EPISODES {
             break;
         }
     }
-    Ok(Show { title: channel.title().trim().to_string(), image: channel_image, episodes })
+    Ok(Show { title: channel.title().trim().to_string(), image: channel_image, episodes, gemerkt: false })
 }
 
 /// „Tue, 10 Jun 2026 04:00:00 GMT“ → „10.06.2026“
@@ -217,6 +305,7 @@ struct ArdItem {
     id: Option<String>,
     title: Option<String>,
     publish_date: Option<String>,
+    end_date: Option<String>,
     duration: Option<f64>,
     image: Option<ArdImage>,
     audios: Option<Vec<ArdAudio>>,
@@ -227,6 +316,16 @@ struct ArdItem {
 struct ArdAudio {
     url: Option<String>,
     mime_type: Option<String>,
+    download_url: Option<String>,
+    allow_download: Option<bool>,
+}
+
+/// Von hier darf eine Folge auf die Karte: nur mit Freigabe der ARD (am liebsten als MP3), sonst leer
+fn ard_download<'a>(audios: &[&'a ArdAudio]) -> &'a str {
+    let frei = |a: &&'a ArdAudio| a.allow_download == Some(true) && a.download_url.as_deref().is_some_and(|u| u.starts_with("https://") || u.starts_with("http://"));
+    let mp3 = |a: &&'a ArdAudio| a.mime_type.as_deref().is_some_and(|m| m.contains("mp3") || m.contains("mpeg"));
+    let list: Vec<&'a ArdAudio> = audios.iter().copied().filter(frei).collect();
+    list.iter().copied().find(mp3).or(list.first().copied()).and_then(|a| a.download_url.as_deref()).unwrap_or_default()
 }
 
 fn ard_picture(image: &Option<ArdImage>) -> String {
@@ -243,7 +342,7 @@ async fn fetch_ard(client: &reqwest::Client, show_id: &str) -> anyhow::Result<Sh
     let id = ard_show_id(show_id).ok_or_else(|| anyhow::anyhow!("keine ARD-Sendungsnummer: {show_id:?}"))?;
     let query = "query($id: ID!, $first: Int) { programSet(id: $id) { title image { url } \
         items(first: $first, orderBy: PUBLISH_DATE_DESC, filter: { isPublished: { equalTo: true } }) { \
-        nodes { id title publishDate duration image { url } audios { url mimeType } } } } }";
+        nodes { id title publishDate endDate duration image { url } audios { url mimeType downloadUrl allowDownload } } } } }";
     let body = serde_json::json!({ "query": query, "variables": { "id": id, "first": MAX_EPISODES } });
     let answer: ArdAnswer = client.post(ARD_ENDPOINT).json(&body).send().await?.json().await?;
     let set = answer.data.and_then(|d| d.program_set).ok_or_else(|| {
@@ -276,9 +375,11 @@ async fn fetch_ard(client: &reqwest::Client, show_id: &str) -> anyhow::Result<Sh
             duration: item.duration.unwrap_or(0.0).max(0.0) as u64,
             url: audio.url.clone().unwrap_or_default(),
             image: if image.is_empty() { show_image.clone() } else { image },
+            download: ard_download(&audios).to_string(),
+            until: item.end_date.as_deref().and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok()).map_or(0, |d| d.timestamp().max(0) as u64),
         });
     }
-    Ok(Show { title: set.title.unwrap_or_default().trim().to_string(), image: show_image, episodes })
+    Ok(Show { title: set.title.unwrap_or_default().trim().to_string(), image: show_image, episodes, gemerkt: false })
 }
 
 #[cfg(test)]
@@ -306,6 +407,19 @@ mod tests {
         </channel></rss>"#;
         let show = parse_rss(feed).unwrap();
         assert_eq!(show.episodes.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Gut"]);
+    }
+
+    #[test]
+    fn ard_names_what_may_be_kept() {
+        let audios: Vec<ArdAudio> = serde_json::from_str(
+            r#"[{"url":"https://a.example/1.m3u8","mimeType":"x","downloadUrl":"https://a.example/1.aac","allowDownload":true},
+                {"url":"https://a.example/1.mp3","mimeType":"audio/mpeg","downloadUrl":"https://a.example/d.mp3","allowDownload":true},
+                {"url":"https://a.example/2.mp3","mimeType":"audio/mpeg","downloadUrl":"https://a.example/zu.mp3","allowDownload":false}]"#,
+        )
+        .unwrap();
+        let all: Vec<&ArdAudio> = audios.iter().collect();
+        assert_eq!(ard_download(&all), "https://a.example/d.mp3");
+        assert_eq!(ard_download(&all[2..]), "");
     }
 
     #[test]

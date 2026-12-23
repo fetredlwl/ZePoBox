@@ -53,9 +53,21 @@ mod real {
 
     const POS_REQUEST: u64 = 100;
 
+    /// Lautheit angleichen wie die MuPiBox: „soft“ (EBU R128) lässt einem Hörspiel seine Dynamik, „strong“ gleicht
+    /// stärker an, sonst kein Filter
+    fn filter(mode: &str) -> &'static str {
+        match mode {
+            "soft" => "lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]",
+            "strong" => "lavfi=[dynaudnorm=f=250:g=15:p=0.9]",
+            _ => "",
+        }
+    }
+
     pub async fn supervise(socket: PathBuf, events: Events, mut rx: UnboundedReceiver<MpvCmd>) {
+        // (ein neu gestartetes mpv hat keinen Filter mehr)
+        let mut af = "";
         loop {
-            if let Err(e) = run_once(&socket, &events, &mut rx).await {
+            if let Err(e) = run_once(&socket, &events, &mut rx, &mut af).await {
                 log::warn!("mpv: {e:#}");
             }
             if rx.is_closed() {
@@ -65,7 +77,7 @@ mod real {
         }
     }
 
-    async fn run_once(socket: &PathBuf, events: &Events, rx: &mut UnboundedReceiver<MpvCmd>) -> anyhow::Result<()> {
+    async fn run_once(socket: &PathBuf, events: &Events, rx: &mut UnboundedReceiver<MpvCmd>, af: &mut &'static str) -> anyhow::Result<()> {
         if let Some(dir) = socket.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -108,6 +120,9 @@ mod real {
             json!({"command": ["observe_property", 4, "media-title"]}),
             json!({"command": ["observe_property", 5, "paused-for-cache"]}),
         ];
+        if !af.is_empty() {
+            out.push(json!({"command": ["set_property", "af", *af]}));
+        }
         let mut now = NowPlaying::default();
         let mut live = false;
         let mut url = String::new();
@@ -206,6 +221,10 @@ mod real {
                     }
                     Some(MpvCmd::SeekTo(_)) => {}
                     Some(MpvCmd::Duck(on)) => out.push(json!({"command": ["set_property", "volume", if on { 35 } else { 100 }]})),
+                    Some(MpvCmd::Loudness(mode)) => {
+                        *af = filter(&mode);
+                        out.push(json!({"command": ["set_property", "af", *af]}));
+                    }
                     Some(MpvCmd::Stop) => {
                         out.push(json!({"command": ["stop"]}));
                         now.status = Status::Idle;

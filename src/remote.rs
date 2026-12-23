@@ -32,6 +32,8 @@ pub enum Control {
 pub enum Remote {
     /// Eintrag der Medienliste spielen (an der gemerkten Stelle weiter)
     Play(String),
+    /// Eine Folge einer Sendung (`show`: ihr Name)
+    PlayEpisode { item: String, show: String, episode: Box<crate::episodes::Episode> },
     TogglePlay,
     /// Durchsage: dieser Text wird vorgelesen (mit Gong, die Musik wartet)
     Say(String),
@@ -120,6 +122,8 @@ pub struct Snapshot {
     pub ssid: String,
     pub ip: String,
     pub headphones: String,
+    /// Akku der Kopfhörer in Prozent (null: melden ihn nicht)
+    pub headphones_battery: Option<u8>,
     /// Quelle des Gespielten: "spotify", "podcast", "ard", "radio"
     pub source: String,
     /// Künstler des Gespielten (aus der Medienliste)

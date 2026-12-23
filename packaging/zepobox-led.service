@@ -1,0 +1,12 @@
+# Lampe im Ein-/Ausschalter: Anschluss einstellen und blinken, bis die Box läuft (danach dimmt das Programm).
+
+[Unit]
+Description=ZePoBox: Lampe im Ein-/Ausschalter
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/bin/sh /opt/zepobox/led.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -108,6 +108,15 @@ wireplumber.profiles = {
 }
 EOF
 chown zepobox:zepobox /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf
+# Akkustand der Kopfhörer: den meldet BlueZ nur mit diesem Schalter (gilt nach dem nächsten Start von bluetoothd)
+if [ -f /etc/bluetooth/main.conf ] && ! grep -qE '^[[:space:]]*Experimental[[:space:]]*=[[:space:]]*true' /etc/bluetooth/main.conf; then
+	if grep -qE '^#?[[:space:]]*Experimental[[:space:]]*=' /etc/bluetooth/main.conf; then
+		sed -i -E 's/^#?[[:space:]]*Experimental[[:space:]]*=.*/Experimental = true/' /etc/bluetooth/main.conf
+	else
+		sed -i 's/^\[General\][[:space:]]*$/[General]\nExperimental = true/' /etc/bluetooth/main.conf
+	fi
+	[ "${ABBILD}" = 1 ] || systemctl try-restart bluetooth.service 2>/dev/null || true
+fi
 einschalten bluetooth.service NetworkManager.service 2>/dev/null || true
 
 # ------------------------------------------------------------------------------------------------
@@ -164,9 +173,9 @@ polkit.addRule(function (action, subject) {
 	if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0) {
 		return polkit.Result.YES;
 	}
-	// Das Update der ZePoBox und das des Betriebssystems starten (nur diese beiden Dienste, nur starten)
+	// Das Update der ZePoBox, das des Betriebssystems und die Lampe im Schalter (nur diese Dienste, nur starten)
 	if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("verb") == "start" &&
-		(action.lookup("unit") == "zepobox-update.service" || action.lookup("unit") == "zepobox-system-update.service")) {
+		(action.lookup("unit") == "zepobox-update.service" || action.lookup("unit") == "zepobox-system-update.service" || action.lookup("unit") == "zepobox-led.service")) {
 		return polkit.Result.YES;
 	}
 	return polkit.Result.NOT_HANDLED;
@@ -243,6 +252,15 @@ else
 	echo "unverändert"
 fi
 rm -f "${NEU}"
+# Lampe im Ein-/Ausschalter: eigener Block, den auch die Eltern-Seite ändern kann (led.sh)
+if [ -f "${ARBEIT}/inhalt/led.sh" ]; then
+	install -m 0755 "${ARBEIT}/inhalt/led.sh" /opt/zepobox/led.sh
+	install -m 0644 "${ARBEIT}/inhalt/zepobox-led.service" /etc/systemd/system/zepobox-led.service
+	if [ "$(BOOT_CONFIG="${BOOT_CONFIG}" sh /opt/zepobox/led.sh --config)" = geaendert ]; then
+		NEUSTART=1
+		echo "Lampe im Schalter eingetragen"
+	fi
+fi
 # MupiHAT: I2C für Programme freigeben (Ladechip unter 0x6b, wie in der MuPiBox)
 if [ "${MUPIHAT}" = 1 ]; then
 	echo i2c-dev > /etc/modules-load.d/zepobox-mupihat.conf
@@ -328,6 +346,7 @@ if [ -f "${ARBEIT}/inhalt/startbild.sh" ]; then
 fi
 systemctl daemon-reload
 systemctl enable zepobox-funk.service
+[ -f /etc/systemd/system/zepobox-led.service ] && systemctl enable zepobox-led.service
 # Auf dem Handy reicht „http://zepobox.local“ (Avahi ist auf Raspberry Pi OS dabei)
 einschalten avahi-daemon.service 2>/dev/null || true
 systemctl enable zepobox.service

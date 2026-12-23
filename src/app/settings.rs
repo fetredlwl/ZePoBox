@@ -38,6 +38,8 @@ pub struct WifiForm {
 #[derive(Default)]
 pub struct SettingsState {
     pub net: Status,
+    /// Schon einmal nachgesehen (vorher heißt „keine Adresse“ nichts)
+    pub net_known: bool,
     pub networks: Vec<Network>,
     pub loading: bool,
     /// Warum die Suche nichts gebracht hat (für das Display)
@@ -344,17 +346,20 @@ impl App {
     /// „Hören mit“: das Feld erscheint, sobald ein Kopfhörer gekoppelt ist
     pub(super) fn push_output(&self) {
         let s = &self.settings;
-        let field = s.bt.powered && !s.bt.paired.is_empty();
+        let choosable = self.config.display.output_picker && s.bt.powered && !s.bt.paired.is_empty();
+        let playing = s.bt.paired.iter().find(|d| d.connected);
         let state = if s.switching {
             2
-        } else if s.bt.paired.iter().any(|d| d.connected) {
+        } else if playing.is_some() {
             1
         } else if s.not_found {
             3
         } else {
             0
         };
-        self.ui.send(UiMsg::Output { field, state });
+        // (dürfen die Kinder nicht wechseln, zeigt das Feld nur noch, dass über Kopfhörer gespielt wird)
+        let battery = playing.and_then(|d| d.battery).filter(|_| state == 1);
+        self.ui.send(UiMsg::Output { field: choosable || playing.is_some(), state, choosable, battery });
     }
 
     pub(super) fn bt_power(&mut self, on: bool) {
@@ -401,7 +406,7 @@ impl App {
 
     pub(super) fn output_toggle(&mut self) {
         let s = &self.settings;
-        if s.switching || !s.bt.powered {
+        if s.switching || !s.bt.powered || !self.config.display.output_picker {
             return;
         }
         let connected = s.bt.paired.iter().find(|d| d.connected).cloned();
@@ -431,6 +436,7 @@ impl App {
             SettingsMsg::Net(status) => {
                 let on = !status.ssid.is_empty();
                 self.settings.net = status;
+                self.settings.net_known = true;
                 self.ui.send(UiMsg::WifiOn(on));
                 self.push_settings_title();
                 self.push_wifi();

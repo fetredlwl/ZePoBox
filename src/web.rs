@@ -29,7 +29,9 @@ use crate::net::{self, Net};
 use crate::remote::{PlaytimeCmd, Remote, Shared};
 use crate::state::{self, State as BoxState};
 
+mod backup;
 mod bilder;
+mod folgen;
 mod mehr;
 mod suche;
 mod tls;
@@ -255,6 +257,8 @@ async fn get_state(State(web): Ctx, headers: HeaderMap) -> Response {
     let mut state = serde_json::to_value(&snapshot).unwrap_or_default();
     state["wishes_open"] = json!(web.suche.open_wishes());
     state["tls_warning"] = json!(web.https.warning());
+    // (nur wenn die Eltern etwas tun müssen)
+    state["spotify_login"] = json!(crate::spotify_konto::load(&web.config.spotify.konto_file).map(|k| crate::spotify_konto::anmeldung(&k, crate::spotify_konto::jetzt())).filter(|a| a.state != "ok"));
     Json(state).into_response()
 }
 
@@ -307,6 +311,9 @@ fn is_web_url(url: &str) -> bool {
 
 /// Spotify-Adresse `spotify:album:…` (album, playlist, track, episode, show, artist)
 pub fn valid_spotify_uri(uri: &str) -> bool {
+    if uri.starts_with("spotify:search:") {
+        return Source::Spotify { uri: uri.to_string() }.search_term().is_some();
+    }
     let parts: Vec<&str> = uri.split(':').collect();
     parts.len() == 3
         && parts[0] == "spotify"
@@ -417,6 +424,8 @@ async fn put_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<PutMediaBo
     if b.version.is_some_and(|v| v != media_version(&path)) {
         return fail(StatusCode::CONFLICT, "Die Bibliothek hat sich gerade geändert (Spotify-Abgleich). Bitte noch einmal versuchen.");
     }
+    let offline = |l: &MediaList| l.items.iter().filter(|i| i.source.has_episodes()).map(|i| (i.source.ident(), i.options.offline, i.options.pick.clone())).collect::<Vec<_>>();
+    let before = MediaList::load(&path).map(|l| offline(&l)).unwrap_or_default();
     let text = match serde_json::to_vec_pretty(&list) {
         Ok(t) => t,
         Err(e) => return internal(e),
@@ -425,13 +434,20 @@ async fn put_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<PutMediaBo
         return internal(e);
     }
     mehr::sweep_covers(&web.config.own_cover_dir(), &list);
+    if before != offline(&list) {
+        web.suche.offline.abgleichen();
+    }
     let _ = web.remote.send(Remote::Reload);
     Json(json!({ "ok": true, "version": media_version(&path) })).into_response()
 }
 
 #[derive(Deserialize)]
 struct ResolveBody {
+    #[serde(default)]
     link: String,
+    /// Statt eines Links: fester Suchbegriff für eine Kachel „Spotify-Suche“
+    #[serde(default)]
+    query: String,
 }
 
 /// Was steckt hinter einem eingefügten Link? Vorschlag für einen neuen Eintrag.
@@ -440,7 +456,8 @@ async fn resolve(State(web): Ctx, headers: HeaderMap, Json(b): Json<ResolveBody>
         return r;
     }
     let link = b.link.trim();
-    match resolve_link(&web, link).await {
+    let found = if b.query.trim().is_empty() { resolve_link(&web, link).await } else { resolve_query(&web, &b.query).await };
+    match found {
         Ok(v) => Json(v).into_response(),
         Err(e) => bad(&e),
     }
@@ -526,6 +543,19 @@ pub fn ard_show_from(link: &str) -> Option<String> {
     let at = parts.iter().position(|p| *p == "sendung")?;
     let id = parts.get(at + 2).or(parts.get(at + 1))?;
     (id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| id.to_string())
+}
+
+/// Kachel „Spotify-Suche“: Gibt es zu dem Suchbegriff überhaupt Alben?
+async fn resolve_query(web: &Web, query: &str) -> Result<Value, String> {
+    let uri = Source::search_uri(query).ok_or("Bitte einen Suchbegriff mit 2 bis 200 Zeichen eingeben.")?;
+    let keys = crate::spotify_search::load(&web.config.spotify.search_file).ok_or("Die Spotify-Suche ist noch nicht eingerichtet (Einstellungen › Spotify).")?;
+    let source = Source::Spotify { uri };
+    let woher = crate::kuenstler::Woher::von(&source).ok_or("Der Suchbegriff passt nicht.")?;
+    let alben = crate::kuenstler::alben(&web.http, &keys, &web.config.cache_dir, &woher).await.map_err(|e| e.text())?;
+    if alben.is_empty() {
+        return Err("Zu diesem Suchbegriff findet Spotify keine Alben.".into());
+    }
+    Ok(json!({ "source": source, "count": alben.len(), "cover": alben.iter().map(|a| a.cover.as_str()).find(|c| !c.is_empty()).unwrap_or_default() }))
 }
 
 async fn resolve_link(web: &Web, link: &str) -> Result<Value, String> {
@@ -742,15 +772,18 @@ async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
     let s = web.shared.read().map(|s| s.clone()).unwrap_or_default();
     let has_key = std::fs::read_to_string(&web.config.spotify.api_key_file).is_ok_and(|k| !k.trim().is_empty());
     let search = crate::spotify_search::load(&web.config.spotify.search_file).is_some();
-    let konto = crate::spotify_konto::load(&web.config.spotify.konto_file).map(|k| json!({ "name": k.name, "premium": k.premium, "since": k.verbunden }));
+    let konto = crate::spotify_konto::load(&web.config.spotify.konto_file).map(|k| json!({ "name": k.name, "premium": k.premium, "since": k.verbunden, "login": crate::spotify_konto::anmeldung(&k, crate::spotify_konto::jetzt()) }));
     let (redirect, changed) = tls::redirect(&web, &headers);
     let sync = crate::spotify_sync::SyncSettings::load(&web.config.spotify.sync_file).clamped();
-    let synced = MediaList::load(&web.config.media_file()).map(|l| l.items.iter().filter(|i| i.sync == crate::spotify_sync::MARK).count()).unwrap_or_default();
+    let list = MediaList::load(&web.config.media_file()).unwrap_or_default();
+    let synced = list.items.iter().filter(|i| i.sync == crate::spotify_sync::MARK).count();
+    let status = crate::spotify_sync::status();
+    let conflicts = if konto.is_some() { crate::spotify_sync::konflikte(&list, &sync, &status.herkunft) } else { Vec::new() };
     Json(json!({
         "state": s.spotify, "detail": s.spotify_detail, "hasKey": has_key, "search": search, "deviceName": s.box_name,
         "konto": konto, "redirect": redirect, "redirectChanged": changed,
         "sync": { "enabled": sync.enabled, "prefix": sync.prefix, "interval": sync.interval, "abos": sync.abos, "hidden": sync.hidden.len(), "items": synced },
-        "status": crate::spotify_sync::status(),
+        "status": status, "conflicts": conflicts,
     }))
     .into_response()
 }
@@ -866,6 +899,9 @@ struct SyncActionBody {
     action: String,
     #[serde(default)]
     abo: Option<crate::spotify_sync::Abo>,
+    /// Bei „adopt“: Spotify-Adresse des Eintrags
+    #[serde(default)]
+    uri: String,
 }
 
 #[derive(Deserialize)]
@@ -894,7 +930,7 @@ async fn spotify_artist(State(web): Ctx, headers: HeaderMap, Json(b): Json<Artis
         };
     }
     if b.tile {
-        return match crate::kuenstler::alben(&web.http, &keys, &web.config.cache_dir, &b.id).await {
+        return match crate::kuenstler::alben(&web.http, &keys, &web.config.cache_dir, &crate::kuenstler::Woher::Kuenstler(b.id.clone())).await {
             Ok(list) => Json(json!({ "albums": list })).into_response(),
             Err(e) => bad(&e.text()),
         };
@@ -930,6 +966,19 @@ async fn spotify_sync_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<
     match (b.action.as_str(), b.abo) {
         ("now", _) => {}
         ("unhide", _) => s.hidden.clear(),
+        ("adopt", _) => {
+            let mut list = match MediaList::load(&web.config.media_file()) {
+                Ok(l) => l,
+                Err(e) => return internal(e),
+            };
+            if !crate::spotify_sync::uebergeben(&mut list, &mut s, &b.uri) {
+                return bad("Diesen Konflikt gibt es nicht mehr. Bitte die Seite neu laden.");
+            }
+            if let Err(e) = state::write_atomic(&web.config.media_file(), &serde_json::to_vec_pretty(&list).unwrap_or_default()) {
+                return internal(e);
+            }
+            let _ = web.remote.send(Remote::Reload);
+        }
         ("abo", Some(abo)) => {
             if !crate::spotify_sync::valid_spotify_id(&abo.id) {
                 return bad("Unbekannter Künstler");
@@ -1107,6 +1156,20 @@ struct NameBody {
     name: String,
 }
 
+/// WLAN neu starten (wie im Fork): Die Verbindung ist für einen Moment weg, dann kommt sie von selbst wieder
+async fn wifi_restart(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    // (erst antworten: danach ist auch das Handy kurz getrennt)
+    let net = web.net.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        net.restart().await;
+    });
+    ok()
+}
+
 async fn wifi_forget(State(web): Ctx, headers: HeaderMap, Json(b): Json<NameBody>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
@@ -1123,7 +1186,7 @@ async fn wifi_forget(State(web): Ctx, headers: HeaderMap, Json(b): Json<NameBody
 fn bt_json(s: &bt::BtStatus) -> Value {
     json!({
         "powered": s.powered,
-        "paired": s.paired.iter().map(|d| json!({ "mac": d.mac, "name": d.name, "connected": d.connected })).collect::<Vec<_>>(),
+        "paired": s.paired.iter().map(|d| json!({ "mac": d.mac, "name": d.name, "connected": d.connected, "battery": d.battery })).collect::<Vec<_>>(),
     })
 }
 
@@ -1382,32 +1445,10 @@ async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> 
     if let Err(e) = mehr::restore_covers(&web.config.own_cover_dir(), &b.covers) {
         return bad(e);
     }
-    let _lock = web.media_lock.lock().await;
-    let media = serde_json::to_vec_pretty(&b.media).unwrap_or_default();
-    let settings = serde_json::to_vec_pretty(&b.settings.clamped()).unwrap_or_default();
-    if let Err(e) = state::write_atomic(&web.config.media_file(), &media).and_then(|_| state::write_atomic(&web.config.parent_settings_file(), &settings)) {
-        return internal(e);
+    match backup::einspielen(&web, &b.media, b.settings, b.suche, b.spotify_sync, b.state, playtime).await {
+        Ok(()) => ok(),
+        Err(r) => r,
     }
-    if let Some(v) = b.suche
-        && let Err(e) = web.suche.restore(&v)
-    {
-        return bad(&e);
-    }
-    if let Some(sync) = b.spotify_sync {
-        if let Err(e) = sync.clamped().save(&web.config.spotify.sync_file) {
-            return internal(e);
-        }
-        crate::spotify_sync::trigger();
-    }
-    let _ = web.remote.send(match b.state {
-        Some(st) => Remote::RestoreState(Box::new(st)),
-        None => Remote::Reload,
-    });
-    if let Some(rules) = playtime {
-        let (tx, _rx) = tokio::sync::oneshot::channel();
-        let _ = web.remote.send(Remote::Playtime(PlaytimeCmd::Rules(Box::new(rules)), tx));
-    }
-    ok()
 }
 
 // ---------- Einrichtung einer neuen Box ----------
@@ -1584,6 +1625,7 @@ asset!(icons_js, "icons.js", "text/javascript; charset=utf-8");
 asset!(suche_js, "suche.js", "text/javascript; charset=utf-8");
 asset!(mehr_js, "mehr.js", "text/javascript; charset=utf-8");
 asset!(bibliothek_js, "bibliothek.js", "text/javascript; charset=utf-8");
+asset!(handbuch_js, "handbuch.js", "text/javascript; charset=utf-8");
 asset!(https_js, "https.js", "text/javascript; charset=utf-8");
 asset!(app_css, "app.css", "text/css; charset=utf-8");
 asset!(tokens_css, "tokens.css", "text/css; charset=utf-8");
@@ -1769,6 +1811,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/mehr.js", get(mehr_js))
         .route("/bibliothek.js", get(bibliothek_js))
         .route("/https.js", get(https_js))
+        .route("/handbuch.js", get(handbuch_js))
         .route("/app.css", get(app_css))
         .route("/tokens.css", get(tokens_css))
         .route("/fonts.css", get(fonts_css))
@@ -1792,6 +1835,8 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/control", post(control))
         .route("/api/media", get(get_media).put(put_media))
         .route("/api/media/resolve", post(resolve))
+        .route("/api/episodes", get(folgen::liste).post(folgen::aktion))
+        .route("/api/offline", get(folgen::offline))
         .route("/api/media/import-mupibox", post(import_mupibox))
         .route("/api/setup", get(get_setup))
         .route("/api/setup/done", post(setup_done))
@@ -1822,6 +1867,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/wifi", get(get_wifi))
         .route("/api/wifi/connect", post(wifi_connect))
         .route("/api/wifi/forget", post(wifi_forget))
+        .route("/api/wifi/restart", post(wifi_restart))
         .route("/api/bt", get(get_bt).post(bt_action))
         .route("/api/info", get(get_info))
         .route("/api/name", post(set_name))
@@ -1846,6 +1892,8 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/diagnose/senden", post(post_diagnose_senden))
         .route("/api/diagnose/seite", post(post_diagnose_seite))
         .route("/api/backup", get(get_backup))
+        .route("/api/backup/mupibox", get(backup::fuer_mupibox))
+        .route("/api/restore/mupibox", post(backup::von_mupibox).layer(DefaultBodyLimit::max(100 * 1024 * 1024)))
         .route("/api/restore", post(restore).layer(DefaultBodyLimit::max(32 * 1024 * 1024)))
         .route("/api/ha", get(get_ha))
         .route("/api/ha/enabled", post(set_ha))
@@ -2096,6 +2144,8 @@ mod tests {
         let cookie = headers[header::SET_COOKIE].to_str().unwrap();
         let guest = cookie.strip_prefix("zepobox=").unwrap()[..64].to_string();
         assert_eq!(send(&b, req("GET", "/api/state", Some(&guest), None, None)).await.0, StatusCode::OK);
+        // (das Backup für die MuPiBox enthält Zugangsdaten: nichts für Gäste)
+        assert_eq!(send(&b, req("GET", "/api/backup/mupibox", Some(&guest), None, None)).await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(&b, post("/api/login-required", r#"{"required":true}"#)).await.0, StatusCode::OK);
         assert_eq!(send(&b, req("GET", "/api/state", Some(&guest), None, None)).await.0, StatusCode::UNAUTHORIZED);
         // Zurücksetzen
@@ -2326,7 +2376,7 @@ mod tests {
         }
         assert!(!b.dir.join("spotify-konto.json").exists());
         // Verbundenes Konto: der dauerhafte Zugang wird nie gezeigt und kommt nie ins Backup
-        let konto = crate::spotify_konto::Konto { refresh_token: "geheimer-zugang-123".into(), name: "Familie".into(), premium: true, scopes: String::new(), verbunden: 1 };
+        let konto = crate::spotify_konto::Konto { refresh_token: "geheimer-zugang-123".into(), name: "Familie".into(), premium: true, scopes: String::new(), verbunden: 1, abgelehnt: false };
         std::fs::write(b.dir.join("spotify-konto.json"), serde_json::to_vec(&konto).unwrap()).unwrap();
         let (_, _, info) = send(&b, req("GET", "/api/spotify", Some(&session), None, None)).await;
         assert!(info.contains("\"name\":\"Familie\"") && !info.contains("geheimer-zugang"));
@@ -2505,6 +2555,90 @@ mod tests {
         let csrf = serde_json::from_str::<Value>(&body).unwrap()["csrf"].as_str().unwrap().to_string();
         let huge = format!(r#"{{"items":[],"x":"{}"}}"#, "a".repeat(3 * 1024 * 1024));
         assert_eq!(send(&b, req("PUT", "/api/media", Some(&session), Some(&csrf), Some(&huge))).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Backup einer MuPiBox einspielen und eines für sie herunterladen: hin und zurück bleibt alles, wie es war
+    #[tokio::test]
+    async fn backup_from_and_for_a_mupibox() {
+        let mut b = test_box("mupibox");
+        let (session, csrf) = log_in(&b);
+        let laden = async |b: &Box_| {
+            let r = b.router.clone().oneshot(req("GET", "/api/backup/mupibox", Some(&session), None, None)).await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            assert!(r.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().contains("mupibox_config_backup_"));
+            axum::body::to_bytes(r.into_body(), 50_000_000).await.unwrap()
+        };
+        let einspielen = async |b: &Box_, zip: Vec<u8>, csrf: Option<&str>| {
+            let mut r = req("POST", "/api/restore/mupibox", Some(&session), csrf, None);
+            *r.body_mut() = Body::from(zip);
+            send(b, r).await
+        };
+        // ohne Anmeldung gibt es die Datei nicht (darin stehen Zugangsdaten)
+        assert_eq!(send(&b, req("GET", "/api/backup/mupibox", None, None, None)).await.0, StatusCode::UNAUTHORIZED);
+        let media = r#"{"items":[{"id":"a1","artist":"Bande","title":"Folge 1","category":"audiobook","cover":"","source":{"kind":"spotify","uri":"spotify:album:A1"}},{"id":"a2","artist":"","title":"Sender","category":"other","cover":"","source":{"kind":"radio","stream":"https://radio.example/1"}}]}"#;
+        std::fs::write(b.dir.join("media.json"), media).unwrap();
+        let set = r#"{"volume_max":45,"bt_auto":true,"diagnose_gefragt":true,"led":{"pin":12,"max":80,"min":5},"display":{"brightness":60}}"#;
+        assert_eq!(send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(set))).await.0, StatusCode::OK);
+        let keys = crate::spotify_search::Keys { client_id: "0123456789abcdef0123456789abcdef".into(), client_secret: "fedcba9876543210fedcba9876543210".into(), ..Default::default() };
+        std::fs::write(&b.web.config.spotify.search_file, serde_json::to_vec(&keys).unwrap()).unwrap();
+        let zip = laden(&b).await;
+        assert!(zip.starts_with(b"PK"));
+
+        // alles weg, dann einspielen: Einträge, Einstellungen und der Zugang zu Spotify sind wieder da
+        std::fs::write(b.dir.join("media.json"), r#"{"items":[]}"#).unwrap();
+        std::fs::remove_file(&b.web.config.spotify.search_file).unwrap();
+        assert_eq!(send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(r#"{"diagnose_gefragt":true}"#))).await.0, StatusCode::OK);
+        assert_eq!(einspielen(&b, zip.to_vec(), None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(einspielen(&b, b"kein zip".to_vec(), Some(&csrf)).await.0, StatusCode::BAD_REQUEST);
+        while b.remote.try_recv().is_ok() {}
+        let (status, _, body) = einspielen(&b, zip.to_vec(), Some(&csrf)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((v["items"].as_u64(), v["spotify"].as_str()), (Some(2), Some("neu")), "{body}");
+        let list = MediaList::load(&b.dir.join("media.json")).unwrap();
+        assert_eq!(list.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Folge 1", "Sender"]);
+        let (_, _, body) = send(&b, req("GET", "/api/settings", Some(&session), None, None)).await;
+        let s: ParentSettings = serde_json::from_str(&body).unwrap();
+        assert_eq!((s.volume_max, s.display.brightness, s.led.pin, s.diagnose_gefragt), (45, 60, 12, true));
+        assert!(!s.bt_auto, "das gibt es auf der MuPiBox nicht: bleibt, wie es hier ist");
+        let mut neu_geladen = false;
+        while let Ok(r) = b.remote.try_recv() {
+            neu_geladen |= matches!(r, Remote::Reload);
+        }
+        assert!(neu_geladen, "das Display zeigt gleich die neue Bibliothek");
+        // noch einmal: der Zugang der Box bleibt ihrer
+        let (_, _, body) = einspielen(&b, laden(&b).await.to_vec(), Some(&csrf)).await;
+        assert!(body.contains("\"spotify\":\"bleibt\""), "{body}");
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    #[tokio::test]
+    async fn conflicts_hidden_wifi_and_restart() {
+        let b = test_box("konflikte");
+        let (session, csrf) = log_in(&b);
+        let post = |path: &str, body: &str| req("POST", path, Some(&session), Some(&csrf), Some(body));
+        std::fs::write(b.dir.join("media.json"), r#"{"items":[{"id":"a1","artist":"Bande","title":"Folge 1","category":"audiobook","cover":"","source":{"kind":"spotify","uri":"spotify:album:A1"}}]}"#).unwrap();
+        std::fs::write(&b.web.config.spotify.sync_file, r#"{"from_playlists":["spotify:album:A1"]}"#).unwrap();
+        let konto = |tage: u64| format!(r#"{{"refresh_token":"erfunden","verbunden":{}}}"#, crate::spotify_konto::jetzt() - tage * 86_400);
+        std::fs::write(&b.web.config.spotify.konto_file, konto(170)).unwrap();
+        let info = async || serde_json::from_str::<Value>(&send(&b, req("GET", "/api/spotify", Some(&session), None, None)).await.2).unwrap();
+        let v = info().await;
+        assert_eq!((v["conflicts"][0]["title"].as_str(), v["konto"]["login"]["state"].as_str()), (Some("Folge 1"), Some("soon")), "{v}");
+        assert!(!v.to_string().contains("erfunden"), "der Zugang selbst geht nie an die Seite");
+        let start = async || serde_json::from_str::<Value>(&send(&b, req("GET", "/api/state", Some(&session), None, None)).await.2).unwrap()["spotify_login"].clone();
+        assert_eq!(start().await["state"], "soon");
+        std::fs::write(&b.web.config.spotify.konto_file, konto(10)).unwrap();
+        assert!(start().await.is_null(), "lange hin: kein Hinweis");
+        assert_eq!(send(&b, post("/api/spotify/sync/action", r#"{"action":"adopt","uri":"spotify:album:B"}"#)).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post("/api/spotify/sync/action", r#"{"action":"adopt","uri":"spotify:album:A1"}"#)).await.0, StatusCode::OK);
+        assert_eq!(MediaList::load(&b.dir.join("media.json")).unwrap().items[0].sync, crate::spotify_sync::MARK);
+        assert!(info().await["conflicts"].as_array().unwrap().is_empty());
+        // verstecktes Netz und neues Passwort gehen über „Verbinden“, dazu „WLAN neu starten“
+        assert_eq!(send(&b, post("/api/wifi/connect", r#"{"ssid":"Unsichtbar","password":"kurz","secured":true}"#)).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post("/api/wifi/connect", r#"{"ssid":"Unsichtbar","password":"erfunden1","secured":true}"#)).await.0, StatusCode::OK);
+        assert_eq!(send(&b, req("POST", "/api/wifi/restart", Some(&session), None, None)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(&b, post("/api/wifi/restart", "{}")).await.0, StatusCode::OK);
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 }

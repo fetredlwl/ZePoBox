@@ -154,7 +154,7 @@ fn base() -> Vec<UiMsg> {
         UiMsg::Parents(None),
         UiMsg::Busy(String::new()),
         UiMsg::Wps(0),
-        UiMsg::Output { field: false, state: 0 },
+        UiMsg::Output { field: false, state: 0, choosable: false, battery: None },
         UiMsg::Screen(Screen::Home),
     ]
 }
@@ -305,7 +305,16 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("neustart", vec![UiMsg::Goodbye(true, true), picture("eisenbahn", crate::bilder::Anlass::Neustart)]),
         ("update-laeuft", vec![UiMsg::Updating(true), picture("burg", crate::bilder::Anlass::Update)]),
         ("update-laeuft-ohne-bild", vec![UiMsg::Updating(true)]),
-        ("hoeren-mit-kopfhoerer", vec![UiMsg::Output { field: true, state: 1 }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
+        ("hoeren-mit-kopfhoerer", vec![UiMsg::Output { field: true, state: 1, choosable: true, battery: Some(80) }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
+        (
+            "player-zufall",
+            vec![
+                look(|d| d.player_back = "stop".into()),
+                UiMsg::Output { field: true, state: 1, choosable: false, battery: Some(10) },
+                UiMsg::Now(NowData { shuffle: Some(true), ..now("spotify") }),
+                UiMsg::Screen(Screen::Player),
+            ],
+        ),
         ("einstellungen", vec![UiMsg::SettingsTitle("Einstellungen: zepobox - 192.168.178.42".into()), UiMsg::Screen(Screen::Settings)]),
         ("ausschalten", vec![UiMsg::Screen(Screen::Settings)]),
         ("eltern-qr", vec![UiMsg::Screen(Screen::Settings), UiMsg::Parents(Some(crate::ui::LoginLink {

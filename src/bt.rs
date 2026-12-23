@@ -13,6 +13,8 @@ pub struct Device {
     pub mac: String,
     pub name: String,
     pub connected: bool,
+    /// Akku in Prozent, wenn das Gerät ihn meldet (nur verbunden)
+    pub battery: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -68,7 +70,7 @@ pub fn parse_devices(text: &str) -> Vec<Device> {
             continue;
         }
         if !out.iter().any(|d| d.mac == mac) {
-            out.push(Device { mac, name, connected: false });
+            out.push(Device { mac, name, ..Device::default() });
         }
     }
     out
@@ -77,6 +79,14 @@ pub fn parse_devices(text: &str) -> Vec<Device> {
 /// Wert einer Zeile „Schlüssel: Wert“ aus `bluetoothctl show` / `info`
 pub fn field(text: &str, key: &str) -> Option<String> {
     strip_ansi(text).lines().find_map(|l| l.trim().strip_prefix(key).and_then(|r| r.strip_prefix(':')).map(|v| v.trim().to_string()))
+}
+
+/// Akku aus `bluetoothctl info` („Battery Percentage: 0x50 (80)“). Viele Kopfhörer melden ihn in 10er-Schritten,
+/// manche gar nicht.
+pub fn battery(info: &str) -> Option<u8> {
+    let value = field(info, "Battery Percentage")?;
+    let percent = value.split_once('(')?.1.split(')').next()?.trim().parse::<u8>().ok()?;
+    (percent <= 100).then_some(percent)
 }
 
 #[derive(Clone)]
@@ -105,7 +115,7 @@ async fn run(args: &[&str], timeout: Duration) -> anyhow::Result<String> {
 
 impl Bt {
     pub fn new(simulated: bool) -> Bt {
-        let sim = SimBt { powered: true, paired: vec![Device { mac: "00:11:22:33:44:55".into(), name: "Beispiel-Kopfhörer".into(), connected: false }] };
+        let sim = SimBt { powered: true, paired: vec![Device { mac: "00:11:22:33:44:55".into(), name: "Beispiel-Kopfhörer".into(), ..Device::default() }] };
         Bt { simulated, sim: std::sync::Arc::new(std::sync::Mutex::new(sim)), parted: Default::default() }
     }
 
@@ -120,7 +130,11 @@ impl Bt {
     pub async fn status(&self) -> BtStatus {
         if self.simulated {
             let sim = self.sim.lock().expect("sim");
-            return BtStatus { powered: sim.powered, paired: if sim.powered { sim.paired.clone() } else { Vec::new() } };
+            let mut paired = if sim.powered { sim.paired.clone() } else { Vec::new() };
+            for d in &mut paired {
+                d.battery = d.connected.then_some(80);
+            }
+            return BtStatus { powered: sim.powered, paired };
         }
         let show = run(&["show"], Duration::from_secs(5)).await.unwrap_or_default();
         let powered = field(&show, "Powered").as_deref() == Some("yes");
@@ -128,6 +142,9 @@ impl Bt {
         let connected = parse_devices(&run(&["devices", "Connected"], Duration::from_secs(5)).await.unwrap_or_default());
         for d in &mut paired {
             d.connected = connected.iter().any(|c| c.mac == d.mac);
+            if d.connected {
+                d.battery = battery(&run(&["info", &d.mac], Duration::from_secs(5)).await.unwrap_or_default());
+            }
         }
         BtStatus { powered, paired }
     }
@@ -149,7 +166,7 @@ impl Bt {
         if self.simulated {
             tokio::time::sleep(Duration::from_secs(3)).await;
             let sim = self.sim.lock().expect("sim");
-            let found = vec![Device { mac: "66:77:88:99:AA:BB".into(), name: "Beispiel-Lautsprecher".into(), connected: false }];
+            let found = vec![Device { mac: "66:77:88:99:AA:BB".into(), name: "Beispiel-Lautsprecher".into(), ..Device::default() }];
             return Ok(found.into_iter().filter(|d| !sim.paired.iter().any(|p| p.mac == d.mac)).collect());
         }
         let _ = run(&["--timeout", "12", "scan", "on"], Duration::from_secs(20)).await;
@@ -174,7 +191,7 @@ impl Bt {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let mut sim = self.sim.lock().expect("sim");
             if !sim.paired.iter().any(|d| d.mac == mac) {
-                sim.paired.push(Device { mac: mac.into(), name: "Beispiel-Lautsprecher".into(), connected: true });
+                sim.paired.push(Device { mac: mac.into(), name: "Beispiel-Lautsprecher".into(), connected: true, battery: None });
             }
             return Ok(());
         }
@@ -249,5 +266,8 @@ mod tests {
         let show = "Controller AA:BB:CC:DD:EE:FF (public)\n\tName: box\n\tPowered: yes\n";
         assert_eq!(field(show, "Powered").as_deref(), Some("yes"));
         assert_eq!(field(show, "Pairable"), None);
+        assert_eq!(battery("Device 00:11:22:33:44:55 (public)\n\tConnected: yes\n\tBattery Percentage: 0x50 (80)\n"), Some(80));
+        assert_eq!(battery("\tBattery Percentage: 0xff (255)\n"), None);
+        assert_eq!(battery(show), None);
     }
 }

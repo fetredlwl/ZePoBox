@@ -31,7 +31,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
   const img = (src) => (src ? `<img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '')
   // (ein Bild, das nicht lädt, verschwindet: darunter liegt das Zeichen)
   const wireImages = (el) => $$('img', el).forEach((i) => i.addEventListener('error', () => i.remove(), { once: true }))
-  const spotifyKey = (item) => /^spotify:([a-z]+):([A-Za-z0-9]+)$/.exec(item?.source?.uri || '')
+  const spotifyKey = (item) => /^spotify:([a-z]+):([\w.%-]+)$/.exec(item?.source?.uri || '')
 
   // Was es schon gibt: Bibliothek, Abos, Vorrat der Suche am Display. Schlüssel: „album:…“, „artist:…“, „podcast:…“
   // (wie `ident` auf der Box: ein Feed ist mit http und https derselbe)
@@ -596,13 +596,21 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       <div class="field"><label for="l-url">Link</label><input class="input" id="l-url" type="url" inputmode="url" maxlength="2000" autocomplete="off" placeholder="https://open.spotify.com/album/…" enterkeyhint="go"></div>
       <div class="btns"><button class="btn primary" id="l-check">Prüfen</button></div>`,
       'wide',
-    ) + '<div id="l-form" class="wide-stack"></div>'
-    const check = async () => {
-      const b = $('#l-check', main)
+    ) + (know.spotify?.search
+      ? card(
+          'Spotify-Suche als Kachel',
+          `<p class="help tight">Eine Kachel mit einem festen Suchbegriff: Das Kind tippt sie an und sieht die gefundenen Alben (höchstens 100). Einschränken geht wie bei Spotify, zum Beispiel <b>artist:"…"</b> oder <b>album:"…"</b>.</p>
+      <div class="field"><label for="l-query">Suchbegriff</label><input class="input" id="l-query" maxlength="200" autocomplete="off" enterkeyhint="go"></div>
+      <div class="btns"><button class="btn" id="l-search">Prüfen</button></div>`,
+          'wide',
+        )
+      : '') + '<div id="l-form" class="wide-stack"></div>'
+    const check = async (query) => {
+      const b = $(query ? '#l-search' : '#l-check', main)
       if (b.disabled) return
       b.disabled = true
       b.textContent = 'Prüfe …'
-      const r = await api('/api/media/resolve', { method: 'POST', body: { link: $('#l-url', main).value } })
+      const r = await api('/api/media/resolve', { method: 'POST', body: query ? { query } : { link: $('#l-url', main).value } })
       b.disabled = false
       b.textContent = 'Prüfen'
       const box = $('#l-form', main)
@@ -613,8 +621,8 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       if (know.items.has(keyOf(h.source))) return (box.innerHTML = note(`„${esc(h.title)}“ ist schon in der Bibliothek.`))
       const item = { id: newId(), artist: '', title: h.title || '', category: h.category || search.cat, cover: h.cover || '', source: h.source }
       const key = keyOf(h.source)
-      const pool = h.source.kind === 'radio' ? '' : poolButton(key)
-      box.innerHTML = card('Gefunden', `${itemForm(item)}<div class="btns">${pool}<button class="btn primary" id="l-add">${icon('plus', 18)}Hinzufügen</button></div>${pool ? poolHelp(key) : ''}`)
+      const pool = query || h.source.kind === 'radio' ? '' : poolButton(key)
+      box.innerHTML = card(query ? `Gefunden: ${h.count} ${h.count === 1 ? 'Album' : 'Alben'}` : 'Gefunden', `${query ? '<p class="help tight">Bitte noch einen Namen für die Kachel eingeben.</p>' : ''}${itemForm(item)}<div class="btns">${pool}<button class="btn primary" id="l-add">${icon('plus', 18)}Hinzufügen</button></div>${pool ? poolHelp(key) : ''}`)
       wireSeg(box)
       const p = $('[data-pool]', box)
       if (p)
@@ -636,7 +644,16 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       }
       box.scrollIntoView({ block: 'nearest' })
     }
-    $('#l-check', main).onclick = check
+    $('#l-check', main).onclick = () => check()
+    const search = () => {
+      const q = $('#l-query', main).value.trim()
+      if (q.length < 2) return toast('Bitte einen Suchbegriff eingeben.', 'info')
+      check(q)
+    }
+    if ($('#l-search', main)) {
+      $('#l-search', main).onclick = search
+      $('#l-query', main).onkeydown = (e) => e.key === 'Enter' && search()
+    }
     $('#l-url', main).onkeydown = (e) => e.key === 'Enter' && check()
   }
 
@@ -672,7 +689,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       }
     return [...all.values()].sort((a, b) => byName(a.artist, b.artist))
   }
-  const WHAT = { album: 'Album', playlist: 'Playlist', show: 'Podcast', audiobook: 'Hörbuch', track: 'Titel', episode: 'Folge' }
+  const WHAT = { album: 'Album', playlist: 'Playlist', show: 'Podcast', audiobook: 'Hörbuch', track: 'Titel', episode: 'Folge', search: 'Suche' }
   function sub(g) {
     if (!g.items.length) return 'Abo · noch keine Folgen · Spotify · Smart-Sync'
     const first = g.items[0]

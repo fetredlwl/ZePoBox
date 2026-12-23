@@ -214,6 +214,15 @@ mod erfunden {
                     "shows": page(vec![json!({"type":"show","id":"Show1","uri":"spotify:show:Show1","name":"Erfundenes Wissen","publisher":"Testfunk","explicit":false,"images":[]})], offset, limit),
                 })
             }
+            ("GET", ["shows", id]) => json!({"type":"show","id":id,"uri":format!("spotify:show:{id}"),"name":"Erfundenes Wissen","images":[]}),
+            ("GET", ["shows", id, "episodes"]) => page(
+                (1..=23)
+                    .rev()
+                    .map(|n| json!({"type":"episode","id":format!("{id}Folge{n}"),"name":format!("Wissen {n}"),"release_date":format!("2026-03-{n:02}"),"duration_ms":600_000,"images":[]}))
+                    .collect(),
+                offset,
+                limit.min(10),
+            ),
             ("GET", ["artists", id]) => artist(id),
             ("GET", ["artists", id, "albums"]) => page((1..=14).map(|n| album(id, n)).collect(), offset, limit),
             ("GET", ["albums", id]) => {

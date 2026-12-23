@@ -104,6 +104,7 @@ pub fn look(d: &crate::config::DisplayConfig, speech: bool) -> Look {
         },
         header_band: d.header_band,
         player_panel: d.player_panel,
+        player_stops: d.player_back == "stop",
         list_hold: Duration::from_millis(u64::from(d.list_hold) * 100),
         settings_hold: Duration::from_millis(u64::from(d.settings_hold) * 100),
         parents_title: texts.parents_title,
@@ -144,6 +145,8 @@ pub struct App {
     /// Wohin der Knopf im Player zurückführt
     player_back: Screen,
     current: Option<Current>,
+    /// Was über Spotify läuft, spielt in zufälliger Reihenfolge
+    shuffle: bool,
     now: NowPlaying,
     now_at: Instant,
     volume: u8,
@@ -274,6 +277,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         screen: Screen::Home,
         player_back: Screen::Home,
         current: None,
+        shuffle: false,
         now: NowPlaying::default(),
         now_at: Instant::now(),
         sleep: None,
@@ -370,6 +374,7 @@ impl App {
         self.ui.send(UiMsg::Volume(self.volume));
         self.ui.send(UiMsg::BoxName(self.config.device_name.clone()));
         self.push_look();
+        self.mpv.send(MpvCmd::Loudness(self.config.volume.loudness.clone()));
         self.start_category();
         self.artist_tiles();
         self.build_home();
@@ -482,9 +487,9 @@ impl App {
         let mut entries = Vec::new();
         for id in &artist.items {
             let Some(item) = self.media.item(id) else { continue };
-            if self.is_artist_tile(item) {
+            if self.is_album_tile(item) {
                 entries.extend(self.shown_albums(item).into_iter().map(Entry::Item));
-            } else if item.source.has_episodes() {
+            } else if self.has_episodes(item) {
                 entries.extend(self.shown_episodes(id).into_iter().map(|i| Entry::Episode(id.clone(), i)));
             } else {
                 entries.push(Entry::Item(id.clone()));
@@ -497,6 +502,12 @@ impl App {
         self.list_back = from;
         for id in &artist.items {
             if let Some(item) = self.media.item(id).cloned()
+                && self.opens(&item)
+                && matches!(self.shows.get(id), Some(Some(s)) if s.gemerkt)
+            {
+                // (die gemerkte Liste steht schon da, im Hintergrund kommt vielleicht eine frische)
+                self.load_show(&item);
+            } else if let Some(item) = self.media.item(id).cloned()
                 && self.opens(&item)
                 && !matches!(self.shows.get(id), Some(Some(_)))
             {
@@ -543,16 +554,21 @@ impl App {
     }
 
     fn load_show(&self, item: &MediaItem) {
-        if item.source.artist_id().is_some() {
+        if crate::kuenstler::Woher::von(&item.source).is_some() {
             return self.load_albums_of(item);
         }
+        let keys = crate::spotify_search::load(&self.config.spotify.search_file);
         let (http, cache, tx, item_id, source) =
             (self.http.clone(), self.config.cache_dir.clone(), self.internal.clone(), item.id.clone(), item.source.clone());
         tokio::spawn(async move {
             let result = match &source {
                 Source::Podcast { feed } => episodes::load_podcast(&http, feed, &cache).await,
                 Source::Ard { show } => episodes::load_ard(&http, show, &cache).await,
-                _ => return,
+                Source::Spotify { .. } => match (source.show_id(), keys) {
+                    (Some(id), Some(keys)) => episodes::load_spotify(&http, &keys, id, &cache).await,
+                    _ => return,
+                },
+                Source::Radio { .. } => return,
             };
             let _ = tx.send(Internal::ShowLoaded { item: item_id, result: result.map_err(|e| format!("{e:#}")) });
         });
@@ -649,6 +665,8 @@ impl App {
             tracks: if current.list { self.now.tracks.clone() } else { Vec::new() },
             track_index: index,
             can_skip: current.engine == EngineKind::Spotify && current.list,
+            // (wie im Fork: nicht bei Hörspielen, da zählt die Reihenfolge)
+            shuffle: (current.engine == EngineKind::Spotify && current.list && item.as_ref().is_some_and(|i| i.category != "audiobook")).then_some(self.shuffle),
         };
         self.ui.send(UiMsg::Now(data));
     }
@@ -738,6 +756,7 @@ impl App {
                             duration: r.duration_ms / 1000,
                             url: r.episode_url.clone(),
                             image: r.episode_image.clone(),
+                            ..Episode::default()
                         };
                         if episode.url.is_empty() {
                             return;
@@ -762,6 +781,10 @@ impl App {
             Command::Back => match self.screen {
                 Screen::Player => {
                     let back = if self.player_back == Screen::List && self.list.is_none() { Screen::Home } else { self.player_back };
+                    // („Zurück im Player: Beenden“)
+                    if self.config.display.player_back == "stop" {
+                        self.stop_playing();
+                    }
                     self.go(back);
                 }
                 Screen::WifiForm => {
@@ -781,17 +804,8 @@ impl App {
                     self.go(Screen::Player);
                 }
             }
-            Command::Stop => {
-                self.save_progress(true);
-                match self.current.as_ref().map(|c| c.engine) {
-                    Some(EngineKind::Spotify) => self.spotify.send(SpotifyCmd::Pause),
-                    Some(EngineKind::Mpv) => self.mpv.send(MpvCmd::Stop),
-                    None => {}
-                }
-                self.current = None;
-                self.now = NowPlaying::default();
-                self.push_now();
-            }
+            Command::Stop => self.stop_playing(),
+            Command::Shuffle => self.toggle_shuffle(),
             Command::TogglePlay => self.toggle_play(),
             Command::Next => {
                 if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
@@ -823,7 +837,7 @@ impl App {
                 }
                 self.set_muted(false).await;
                 let v = i32::from(self.volume) + steps * i32::from(self.config.volume.step);
-                self.volume = v.clamp(0, i32::from(self.config.volume.max)) as u8;
+                self.volume = v.clamp(0, i32::from(self.volume_cap())) as u8;
                 self.ui.send(UiMsg::Volume(self.volume));
                 system::set_volume(self.volume, self.config.simulate).await;
             }
@@ -872,9 +886,15 @@ impl App {
         self.publish();
     }
 
+    /// Höchstlautstärke jetzt: über Bluetooth die eigene Grenze für Kopfhörer, wenn die Eltern eine gesetzt haben
+    fn volume_cap(&self) -> u8 {
+        let bluetooth = self.settings.bt.paired.iter().any(|d| d.connected);
+        self.config.volume.bt_max.filter(|_| bluetooth).unwrap_or(self.config.volume.max)
+    }
+
     /// Lautstärke am Ausgang setzen (nach einem Wechsel des Ausgangs, nach neuen Einstellungen)
     async fn apply_volume(&mut self) {
-        self.volume = self.volume.min(self.config.volume.max);
+        self.volume = self.volume.min(self.volume_cap());
         system::set_volume(self.volume, self.config.simulate).await;
         // (auch am neuen Ausgang: stumm bleibt stumm)
         system::set_muted(self.muted, self.config.simulate).await;
@@ -900,14 +920,15 @@ impl App {
         });
         match r {
             Remote::Play(id) => {
-                if self.media.item(&id).is_some_and(|i| self.is_artist_tile(i)) {
+                if self.media.item(&id).is_some_and(|i| self.opens(i)) {
                     if let Err(e) = self.play_any(&id) {
                         self.popup(&e);
                     }
-                } else if self.media.item(&id).is_some_and(|i| !i.source.has_episodes()) {
+                } else if self.media.item(&id).is_some() {
                     self.play_item(&id, true, Screen::Home);
                 }
             }
+            Remote::PlayEpisode { item, show, episode } => self.play_episode(&item, *episode, show, Screen::Home),
             Remote::TogglePlay => self.toggle_play(),
             Remote::Say(text) => self.speak(ansagen::Kind::Parents, text),
             Remote::Stop => self.stop_remote(),
@@ -998,6 +1019,27 @@ impl App {
 
     /// Stopp von der Eltern-Seite oder aus Home Assistant
     fn stop_remote(&mut self) {
+        self.stop_playing();
+        if self.screen == Screen::Player {
+            self.go(Screen::Home);
+        }
+    }
+
+    /// Zufall-Knopf im Player. Gemerkt wird es am Eintrag der Bibliothek (nicht an einem Album einer Künstler-Kachel)
+    fn toggle_shuffle(&mut self) {
+        let Some(c) = self.current.clone().filter(|c| c.engine == EngineKind::Spotify && c.list) else { return };
+        self.shuffle = !self.shuffle;
+        self.spotify.send(SpotifyCmd::Shuffle(self.shuffle));
+        self.push_now();
+        let on = self.shuffle;
+        if let Some(item) = self.media.items.iter_mut().find(|i| i.id == c.item) {
+            item.options.shuffle = on;
+            let suche = self.suche.clone();
+            tokio::spawn(async move { suche.remember_shuffle(&c.item, on).await });
+        }
+    }
+
+    fn stop_playing(&mut self) {
         self.save_progress(true);
         match self.current.as_ref().map(|c| c.engine) {
             Some(EngineKind::Spotify) => self.spotify.send(SpotifyCmd::Pause),
@@ -1007,9 +1049,6 @@ impl App {
         self.current = None;
         self.now = NowPlaying::default();
         self.push_now();
-        if self.screen == Screen::Player {
-            self.go(Screen::Home);
-        }
     }
 
     /// Steuerung aus Home Assistant; Err sagt, warum es gerade nicht geht (nie ein falsches „geklappt“)
@@ -1095,7 +1134,7 @@ impl App {
         let Some(item) = self.media.item(id).cloned() else {
             return Err("This entry is no longer in the library".into());
         };
-        if item.source.has_episodes() {
+        if self.has_episodes(&item) {
             if let Some(r) = self.state.resume.get(id).cloned()
                 && let Some(episode_id) = r.episode.clone()
                 && !r.episode_url.is_empty()
@@ -1108,6 +1147,7 @@ impl App {
                     duration: r.duration_ms / 1000,
                     url: r.episode_url.clone(),
                     image: r.episode_image.clone(),
+                    ..Episode::default()
                 };
                 self.play_episode(id, episode, item.title.clone(), Screen::Home);
                 return Ok(());
@@ -1127,7 +1167,7 @@ impl App {
         {
             return Err(problem.replace('\n', " "));
         }
-        if self.is_artist_tile(&item) {
+        if self.is_album_tile(&item) {
             if !self.play_artist(&item) {
                 self.pending_play = Some(id.to_string());
                 self.load_show(&item);
@@ -1142,12 +1182,15 @@ impl App {
     async fn reload(&mut self) {
         let tab = self.categories().get(self.category).copied();
         self.config.apply_parent_settings();
+        crate::led::anschluss_merken(&self.config.led_pin_file(), self.config.led.pin, self.config.simulate);
         let d = &self.config.display;
         if (&self.pictures.start, &self.pictures.wartung) != (&d.start_picture, &d.maintenance_picture) {
             (self.pictures.start, self.pictures.wartung) = (d.start_picture.clone(), d.maintenance_picture.clone());
             self.prepare_picture(Duration::ZERO);
         }
         self.push_look();
+        self.push_output();
+        self.mpv.send(MpvCmd::Loudness(self.config.volume.loudness.clone()));
         self.apply_volume().await;
         match MediaList::load(&self.config.media_file()) {
             Ok(media) => self.media = MediaList { extra: std::mem::take(&mut self.media.extra), ..media },
@@ -1242,7 +1285,7 @@ impl App {
             duration_ms: self.now.duration_ms,
             live: self.current.as_ref().is_some_and(|c| c.live),
             volume: self.volume,
-            volume_max: self.config.volume.max,
+            volume_max: self.volume_cap(),
             muted: self.muted,
             sleep_left: self.sleep.as_ref().map(|s| s.until.saturating_duration_since(Instant::now()).as_secs().max(1)).unwrap_or(0),
             spotify: spotify.into(),
@@ -1250,6 +1293,7 @@ impl App {
             ssid: self.settings.net.ssid.clone(),
             ip: self.settings.net.ip.clone(),
             headphones: self.settings.bt.paired.iter().find(|d| d.connected).map(|d| d.name.clone()).unwrap_or_default(),
+            headphones_battery: self.settings.bt.paired.iter().find(|d| d.connected).and_then(|d| d.battery),
             source: self
                 .current
                 .as_ref()
@@ -1310,12 +1354,17 @@ impl App {
                     self.popup(&text);
                     return;
                 }
+                if item.source.search_term().is_some() {
+                    self.popup("Die Spotify-Suche ist nicht eingerichtet.\nDas machen die Eltern.");
+                    return;
+                }
                 self.save_progress(true);
                 self.mpv.send(MpvCmd::Stop);
                 let list = uri.starts_with("spotify:album:") || uri.starts_with("spotify:playlist:");
                 let r = if resume { self.state.resume.get(&item.id).cloned().unwrap_or_default() } else { Resume::default() };
                 // (in zufälliger Reihenfolge gibt es keine Stelle, an der es weitergeht)
                 let shuffle = list && item.options.shuffle;
+                self.shuffle = shuffle;
                 let (track, position_ms) = if shuffle { (0, 0) } else { (if list { r.track } else { 0 }, r.position_ms) };
                 self.spotify.send(SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle });
                 self.begin(Current { item: item.id.clone(), engine: EngineKind::Spotify, episode: None, show_title: String::new(), live: false, list }, from);
@@ -1342,11 +1391,25 @@ impl App {
             self.go(Screen::Player);
             return;
         }
+        let spotify = episode.url.starts_with("spotify:");
+        if spotify && let Some(text) = self.spotify_problem() {
+            self.popup(&text);
+            return;
+        }
         self.save_progress(true);
-        self.pause_spotify_if_current();
         // eine angefangene Folge läuft weiter
         let start_ms = self.episode_start(item_id, &episode.id);
-        self.mpv.send(MpvCmd::Play { url: episode.url.clone(), title: episode.title.clone(), subtitle: show_title.clone(), start_ms, live: false });
+        if spotify {
+            self.mpv.send(MpvCmd::Stop);
+            self.shuffle = false;
+            self.spotify.send(SpotifyCmd::Play { uri: episode.url.clone(), track: 0, position_ms: start_ms, shuffle: false });
+            let current = Current { item: item_id.to_string(), engine: EngineKind::Spotify, episode: Some(episode), show_title, live: false, list: false };
+            return self.begin(current, from);
+        }
+        self.pause_spotify_if_current();
+        // (liegt sie auf der Karte, spielt die Datei – mit und ohne Internet)
+        let url = self.suche.offline.datei(&episode.url).map_or_else(|| episode.url.clone(), |p| p.to_string_lossy().into_owned());
+        self.mpv.send(MpvCmd::Play { url, title: episode.title.clone(), subtitle: show_title.clone(), start_ms, live: false });
         self.begin(
             Current { item: item_id.to_string(), engine: EngineKind::Mpv, episode: Some(episode), show_title, live: false, list: false },
             from,
@@ -1423,6 +1486,11 @@ impl App {
         self.speech_leaves_music();
         match (current.engine, playing) {
             (EngineKind::Spotify, true) => self.spotify.send(SpotifyCmd::Pause),
+            (EngineKind::Spotify, false) if self.now.status == Status::Idle && current.episode.is_some() => {
+                if let Some(e) = current.episode {
+                    self.play_episode(&current.item, e, current.show_title, self.player_back);
+                }
+            }
             (EngineKind::Spotify, false) => self.spotify.send(SpotifyCmd::Resume),
             (EngineKind::Mpv, true) => self.mpv.send(MpvCmd::Pause),
             (EngineKind::Mpv, false) if self.now.status == Status::Idle => {
@@ -1562,7 +1630,7 @@ impl App {
         let failed = empty && artist.items.iter().filter_map(|id| self.media.item(id)).all(|i| !self.opens(i) || self.list_loaded(i));
         if failed && self.screen == Screen::List {
             self.go(self.list_back);
-            let what = if self.media.item(item).is_some_and(|i| i.source.artist_id().is_some()) { "Alben" } else { "Folgen" };
+            let what = if self.media.item(item).is_some_and(|i| crate::kuenstler::Woher::von(&i.source).is_some()) { "Alben" } else { "Folgen" };
             self.popup(&format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"));
         }
     }
@@ -1574,9 +1642,16 @@ impl App {
             return;
         }
         let (http, cache, tx, simulate) = (self.http.clone(), self.config.cache_dir.clone(), self.internal.clone(), self.config.simulate);
+        let keys = crate::spotify_search::load(&self.config.spotify.search_file);
         tokio::spawn(async move {
             for item in todo {
+                if let (Some(id), Some(keys)) = (item.source.show_id(), &keys) {
+                    let result = episodes::load_spotify(&http, keys, id, &cache).await;
+                    let _ = tx.send(Internal::ShowLoaded { item: item.id.clone(), result: result.map_err(|e| format!("{e:#}")) });
+                    continue;
+                }
                 match &item.source {
+                    _ if item.source.search_term().is_some() => {}
                     Source::Podcast { feed } => {
                         let result = episodes::load_podcast(&http, feed, &cache).await;
                         let _ = tx.send(Internal::ShowLoaded { item: item.id.clone(), result: result.map_err(|e| format!("{e:#}")) });
@@ -1605,14 +1680,16 @@ impl App {
             return;
         }
         let episode = c.episode.clone();
+        // (bei Zufall gibt es keine Stelle, an der es weitergeht)
+        let mixed = self.shuffle && c.engine == EngineKind::Spotify;
         let resume = Resume {
-            track: self.now.track_index.unwrap_or(0),
+            track: if mixed { 0 } else { self.now.track_index.unwrap_or(0) },
             episode: episode.as_ref().map(|e| e.id.clone()),
             episode_title: episode.as_ref().map(|e| e.title.clone()).unwrap_or_default(),
             episode_url: episode.as_ref().map(|e| e.url.clone()).unwrap_or_default(),
             episode_image: episode.as_ref().map(|e| e.image.clone()).unwrap_or_default(),
             duration_ms: if episode.is_some() { self.now.duration_ms } else { 0 },
-            position_ms: self.position_now(),
+            position_ms: if mixed { 0 } else { self.position_now() },
             updated: 0,
         };
         let item = c.item.clone();
@@ -1649,6 +1726,7 @@ impl App {
         self.display_on = on;
         self.brightness = self.brightness_now();
         system::set_backlight(on, self.brightness, self.config.simulate);
+        crate::led::display(on);
         self.ui.send(UiMsg::DisplayOff(!on));
     }
 
@@ -1762,7 +1840,7 @@ impl App {
         // Hörschutz für Kopfhörer, die ihre Lautstärke selbst an der Box stellen (absolute Lautstärke)
         if self.settings.bt.paired.iter().any(|d| d.connected) && self.last_volume_guard.elapsed() >= Duration::from_secs(3) {
             self.last_volume_guard = Instant::now();
-            let (max, volume, sim) = (self.config.volume.max, self.volume, self.config.simulate);
+            let (max, volume, sim) = (self.volume_cap(), self.volume, self.config.simulate);
             tokio::spawn(async move {
                 if let Some(now) = system::get_volume(sim).await
                     && now > max

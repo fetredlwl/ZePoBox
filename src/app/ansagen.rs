@@ -217,9 +217,9 @@ mod tests {
         let app = &mut p.app;
         let now = crate::state::now_secs();
         let day = 86_400;
-        let ep = |n: u64, published: u64| Episode { id: format!("e{n}"), title: format!("Folge {n}"), date: String::new(), published, duration: 100, url: "https://x.example/1".into(), image: String::new() };
+        let ep = |n: u64, published: u64| Episode { id: format!("e{n}"), title: format!("Folge {n}"), date: String::new(), published, duration: 100, url: "https://x.example/1".into(), ..Default::default() };
         let episodes = vec![ep(12, now - day), ep(11, now - 9 * day), ep(2, now - 40 * day), ep(1, now - 50 * day)];
-        app.shows.insert("a1".into(), Some(Show { title: "Lumi".into(), image: String::new(), episodes: episodes.clone() }));
+        app.shows.insert("a1".into(), Some(Show { title: "Lumi".into(), image: String::new(), episodes: episodes.clone(), gemerkt: false }));
         // neu ist nur, was nach dem Hinzufügen erschien und jung genug ist
         assert!(!app.has_new_episode(&["a1".into()]), "noch nie gesehen");
         app.state.shows_since.insert("a1".into(), now - 20 * day);

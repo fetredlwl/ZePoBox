@@ -83,6 +83,14 @@ impl App {
         let Some(Some(show)) = self.shows.get(item) else { return Vec::new() };
         let options = self.media.item(item).map(|i| i.options.clone()).unwrap_or_default();
         let mut picked: Vec<usize> = options.pick_range(show.episodes.len()).collect();
+        // Ohne Internet nur die Folgen auf der Karte (gibt es keine: alle, wie sonst)
+        let offline = show.gemerkt || (!self.config.simulate && self.settings.net_known && self.settings.net.ip.is_empty());
+        if offline {
+            let da: Vec<usize> = (0..show.episodes.len()).filter(|i| self.suche.offline.datei(&show.episodes[*i].url).is_some()).collect();
+            if !da.is_empty() {
+                picked = da;
+            }
+        }
         match options.sorting.as_str() {
             "old" => picked.reverse(),
             "az" => picked.sort_by_cached_key(|i| crate::media::sort_key(&show.episodes[*i].title)),

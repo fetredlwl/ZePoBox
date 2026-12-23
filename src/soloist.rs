@@ -771,6 +771,12 @@ impl Session {
                 let Some(uri) = self.context_uri.clone() else { return vec![] };
                 self.on_command(SpotifyCmd::Play { uri, track: n, position_ms: 0, shuffle: false })
             }
+            SpotifyCmd::Shuffle(on) => {
+                self.shuffle = on;
+                // (danach stehen die Titel in anderer Reihenfolge an)
+                self.queue_requested = true;
+                vec![cmd_with("set_shuffle", "enabled", json!(on)), cmd_with("get_queue", "limit", json!(0))]
+            }
             SpotifyCmd::Duck(true) => {
                 // (beim Weiterhören ist es ohnehin noch still)
                 if self.resume.is_some() || self.duck_from.is_some() || self.volume < 30 {

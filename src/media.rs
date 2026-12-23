@@ -64,6 +64,13 @@ pub struct Options {
     /// Welche Folgen das Display zeigt: `newest:N`, `oldest:N` oder `span:A-B` (0 = die neueste); leer: alle
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pick: String,
+    /// So viele der neuesten Folgen bleiben auf der Karte, zum Hören ohne Internet (Podcast, ARD; höchstens 50)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub offline: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 impl Options {
@@ -83,22 +90,30 @@ impl Options {
                 let (a, b) = (num(a)?, num(b)?);
                 Some(('s', a.min(b), a.max(b)))
             }
+            // (aus einer älteren MuPiBox: gezählt ab der ältesten Folge, 1 = die älteste)
+            "range" => {
+                let (a, b) = rest.split_once('-')?;
+                let (a, b) = (num(a)?, num(b)?);
+                Some(('r', a.min(b), a.max(b)))
+            }
             _ => None,
         }
     }
 
+    /// `range` gibt es nur aus einer MuPiBox
     pub fn pick_range(&self, total: usize) -> std::ops::Range<usize> {
         match self.parse_pick() {
             Some(('n', n, _)) => 0..n.min(total),
             Some(('o', n, _)) => total.saturating_sub(n)..total,
             Some(('s', a, b)) => a.min(total)..(b + 1).min(total),
+            Some(('r', a, b)) => total.saturating_sub(b)..(total + 1).saturating_sub(a.max(1)),
             _ => 0..total,
         }
     }
 
     /// Von der Eltern-Seite: nur, was die Box versteht
     pub fn valid(&self) -> bool {
-        ["", "new", "old", "az", "za"].contains(&self.sorting.as_str()) && (self.pick.is_empty() || self.parse_pick().is_some())
+        ["", "new", "old", "az", "za"].contains(&self.sorting.as_str()) && (self.pick.is_empty() || self.parse_pick().is_some()) && usize::from(self.offline) <= crate::offline::MAX_BEHALTEN
     }
 }
 
@@ -117,7 +132,8 @@ pub struct Kid {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Source {
-    /// Spotify-Album, -Playlist, -Titel oder -Folge (`spotify:album:…`), abgespielt von Soloist
+    /// Spotify-Album, -Playlist, -Titel oder -Folge (`spotify:album:…`), abgespielt von Soloist. Kacheln, die sich
+    /// öffnen: Künstler (`artist`), Podcast (`show`) und ein fester Suchbegriff (`spotify:search:Wort%20Wort`)
     Spotify { uri: String },
     /// Podcast-Feed (RSS): Internet-Adresse oder, für Tests, ein Pfad
     Podcast { feed: String },
@@ -141,6 +157,35 @@ impl Source {
         }
     }
 
+    /// Kachel eines Spotify-Podcasts: seine Nummer
+    pub fn show_id(&self) -> Option<&str> {
+        match self {
+            Source::Spotify { uri } => uri.strip_prefix("spotify:show:"),
+            _ => None,
+        }
+    }
+
+    /// Kachel mit einem festen Suchbegriff bei Spotify
+    pub fn search_term(&self) -> Option<String> {
+        match self {
+            Source::Spotify { uri } => search_term_of(uri),
+            _ => None,
+        }
+    }
+
+    /// Adresse zu einem Suchbegriff (None: zu kurz oder zu lang)
+    pub fn search_uri(term: &str) -> Option<String> {
+        let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !(2..=200).contains(&term.chars().count()) || term.chars().any(char::is_control) {
+            return None;
+        }
+        let mut uri = String::from("spotify:search:");
+        for b in term.bytes() {
+            if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { uri.push(b as char) } else { uri.push_str(&format!("%{b:02X}")) }
+        }
+        Some(uri)
+    }
+
     /// Woran die Box dieselbe Sache wiedererkennt (`album:<Nummer>`, `podcast:<Adresse ohne http>`, …)
     pub fn ident(&self) -> String {
         match self {
@@ -150,6 +195,22 @@ impl Source {
             Source::Radio { stream } => format!("radio:{}", without_scheme(stream)),
         }
     }
+}
+
+/// Der Suchbegriff aus `spotify:search:…`, nur genau so geschrieben, wie `search_uri` ihn schreibt
+fn search_term_of(uri: &str) -> Option<String> {
+    let text = uri.strip_prefix("spotify:search:").filter(|t| t.len() <= 2500)?;
+    let (mut out, mut bytes) = (Vec::new(), text.bytes());
+    while let Some(b) = bytes.next() {
+        out.push(if b == b'%' {
+            let hex = |b: u8| (b as char).to_digit(16);
+            (hex(bytes.next()?)? * 16 + hex(bytes.next()?)?) as u8
+        } else {
+            b
+        });
+    }
+    let term = String::from_utf8(out).ok()?;
+    (Source::search_uri(&term).as_deref() == Some(uri)).then_some(term)
 }
 
 /// Adresse ohne `https://`: ein Feed ist mit http und https derselbe
@@ -296,6 +357,18 @@ mod tests {
         assert_eq!(artists[0].name, "Äffchen");
         assert_eq!(artists[1].items, vec!["1", "2"]);
         assert!(list.artists("other")[0].standalone);
+    }
+
+    #[test]
+    fn search_tile() {
+        let uri = Source::search_uri("  Bär & Co:  artist:\"X\" ").unwrap();
+        assert_eq!(uri, "spotify:search:B%C3%A4r%20%26%20Co%3A%20artist%3A%22X%22");
+        assert_eq!(Source::Spotify { uri }.search_term().as_deref(), Some("Bär & Co: artist:\"X\""));
+        for bad in ["spotify:search:", "spotify:search:a", "spotify:search:a b", "spotify:search:%zz", "spotify:search:ab%2", "spotify:search:%ff%ff", "spotify:album:ab"] {
+            assert_eq!(Source::Spotify { uri: bad.into() }.search_term(), None, "{bad}");
+        }
+        assert!(Source::search_uri("a").is_none() && Source::search_uri(&"x".repeat(201)).is_none());
+        assert_eq!(Source::Spotify { uri: "spotify:show:S1".into() }.show_id(), Some("S1"));
     }
 
     #[test]

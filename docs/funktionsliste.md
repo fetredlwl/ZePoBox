@@ -21,13 +21,15 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Albumliste eines Künstlers, Folgen eines Podcasts mit Fortschritt | ✅ | auch für einen ganzen Spotify-Künstler als eine Kachel: seine Alben von A bis Z, gemerkt auf der Karte, höchstens alle 6 Stunden aufgefrischt (braucht die Spotify-Suche; ohne sie spielt die Kachel gleich los) |
 | Cover | ✅ | bis zu 2000 auf der SD-Karte wie im Fork, bleiben über Neustart und Update; Laden, Verkleinern und Auspacken laufen neben der Bedienung, zuerst die sichtbaren |
 | Player: Cover, Zeit, leiser/Pause/lauter, Titel zurück/vor, spulen | ✅ | spulen ±30 s |
+| Zufall-Knopf im Player, Zurück im Player (weiterspielen oder beenden) | ✅ | wie im Fork |
+| Podcast-Folgen auf der Box speichern | ✅ | die neuesten von selbst oder einzelne; ohne Netz zeigt der Ordner nur sie. Nur Podcasts und ARD-Folgen, die das Speichern erlauben |
 | Titelliste („3 / 8“) | ✅ | Namen aus Soloists Warteschlange, auf der Box zu prüfen |
 | „Läuft gerade“ mit Stopp | ✅ | |
 | Einstellungen (lange auf WLAN drücken): Netzwerk, Bluetooth, Neustart/Ausschalten, Eltern-WebApp | ✅ | Kacheln pixelgleich zum Handbuch-Bild |
 | WLAN: Netze in Reichweite, verbinden mit Passwort (Bildschirmtastatur), gespeicherte löschen, Adresse der Box | ✅ | über NetworkManager (`nmcli`); feste IP/zwei Adapter/LAN entfallen (die neue Box hat nur WLAN) |
 | WLAN per WPS-Taste am Router | ✅ | neu: Knopf „WPS“ auf der WLAN-Seite und im Einrichtungsassistenten, 2 Minuten warten; nur Push-Button (keine PIN); geht nicht mit reinem WPA3; auf der Box noch zu prüfen |
 | Bluetooth: an/aus, gekoppelte Geräte, suchen, koppeln, entfernen | ✅ | über BlueZ (`bluetoothctl`) |
-| „Hören mit“: Lautsprecher oder Kopfhörer | ✅ | Feld im Player wie im Fork; mit Kopfhörer gilt der Hörschutz (Maximum) alle 3 s |
+| „Hören mit“: Lautsprecher oder Kopfhörer | ✅ | Feld im Player wie im Fork, abschaltbar; mit Akkustand, wenn der Kopfhörer ihn meldet; mit Kopfhörer gilt der Hörschutz (Maximum, auf Wunsch ein eigenes) alle 3 s |
 | Eltern-WebApp: Adresse und QR-Code am Display | ✅ | QR-Code öffnet die Eltern-Seite mit Einmal-Anmeldung (besser als Abtippen); für Handys ohne QR-Scanner Adresse und 6-stelliger Code (gilt einmal, 3 Minuten, Bremse wie beim Passwort) |
 | Popups nur bei echtem Problem (R1), ein Zurück (R4) | ✅ | |
 | Name der Box: einmal vergeben, überall genutzt (Spotify, Display bei Update/Neustart/Ausschalten, Eltern-Seite, Home Assistant) | ✅ | wie im Fork; änderbar unter Einstellungen › Über die Box; steht auch in den Startbildern |
@@ -68,16 +70,18 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Bibliothek › Ideen: Inhalte auf die Box bringen | ✅ | neu: Anleitung je Quelle (Spotify, ARD Audiothek, Podcast, Radio) mit Sprung zur passenden Suche; Kacheln einer MuPiBox übernehmen (`data.json` hochladen) |
 | Spielzeit: Schlaftimer, Sofort-Aktionen | ✅ | |
 | Spielzeit: Tageslimits, Ruhezeiten | ✅ | wie im Fork: Minuten je Wochentag (0 = gesperrt), Tageswechsel-Stunde, Nachlauf (sofort / Titel / Album, höchstens 5 min–3 h; Podcasts dürfen die Folge beenden, Radio stoppt sofort), Ausblenden über 20 s; Zeitfenster mit Bezeichnung, auch über Mitternacht; „Ruhe sofort“, „Sperren aufheben“, „+ Bonus-Zeit“; Zähler übersteht einen Neustart |
-| Einstellungen › Lautstärke (Start, Höchst) | ✅ | Hörschutz; beim Start fester Wert oder wie zuletzt |
-| Einstellungen › Automatisch ausschalten, Display aus | ✅ | dazu Haltezeit des Ein-/Aus-Tasters |
+| Einstellungen › Lautstärke (Start, Höchst) | ✅ | Hörschutz, eigenes Maximum für Kopfhörer; beim Start fester Wert oder wie zuletzt; Lautstärke angleichen für Podcasts und Radio |
+| Einstellungen › Ein- und Ausschalten | ✅ | von selbst aus, Display aus, Haltezeit des Tasters, Lampe im Taster (GPIO, zwei Helligkeiten); die Lampe auf der Box noch zu prüfen |
 | Einstellungen › Display & Bedienung | ✅ | Helligkeit (ab Werk 100 %), „Abends dunkler“ (von–bis, eigene Helligkeit), Rubriken am Display ausblenden, Haltezeiten, Anzahl „Weiterhören“, Podcasts, hängenden Titel neu laden; Drehung und Auflösung entfallen (ein Display-Modell) |
 | Start: Sofort-Aktionen (+15 min, Ruhe sofort, Durchsage) | ✅ | wie im Fork; Durchsage spricht die Box laut, mit Vorlagen |
-| Einstellungen › Bluetooth, WLAN | ✅ | dieselben Funktionen wie am Display; Bluetooth verbindet auf Wunsch von selbst |
+| Einstellungen › Bluetooth, WLAN | ✅ | dieselben Funktionen wie am Display; Bluetooth verbindet auf Wunsch von selbst; WLAN: verstecktes Netz, Passwort ändern, neu starten |
+| Handbuch | ✅ | eigenes, `web/handbuch.js`; mit Suche, auch ohne Anmeldung |
 | Einstellungen › Sprachausgabe | ✅ | Probe, Ansagen mit eigenem Text, Durchsagen, vorgelesene Namen |
 | Einstellungen › Suche | ✅ | findet die Seite zu einem Stichwort |
 | Einstellungen › Home Assistant (Kopplung) | ✅ | wie im Fork: Schalter, Schlüssel kopieren, „Koppeln erlauben (60 s)“, Gekoppelt-Liste mit „Entfernen“ |
 | Einstellungen › Passwort & Anmeldung | ✅ | angemeldete Geräte einzeln oder alle abmelden; „Anmeldung verlangen“ abschaltbar (nach Bestätigung) |
 | Einstellungen › Backup (herunterladen, einspielen, zurücksetzen) | ✅ | Medienliste, eigene Cover, Einstellungen, Weiterhören, Spielzeit, Smart-Sync und Künstler-Abos (ohne Passwort, Schlüssel und Spotify-Zugang) |
+| Umzug von der MuPiBox und zurück | ✅ | neu: das Backup der einen Box lässt sich in der anderen einspielen (`src/mupibox.rs`); Unbekanntes bleibt für den Rückweg erhalten. Mit erfundenen Daten geprüft, mit einer echten MuPiBox noch nicht |
 | Einstellungen › Updates | ✅ | neben jeder Version ihr Datum; eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten; läuft die neue Version nicht, kommt die vorige von selbst zurück |
 | Einstellungen › Neu starten & Ausschalten, Über die Box, Rechtliches | ✅ | Über die Box zeigt auch den Speicherplatz der SD-Karte |
 | Einstellungen › Protokolle | ✅ | je Dienst, Suche, Mitlaufen, Herunterladen, ausführlich |
@@ -123,6 +127,8 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 | Eingaben | Größenbegrenzung für Anfragen, Links nur `https`/`http`/`spotify:`, keine Pfade aus Eingaben |
 | Systembefehle | nur feste Programme mit getrennten Argumenten (kein Shell-Aufruf), WLAN-Namen und Passwörter als einzelne Argumente |
 | Rechte | Programm läuft als eigener Benutzer ohne root; Ausschalten, Neustart, WLAN und das Update über polkit-Regeln nur für genau diese Aktionen; WPS: D-Bus-Regel nur für den WPS-Teil von `wpa_supplicant` |
+| Backup für eine MuPiBox | enthält wie dort die Zugangsdaten von Spotify (die Seite sagt es); nur für Angemeldete. Beim Einspielen werden nur bekannte Dateinamen gelesen, mit Grenzen für Anzahl und Größe auch nach dem Auspacken; geschrieben wird nie an einen Ort, den die Datei nennt |
+| Gespeicherte Folgen | nur von http(s)-Adressen, mit Grenzen für Größe und freien Platz |
 | Soloist-Schlüssel | Datei nur für den Box-Benutzer lesbar (0600), in der App nie wieder angezeigt |
 | Erreichbarkeit | Eltern-Seite antwortet nur Geräten aus dem Heimnetz (private Adressen) und nur unter der Adresse der Box (gegen DNS-Rebinding) |
 | Browser | strenge Content-Security-Policy (nur eigene Skripte, keine fremden Rahmen), `nosniff`, kein Referrer |

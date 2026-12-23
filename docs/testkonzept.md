@@ -66,6 +66,9 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 - **Spotify:** Verbinden nur mit Zugangsdaten und Heimnetz-Adresse; Abbruch, fehlender Code, fremder `state`
   abgewiesen; neue Client ID trennt das Konto; Smart-Sync-Einstellungen begrenzt; Künstler-Abos geprüft.
 - **Spielzeit, Verlauf, Einstellungen, Themes, Backup/Einspielen, Home Assistant:** je eigene Tests.
+- **Umzug MuPiBox ↔ ZePoBox:** Backup hin und zurück ergibt dieselben Einträge und Einstellungen, Unbekanntes bleibt
+  erhalten; fremde Pfade im ZIP werden nicht gelesen; ohne Anmeldung kein Backup; der Spotify-Zugang der Box bleibt ihrer.
+- **Spotify-Anmeldung, Konflikte, WLAN:** Erinnerung 14 und 3 Tage vorher, Konflikt übergeben, verstecktes Netz, neu starten.
 - **Sprachausgabe, eigene Cover, Geräteliste, „Anmeldung verlangen“, Zurücksetzen:** leere Texte und fremde
   Pfade abgewiesen, ohne „Verstanden“ bleibt die Anmeldung an, wieder an heißt: Gäste sind sofort draußen.
 
@@ -80,7 +83,8 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
    Spotify-Einrichtung sichtbar, **Hinzufügen über Spotify** mit erfundenen Antworten (Suche einrichten, Album, Playlist im Ordner,
    Künstler öffnen, filtern, abonnieren, Bereich ändern, Abo beenden, „Nur in der Suche“), Wünsche freigeben/ablehnen/widerrufen, Ansicht, Displaytexte, Sprachausgabe, Verschlüsselung (unpassendes Zertifikat, Adresse für Links),
    eigenes Cover, Auswahl der Folgen, Suche in den Einstellungen, Geräteliste, „Startet mit“, Startbilder (Auswahl, Foto),
-   Spotify neu starten, Betriebssystem aktualisieren;
+   Spotify neu starten, Betriebssystem aktualisieren, Hinweis auf eine neue Version, Lampe im Schalter, verstecktes WLAN,
+   Handbuch (auch ohne Anmeldung), Backup für die MuPiBox laden und wieder einspielen;
 5. Schutz: ohne CSRF 403, zu groß abgewiesen, ohne Anmeldung 401, fremder Host 421;
 6. Abmelden, danach gilt die Sitzung nicht mehr.
 
@@ -107,6 +111,10 @@ Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als B
 | Eigene Cover | Foto vom Handy hochladen, erscheint am Display |
 | Update | Update auf der Eltern-Seite (Wartungsbild bleibt bis zum Neustart stehen), Betriebssystem aktualisieren, danach läuft die neue Version, Box startet bei geänderten Boot-Einstellungen selbst neu |
 | Selbsthilfe | Router kurz aus: WLAN kommt von selbst wieder; „Spotify neu starten“ während ein Album läuft |
+| Lampe im Taster | blinkt beim Hochfahren, leuchtet bei hellem Display, wird mit ihm dunkler, blinkt beim Ausschalten dreimal; Anschluss ändern und neu starten |
+| Umzug | Backup der Einstellungen einer MuPiBox einspielen; das „Backup für die MuPiBox“ auf einer MuPiBox wiederherstellen |
+| Folgen ohne WLAN | drei Folgen speichern, WLAN am Router aus: sie spielen, andere werden nicht gezeigt |
+| Kopfhörer | Akkustand im Player und auf der Startseite, eigenes Maximum |
 | Strom | Tschüss-Bild; Ausschalten am MupiHAT-Taster, automatisch aus ohne Wiedergabe |
 | Home Assistant | koppeln, steuern, Ansage, Kamera zeigt nie Codes |
 | Diagnose | Zustand-Seite grün, „Problem jetzt melden“ kommt an (nur auf der echten Box) |

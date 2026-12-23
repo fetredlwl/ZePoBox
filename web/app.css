@@ -385,6 +385,8 @@ input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius
 .qbtn span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .notice { display: flex; align-items: stretch; border-radius: var(--mp-r-card); background: var(--mp-primary-soft); color: var(--mp-primary-text); margin-bottom: var(--mp-gap); }
 .notice-body { flex: 1; display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 0; background: none; color: inherit; text-align: left; }
+/* (der ganze Hinweis ist ein Knopf) */
+.notice.notice-body { flex: none; width: 100%; background: var(--mp-primary-soft); color: var(--mp-primary-text); }
 .notice-body b { display: block; }
 .notice-body small { display: block; color: var(--mp-text); opacity: .85; }
 .notice-x { width: 44px; border: 0; background: none; color: inherit; display: grid; place-items: center; }
@@ -667,3 +669,11 @@ details.more > * + * { margin-top: 12px; }
 .dt-preview span, .dt-preview small { font-size: 13px; opacity: .85; }
 .dt-btn { padding: 6px 16px; border-radius: 14px; background: rgb(255 255 255 / 18%); }
 .cover-pick { grid-template-columns: repeat(3, minmax(0, 1fr)); max-height: 46vh; overflow: auto; margin-top: 10px; }
+.bt-low { color: #c62f35; font-weight: 700; }
+.ep-play { flex: 1; min-width: 0; display: flex; align-items: center; text-align: left; }
+[data-save][aria-pressed="true"] { background: var(--mp-primary-soft); border-color: transparent; color: var(--mp-primary-text); }
+
+/* ---------- Handbuch ---------- */
+.hb h3 { margin: 18px 0 6px; font-size: 1.05rem; }
+.hb-list { margin: 0; padding-left: 20px; display: grid; gap: 8px; }
+.hb .help { color: var(--mp-text); }

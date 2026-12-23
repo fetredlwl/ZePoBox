@@ -1,113 +1,128 @@
-//! Übernahme der Kacheln aus einer MuPiBox: `zepobox --import-mupibox data.json [media.json]`.
+//! Übernahme der Kacheln aus einer MuPiBox: `zepobox --import-mupibox data.json [media.json]`; das ganze Backup einer
+//! MuPiBox übersetzt mupibox.rs.
 //!
 //! Läuft auf der Box oder am PC des Nutzers; die Inhalte bleiben dort. Auf dem Bildschirm erscheinen nur Zahlen.
 //! Kategorie und Künstler bleiben wie in der MuPiBox, so sieht die Startseite gleich aus.
-//! Was ZePoBox (noch) nicht spielen kann, wird gezählt und ausgelassen: ganze Künstler und Spotify-Podcasts
-//! (brauchen die Web API, Stufe 3), Suchen, Hörbücher, lokale Dateien, NAS, TIDAL.
+//! Was die ZePoBox nicht spielen kann, wird gezählt und ausgelassen: Hörbücher von Spotify, lokale Dateien, NAS, TIDAL.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde_json::Value;
 
-use crate::media::{CATEGORIES, MediaItem, MediaList, Source};
+use crate::media::{CATEGORIES, Kid, MediaItem, MediaList, Options, Source};
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct MupiEntry {
-    #[serde(rename = "type")]
-    kind: String,
-    category: String,
-    artist: Option<String>,
-    title: Option<String>,
-    id: Option<String>,
-    playlistid: Option<String>,
-    artistid: Option<String>,
-    showid: Option<String>,
-    audiobookid: Option<String>,
-    query: Option<String>,
-    cover: Option<String>,
+const SORTINGS: [(&str, &str); 4] = [("az", "AlphabeticalAscending"), ("za", "AlphabeticalDescending"), ("old", "ReleaseDateAscending"), ("new", "ReleaseDateDescending")];
+
+/// Reihenfolge, wie die MuPiBox sie nennt
+pub fn sorting_there(here: &str) -> Option<&'static str> {
+    SORTINGS.iter().find(|(h, _)| *h == here).map(|(_, t)| *t)
 }
 
-pub fn convert(data: &str) -> anyhow::Result<(MediaList, BTreeMap<&'static str, usize>)> {
-    let entries: Vec<MupiEntry> = serde_json::from_str(data)?;
+/// Text eines Feldes; was die Eltern bei einem abgeglichenen Eintrag geändert haben (`…_override`), geht vor
+fn text(row: &Value, key: &str) -> String {
+    let own = row[format!("{key}_override")].as_str().filter(|t| !t.trim().is_empty());
+    own.or(row[key].as_str()).unwrap_or_default().chars().filter(|c| !c.is_control()).take(2000).collect::<String>().trim().to_string()
+}
+
+fn picture(row: &Value, key: &str) -> String {
+    Some(text(row, key)).filter(|c| c.starts_with("http")).unwrap_or_default()
+}
+
+/// Eine Zeile der `data.json`; Err: warum sie nicht mitkommt
+pub fn from_row(row: &Value) -> Result<MediaItem, &'static str> {
+    let artist = text(row, "artist");
+    let title = Some(text(row, "title")).filter(|t| !t.is_empty()).unwrap_or(artist.clone());
+    let id = text(row, "id");
+    let source = match row["type"].as_str().unwrap_or_default() {
+        "spotify" => {
+            let uri = |kind: &str, key: &str| Some(text(row, key)).filter(|v| !v.is_empty()).map(|v| format!("spotify:{kind}:{v}"));
+            let query = text(row, "query");
+            let uri = if let Some(u) = uri("playlist", "playlistid") {
+                u
+            } else if let Some(u) = uri("show", "showid") {
+                u
+            } else if !text(row, "audiobookid").is_empty() {
+                return Err("Spotify-Hörbücher");
+            } else if let Some(u) = uri("album", "id") {
+                u
+            } else if let Some(u) = uri("artist", "artistid") {
+                u
+            } else if !query.is_empty() {
+                Source::search_uri(&query).ok_or("Spotify-Suchen")?
+            } else {
+                return Err("ohne Spotify-Nummer");
+            };
+            if !crate::web::valid_spotify_uri(&uri) {
+                return Err("ohne Spotify-Nummer");
+            }
+            Source::Spotify { uri }
+        }
+        "rss" if id.starts_with("ard:") => Source::Ard { show: id.trim_start_matches("ard:").to_string() },
+        "rss" if id.starts_with("http") => Source::Podcast { feed: id },
+        "radio" if id.starts_with("http") => Source::Radio { stream: id },
+        "rss" | "radio" => return Err("ohne Adresse"),
+        "library" | "nas" => return Err("lokale Dateien / NAS"),
+        "tidal" => return Err("TIDAL"),
+        _ => return Err("unbekannte Art"),
+    };
+    // die Kategorie der MuPiBox bleibt (unbekannte: Hörspiele, wie dort)
+    let category = Some(text(row, "category")).filter(|c| CATEGORIES.contains(&c.as_str())).unwrap_or("audiobook".into());
+    let sorting = text(row, "sorting");
+    let mut options = Options {
+        artist_cover: picture(row, "artistcover"),
+        sorting: SORTINGS.iter().find(|(_, t)| *t == sorting).map(|(h, _)| h.to_string()).unwrap_or_default(),
+        shuffle: row["shuffle"] == true,
+        pick: text(row, "episodePick"),
+        offline: row["offline"].as_u64().unwrap_or(0).min(crate::offline::MAX_BEHALTEN as u64) as u8,
+    };
+    if !options.valid() {
+        options.pick.clear();
+    }
+    let synced = row["source"] == "spotify-sync";
+    let kid = (row["kidAdded"] == true).then(|| Kid {
+        at: row["addedAt"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map_or(0, |d| d.timestamp().max(0) as u64),
+        pool: text(row, "poolId"),
+        own: row["own"] == true,
+    });
+    Ok(MediaItem {
+        id: format!("{:012x}", crate::episodes::fnv1a(&key_of(&source)) & 0xffff_ffff_ffff),
+        artist,
+        title: if title.is_empty() { "Ohne Namen".into() } else { title },
+        category,
+        cover: picture(row, "cover"),
+        source,
+        sync: if synced { crate::spotify_sync::MARK.into() } else { String::new() },
+        kid,
+        options,
+    })
+}
+
+fn key_of(source: &Source) -> String {
+    match source {
+        Source::Spotify { uri } => uri.clone(),
+        Source::Podcast { feed } => feed.clone(),
+        Source::Ard { show } => format!("ard:{show}"),
+        Source::Radio { stream } => stream.clone(),
+    }
+}
+
+pub fn convert_rows(rows: &[Value]) -> (MediaList, BTreeMap<&'static str, usize>) {
     let mut skipped: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut items = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for e in entries {
-        let artist = e.artist.clone().unwrap_or_default().trim().to_string();
-        let name = e.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or(artist.clone()).trim().to_string();
-        // die Kategorie der MuPiBox bleibt (unbekannte: Hörspiele, wie dort)
-        let category = if CATEGORIES.contains(&e.category.as_str()) { e.category.as_str() } else { "audiobook" };
-        let id = e.id.clone().unwrap_or_default().trim().to_string();
-        let source = match e.kind.as_str() {
-            "spotify" => {
-                let uri = if let Some(p) = e.playlistid.as_deref().filter(|p| !p.is_empty()) {
-                    format!("spotify:playlist:{p}")
-                } else if e.artistid.as_deref().is_some_and(|a| !a.is_empty()) {
-                    *skipped.entry("Spotify-Künstler (ganze Diskografie)").or_default() += 1;
-                    continue;
-                } else if e.showid.as_deref().is_some_and(|s| !s.is_empty()) {
-                    *skipped.entry("Spotify-Podcasts").or_default() += 1;
-                    continue;
-                } else if e.audiobookid.as_deref().is_some_and(|s| !s.is_empty()) {
-                    *skipped.entry("Spotify-Hörbücher").or_default() += 1;
-                    continue;
-                } else if e.query.as_deref().is_some_and(|q| !q.is_empty()) {
-                    *skipped.entry("Spotify-Suchen").or_default() += 1;
-                    continue;
-                } else if !id.is_empty() {
-                    format!("spotify:album:{id}")
-                } else {
-                    *skipped.entry("ohne Spotify-Nummer").or_default() += 1;
-                    continue;
-                };
-                Source::Spotify { uri }
-            }
-            "rss" if id.starts_with("ard:") => Source::Ard { show: id.trim_start_matches("ard:").to_string() },
-            "rss" if id.starts_with("http") => Source::Podcast { feed: id.clone() },
-            "radio" if id.starts_with("http") => Source::Radio { stream: id.clone() },
-            "rss" | "radio" => {
-                *skipped.entry("ohne Adresse").or_default() += 1;
-                continue;
-            }
-            "library" | "nas" => {
-                *skipped.entry("lokale Dateien / NAS").or_default() += 1;
-                continue;
-            }
-            "tidal" => {
-                *skipped.entry("TIDAL").or_default() += 1;
-                continue;
-            }
-            _ => {
-                *skipped.entry("unbekannte Art").or_default() += 1;
-                continue;
-            }
-        };
-        let key = match &source {
-            Source::Spotify { uri } => uri.clone(),
-            Source::Podcast { feed } => feed.clone(),
-            Source::Ard { show } => format!("ard:{show}"),
-            Source::Radio { stream } => stream.clone(),
-        };
-        if !seen.insert(key.clone()) {
-            *skipped.entry("doppelt").or_default() += 1;
-            continue;
+    for row in rows {
+        match from_row(row) {
+            Ok(item) if seen.insert(item.source.ident()) => items.push(item),
+            Ok(_) => *skipped.entry("doppelt").or_default() += 1,
+            Err(why) => *skipped.entry(why).or_default() += 1,
         }
-        let cover = e.cover.filter(|c| c.starts_with("http")).unwrap_or_default();
-        items.push(MediaItem {
-            id: format!("{:012x}", crate::episodes::fnv1a(&key) & 0xffff_ffff_ffff),
-            artist,
-            title: if name.is_empty() { "Ohne Namen".into() } else { name },
-            category: category.to_string(),
-            cover,
-            source,
-            sync: String::new(),
-            kid: None,
-            options: Default::default(),
-        });
     }
-    Ok((MediaList { items, ..MediaList::default() }, skipped))
+    (MediaList { items, ..MediaList::default() }, skipped)
+}
+
+pub fn convert(data: &str) -> anyhow::Result<(MediaList, BTreeMap<&'static str, usize>)> {
+    Ok(convert_rows(&serde_json::from_str::<Vec<Value>>(data)?))
 }
 
 pub fn run(input: &Path, output: Option<&Path>) -> anyhow::Result<()> {
@@ -144,19 +159,24 @@ mod tests {
           {"type":"rss","category":"other","artist":"Beispiel-Podcast","id":"http://example.org/feed.xml"},
           {"type":"rss","category":"other","artist":"Beispiel-Sendung","id":"ard:12345678"},
           {"type":"radio","category":"other","artist":"Beispiel-Radio","id":"http://example.org/stream.mp3"},
+          {"type":"spotify","category":"music","artist":"Beispiel-Suche","query":"Lieder zum Tanzen","shuffle":true},
           {"type":"library","category":"audiobook","artist":"Lokal","title":"X"},
           {"type":"spotify","category":"audiobook","artist":"Doppelt","id":"beispielalbum1"}
         ]"#;
         let (list, skipped) = convert(data).unwrap();
-        assert_eq!(list.items.len(), 5);
+        assert_eq!(list.items.len(), 8);
         assert_eq!(list.items[0].source, Source::Spotify { uri: "spotify:album:beispielalbum1".into() });
         assert_eq!(list.items[0].category, "audiobook");
         assert_eq!(list.items[0].artist, "Erfundene Reihe");
         assert_eq!(list.items[0].title, "Erfundene Reihe");
         assert_eq!(list.items[1].title, "Lieder");
         assert_eq!(list.items[1].category, "music");
-        assert_eq!(list.items[3].source, Source::Ard { show: "12345678".into() });
+        assert_eq!(list.items[2].source, Source::Spotify { uri: "spotify:artist:beispielkuenstler".into() });
+        assert_eq!(list.items[3].source, Source::Spotify { uri: "spotify:show:beispielshow".into() });
+        assert_eq!(list.items[5].source, Source::Ard { show: "12345678".into() });
+        assert_eq!(list.items[7].source.search_term().as_deref(), Some("Lieder zum Tanzen"));
+        assert!(list.items[7].options.shuffle);
         assert_eq!(list.categories(), vec!["audiobook", "music", "other"]);
-        assert_eq!(skipped.values().sum::<usize>(), 4);
+        assert_eq!(skipped.values().sum::<usize>(), 2);
     }
 }

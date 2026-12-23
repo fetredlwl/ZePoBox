@@ -39,6 +39,46 @@ pub struct Config {
     pub speech: SpeechConfig,
     /// Bekannte Bluetooth-Kopfhörer von selbst verbinden
     pub bt_auto: bool,
+    /// Lampe im Ein-/Ausschalter (Eltern-Seite › Ein- und Ausschalten)
+    pub led: LedConfig,
+}
+
+/// Steckt ein MupiHAT in der Box? (so hat es install.sh aufgeschrieben)
+pub fn mupihat() -> bool {
+    static DA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DA.get_or_init(|| std::fs::read_to_string("/etc/zepobox/install.conf").is_ok_and(|t| t.lines().any(|l| l.trim() == "MUPIHAT=1")))
+}
+
+/// Lampe im Ein-/Ausschalter (wie „LED-Pin“ und „LED-Helligkeit“ im Fork)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct LedConfig {
+    /// GPIO der Lampe (0: keine)
+    pub pin: u8,
+    /// Helligkeit in Prozent, solange das Display an ist
+    pub max: u8,
+    /// … und solange es dunkel ist
+    pub min: u8,
+}
+
+impl Default for LedConfig {
+    fn default() -> Self {
+        LedConfig { pin: if mupihat() { 13 } else { 0 }, max: 100, min: 10 }
+    }
+}
+
+impl LedConfig {
+    /// Erlaubte Anschlüsse wie im Fork, ohne die des MupiHAT und des Tasters (4 Strom aus, 17 Taster, 16/18/19/21 Ton)
+    pub const PINS: [u8; 8] = [12, 13, 22, 23, 24, 25, 26, 27];
+
+    pub fn clamped(mut self) -> LedConfig {
+        if !Self::PINS.contains(&self.pin) {
+            self.pin = 0;
+        }
+        self.max = self.max.min(100);
+        self.min = self.min.min(100);
+        self
+    }
 }
 
 /// Suche am Display und was das Kind darf (wie „Suche am Display“ im Fork; ab Werk alles aus)
@@ -141,6 +181,10 @@ pub struct DisplayConfig {
     pub episode_new_days: u8,
     /// Balken und Haken an den Folgen
     pub episode_progress: bool,
+    /// Zurück-Knopf im Player: `minimize` (die Musik läuft weiter) oder `stop` (sie hört auf)
+    pub player_back: String,
+    /// Lautsprecher oder Kopfhörer am Display wählen („Hören mit“)
+    pub output_picker: bool,
     pub texts: DisplayTexts,
 }
 
@@ -313,6 +357,8 @@ impl Default for DisplayConfig {
             episode_new: true,
             episode_new_days: 7,
             episode_progress: true,
+            player_back: "minimize".into(),
+            output_picker: true,
             texts: DisplayTexts::default(),
         }
     }
@@ -335,6 +381,9 @@ impl DisplayConfig {
             self.episode_new_days = 7;
         }
         self.texts = self.texts.cleaned();
+        if self.player_back != "stop" {
+            self.player_back = "minimize".into();
+        }
         if !crate::media::CATEGORIES.contains(&self.start_category.as_str()) {
             self.start_category = "audiobook".into();
         }
@@ -413,8 +462,14 @@ pub struct ParentSettings {
     pub speech: SpeechConfig,
     /// Bluetooth-Kopfhörer beim Einschalten von selbst verbinden
     pub bt_auto: bool,
+    /// Eigenes Maximum für Bluetooth-Kopfhörer (None: das Maximum der Box)
+    pub volume_bt_max: Option<u8>,
+    /// Lautstärke angleichen (nicht bei Spotify): `off`, `soft` oder `strong`
+    pub loudness: String,
     /// So lange den Ein-/Aus-Taster halten (1–5 s)
     pub button_hold: u32,
+    /// Lampe im Ein-/Ausschalter
+    pub led: LedConfig,
 }
 
 impl Default for ParentSettings {
@@ -438,7 +493,10 @@ impl ParentSettings {
             volume_fixed_start: c.volume.fixed_start,
             speech: c.speech.clone(),
             bt_auto: c.bt_auto,
+            volume_bt_max: c.volume.bt_max,
+            loudness: c.volume.loudness.clone(),
             button_hold: c.power.button_hold_seconds,
+            led: c.led.clone(),
         }
     }
 
@@ -446,6 +504,10 @@ impl ParentSettings {
     pub fn clamped(mut self) -> ParentSettings {
         self.volume_max = self.volume_max.clamp(10, 100);
         self.volume_start = self.volume_start.min(self.volume_max);
+        self.volume_bt_max = self.volume_bt_max.map(|v| v.clamp(10, 100));
+        if !["soft", "strong"].contains(&self.loudness.as_str()) {
+            self.loudness = "off".into();
+        }
         self.idle_off_minutes = self.idle_off_minutes.min(240);
         self.display_off_minutes = self.display_off_minutes.min(120);
         if !crate::themes::exists(&self.theme) {
@@ -455,6 +517,7 @@ impl ParentSettings {
         self.search = self.search.clamped();
         self.speech = self.speech.clamped();
         self.button_hold = self.button_hold.clamp(1, 5);
+        self.led = self.led.clamped();
         self
     }
 }
@@ -470,6 +533,10 @@ pub struct VolumeConfig {
     pub max: u8,
     /// Schritt der Plus-/Minus-Knöpfe, in Prozent
     pub step: u8,
+    /// Eigenes Maximum, solange über Bluetooth gespielt wird
+    pub bt_max: Option<u8>,
+    /// Podcasts, ARD und Radio auf eine gemeinsame Lautheit bringen: `off`, `soft` oder `strong`
+    pub loudness: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -555,13 +622,14 @@ impl Default for Config {
             search: SearchConfig::default(),
             speech: SpeechConfig::default(),
             bt_auto: false,
+            led: LedConfig::default(),
         }
     }
 }
 
 impl Default for VolumeConfig {
     fn default() -> Self {
-        VolumeConfig { start: 30, fixed_start: true, max: 70, step: 5 }
+        VolumeConfig { start: 30, fixed_start: true, max: 70, step: 5, bt_max: None, loudness: "off".into() }
     }
 }
 
@@ -650,15 +718,29 @@ impl Config {
                 self.display = p.display;
                 self.search = p.search;
                 self.volume.fixed_start = p.volume_fixed_start;
+                self.volume.bt_max = p.volume_bt_max;
+                self.volume.loudness = p.loudness;
                 self.speech = p.speech;
                 self.bt_auto = p.bt_auto;
+                self.led = p.led;
                 self.power.button_hold_seconds = p.button_hold;
                 crate::system::set_button_hold(p.button_hold);
+                crate::led::einstellen(&self.led);
                 crate::sprache::configure(self.speech_dir(), self.speech.level);
                 crate::soloist::set_stall_retry(self.display.stall_retry);
             }
             Err(e) => log::warn!("settings.json unlesbar: {e}"),
         }
+    }
+
+    /// Gewählter Anschluss der Lampe im Schalter (für den Dienst zepobox-led)
+    pub fn led_pin_file(&self) -> PathBuf {
+        self.data_dir.join("led-pin")
+    }
+
+    /// Was von einer MuPiBox für den Weg zurück aufgehoben wird (mupibox.rs; mit deren Zugangsdaten, nur für die Box lesbar)
+    pub fn mupibox_rest_file(&self) -> PathBuf {
+        self.data_dir.join("mupibox-rest.json")
     }
 
     /// Name der Box aus dem Einrichtungsassistenten (gilt vor `device_name` aus config.toml)

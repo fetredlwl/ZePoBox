@@ -65,6 +65,8 @@ pub enum Command {
     BtRemove(usize),
     /// „Hören mit“: Lautsprecher ↔ Kopfhörer
     OutputToggle,
+    /// Zufall-Knopf im Player
+    Shuffle,
     ParentsClose,
     /// Kopplung mit Home Assistant am Display: auch Nachrichten und Ausschalten erlauben?
     HaDecide(bool),
@@ -212,6 +214,8 @@ pub struct NowData {
     pub tracks: Vec<String>,
     pub track_index: usize,
     pub can_skip: bool,
+    /// Zufall-Knopf (Spotify, nur Musik und Sonstiges): None = keiner, sonst an/aus
+    pub shuffle: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,7 +336,8 @@ pub enum UiMsg {
     WifiForm { title: String, ssid: String, ask_ssid: bool, secured: bool },
     Bt { powered: bool, paired: Vec<BtData>, found: Vec<BtData>, scanning: bool },
     /// „Hören mit“: Feld zeigen? 0 Lautsprecher, 1 Kopfhörer, 2 verbindet, 3 nicht gefunden
-    Output { field: bool, state: i32 },
+    /// `choosable`: das Kind darf wechseln; `battery`: Akku der Kopfhörer (None: unbekannt)
+    Output { field: bool, state: i32, choosable: bool, battery: Option<u8> },
     /// QR-Code mit Einmal-Link (None: zu)
     Parents(Option<LoginLink>),
     /// „Bitte warten“ (leer: weg)
@@ -383,6 +388,8 @@ pub struct Look {
     pub scrollbar: i32,
     pub header_band: bool,
     pub player_panel: bool,
+    /// Zurück im Player hält die Musik an
+    pub player_stops: bool,
     pub list_hold: std::time::Duration,
     pub settings_hold: std::time::Duration,
     pub parents_title: String,
@@ -869,6 +876,11 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_now_live(n.live);
             w.set_now_counter(n.counter.into());
             w.set_now_can_skip(n.can_skip);
+            w.set_now_shuffle(match n.shuffle {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            });
             let current = n.track_index;
             w.set_tracks(model(
                 n.tracks
@@ -939,9 +951,11 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_bt_found(rows(found));
             w.set_bt_scanning(scanning);
         }
-        UiMsg::Output { field, state } => {
+        UiMsg::Output { field, state, choosable, battery } => {
             w.set_out_field(field);
             w.set_out_state(state);
+            w.set_out_choosable(choosable);
+            w.set_out_battery(battery.map_or(-1, i32::from));
         }
         UiMsg::Parents(link) => match link {
             Some(link) => {
@@ -1021,6 +1035,7 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             o.set_scrollbar(l.scrollbar);
             o.set_band(l.header_band);
             o.set_panel(l.player_panel);
+            o.set_player_stops(l.player_stops);
             o.set_list_hold(l.list_hold.as_millis() as i64);
             o.set_settings_hold(l.settings_hold.as_millis() as i64);
             let (before, after) = l.parents_countdown.split_once("{s}").unwrap_or((l.parents_countdown.as_str(), ""));
@@ -1197,6 +1212,7 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_bt_pair, |i| Command::BtPair(i.max(0) as usize));
     on!(on_bt_remove, |i| Command::BtRemove(i.max(0) as usize));
     on!(on_output_toggle, | | Command::OutputToggle);
+    on!(on_shuffle, | | Command::Shuffle);
     on!(on_parents_close, | | Command::ParentsClose);
     on!(on_ha_decide, |all| Command::HaDecide(all));
     on!(on_ha_cancel, | | Command::HaCancel);

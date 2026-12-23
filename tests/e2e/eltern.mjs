@@ -56,6 +56,8 @@ try {
   await page.goto(`${BASE}/`)
   await warte(800)
   pruefe((await text()).includes('Code'), 'ohne Anmeldung: Anmeldeseite')
+  await page.click('#manual-btn')
+  pruefe((await text()).includes('Erste Schritte'), 'Handbuch ohne Anmeldung')
 
   // --- 2. Anmelden mit dem Einmal-Link (wie der QR-Code am Display)
   pruefe(/^#login=[0-9a-f]{64}$/.test(LOGIN), 'Einmal-Link aus dem Protokoll')
@@ -469,7 +471,69 @@ try {
   await page.waitForSelector('#upd', { timeout: 15000 })
   const versionen = await page.locator('#upd-box').innerText()
   pruefe(/aaaaaaa · 01\.12\.2026/.test(versionen) && /bbbbbbb · 15\.12\.2026/.test(versionen), 'Updates: Datum neben beiden Versionen')
+  // … und ein Hinweis auf der Startseite, der sich für diese Version schließen lässt
+  // (die Box im Test ist noch nicht fertig eingerichtet: nach dem Laden öffnet sie zuerst den Assistenten)
+  await page.goto(`${BASE}/?neu#/start`)
+  await warte(1500)
+  await page.evaluate(() => (location.hash = '#/start'))
+  await page.waitForSelector('#up-close', { timeout: 15000 }).catch(() => {})
+  pruefe((await text()).includes('Neue Version verfügbar'), 'Start: Hinweis auf eine neue Version')
+  await page.click('#up-close')
+  await warte(1200)
+  pruefe(!(await text()).includes('Neue Version verfügbar'), 'Start: Hinweis geschlossen')
   await page.unroute('**/api/update')
+
+  // Ein- und Ausschalten: Lampe im Schalter
+  await oeffne('autoaus')
+  await page.selectOption('#led-pin', '12')
+  await warte(900)
+  await page.evaluate(() => {
+    const el = document.querySelector('[data-key="ledMin"]')
+    el.value = 25
+    el.dispatchEvent(new Event('input'))
+    el.dispatchEvent(new Event('change'))
+  })
+  await warte(900)
+  e = await stand()
+  pruefe(e.led.pin === 12 && e.led.min === 25, `Lampe im Schalter: gespeichert (${e.led.pin}, ${e.led.min})`)
+
+  // WLAN: verstecktes Netz, Passwort eines gespeicherten, neu starten
+  await oeffne('wlan')
+  await page.click('#w-hidden')
+  await page.fill('#w-ssid', 'Unsichtbar')
+  await page.fill('#w-pw', 'kurz')
+  await page.click('#w-go')
+  pruefe((await toasts()).includes('mindestens 8 Zeichen'), 'WLAN: zu kurzes Passwort abgewiesen')
+  await page.fill('#w-pw', 'erfunden123')
+  await page.click('#w-go')
+  await page.waitForFunction(() => document.querySelector('#content').innerText.includes('Unsichtbar'), null, { timeout: 15000 }).catch(() => {})
+  pruefe((await text()).includes('Unsichtbar'), 'WLAN: mit verstecktem Netz verbunden')
+  pruefe((await page.locator('[data-pw]').count()) >= 1, 'WLAN: Passwort eines gespeicherten Netzes änderbar')
+  await page.click('#w-restart')
+  await page.click('#c-yes')
+  await warte(700)
+  pruefe((await toasts()).includes('startet neu'), 'WLAN neu starten')
+
+  // Handbuch: suchen und ein Kapitel öffnen
+  await oeffne('handbuch')
+  await page.fill('#hb-q', 'kopfhörer koppeln')
+  await page.locator('[data-kap="ton"]').click()
+  pruefe((await text()).includes('Kopplungsmodus'), 'Handbuch: Suche führt zum Kapitel')
+
+  // Backup für eine MuPiBox laden und hier wieder einspielen: Es bleibt alles, wie es war
+  const vorher = (await inhalte()).map((i) => i.title).sort()
+  const zip = await page.evaluate(async () => [...new Uint8Array(await (await fetch('/api/backup/mupibox')).arrayBuffer())])
+  pruefe(zip[0] === 0x50 && zip[1] === 0x4b, 'Backup für die MuPiBox: eine ZIP-Datei')
+  await oeffne('backup')
+  await page.setInputFiles('#file', { name: 'mupibox.zip', mimeType: 'application/zip', buffer: Buffer.from(zip) })
+  await page.click('#restore')
+  await page.click('#c-yes')
+  await page.waitForFunction(() => document.querySelector('#restore-out')?.innerText.includes('übernommen'), null, { timeout: 20000 }).catch(() => {})
+  pruefe((await text('#restore-out')).includes('übernommen'), 'Backup der MuPiBox eingespielt')
+  const nachher = (await inhalte()).map((i) => i.title).sort()
+  pruefe(nachher.length >= vorher.length - 2 && nachher.every((x) => vorher.includes(x)), `Backup der MuPiBox: Einträge wieder da (${nachher.length} von ${vorher.length})`)
+  e = await stand()
+  pruefe(e.led.pin === 12 && e.display.texts.blocked_heading === 'Feierabend!', 'Backup der MuPiBox: Einstellungen wieder da')
 
   // --- 5. Schutz der Schnittstellen (aus der angemeldeten Seite heraus)
   const schutz = await page.evaluate(async () => {

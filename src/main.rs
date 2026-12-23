@@ -24,6 +24,7 @@ mod history;
 mod https;
 mod import;
 mod kuenstler;
+mod led;
 mod media;
 mod mpv;
 mod net;
@@ -41,6 +42,8 @@ mod spotify_search;
 mod spotify_sync;
 mod sprache;
 mod state;
+mod mupibox;
+mod offline;
 mod suche;
 mod system;
 mod system_update;
@@ -119,11 +122,15 @@ fn main() -> anyhow::Result<()> {
     let net = net::Net::new(config.simulate);
     runtime.spawn(net.clone().onboard_guard(config.onboard_wifi_off_file()));
     runtime.spawn(net.clone().waechter());
+    if !config.simulate {
+        runtime.spawn(led::run());
+    }
     let bt = bt::Bt::new(config.simulate);
     // Suche am Display: Vorrat, Wünsche, Playlists des Kindes (von Display und Eltern-Seite gemeinsam benutzt)
     let media_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
     let suche = std::sync::Arc::new(suche::Suche::new(config.clone(), episodes::http_client(), remote_tx.clone(), media_lock.clone()));
     runtime.spawn(suche.clone().run());
+    runtime.spawn(suche.offline.clone().run());
     // Home Assistant (eigener HTTPS-Port, nur wenn die Eltern es einschalten)
     let ha = ha::Ha::new(config.clone(), shared.clone(), remote_tx.clone(), bt.clone(), episodes::http_client(), handle.clone(), suche.clone());
     runtime.spawn(ha.clone().run());
@@ -144,6 +151,7 @@ fn main() -> anyhow::Result<()> {
     });
     runtime.spawn(https.clone().serve(web::router(web_state.clone())));
     runtime.spawn(spotify_sync::run(web_state.clone()));
+    runtime.spawn(spotify_konto::auffrischen(web_state.http.clone(), config.spotify.search_file.clone(), config.spotify.konto_file.clone()));
     runtime.spawn(web::serve(web_state, config.web.port));
     runtime.spawn(diagnose::laufen(config.clone(), shared.clone()));
     #[cfg(unix)]

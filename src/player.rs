@@ -73,6 +73,8 @@ pub enum SpotifyCmd {
     Seek(u64),
     /// Titel Nummer n des Albums / der Playlist (0 = der erste)
     Track(u32),
+    /// Zufällige Reihenfolge an oder aus, die Wiedergabe läuft weiter
+    Shuffle(bool),
     /// Während einer Ansage leiser (true), danach zurück
     Duck(bool),
     /// Soloist neu starten (neuer Schlüssel, oder die Eltern wollen es)
@@ -90,6 +92,8 @@ pub enum MpvCmd {
     SeekTo(u64),
     /// Während einer Ansage leiser (true), danach zurück
     Duck(bool),
+    /// Lautstärke angleichen: `off`, `soft` oder `strong`
+    Loudness(String),
     Stop,
 }
 

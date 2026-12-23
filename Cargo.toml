@@ -2,7 +2,7 @@
 name = "zepobox"
 version = "0.1.0"
 edition = "2024"
-description = "Kinder-HÃ¶rbox fÃ¼r Spotify, Podcasts, ARD Sounds und Radio â€“ schlank genug fÃ¼r einen Pi Zero"
+description = "Kinder-Hörbox für Spotify, Podcasts, ARD Sounds und Radio – schlank genug für einen Pi Zero"
 license = "MIT"
 publish = false
 
@@ -40,6 +40,7 @@ toml = "1.2.3"
 # WPS: mit wpa_supplicant über D-Bus sprechen
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 x509-parser = "0.18"
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 # Auf der Box (Linux): Slint zeichnet direkt auf das Display (KMS), Touch über libinput, ohne Desktop und ohne Browser.
 # Gezeichnet wird mit der Grafikeinheit (FemtoVG/OpenGL ES); klappt das nicht, ohne sie (Software).
@@ -64,7 +65,7 @@ slint = { version = "1.19.1", features = ["software-renderer-systemfonts"] }
 slint-build = "1.19.1"
 
 [profile.release]
-# Klein und schnell fÃ¼r den Pi
+# Klein und schnell für den Pi
 lto = true
 codegen-units = 1
 strip = true

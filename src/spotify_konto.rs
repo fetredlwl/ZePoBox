@@ -57,7 +57,45 @@ pub struct Konto {
     /// Sekunden seit 1970
     #[serde(default)]
     pub verbunden: u64,
+    /// Spotify hat den Zugang abgelehnt (nach 180 Tagen oder zurückgezogen): Die Eltern müssen sich neu anmelden
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub abgelehnt: bool,
 }
+
+/// So lange gilt eine Anmeldung bei Spotify. Verlängern kann sie nur ein Mensch: Auch wenn die Box den Zugang jeden Tag
+/// erneuert, zählt Spotify ab dem „Zustimmen“ (seit dem 20.07.2026)
+const TAGE: u64 = 180;
+/// So viele Tage vorher erinnert die Eltern-Seite (wie der Fork: 14 Tage, und noch einmal dringender 3 Tage vorher)
+const ERINNERN: u64 = 14;
+const DRINGEND: u64 = 3;
+
+/// Stand der Anmeldung für die Eltern-Seite
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Anmeldung {
+    /// "ok", "soon" (läuft in 14 Tagen ab), "urgent" (in 3 Tagen), "refused" (abgelaufen)
+    pub state: &'static str,
+    /// Gilt bis (Sekunden seit 1970, 0: unbekannt)
+    pub until: u64,
+}
+
+pub fn anmeldung(konto: &Konto, jetzt: u64) -> Anmeldung {
+    let until = if konto.verbunden == 0 { 0 } else { konto.verbunden + TAGE * 86_400 };
+    let state = match until {
+        _ if konto.abgelehnt => "refused",
+        0 => "ok",
+        u if jetzt >= u => "refused",
+        u if jetzt + DRINGEND * 86_400 >= u => "urgent",
+        u if jetzt + ERINNERN * 86_400 >= u => "soon",
+        _ => "ok",
+    };
+    Anmeldung { state, until }
+}
+
+pub fn jetzt() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default()
+}
+
+const ABGELEHNT: &str = "Spotify hat die Anmeldung abgelehnt (abgelaufen oder schon benutzt). Bitte noch einmal „Mit Spotify verbinden“.";
 
 pub fn load(path: &Path) -> Option<Konto> {
     let k: Konto = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
@@ -154,7 +192,7 @@ async fn token_request(http: &reqwest::Client, keys: &Keys, body: String) -> Res
         let text = res.text().await.unwrap_or_default();
         log::warn!("Spotify-Konto: {status} {}", text.chars().filter(|c| !c.is_control()).take(120).collect::<String>());
         return Err(if text.contains("invalid_grant") {
-            "Spotify hat die Anmeldung abgelehnt (abgelaufen oder schon benutzt). Bitte noch einmal „Mit Spotify verbinden“.".into()
+            ABGELEHNT.into()
         } else if text.contains("invalid_client") {
             "Client ID oder Client Secret stimmt nicht.".into()
         } else if text.contains("redirect_uri") {
@@ -181,13 +219,13 @@ pub async fn finish(http: &reqwest::Client, keys: &Keys, code: &str, state: &str
     let refresh = answer.refresh_token.filter(|t| !t.is_empty()).ok_or("Spotify hat keinen dauerhaften Zugang geschickt.")?;
     remember(&answer.access_token, answer.expires_in);
     let me = me(http, &answer.access_token).await.unwrap_or(Value::Null);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
     Ok(Konto {
         refresh_token: refresh,
         name: me["display_name"].as_str().or(me["id"].as_str()).unwrap_or_default().chars().filter(|c| !c.is_control()).take(80).collect(),
         premium: me["product"].as_str() == Some("premium"),
         scopes: answer.scope.unwrap_or_default(),
-        verbunden: now,
+        verbunden: jetzt(),
+        abgelehnt: false,
     })
 }
 
@@ -215,7 +253,24 @@ pub async fn access(http: &reqwest::Client, keys: &Keys, konto_file: &Path) -> R
     let Some(mut konto) = load(konto_file) else {
         return Err("Das Spotify-Konto ist nicht verbunden.".into());
     };
-    let answer = token_request(http, keys, form(&[("grant_type", "refresh_token"), ("refresh_token", &konto.refresh_token)])).await?;
+    // (einmal abgelehnt bleibt abgelehnt: nicht weiter anfragen)
+    if konto.abgelehnt {
+        return Err(ABGELEHNT.into());
+    }
+    let answer = match token_request(http, keys, form(&[("grant_type", "refresh_token"), ("refresh_token", &konto.refresh_token)])).await {
+        Ok(a) => a,
+        Err(e) => {
+            // (nur merken, wenn inzwischen niemand neu verbunden hat)
+            if e == ABGELEHNT && load(konto_file).is_some_and(|k| k.refresh_token == konto.refresh_token) {
+                log::warn!("Spotify-Konto: Die Anmeldung gilt nicht mehr, die Eltern müssen sich neu anmelden");
+                konto.abgelehnt = true;
+                if let Ok(data) = serde_json::to_vec_pretty(&konto) {
+                    let _ = crate::state::write_private(konto_file, &data);
+                }
+            }
+            return Err(e);
+        }
+    };
     remember(&answer.access_token, answer.expires_in);
     if let Some(newer) = answer.refresh_token.filter(|t| !t.is_empty() && *t != konto.refresh_token) {
         konto.refresh_token = newer;
@@ -226,9 +281,35 @@ pub async fn access(http: &reqwest::Client, keys: &Keys, konto_file: &Path) -> R
     Ok(answer.access_token)
 }
 
+/// Läuft die ganze Zeit: erneuert den Zugang einmal am Tag, auch wenn ihn gerade nichts braucht. So hat die Box immer
+/// den neuesten Schlüssel, und die Eltern erfahren es gleich, wenn Spotify die Anmeldung nicht mehr annimmt.
+pub async fn auffrischen(http: reqwest::Client, keys_file: std::path::PathBuf, konto_file: std::path::PathBuf) {
+    tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+    loop {
+        if let (Some(keys), Some(_)) = (crate::spotify_search::load(&keys_file), load(&konto_file))
+            && let Err(e) = access(&http, &keys, &konto_file).await
+        {
+            log::info!("Spotify-Konto auffrischen: {e}");
+        }
+        tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reminds_before_the_login_ends() {
+        const TAG: u64 = 86_400;
+        let k = Konto { refresh_token: "x".into(), verbunden: 1_000 * TAG, ..Konto::default() };
+        let state = |tag: u64| anmeldung(&k, tag * TAG).state;
+        assert_eq!((state(1_000), state(1_165), state(1_166), state(1_177), state(1_180)), ("ok", "ok", "soon", "urgent", "refused"));
+        assert_eq!(anmeldung(&Konto { abgelehnt: true, ..k.clone() }, 1_001 * TAG).state, "refused");
+        assert_eq!(anmeldung(&Konto { verbunden: 0, ..k }, 5_000 * TAG).state, "ok", "ohne Datum: erst wenn Spotify ablehnt");
+        // (gespeicherte Konten von früher kennen das Feld nicht)
+        assert!(!serde_json::from_str::<Konto>(r#"{"refresh_token":"x"}"#).unwrap().abgelehnt);
+    }
 
     #[test]
     fn start_and_return() {

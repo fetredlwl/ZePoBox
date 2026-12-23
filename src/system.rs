@@ -56,6 +56,7 @@ pub async fn power_off(config: &PowerConfig) {
         PowerKind::Simulated => log::warn!("Box würde jetzt ausgehen (Ersatz: nichts passiert)"),
         PowerKind::Systemd => {
             log::warn!("Box geht aus");
+            crate::led::ausschalten().await;
             if let Err(e) = Command::new("systemctl").arg("poweroff").status().await {
                 log::error!("systemctl poweroff: {e}");
             }
@@ -69,6 +70,7 @@ pub async fn reboot(config: &PowerConfig) {
         PowerKind::Simulated => log::warn!("Box würde jetzt neu starten (Ersatz: nichts passiert)"),
         PowerKind::Systemd => {
             log::warn!("Box startet neu");
+            crate::led::ausschalten().await;
             if let Err(e) = Command::new("systemctl").arg("reboot").status().await {
                 log::error!("systemctl reboot: {e}");
             }

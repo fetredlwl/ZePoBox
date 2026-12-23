@@ -389,6 +389,8 @@ pub struct Suche {
     /// Änderungen des Kindes und der Eltern nacheinander (Doppeltippen, zwei Handys)
     work: tokio::sync::Mutex<()>,
     wake: tokio::sync::Notify,
+    /// Podcast-Folgen auf der Karte
+    pub offline: Arc<crate::offline::Offline>,
 }
 
 // ---------- Text ----------
@@ -542,7 +544,8 @@ impl Suche {
             ..Data::default()
         };
         data.pages.retain(|_, p| p.at + DAY > now_secs());
-        Suche { config, http, remote, media_lock, data: Mutex::new(data), work: tokio::sync::Mutex::new(()), wake: tokio::sync::Notify::new() }
+        let offline = crate::offline::Offline::new(&config, http.clone());
+        Suche { offline, config, http, remote, media_lock, data: Mutex::new(data), work: tokio::sync::Mutex::new(()), wake: tokio::sync::Notify::new() }
     }
 
     fn data(&self) -> MutexGuard<'_, Data> {
@@ -626,6 +629,18 @@ impl Suche {
             crate::spotify_sync::trigger();
         }
         Ok(out)
+    }
+
+    /// Zufall-Knopf im Player: am Eintrag merken
+    pub async fn remember_shuffle(&self, id: &str, on: bool) {
+        let _lock = self.media_lock.lock().await;
+        let path = self.config.media_file();
+        let Ok(mut media) = MediaList::load(&path) else { return };
+        let Some(item) = media.items.iter_mut().find(|i| i.id == id && i.options.shuffle != on) else { return };
+        item.options.shuffle = on;
+        if let Err(e) = crate::state::write_atomic(&path, &serde_json::to_vec_pretty(&media).unwrap_or_default()) {
+            log::warn!("Zufall nicht gemerkt: {e}");
+        }
     }
 
     fn event(&self, d: &mut Data, what: &str, ding: &Ding, category: &str, playlist: &str) {

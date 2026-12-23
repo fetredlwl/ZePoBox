@@ -8,9 +8,7 @@ Was die ZePoBox schon kann, steht in der [Funktionsliste](funktionsliste.md).
 
 | Funktion im Fork | Was in der ZePoBox stattdessen gilt | Aufwand |
 |---|---|---|
-| **Spotify-Podcast als Ordner**: die Kachel einer Spotify-Sendung öffnet sich und zeigt ihre Folgen | sie spielt gleich los; Podcasts über Feed oder ARD öffnen sich | klein |
-| **„Spotify-Suche“ als Kachel**: das Kind tippt sie an und sieht die Treffer zu einem festen Suchwort | gibt es nicht; stattdessen „Nur in der Suche“ und die Suche am Display | mittel |
-| **Podcast-Folgen auf der Box speichern** (offline hören) und eine Folge vor dem Hinzufügen anhören | Folgen kommen immer aus dem Netz | mittel |
+| Eine **Folge vor dem Hinzufügen anhören** | erst hinzufügen, dann unter „Folgen ansehen“ abspielen | klein |
 | **Eigenes Theme** mit eigenem Hintergrundbild (abdunkeln, Schrift hell/dunkel, Akzentfarbe, Schriftart, Schriftgröße) | 19 feste Themes | mittel |
 | **67 Themes**, darunter die Kinderwelten (Weltraum, Unterwasser, Feuerwehr, Pferdehof …) | 19 Themes: Sonnenhof, Weltkugel und die Farb-Themes. Bilder des Forks nur, soweit sie weitergegeben werden dürfen | groß |
 | Theme **coverflow** (schräge Cover, Vollbild per Wischgeste, Namen ein/aus) | Bühne oder drei gleich große Cover | mittel |
@@ -19,19 +17,12 @@ Was die ZePoBox schon kann, steht in der [Funktionsliste](funktionsliste.md).
 | **Neuigkeiten**: was eine Version bringt | nur Kennung und Datum der Version | klein |
 | **Support-Infos** zum Kopieren (ohne Passwörter und Konten) | Diagnose-Datei und Protokolle zum Herunterladen | klein |
 | **Stromsparen des USB-WLAN-Sticks** aus/an, Treiber wählen | Vorgabe des Systems | klein |
-| **Ein-/Ausschalter**: LED-Pin und LED-Helligkeit | nur die Haltezeit des Tasters | klein |
 
 **Ton und Kopfhörer**
 
 | Funktion im Fork | Was in der ZePoBox stattdessen gilt | Aufwand |
 |---|---|---|
-| **Eigene Grenze für Kopfhörer**: ein eigenes Maximum, solange über Bluetooth gespielt wird | ein Maximum für alles | klein |
-| **Zufall-Knopf im Player** (Spotify, in Musik und Sonstiges) | Zufall stellen nur die Eltern am Eintrag ein | klein |
-| **Zurück im Player**: Musik läuft weiter oder hört auf | sie läuft immer weiter | klein |
 | **Ton beim Einschalten und beim Ausschalten** | kein Ton | klein |
-| **Lautstärke angleichen** (sanft oder kräftig) für Podcasts und Radio | jede Quelle so laut, wie sie kommt | mittel |
-| **Akkustand der Kopfhörer** am Display und in der App | wird nicht angezeigt | klein |
-| **„Hören mit“ am Display abschalten** | das Feld ist immer da, sobald ein Kopfhörer gekoppelt ist | klein |
 | **Bluetooth-Chip ganz abschalten** | nur Bluetooth an/aus | klein |
 | **Kopfhörerbuchse oder HDMI** als zusätzlicher Ausgang | Lautsprecher und Bluetooth | mittel |
 
@@ -39,14 +30,9 @@ Was die ZePoBox schon kann, steht in der [Funktionsliste](funktionsliste.md).
 
 | Funktion im Fork | Was in der ZePoBox stattdessen gilt | Aufwand |
 |---|---|---|
-| **Hinweis auf der Startseite**, wenn es eine neue Version gibt | steht nur auf der Seite Updates | klein |
-| **Erinnerung vor Ablauf der Spotify-Anmeldung** (gilt 6 Monate; 14 und 3 Tage vorher) | keine Erinnerung | klein |
-| **Smart-Sync: Konflikte** zeigen und einen von Hand hinzugefügten Eintrag dem Abgleich übergeben | gibt es nicht | klein |
 | **Spotify-Hörbuch über den Link** hinzufügen | Album, Playlist, Künstler, Podcast, Folge und Titel | klein |
 | **Abends dunkler**: sanft über 15, 30 oder 60 Minuten, auch während der Ruhezeiten | schaltet zur eingestellten Uhrzeit um | klein |
-| **WLAN**: verstecktes Netz eintragen, Passwort eines gespeicherten Netzes ändern, WLAN neu starten | Netze aus der Liste; für ein neues Passwort „Vergessen“ und neu verbinden | klein |
 | **Über die Box**: Laufzeit, Dauer des Starts, Auslastung und ein Verlauf der Werte über 24 Stunden | Name, Version, Adresse, Speicherplatz; dazu die Ampel unter „Zustand“ | mittel |
-| **Handbuch** in der App | „Ideen und Anleitung“ für die Inhalte | mittel |
 
 ## 2. Entfällt (entschieden am 20.12.2026)
 
@@ -82,6 +68,16 @@ Rückkehr zur vorigen Version nach einem missglückten Update.
 
 | Datum | Neu in der ZePoBox |
 |---|---|
+| 23.12.2026 | **Umzug in beide Richtungen**: das Backup einer MuPiBox hier einspielen (Bibliothek, Einstellungen, Spielzeit, Wünsche, Vorrat, Smart-Sync, eigene Bilder, Spotify-Zugang) und ein Backup für eine MuPiBox herunterladen. Was es hier nicht gibt (TIDAL, NAS, MQTT, Telegram …), hebt die Box auf und schreibt es wieder hinein |
+| 23.12.2026 | Eigenes Maximum für Kopfhörer; Lautstärke angleichen (sanft, kräftig) für Podcasts und Radio; Akkustand der Kopfhörer; „Hören mit“ am Display abschaltbar |
+| 23.12.2026 | Zufall-Knopf im Player; Zurück im Player: Musik läuft weiter oder hört auf |
+| 23.12.2026 | Spotify-Podcast als Ordner mit seinen Folgen; „Spotify-Suche“ als Kachel |
+| 23.12.2026 | Podcast-Folgen auf der Box speichern (die neuesten von selbst oder einzelne), Folgenliste auf der Eltern-Seite |
+| 23.12.2026 | Lampe im Ein-/Ausschalter: Anschluss (GPIO), Helligkeit bei hellem und dunklem Display, blinkt beim Hoch- und Herunterfahren |
+| 23.12.2026 | Hinweis auf der Startseite, wenn es eine neue Version gibt; Erinnerung 14 und 3 Tage vor Ablauf der Spotify-Anmeldung und sobald Spotify sie ablehnt (verlängern lässt Spotify nur einen Menschen) |
+| 23.12.2026 | Smart-Sync: Konflikte zeigen und dem Abgleich übergeben |
+| 23.12.2026 | WLAN: verstecktes Netz, Passwort eines gespeicherten Netzes ändern, WLAN neu starten |
+| 23.12.2026 | Handbuch in der Eltern-Seite, mit Suche, auch ohne Anmeldung |
 | 22.12.2026 | Hinzufügen wie auf der MuPiBox: eigene Seiten „Auf Spotify suchen“ (Künstler, Alben, Titel, Playlists; Künstler öffnen, Alben aussuchen oder abonnieren; „Meine Playlists“; Ordner auf der Startseite), „Podcasts suchen“, „Radiosender suchen“, „Link einfügen“ |
 | 22.12.2026 | Bibliothek nach Künstlern mit Suche und Filtern (Kategorie, Quelle), Abo direkt beim Künstler ändern, „Verwaltete Inhalte“ |
 | 22.12.2026 | Künstler-Kachel von Spotify öffnet sich: alle Alben (auch Singles), im Album die Titelliste; Reihenfolge und Auswahl der Alben, Albumliste auf der Eltern-Seite |

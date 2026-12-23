@@ -41,6 +41,7 @@ pub fn spawn_spotify(events: Events) -> SpotifyHandle {
                     Some(SpotifyCmd::Next) => step(&mut now, 1),
                     Some(SpotifyCmd::Prev) => step(&mut now, -1),
                     Some(SpotifyCmd::Seek(ms)) => now.position_ms = ms.min(now.duration_ms),
+                    Some(SpotifyCmd::Shuffle(on)) => log::info!("Zufall: {on} (Ersatz)"),
                     Some(SpotifyCmd::Track(n)) => {
                         now.track_index = Some(n.min(SIM_TRACKS - 1));
                         step(&mut now, 0);
@@ -105,6 +106,7 @@ pub fn spawn_mpv(events: Events) -> MpvHandle {
                     }
                     Some(MpvCmd::SeekTo(ms)) if now.duration_ms > 0 => now.position_ms = ms.min(now.duration_ms),
                     Some(MpvCmd::Duck(on)) => log::debug!("Musik leiser: {on}"),
+                    Some(MpvCmd::Loudness(mode)) => log::info!("Lautstärke angleichen: {mode} (Ersatz)"),
                     Some(MpvCmd::Stop) => now.status = Status::Idle,
                     Some(_) => {}
                 },

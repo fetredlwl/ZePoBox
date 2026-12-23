@@ -633,6 +633,28 @@ impl Net {
         Ok(())
     }
 
+    /// WLAN aus und wieder an (wie „WLAN neu starten“ im Fork). Danach verbindet NetworkManager von selbst wieder
+    pub async fn restart(&self) {
+        let _in_arbeit = self.in_arbeit();
+        log::info!("WLAN startet neu");
+        if self.simulated {
+            return;
+        }
+        if let Err(e) = run(&["radio", "wifi", "off"], Duration::from_secs(10)).await {
+            log::warn!("WLAN ausschalten: {e:#}");
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        // (das Einschalten darf nicht an einem einzelnen Fehler scheitern: sonst wäre die Box ohne Netz)
+        for _ in 0..5 {
+            match run(&["radio", "wifi", "on"], Duration::from_secs(10)).await {
+                Ok(_) => break,
+                Err(e) => log::warn!("WLAN einschalten: {e:#}"),
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(20)).await;
+    }
+
     pub async fn forget(&self, connection: &str) -> anyhow::Result<()> {
         let _in_arbeit = self.in_arbeit();
         if self.simulated {

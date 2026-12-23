@@ -69,11 +69,14 @@ pub struct SyncSettings {
     pub known: Vec<String>,
     /// Was zuletzt in den Playlists stand: bleibt, solange die Playlists nicht gelesen werden (aus, Konto getrennt)
     pub from_playlists: Vec<String>,
+    /// Nur genau diese Playlists abgleichen (Spotify-Nummern; aus einer MuPiBox übernommen, `playlist_explicit_ids`)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub playlists: Vec<String>,
 }
 
 impl Default for SyncSettings {
     fn default() -> Self {
-        SyncSettings { enabled: true, prefix: "ZePoBox".into(), interval: 15, abos: Vec::new(), hidden: Vec::new(), known: Vec::new(), from_playlists: Vec::new() }
+        SyncSettings { enabled: true, prefix: "ZePoBox".into(), interval: 15, abos: Vec::new(), hidden: Vec::new(), known: Vec::new(), from_playlists: Vec::new(), playlists: Vec::new() }
     }
 }
 
@@ -103,6 +106,8 @@ impl SyncSettings {
             a.out.truncate(500);
         }
         self.hidden.truncate(5000);
+        self.playlists.retain(|id| valid_spotify_id(id));
+        self.playlists.truncate(MAX_PLAYLISTS);
         self
     }
 }
@@ -296,6 +301,58 @@ pub struct Status {
     pub ok: bool,
     /// Gefundene Playlists: Name, Rubrik, Anzahl Einträge
     pub playlists: Vec<(String, String, usize)>,
+    /// Aus welchen Playlists ein Eintrag kommt (Spotify-Adresse, Name der Playlist)
+    #[serde(skip)]
+    pub herkunft: Vec<(String, String)>,
+}
+
+/// Von Hand angelegte Einträge, die auch in einer abgeglichenen Playlist stehen (wie „Konflikte“ im Fork)
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Konflikt {
+    pub uri: String,
+    pub artist: String,
+    pub title: String,
+    /// Namen der Playlists (leer: seit dem Start noch nicht abgeglichen)
+    pub playlists: Vec<String>,
+}
+
+pub fn konflikte(list: &MediaList, settings: &SyncSettings, herkunft: &[(String, String)]) -> Vec<Konflikt> {
+    if !settings.enabled {
+        return Vec::new();
+    }
+    list.items
+        .iter()
+        .filter(|i| i.sync.is_empty())
+        .filter_map(|i| Some((i, uri_of(i)?)))
+        .filter(|(_, uri)| settings.from_playlists.iter().any(|u| u == uri))
+        .map(|(i, uri)| {
+            let mut playlists: Vec<String> = herkunft.iter().filter(|(u, _)| u == uri).map(|(_, n)| n.clone()).collect();
+            playlists.dedup();
+            Konflikt { uri: uri.into(), artist: i.artist.clone(), title: i.title.clone(), playlists }
+        })
+        .collect()
+}
+
+/// „Vom Sync verwalten“: Der Eintrag bleibt, wie er ist, gehört aber ab jetzt dem Abgleich (geht er aus der Playlist,
+/// geht er auch von der Box). false: diesen Konflikt gibt es nicht (mehr)
+pub fn uebergeben(list: &mut MediaList, settings: &mut SyncSettings, uri: &str) -> bool {
+    if !settings.enabled || !settings.from_playlists.iter().any(|u| u == uri) {
+        return false;
+    }
+    let mut da = false;
+    for i in list.items.iter_mut().filter(|i| i.sync.is_empty()) {
+        if uri_of(i) == Some(uri) {
+            i.sync = MARK.into();
+            da = true;
+        }
+    }
+    if da {
+        settings.hidden.retain(|u| u != uri);
+        if !settings.known.iter().any(|u| u == uri) {
+            settings.known.push(uri.into());
+        }
+    }
+    da
 }
 
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
@@ -380,6 +437,7 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
     let mut wanted: Vec<Wanted> = Vec::new();
     let mut complete = true;
     let mut playlists = Vec::new();
+    let mut herkunft: Vec<(String, String)> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut from_playlists: Vec<String> = Vec::new();
 
@@ -387,15 +445,33 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
     let playlists_read = settings.enabled && konto.is_some();
     if playlists_read {
         let token = crate::spotify_konto::access(http, &keys, &files.konto).await.map_err(Fail::Other)?;
-        let lists = all_pages(http, &token, "https://api.spotify.com/v1/me/playlists?limit=50".into(), MAX_PLAYLISTS).await?;
-        let prefix = settings.prefix.to_lowercase();
-        for pl in lists.iter().filter(|p| p["name"].as_str().is_some_and(|n| n.to_lowercase().starts_with(&prefix))) {
+        let lists = if settings.playlists.is_empty() {
+            let prefix = settings.prefix.to_lowercase();
+            let mut all = all_pages(http, &token, "https://api.spotify.com/v1/me/playlists?limit=50".into(), MAX_PLAYLISTS).await?;
+            all.retain(|p| p["name"].as_str().is_some_and(|n| n.to_lowercase().starts_with(&prefix)));
+            all
+        } else {
+            let mut out = Vec::new();
+            for id in &settings.playlists {
+                match get_json(http, &token, &format!("https://api.spotify.com/v1/playlists/{id}?fields=id,name,description")).await {
+                    Ok(p) => out.push(p),
+                    Err(Fail::Slow(s)) => return Err(Fail::Slow(s)),
+                    Err(Fail::Other(e)) => {
+                        log::warn!("Smart-Sync: Playlist nicht lesbar: {e}");
+                        complete = false;
+                    }
+                }
+            }
+            out
+        };
+        for pl in &lists {
             let (Some(id), name) = (pl["id"].as_str().filter(|i| valid_spotify_id(i)), text(&pl["name"], 120)) else { continue };
             let category = category_of(&name, pl["description"].as_str().unwrap_or_default());
             let url = format!("https://api.spotify.com/v1/playlists/{id}/items?limit=50&market=DE");
             match all_pages(http, &token, url, MAX_TRACKS).await {
                 Ok(items) => {
                     let found = wanted_from_items(&Value::Array(items), category);
+                    herkunft.extend(found.iter().map(|w| (w.uri.clone(), name.clone())));
                     playlists.push((name, category.to_string(), found.len()));
                     from_playlists.extend(found.iter().map(|w| w.uri.clone()));
                     wanted.extend(found);
@@ -443,7 +519,7 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
     let _lock = media_lock.lock().await;
     // (während des Lesens kann ein Abo oder eine Einstellung geändert worden sein: dann gilt das Gelesene nicht mehr)
     let fresh = SyncSettings::load(&files.settings).clamped();
-    if (&fresh.abos, fresh.enabled, &fresh.prefix) != (&settings.abos, settings.enabled, &settings.prefix) {
+    if (&fresh.abos, fresh.enabled, &fresh.prefix, &fresh.playlists) != (&settings.abos, settings.enabled, &settings.prefix, &settings.playlists) {
         trigger();
         return Ok(("Die Einstellungen haben sich geändert, gleich noch einmal …".into(), playlists, false));
     }
@@ -475,6 +551,9 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
         sentence.push_str(&format!(" ({})", notes.join(", ")));
     }
     log::info!("Smart-Sync: {sentence}");
+    if playlists_read && complete {
+        set_status(|s| s.herkunft = herkunft);
+    }
     Ok((sentence, playlists, changed))
 }
 
@@ -501,7 +580,7 @@ pub async fn run(web: std::sync::Arc<crate::web::Web>) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
         match result {
             Ok((text, playlists, changed)) => {
-                set_status(|s| *s = Status { running: false, last: now, text, ok: true, playlists });
+                set_status(|s| *s = Status { running: false, last: now, text, ok: true, playlists, herkunft: std::mem::take(&mut s.herkunft) });
                 if changed {
                     let _ = web.remote.send(crate::remote::Remote::Reload);
                 }
@@ -641,5 +720,21 @@ mod tests {
         assert_eq!(s.interval, 5);
         assert_eq!(s.abos.len(), 1);
         assert_eq!((s.abos[0].category.as_str(), s.abos[0].from), ("audiobook", 1));
+    }
+
+    #[test]
+    fn parents_hand_an_item_to_the_sync() {
+        let mut list = MediaList { items: vec![manual("m1", "spotify:album:A1"), manual("m2", "spotify:album:A2")], ..MediaList::default() };
+        let mut s = SyncSettings { from_playlists: vec!["spotify:album:A1".into()], ..SyncSettings::default() };
+        let herkunft = [("spotify:album:A1".to_string(), "ZePoBox Musik".to_string())];
+        let k = konflikte(&list, &s, &herkunft);
+        assert_eq!((k.len(), k[0].uri.as_str(), k[0].playlists.as_slice()), (1, "spotify:album:A1", ["ZePoBox Musik".to_string()].as_slice()));
+        assert!(!uebergeben(&mut list, &mut s, "spotify:album:A2"), "steht in keiner Playlist");
+        assert!(uebergeben(&mut list, &mut s, "spotify:album:A1"));
+        assert_eq!((list.items[0].sync.as_str(), list.items[0].id.as_str(), list.items[1].sync.as_str()), (MARK, "m1", ""));
+        assert!(konflikte(&list, &s, &herkunft).is_empty() && !uebergeben(&mut list, &mut s, "spotify:album:A1"));
+        // aus der Playlist genommen: Der übergebene Eintrag geht, der von Hand angelegte bleibt
+        apply(&mut list, &[], &HashSet::new(), &mut s, true, 100);
+        assert_eq!(list.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["m2"]);
     }
 }

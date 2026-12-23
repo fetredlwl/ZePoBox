@@ -26,10 +26,16 @@ Du brauchst:
 Das Abbild ist für die erste Box eingerichtet: **Raspberry Pi 3 B+** (ein Pi Zero 2 W geht auch), **Waveshare
 4,3″-Display (DSI)** und **MupiHAT**.
 
-## 1. Kacheln der MuPiBox sichern (freiwillig, empfohlen)
+## 1. MuPiBox sichern (freiwillig, empfohlen)
 
-So erscheinen auf der ZePoBox gleich dieselben Hörspiele wie auf der MuPiBox. Die MuPiBox läuft dafür noch mit ihrer
-alten Karte. In PowerShell am PC:
+So verhält sich die ZePoBox gleich wie die MuPiBox: dieselben Hörspiele, Einstellungen, Spielzeit, Wünsche und der
+Spotify-Zugang. Die MuPiBox läuft dafür noch mit ihrer alten Karte. In ihrer Eltern-App unter **Einstellungen › Backup**
+das Backup der Einstellungen herunterladen (eine ZIP-Datei, die Musik braucht es nicht). Später, wenn die ZePoBox
+eingerichtet ist, dort unter **Einstellungen › Backup › Zurückholen** einspielen.
+
+In der Datei stehen Zugangsdaten: gut aufheben und nicht weitergeben.
+
+Nur die Kacheln gehen auch einzeln (nötig für `--import` in Weg B). In PowerShell am PC:
 
 ```powershell
 scp dietpi@mupibox.local:/home/dietpi/.mupibox/Sonos-Kids-Controller-master/server/config/data.json data.json
@@ -52,8 +58,9 @@ Die Datei `data.json` liegt danach im aktuellen Ordner und bleibt auf deinem PC.
 5. Schreiben lassen, Karte auswerfen. Weiter mit **3. Karten tauschen**, danach gleich **5. Einrichtungsassistent**
    (Schritt 4 entfällt).
 
-Die Kacheln der MuPiBox (aus Schritt 1) übernimmst du bei Weg A später auf der Eltern-Seite: **Box einrichten ›
-Inhalte auf die Box bringen › Von einer MuPiBox übernehmen**, dort die `data.json` auswählen.
+Das Backup der MuPiBox (aus Schritt 1) spielst du bei Weg A später auf der Eltern-Seite ein: **Einstellungen › Backup ›
+Zurückholen**. Hast du nur die `data.json`: **Box einrichten › Inhalte auf die Box bringen › Von einer MuPiBox
+übernehmen**.
 
 ### Weg B: Raspberry Pi OS mit Installation per SSH
 
@@ -165,7 +172,10 @@ Eltern-Seite unter **Einstellungen › Über die Box** (die Box startet dafür k
 | Aussehen | Eltern-Seite › Einstellungen › Aussehen, z. B. „Weltkugel“ antippen: das Display wechselt sofort; zurück mit „Sonnenhof“ |
 | Hör-Verlauf | Etwas über eine Minute hören, dann Eltern-Seite › Spielzeit › Hör-Verlauf: „Heute“ zeigt die Minuten, der Balken für heute ist orange |
 | Ruhezeit | Eltern-Seite › Spielzeit › „+ Zeitfenster“ mit Bezeichnung, z. B. „Gute Nacht“, ab der nächsten Viertelstunde; oder „Ruhe sofort“ (wird über 20 s leiser). Zum Entsperren: „Ruhe beenden“ oder Zeitfenster löschen |
-| Automatisch aus | Eltern-Seite › Einstellungen › Automatisch ausschalten |
+| Automatisch aus | Eltern-Seite › Einstellungen › Ein- und Ausschalten |
+| Lampe im Taster | dieselbe Seite: Helligkeit ziehen, die Lampe folgt sofort; Display dunkel: sie wird schwächer; Ausschalten: sie blinkt dreimal. Leuchtet sie nicht, einen anderen Anschluss wählen und neu starten |
+| Umzug von der MuPiBox | an der MuPiBox das Backup der Einstellungen herunterladen, hier unter Einstellungen › Backup einspielen; die Seite zählt auf, was übernommen wurde |
+| Folgen ohne WLAN | bei einem Podcast „Auf der Box speichern“ wählen, warten, WLAN am Router aus: die gespeicherten Folgen spielen |
 | Hörschutz | Eltern-Seite › Einstellungen › Lautstärke › Maximum |
 | Bluetooth-Kopfhörer | Display: Einstellungen › Bluetooth › Suchen › Koppeln; im Player oben rechts zwischen Lautsprecher und Kopfhörer wechseln |
 | WLAN | Display: Einstellungen › Netzwerk (Bildschirmtastatur) oder Eltern-Seite › WLAN |

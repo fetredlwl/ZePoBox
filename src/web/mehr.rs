@@ -61,12 +61,7 @@ pub async fn put_cover(State(web): Ctx, headers: HeaderMap, body: axum::body::By
 /// Verkleinern und zu den eigenen Bildern legen
 async fn keep_cover(web: &Web, body: Vec<u8>) -> Response {
     let dir = web.config.own_cover_dir();
-    let saved = tokio::task::spawn_blocking(move || {
-        let (bytes, ext) = crate::covers::shrink(&body)?;
-        let name = format!("{}.{ext}", &auth::hex(&<sha2::Sha256 as sha2::Digest>::digest(&bytes))[..16]);
-        Some(std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(&name), &bytes)).map(|_| name))
-    })
-    .await;
+    let saved = tokio::task::spawn_blocking(move || bild_ablegen(&dir, &body)).await;
     match saved {
         Ok(Some(Ok(name))) => Json(json!({ "cover": format!("{}{name}", crate::covers::OWN) })).into_response(),
         Ok(Some(Err(e))) => internal(e),
@@ -121,7 +116,14 @@ pub async fn get_cover(State(web): Ctx, headers: HeaderMap, Path(name): Path<Str
     }
 }
 
-fn own_files(dir: &FsPath) -> Vec<(String, std::path::PathBuf)> {
+/// Ein eigenes Bild verkleinern und ablegen: sein Dateiname (None: kein lesbares Bild)
+pub fn bild_ablegen(dir: &FsPath, bytes: &[u8]) -> Option<std::io::Result<String>> {
+    let (bytes, ext) = crate::covers::shrink(bytes)?;
+    let name = format!("{}.{ext}", &auth::hex(&<sha2::Sha256 as sha2::Digest>::digest(&bytes))[..16]);
+    Some(std::fs::create_dir_all(dir).and_then(|_| std::fs::write(dir.join(&name), &bytes)).map(|_| name))
+}
+
+pub fn own_files(dir: &FsPath) -> Vec<(String, std::path::PathBuf)> {
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
     files
         .filter_map(|f| f.file_name().into_string().ok().map(|n| (n, f.path())))
