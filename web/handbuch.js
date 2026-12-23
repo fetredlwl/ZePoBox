@@ -202,7 +202,7 @@ export const KAPITEL = [
       h('Neue Playlist taucht nicht auf') +
       li('Beginnt ihr Name mit dem Präfix von Smart-Sync?', 'Bibliothek › Spotify › „Jetzt abgleichen“.') +
       h('Nichts davon hilft') +
-      p('Einstellungen › <b>Zustand &amp; Fehlerberichte</b> zeigt, wo es hakt, und „Problem jetzt melden“ schickt einen anonymen Bericht. Unter „Protokolle“ steht, was die Box zuletzt gemeldet hat.'),
+      p('Einstellungen › <b>Zustand &amp; Fehlerberichte</b> zeigt, wo es hakt, und „Problem jetzt melden“ schickt einen anonymen Bericht. Unter „Protokolle“ steht, was die Box zuletzt gemeldet hat. Bleibt der Ton weg, obwohl etwas läuft: noch nicht neu starten, sondern dort zuerst „Ton“ herunterladen.'),
   ],
 ]
 

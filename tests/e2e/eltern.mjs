@@ -467,11 +467,13 @@ try {
   const STABIL = { kanal: 'stabil', name: 'v1.0', version: 'ccccccc', datum: '2026-11-20T12:00:00Z' }
   let nurStabil = false
   let gewaehlt = null
+  let gebremst = null
   await page.route('**/api/update', (r) => {
     if (r.request().method() === 'POST') {
       gewaehlt = r.request().postDataJSON()
       return r.fulfill({ status: 400, json: { error: 'Nur ein Test' } })
     }
+    if (gebremst !== null) return r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: '', latest_name: '', published: '', available: false, reachable: false, blocked_until: gebremst, broken: false, broken_version: '', channel: 'dev', only_stable: false, installed_from: { kanal: 'dev', name: '' }, channels: [] } })
     return r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: 'bbbbbbb', latest_name: '', published: '2026-12-15T12:00:00Z', available: true, reachable: true, broken: false, broken_version: '', channel: 'dev', only_stable: nurStabil, installed_from: { kanal: 'dev', name: '' }, channels: nurStabil ? [STABIL] : [STABIL, { kanal: 'dev', name: '', version: 'bbbbbbb', datum: '2026-12-15T12:00:00Z' }, { kanal: 'tag', name: 'dev-2026-12-10-probe', version: 'ddddddd', datum: '2026-12-10T12:00:00Z' }] } })
   })
   await page.evaluate(() => (location.hash = '#/start'))
@@ -493,6 +495,15 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('[data-kanal]').length === 1, null, { timeout: 5000 }).catch(() => {})
   pruefe((await page.locator('[data-kanal]').count()) === 1 && (await page.locator('#upd-box').innerText()).includes('nimmt nur stabile Versionen'), 'Updates: Karte „nur stabil“ zeigt nur stabil')
   nurStabil = false
+  // GitHub bremst: das ist etwas anderes als „nicht erreichbar“
+  for (const [bis, soll, nicht] of [[Math.floor(Date.now() / 1000) + 600, /Ab \d\d:\d\d Uhr geht es wieder/, 'nicht erreichbar'], [0, /GitHub ist gerade nicht erreichbar/, 'geht es wieder']]) {
+    gebremst = bis
+    await page.click('#chk')
+    await warte(500)
+    const t = await page.locator('#upd-box').innerText()
+    pruefe(soll.test(t) && !t.includes(nicht), `Updates: ${bis ? 'GitHub bremst' : 'GitHub nicht erreichbar'}`)
+  }
+  gebremst = null
 
   // Reinhören vor dem Hinzufügen: Link prüfen, Folgen zeigen, am Handy abspielen (Ton und Feed erfunden)
   await page.route('**/api/media/resolve', (r) => r.fulfill({ json: { title: 'Probe-Podcast', cover: '', category: 'other', source: { kind: 'podcast', feed: 'https://example.org/probe.xml' } } }))
@@ -595,6 +606,15 @@ try {
   const host = await fremd.request.get(`${BASE}/`, { headers: { Host: 'boese.example.com' } })
   pruefe(host.status() === 421, `fremder Name der Box (DNS-Rebinding): ${host.status()}`)
   await fremd.close()
+
+  // Protokolle: „Ton“ zeigt den Zustand des Ausgangs, die Suche nur passende Zeilen
+  await page.evaluate(() => (location.hash = '#/protokolle'))
+  await page.waitForSelector('#lg-sel', { timeout: 5000 })
+  await page.selectOption('#lg-sel', 'ton')
+  await page.waitForFunction(() => document.querySelector('#lg-view')?.textContent.includes('== Zustand um'), null, { timeout: 8000 }).catch(() => {})
+  const ton = await page.locator('#lg-view').innerText()
+  pruefe(/Ausgang: \S+/.test(ton) && /Lautstärke: \S+/.test(ton) && ton.includes('Tongerät'), 'Protokolle: Ton mit Zustand des Ausgangs')
+  pruefe((await text()).includes('Geräte- und IP-Adressen sind durch „x“ ersetzt'), 'Protokolle: Hinweis zu den Adressen')
 
   // --- 6. Abmelden
   await page.click('#logout-btn')

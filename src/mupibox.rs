@@ -795,7 +795,7 @@ pub fn uebernehmen(b: Backup, bild: impl Fn(&[u8]) -> Option<String>) -> Ueberna
         let refresh_token = wort(&sp["refreshToken"]);
         if !refresh_token.is_empty() && refresh_token.len() <= 2048 {
             let scopes = liste(&sp["tokenScopes"]).map(wort).collect::<Vec<_>>().join(" ");
-            out.konto = Some(Konto { refresh_token, premium: true, scopes, verbunden: sekunden(&sp["authorizedAt"]), ..Konto::default() });
+            out.konto = Some(Konto { refresh_token, scopes, verbunden: sekunden(&sp["authorizedAt"]), ..Konto::default() });
         }
     }
     if b.musik > 0 {

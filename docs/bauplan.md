@@ -79,7 +79,8 @@ Entschieden (20.12.2026):
 - **Weiterhören ab Titel N:** Soloists `play` kennt keine Startposition. Lösung: Start über die **Web API**
   (`PUT /me/player/play` mit `offset` und `position_ms`) an das Soloist-Gerät. Die Player-Endpunkte sind laut unserem
   Test vom 22.11.2026 auch dann nutzbar, wenn der Katalog wegen Kontingent gesperrt ist. Rückfall ohne Web API:
-  Album starten, stumm vorspulen, Lautstärke zurück.
+  Album starten, stumm vorspulen, Lautstärke zurück. **Gebaut ist nur der Rückfall.** Läuft das Album schon (Titel aus
+  der Liste angetippt), springt die Box von dort in einem Zug weiter oder zurück, ohne es neu zu starten.
 - **Katalog** (Suche, Alben eines Künstlers, Playlists, Entdecken): Spotify Web API wie im Fork, mit getrennten
   Kontingenten und Sperr-Logik (übernommen aus `spotify-block.ts`).
 - **Einrichtung nur über die Eltern-Webseite**, idiotensicher (Entscheidungen 20.12.2026). Ablauf siehe 3.1a.

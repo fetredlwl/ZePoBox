@@ -464,6 +464,9 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
             }
             out
         };
+        if lists.is_empty() && complete {
+            notes.push(format!("keine Playlist beginnt mit „{}“", settings.prefix));
+        }
         for pl in &lists {
             let (Some(id), name) = (pl["id"].as_str().filter(|i| valid_spotify_id(i)), text(&pl["name"], 120)) else { continue };
             let category = category_of(&name, pl["description"].as_str().unwrap_or_default());
@@ -479,6 +482,7 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
                 Err(Fail::Slow(s)) => return Err(Fail::Slow(s)),
                 Err(Fail::Other(e)) => {
                     log::warn!("Smart-Sync: Playlist nicht lesbar: {e}");
+                    notes.push(format!("„{name}“ ließ sich nicht lesen"));
                     complete = false;
                 }
             }

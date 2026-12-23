@@ -11,7 +11,7 @@ mkdir -p "$E/daten"
 cp fixtures/media.json "$E/media.json"
 cp fixtures/wuensche.json "$E/daten/wuensche.json"
 # (erfundenes Konto: „Meine Playlists“)
-echo '{"refresh_token":"erfunden","name":"Erfunden","premium":true}' > "$E/daten/spotify-konto.json"
+echo '{"refresh_token":"erfunden","name":"Erfunden"}' > "$E/daten/spotify-konto.json"
 cat > "$E/config.toml" <<ENDE
 simulate = true
 data_dir = "$E/daten"

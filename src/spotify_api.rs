@@ -232,7 +232,7 @@ mod erfunden {
                 v
             }
             ("GET", ["albums", id, "tracks"]) => page((1..=8).map(|n| track(id, n)).collect(), offset, limit),
-            ("GET", ["me"]) => json!({"id":"erfunden","display_name":"Erfunden","product":"premium"}),
+            ("GET", ["me"]) => json!({"id":"erfunden","display_name":"Erfunden"}),
             ("GET", ["me", "playlists"]) => {
                 let oma = json!({"id":"VonOma","uri":"spotify:playlist:VonOma","name":"Omas Lieder","owner":{"id":"oma","display_name":"Oma"},"tracks":{"total":12},"images":[]});
                 let mix = json!({"id":"37i9dQZFErfunden","uri":"spotify:playlist:37i9dQZFErfunden","name":"Dein Mix","owner":{"id":"spotify","display_name":"Spotify"},"tracks":{"total":50},"images":[]});

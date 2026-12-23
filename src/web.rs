@@ -776,7 +776,7 @@ async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
     let s = web.shared.read().map(|s| s.clone()).unwrap_or_default();
     let has_key = std::fs::read_to_string(&web.config.spotify.api_key_file).is_ok_and(|k| !k.trim().is_empty());
     let search = crate::spotify_search::load(&web.config.spotify.search_file).is_some();
-    let konto = crate::spotify_konto::load(&web.config.spotify.konto_file).map(|k| json!({ "name": k.name, "premium": k.premium, "since": k.verbunden, "login": crate::spotify_konto::anmeldung(&k, crate::spotify_konto::jetzt()) }));
+    let konto = crate::spotify_konto::load(&web.config.spotify.konto_file).map(|k| json!({ "name": k.name, "since": k.verbunden, "login": crate::spotify_konto::anmeldung(&k, crate::spotify_konto::jetzt()) }));
     let (redirect, changed) = tls::redirect(&web, &headers);
     let sync = crate::spotify_sync::SyncSettings::load(&web.config.spotify.sync_file).clamped();
     let list = MediaList::load(&web.config.media_file()).unwrap_or_default();
@@ -850,7 +850,7 @@ async fn spotify_konto_finish(State(web): Ctx, headers: HeaderMap, Json(b): Json
     }
     log::info!("Spotify-Konto verbunden");
     crate::spotify_sync::trigger();
-    Json(json!({ "ok": true, "name": konto.name, "premium": konto.premium })).into_response()
+    Json(json!({ "ok": true, "name": konto.name })).into_response()
 }
 
 /// Spotify-Konto trennen (Smart-Sync hört auf; die abgeglichenen Einträge gehen beim nächsten Abgleich)
@@ -1284,8 +1284,12 @@ async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
     }
     let installed = installed_version();
     let (eigener, nur_stabil) = (crate::kanal::eigener(), crate::kanal::nur_stabil());
-    let found = crate::kanal::auf_github(&web.http).await;
-    let reachable = found.is_some();
+    let found = crate::kanal::auf_github(&web.http, crate::kanal::FRISCH).await;
+    let reachable = found.is_ok();
+    let blocked_until = match found {
+        Err(crate::kanal::Fehler::Gebremst(bis)) => bis,
+        _ => 0,
+    };
     let kanaele = found.unwrap_or_default();
     // (ein Hinweis kommt nur für den Kanal, aus dem die Box ihre Updates bekommt)
     let own = kanaele.iter().find(|v| v.kanal == eigener);
@@ -1302,6 +1306,8 @@ async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
         "published": published,
         "available": !latest.is_empty() && latest != installed,
         "reachable": reachable,
+        // (GitHub bremst: Sekunden seit 1970, ab dann geht es wieder; 0: nicht gebremst)
+        "blocked_until": blocked_until,
         // (liefen hier schon einmal nicht: die Seite rät dann, auf die nächste zu warten)
         "broken": !latest.is_empty() && broken_version() == latest,
         "broken_version": broken_version(),
@@ -2413,7 +2419,7 @@ mod tests {
         }
         assert!(!b.dir.join("spotify-konto.json").exists());
         // Verbundenes Konto: der dauerhafte Zugang wird nie gezeigt und kommt nie ins Backup
-        let konto = crate::spotify_konto::Konto { refresh_token: "geheimer-zugang-123".into(), name: "Familie".into(), premium: true, scopes: String::new(), verbunden: 1, abgelehnt: false };
+        let konto = crate::spotify_konto::Konto { refresh_token: "geheimer-zugang-123".into(), name: "Familie".into(), scopes: String::new(), verbunden: 1, abgelehnt: false };
         std::fs::write(b.dir.join("spotify-konto.json"), serde_json::to_vec(&konto).unwrap()).unwrap();
         let (_, _, info) = send(&b, req("GET", "/api/spotify", Some(&session), None, None)).await;
         assert!(info.contains("\"name\":\"Familie\"") && !info.contains("geheimer-zugang"));

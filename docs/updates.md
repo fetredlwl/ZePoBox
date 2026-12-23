@@ -16,6 +16,10 @@ Die Box bleibt in dem Kanal, aus dem zuletzt installiert wurde: Von dort kommen 
 Tipp auf den Knopf eines anderen Kanals wechselt. Das geht auch zu einer älteren Version („Installieren (älter)“).
 Startet eine Version nicht, holt die Box die vorige samt Kanal von selbst zurück.
 
+GitHub nimmt je Internetanschluss höchstens 60 Anfragen in der Stunde an, alle Geräte im Heimnetz zusammen. Die Box
+merkt sich darum die Liste: Für die Eltern-Seite ist sie höchstens eine Minute alt, für Home Assistant höchstens eine
+Stunde. Sind die Anfragen aufgebraucht, sagt die Seite, ab wann es wieder geht.
+
 ## Eine stabile Version oder einen benannten Stand machen
 
 1. Auf GitHub: **Actions › Bauen › Run workflow**.
