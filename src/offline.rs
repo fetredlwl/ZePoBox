@@ -114,25 +114,48 @@ impl Offline {
     pub fn new(config: &crate::config::Config, http: reqwest::Client) -> Arc<Offline> {
         let dir = config.data_dir.join("podcasts");
         let mut stand = Stand::default();
-        if let Ok(text) = std::fs::read(dir.join(GESCHUETZT)) {
-            stand.geschuetzt = serde_json::from_slice(&text).unwrap_or_default();
+        // Nur „Datei fehlt“ heißt „nichts gemerkt“. Jeder andere Lesefehler (SD-Karte) und jede unlesbare Liste heißt:
+        // Was daliegt, kann gemerkt sein, also nichts aufräumen
+        match std::fs::read(dir.join(GESCHUETZT)).map(|t| serde_json::from_slice(&t)) {
+            Ok(Ok(namen)) => stand.geschuetzt = namen,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(Err(e)) => {
+                log::warn!("Liste der geschützten Folgen unlesbar, es wird nichts aufgeräumt: {e}");
+                stand.kaputt = true;
+            }
+            Err(e) => {
+                log::warn!("Liste der geschützten Folgen nicht lesbar, es wird nichts aufgeräumt: {e}");
+                stand.kaputt = true;
+            }
         }
-        if let Ok(text) = std::fs::read(dir.join("index.json")) {
-            match serde_json::from_slice::<BTreeMap<String, Datei>>(&text) {
-                Ok(d) => stand.dateien = d,
-                Err(e) => {
-                    log::warn!("Liste der gespeicherten Folgen unlesbar, die Dateien bleiben liegen: {e}");
-                    // Was jetzt daliegt, bleibt auch nach dem nächsten Speichern und Neustart (die neue Liste kennt es nicht)
-                    let da = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok());
-                    stand.geschuetzt.extend(da.filter(|n| name_ok(n)));
-                    let gemerkt = serde_json::to_vec(&stand.geschuetzt).map_err(std::io::Error::other).and_then(|b| crate::state::write_atomic(&dir.join(GESCHUETZT), &b));
-                    // (die unlesbare Liste zur Seite legen, zum Nachsehen)
-                    let _ = std::fs::rename(dir.join("index.json"), dir.join("index-unlesbar.json"));
-                    if let Err(e) = gemerkt {
-                        log::warn!("Schutz der Dateien nicht gemerkt, es wird nichts aufgeräumt: {e}");
-                        stand.kaputt = true;
-                    }
-                }
+        let unlesbar = match std::fs::read(dir.join("index.json")).map(|t| serde_json::from_slice::<BTreeMap<String, Datei>>(&t)) {
+            Ok(Ok(d)) => {
+                stand.dateien = d;
+                None
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(Err(e)) => Some((e.to_string(), true)),
+            // (nicht lesbar: liegen lassen, vielleicht geht es beim nächsten Start wieder)
+            Err(e) => Some((e.to_string(), false)),
+        };
+        if let Some((e, zur_seite)) = unlesbar {
+            log::warn!("Liste der gespeicherten Folgen unlesbar, die Dateien bleiben liegen: {e}");
+            // Was jetzt daliegt, bleibt auch nach dem nächsten Speichern und Neustart (die neue Liste kennt es nicht)
+            let da = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok());
+            stand.geschuetzt.extend(da.filter(|n| name_ok(n)));
+            let gemerkt = if stand.kaputt {
+                // (die alte Schutzliste ist unlesbar: nicht überschreiben)
+                Err(std::io::Error::other("Schutzliste unlesbar"))
+            } else {
+                serde_json::to_vec(&stand.geschuetzt).map_err(std::io::Error::other).and_then(|b| crate::state::write_atomic(&dir.join(GESCHUETZT), &b))
+            };
+            // (die unlesbare Liste zur Seite legen, zum Nachsehen)
+            if zur_seite {
+                let _ = std::fs::rename(dir.join("index.json"), dir.join("index-unlesbar.json"));
+            }
+            if let Err(e) = gemerkt {
+                log::warn!("Schutz der Dateien nicht gemerkt, es wird nichts aufgeräumt: {e}");
+                stand.kaputt = true;
             }
         }
         // (von Hand gelöscht oder eine andere Karte: nicht mehr als gespeichert zeigen)
@@ -171,9 +194,17 @@ impl Offline {
         let s = self.stand();
         let meine = |x: &str| sendung.is_none_or(|w| w == x);
         let dateien: Vec<&Datei> = s.dateien.values().filter(|d| meine(&d.sendung)).collect();
+        // (geschützt: lagen schon da, als die Liste unlesbar war; keiner Sendung mehr zuzuordnen)
+        let geschuetzt: Vec<u64> = if sendung.is_none() {
+            s.geschuetzt.iter().filter_map(|n| std::fs::metadata(self.dir.join(n)).ok()).map(|m| m.len()).collect()
+        } else {
+            Vec::new()
+        };
         json!({
             "files": dateien.len(),
             "bytes": dateien.iter().map(|d| d.bytes).sum::<u64>(),
+            "protected": geschuetzt.len(),
+            "protected_bytes": geschuetzt.iter().sum::<u64>(),
             "queued": s.warten.iter().chain(&s.laeuft).filter(|a| meine(&a.sendung)).count(),
             "error": s.fehler,
         })
@@ -222,6 +253,24 @@ impl Offline {
         if let Some(d) = s.dateien.remove(&key) {
             let _ = std::fs::remove_file(self.dir.join(&d.name));
             self.speichern(&s);
+        }
+    }
+
+    /// Die geschützten Dateien löschen (die Eltern haben es so entschieden): Sie gehören zu keiner Sendung mehr
+    pub fn geschuetzte_loeschen(&self) -> std::io::Result<usize> {
+        let mut s = self.stand();
+        let namen = std::mem::take(&mut s.geschuetzt);
+        let n = namen.iter().filter(|n| name_ok(n) && std::fs::remove_file(self.dir.join(n)).is_ok()).count();
+        match std::fs::remove_file(self.dir.join(GESCHUETZT)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                // (die Liste bleibt: dann auch der Schutz der noch übrigen)
+                s.geschuetzt = namen.into_iter().filter(|n| self.dir.join(n).exists()).collect();
+                Err(e)
+            }
+            _ => {
+                log::info!("{n} geschützte Folgen gelöscht");
+                Ok(n)
+            }
         }
     }
 
@@ -534,6 +583,56 @@ mod tests {
         o.aufraeumen();
         assert!(!rest.exists() && alt.exists());
         assert!(ordner.join("index-unlesbar.json").exists());
+        let _ = std::fs::remove_dir_all(&config.data_dir);
+    }
+
+    /// Ein Lesefehler (hier: index.json ist ein Ordner) ist nicht „keine Liste“: nichts wegräumen
+    #[test]
+    fn lesefehler_der_liste_loescht_nichts() {
+        let (_, config) = neu("lesefehler");
+        let ordner = config.data_dir.join("podcasts");
+        std::fs::create_dir_all(ordner.join("index.json")).unwrap();
+        let alt = ordner.join(dateiname("https://a.example/alt.mp3"));
+        std::fs::write(&alt, "x").unwrap();
+        Offline::new(&config, reqwest::Client::new()).aufraeumen();
+        assert!(alt.exists());
+        let _ = std::fs::remove_dir_all(&config.data_dir);
+    }
+
+    /// Die Eltern sehen geschützte Dateien und können sie löschen
+    #[test]
+    fn geschuetzte_sehen_und_loeschen() {
+        let (_, config) = neu("geschuetzt-weg");
+        let ordner = config.data_dir.join("podcasts");
+        std::fs::create_dir_all(&ordner).unwrap();
+        std::fs::write(ordner.join("index.json"), "{kaputt").unwrap();
+        let alt = ordner.join(dateiname("https://a.example/alt.mp3"));
+        std::fs::write(&alt, "xyz").unwrap();
+        let o = Offline::new(&config, reqwest::Client::new());
+        assert_eq!((o.status(None)["protected"].as_u64(), o.status(None)["protected_bytes"].as_u64()), (Some(1), Some(3)));
+        assert_eq!(o.geschuetzte_loeschen().unwrap(), 1);
+        assert!(!alt.exists() && !ordner.join(GESCHUETZT).exists());
+        assert_eq!(Offline::new(&config, reqwest::Client::new()).status(None)["protected"].as_u64(), Some(0));
+        let _ = std::fs::remove_dir_all(&config.data_dir);
+    }
+
+    /// Eine unlesbare Schutzliste schützt weiter alles
+    #[test]
+    fn kaputte_schutzliste_loescht_nichts() {
+        let (_, config) = neu("schutzliste");
+        let ordner = config.data_dir.join("podcasts");
+        std::fs::create_dir_all(&ordner).unwrap();
+        std::fs::write(ordner.join("index.json"), "{}").unwrap();
+        std::fs::write(ordner.join(GESCHUETZT), "[kaputt").unwrap();
+        let alt = ordner.join(dateiname("https://a.example/alt.mp3"));
+        std::fs::write(&alt, "x").unwrap();
+        Offline::new(&config, reqwest::Client::new()).aufraeumen();
+        assert!(alt.exists());
+        // (auch nicht lesbar: ein Ordner an ihrer Stelle)
+        std::fs::remove_file(ordner.join(GESCHUETZT)).unwrap();
+        std::fs::create_dir_all(ordner.join(GESCHUETZT)).unwrap();
+        Offline::new(&config, reqwest::Client::new()).aufraeumen();
+        assert!(alt.exists());
         let _ = std::fs::remove_dir_all(&config.data_dir);
     }
 }

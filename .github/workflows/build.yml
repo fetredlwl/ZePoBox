@@ -35,10 +35,12 @@ jobs:
     name: Box (aarch64)
     # Ubuntu 24.04 hat glibc 2.39, Trixie 2.41: was hier gebaut wird, läuft auf der Box
     runs-on: ubuntu-24.04-arm
+    # (nur lesen: hier laufen fremde Actions, npm und Build-Skripte; veröffentlicht wird in eigenen kleinen Jobs)
     permissions:
-      contents: write
+      contents: read
     outputs:
       abbild: ${{ steps.abbild.outputs.bauen }}
+      stand: ${{ steps.bauen.outputs.stand }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -96,11 +98,12 @@ jobs:
           fi
 
       - name: Bauen
+        id: bauen
         # (das Datum des Commits kommt ins Programm; die Eltern-Seite zeigt es neben der Version)
         run: |
           export ZEPOBOX_STAND=$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
           echo "Stand: ${ZEPOBOX_STAND}"
-          echo "ZEPOBOX_STAND=${ZEPOBOX_STAND}" >> "$GITHUB_ENV"
+          echo "stand=${ZEPOBOX_STAND}" >> "$GITHUB_OUTPUT"
           cargo build --locked --release
 
       - name: Display-Prüfung (Bilder aller Seiten)
@@ -139,16 +142,30 @@ jobs:
           ls -l zepobox-aarch64.tar.gz
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.abbild.outputs.bauen == 'ja'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           name: zepobox-aarch64
           path: zepobox-aarch64.tar.gz
           retention-days: 1
 
+  veroeffentlichen:
+    name: Vorabversion „dev“
+    # Eigener kleiner Job mit Schreibrecht: nur das fertige, geprüfte Paket, keine fremden Build-Schritte
+    needs: box
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zepobox-aarch64
+
       - name: Vorabversion „dev“ erneuern
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ZEPOBOX_STAND: ${{ needs.box.outputs.stand }}
         run: |
           set -euo pipefail
           api="repos/${GITHUB_REPOSITORY}"
@@ -225,11 +242,11 @@ jobs:
   abbild:
     name: SD-Karten-Abbild
     # Raspberry Pi OS Lite mit der ZePoBox darauf: im Imager unter „Eigenes Image“ auf die Karte schreiben
-    needs: box
+    needs: [box, veroeffentlichen]
     if: needs.box.outputs.abbild == 'ja'
     runs-on: ubuntu-24.04-arm
     permissions:
-      contents: write
+      contents: read
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -264,7 +281,28 @@ jobs:
           ls -l zepobox-sd-karte.img.xz
           cat zepobox-sd-karte.img.xz.sha256
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zepobox-sd-karte
+          path: |
+            zepobox-sd-karte.img.xz
+            zepobox-sd-karte.img.xz.sha256
+          compression-level: 0
+          retention-days: 1
+
+  abbild-veroeffentlichen:
+    name: SD-Karten-Abbild an „dev“ hängen
+    needs: abbild
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zepobox-sd-karte
+
       - name: An die Vorabversion „dev“ hängen
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: gh release upload dev zepobox-sd-karte.img.xz zepobox-sd-karte.img.xz.sha256 --clobber

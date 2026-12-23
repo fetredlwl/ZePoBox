@@ -1958,7 +1958,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/media", get(get_media).put(put_media))
         .route("/api/media/resolve", post(resolve))
         .route("/api/episodes", get(folgen::liste).post(folgen::aktion))
-        .route("/api/offline", get(folgen::offline))
+        .route("/api/offline", get(folgen::offline).delete(folgen::geschuetzte_loeschen))
         .route("/api/media/import-mupibox", post(import_mupibox))
         .route("/api/setup", get(get_setup))
         .route("/api/setup/done", post(setup_done))
@@ -2352,7 +2352,7 @@ mod tests {
         assert!(alle.len() > 90, "Adressen nicht gefunden: {}", alle.len());
         let mut falsch = Vec::new();
         // (lesen keinen Inhalt: ein unlesbarer stört sie nicht)
-        let ohne_inhalt = ["/api/logout", "/api/logout-others", "/api/setup/done", "/api/spotify/konto/end", "/api/wifi/restart", "/api/update", "/api/system-update", "/api/bilder-foto", "/api/ha/pairing", "/api/ha/clients/x"];
+        let ohne_inhalt = ["/api/logout", "/api/logout-others", "/api/setup/done", "/api/spotify/konto/end", "/api/wifi/restart", "/api/update", "/api/system-update", "/api/bilder-foto", "/api/ha/pairing", "/api/ha/clients/x", "/api/offline"];
         let geprueft = |p: &str| p.starts_with("/api/") && !OFFEN.contains(&p) && !p.starts_with("/api/ha/v1");
         for (methode, pfad) in alle.iter().filter(|(_, p)| geprueft(p)) {
             let ohne = send(&b, req(methode, pfad, None, None, None)).await.0;

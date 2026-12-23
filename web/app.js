@@ -2550,7 +2550,20 @@ async function pageDiagnose(main) {
       <a class="btn" href="/api/diagnose/datei" download>${icon('download', 18)}Diagnose-Datei herunterladen</a></div>`)}`
   api('/api/offline').then((r) => {
     const el = $('#off-state', main)
-    if (r.ok && el) el.textContent = `Gespeicherte Podcast-Folgen: ${r.body.files || r.body.queued ? offlineText(r.body) : 'keine'}`
+    if (!r.ok || !el) return
+    el.textContent = `Gespeicherte Podcast-Folgen: ${r.body.files || r.body.queued ? offlineText(r.body) : 'keine'}`
+    // (lagen schon da, als die Liste der Folgen unlesbar war: zu keiner Sendung mehr zuzuordnen)
+    if (!r.body.protected) return
+    const mb = Math.max(1, Math.round(r.body.protected_bytes / 1e6))
+    el.insertAdjacentHTML('afterend', `<p class="help">Dazu ${r.body.protected} ältere Folgen ohne Sendung (${mb} MB): Sie lagen auf der Karte, als die Liste der Folgen unlesbar war, und bleiben deshalb, bis du sie löschst.</p>
+      <div class="btns"><button class="btn" id="off-weg">${icon('close', 18)}Ältere Folgen löschen</button></div>`)
+    $('#off-weg', main).onclick = () =>
+      confirmSheet('Ältere Folgen löschen?', `${r.body.protected} Folgen ohne Sendung werden von der Karte gelöscht. Gemerkte Folgen der Sendungen bleiben.`, 'Löschen', async () => {
+        const res = await api('/api/offline', { method: 'DELETE' })
+        if (!res.ok) return toast(errText(res), 'info')
+        toast('Gelöscht')
+        pageDiagnose(main)
+      })
   })
   const setzen = async (on) => {
     const res = await saveSettings({ diagnose_senden: on, diagnose_gefragt: true })
