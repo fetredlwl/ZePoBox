@@ -17,7 +17,7 @@ const CATS = [
   ['music', 'Musik', 'music'],
   ['other', 'Radio & Podcasts', 'wifi'],
 ]
-const KINDS = { spotify: 'Spotify', podcast: 'Podcast', ard: 'ARD Audiothek', radio: 'Radio' }
+const KINDS = { spotify: 'Spotify', podcast: 'Podcast', ard: 'ARD Sounds', radio: 'Radio' }
 
 /* ---------- Aussehen: dunkel (Vorgabe) oder hell ---------- */
 
@@ -37,7 +37,9 @@ function toggleTheme() {
     localStorage.setItem(THEME_KEY, next)
   } catch {}
   applyTheme()
-  route()
+  // (nicht neu zeichnen: das löschte, was gerade eingetippt ist; die Farben kommen aus CSS)
+  const btn = $('#theme-btn')
+  if (btn) btn.innerHTML = icon(next === 'light' ? 'moon' : 'sun')
 }
 applyTheme()
 
@@ -350,10 +352,7 @@ function renderLogin(message = '') {
   $('#tabbar').innerHTML = ''
   $('#sidebar').innerHTML = ''
   $('#topbar').innerHTML = `<div class="login-bar"><button class="icon-btn" id="manual-btn" aria-label="Handbuch">${icon('book')}</button><button class="icon-btn" id="theme-btn" aria-label="Hell oder dunkel">${icon(document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun')}</button></div>`
-  $('#theme-btn').onclick = () => {
-    toggleTheme()
-    renderLogin(message)
-  }
+  $('#theme-btn').onclick = toggleTheme
   // (das Handbuch geht wie bei der MuPiBox auch ohne Anmeldung)
   $('#manual-btn').onclick = () => {
     $('#topbar').innerHTML = `<button class="icon-btn" id="back" aria-label="Zurück">${icon('back')}</button><div class="title">Handbuch</div>`
@@ -2350,11 +2349,17 @@ async function zepoboxUpdateCard(main) {
       const r = await api('/api/update', { method: 'POST' })
       if (!r.ok) return toast(errText(r), 'info')
       main.innerHTML = card('', '<div class="loading"><p>Update läuft. Die Seite lädt sich gleich von selbst neu …</p></div>')
-      let tries = 0
+      // Erst neu laden, wenn eine andere Version läuft oder das Update ein Ergebnis hat (die alte Version antwortet
+      // noch eine Weile, ein frühes Neuladen zeigte wieder „Jetzt aktualisieren“)
+      const start = Date.now()
+      let lange = false
       every(5000, async () => {
-        tries++
-        const s = await api('/api/session')
-        if (s.ok && tries > 2) location.reload()
+        const s = await api('/api/update?stand=1')
+        if (s.ok && (s.body.installed !== u.installed || s.body.result_time !== u.result_time)) return location.reload()
+        if (!lange && Date.now() - start > 15 * 60 * 1000) {
+          lange = true
+          main.innerHTML = card('', note('Das dauert länger als sonst. Bitte am Display nachsehen.', true))
+        }
       })
     }, false),
   )

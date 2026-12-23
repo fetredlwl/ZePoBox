@@ -545,15 +545,22 @@ pub fn spotify_uri_from(link: &str) -> Option<String> {
 }
 
 /// ARD-Audiothek-Link → Nummer der Sendung (`…/sendung/name/12345678/`)
+/// Sendung hinter einem Link von ARD Sounds (früher ARD Audiothek): Sendungsnummer oder Kennung „urn:ard:show:…“.
+/// Nur diese beiden Adressen und ihre Unterdomains (nicht etwa „xardaudiothek.de“).
 pub fn ard_show_from(link: &str) -> Option<String> {
-    let url = reqwest::Url::parse(link).ok()?;
-    if !url.host_str()?.ends_with("ardaudiothek.de") {
+    let url = reqwest::Url::parse(link.trim()).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    if url.scheme() != "https" || !["ardaudiothek.de", "ardsounds.de"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}"))) {
         return None;
     }
     let parts: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
     let at = parts.iter().position(|p| *p == "sendung")?;
     let id = parts.get(at + 2).or(parts.get(at + 1))?;
-    (id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| id.to_string())
+    let id = id.replace("%3A", ":").replace("%3a", ":");
+    if crate::episodes::ard_urn(&id) {
+        return Some(id);
+    }
+    (id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(id)
 }
 
 /// Kachel „Spotify-Suche“: Gibt es zu dem Suchbegriff überhaupt Alben?
@@ -585,12 +592,17 @@ async fn resolve_link(web: &Web, link: &str) -> Result<Value, String> {
         }));
     }
     if let Some(show) = ard_show_from(link) {
+        let show = if crate::episodes::ard_urn(&show) {
+            crate::episodes::ard_id_from_urn(&web.http, &show).await.map_err(|_| "Diese Sendung kennt ARD Sounds nicht.".to_string())?
+        } else {
+            show
+        };
         let found = crate::episodes::load_ard(&web.http, &show, &web.config.cache_dir).await.map_err(|_| "Diese ARD-Sendung lässt sich nicht laden.".to_string())?;
         let cover = if found.image.starts_with("https://") { found.image.clone() } else { String::new() };
         return Ok(json!({ "title": found.title, "cover": cover, "category": "other", "source": { "kind": "ard", "show": show } }));
     }
     if !is_web_url(link) {
-        return Err("Bitte einen Link einfügen (Spotify, ARD Audiothek, Podcast-Feed oder Radio-Stream).".into());
+        return Err("Bitte einen Link einfügen (Spotify, ARD Sounds (früher Audiothek), Podcast-Feed oder Radio-Stream).".into());
     }
     // Podcast-Feed oder Radio-Stream? Nur die Kopfzeilen lesen (ein Stream endet nie)
     let res = web.http.get(link).timeout(Duration::from_secs(10)).send().await.map_err(|_| "Der Link ist nicht erreichbar.".to_string())?;
@@ -1350,11 +1362,33 @@ async fn get_info(State(web): Ctx, headers: HeaderMap) -> Response {
     .into_response()
 }
 
-async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
+/// Wie das letzte Update ausging (Wort aus update.sh) und wann (Sekunden der Box; 0 = noch keins)
+fn update_result() -> (String, u64) {
+    let datei = std::path::Path::new("/opt/zepobox/update-ergebnis");
+    let zeit = std::fs::metadata(datei)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    (std::fs::read_to_string(datei).unwrap_or_default().trim().to_string(), zeit)
+}
+
+#[derive(Deserialize, Default)]
+struct UpdateQuery {
+    /// Nur nachsehen, ob das laufende Update fertig ist (ohne GitHub zu fragen)
+    #[serde(default)]
+    stand: Option<String>,
+}
+
+async fn get_update(State(web): Ctx, headers: HeaderMap, query: axum::extract::Query<UpdateQuery>) -> Response {
     if let Err(r) = guard(&web, &headers, false) {
         return r;
     }
     let installed = installed_version();
+    let (ergebnis, ergebnis_zeit) = update_result();
+    if query.stand.is_some() {
+        return Json(json!({ "installed": installed, "result": ergebnis, "result_time": ergebnis_zeit })).into_response();
+    }
     let found = latest_release_info(&web.http).await;
     let (latest_short, published) = found.clone().unwrap_or_default();
     Json(json!({
@@ -1366,6 +1400,8 @@ async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
         "reachable": found.is_some(),
         // (lief hier schon einmal nicht: die Seite rät dann, auf die nächste zu warten)
         "broken": !latest_short.is_empty() && broken_version() == latest_short,
+        "result": ergebnis,
+        "result_time": ergebnis_zeit,
     }))
     .into_response()
 }
@@ -2047,6 +2083,14 @@ mod tests {
         assert_eq!(spotify_uri_from("spotify:show:abc123").as_deref(), Some("spotify:show:abc123"));
         assert_eq!(ard_show_from("https://www.ardaudiothek.de/sendung/beispiel-sendung/12345678/").as_deref(), Some("12345678"));
         assert_eq!(ard_show_from("https://example.org/sendung/x/1/"), None);
+        // ARD Sounds (neuer Name), Kennung als urn, fremde Namen mit „ardaudiothek.de“ am Ende
+        assert_eq!(ard_show_from("https://www.ardsounds.de/sendung/beispiel-sendung/12345678/").as_deref(), Some("12345678"));
+        assert_eq!(
+            ard_show_from("https://www.ardsounds.de/sendung/beispiel-sendung/urn:ard:show:0123456789abcdef/").as_deref(),
+            Some("urn:ard:show:0123456789abcdef")
+        );
+        assert_eq!(ard_show_from("https://xardaudiothek.de/sendung/x/12345678/"), None);
+        assert_eq!(ard_show_from("https://ardsounds.de.example.org/sendung/x/12345678/"), None);
     }
 
     #[test]

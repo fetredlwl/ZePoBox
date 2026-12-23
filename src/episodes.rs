@@ -341,6 +341,20 @@ fn ard_show_id(id: &str) -> Option<&str> {
     (!id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
 }
 
+/// Kennung der Form „urn:ard:show:…“ (aus neueren Links von ARD Sounds)
+pub fn ard_urn(text: &str) -> bool {
+    text.strip_prefix("urn:ard:show:").is_some_and(|h| (8..=32).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+}
+
+/// Die Sendungsnummer hinter einer Kennung „urn:ard:show:…“ (wie `ardShowIdFromUrl` der MuPiBox)
+pub async fn ard_id_from_urn(client: &reqwest::Client, urn: &str) -> anyhow::Result<String> {
+    anyhow::ensure!(ard_urn(urn), "keine ARD-Kennung");
+    let body = serde_json::json!({ "query": "query($core: String!) { programSetByCoreId(coreId: $core) { id } }", "variables": { "core": urn } });
+    let v: serde_json::Value = client.post(ARD_ENDPOINT).json(&body).send().await?.json().await?;
+    let id = v["data"]["programSetByCoreId"]["id"].as_str().unwrap_or_default();
+    ard_show_id(id).map(str::to_string).ok_or_else(|| anyhow::anyhow!("ARD Sounds kennt diese Sendung nicht"))
+}
+
 async fn fetch_ard(client: &reqwest::Client, show_id: &str) -> anyhow::Result<Show> {
     let id = ard_show_id(show_id).ok_or_else(|| anyhow::anyhow!("keine ARD-Sendungsnummer: {show_id:?}"))?;
     let query = "query($id: ID!, $first: Int) { programSet(id: $id) { title image { url } \

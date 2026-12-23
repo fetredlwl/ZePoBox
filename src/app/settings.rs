@@ -250,8 +250,8 @@ impl App {
             self.popup("Dieser WLAN-Name geht nicht.");
             return;
         }
-        if !net::valid_password(&password, form.secured) {
-            self.popup("Das Passwort braucht 8 bis 63 Zeichen.");
+        if let Some(warum) = net::password_problem(&password, form.secured) {
+            self.popup(warum);
             return;
         }
         // Ein neues offenes Netz aus „hinzufügen“: ohne Passwort verbinden

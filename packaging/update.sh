@@ -65,6 +65,7 @@ main() {
 	ALT=$(tr -dc '0-9a-f' < "${ZIEL}/VERSION" 2>/dev/null | head -c 40 || true)
 	if [ -n "${NEU}" ] && [ "${NEU}" = "${ALT}" ]; then
 		echo "Schon auf dem neuesten Stand (${ALT})"
+		ergebnis aktuell
 		exit 0
 	fi
 

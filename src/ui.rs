@@ -479,11 +479,11 @@ thread_local! {
     static KEY_MODE: Cell<u8> = const { Cell::new(0) };
 }
 
-/// Tastatur wie im Fork (simple-keyboard, deutsches Layout)
+/// Tastatur wie im Fork (simple-keyboard, deutsches Layout); dazu < > | und ` (kommen in WLAN-Passwörtern vor)
 fn keyboard(mode: u8) -> ModelRc<KeyRow> {
     let rows: [&str; 4] = match mode {
         1 | 3 => ["Q W E R T Z U I O P Ü", "A S D F G H J K L Ö Ä", "{shift} Y X C V B N M {shift}", "{alt} , {space} . {bksp}"],
-        2 => ["1 2 3 4 5 6 7 8 9 0 =", "% @ # $ § & * ° ^ / \\ ' \"", "_ ~ - + ; : { } [ ] ( )", "{default} ! {space} ? {bksp}"],
+        2 => ["1 2 3 4 5 6 7 8 9 0 =", "% @ # $ § & * ° ^ / \\ ' \"", "_ ~ - + ; : { } [ ] ( )", "{default} ! < > | ` {space} ? {bksp}"],
         _ => ["q w e r t z u i o p ü", "a s d f g h j k l ö ä", "{shift} y x c v b n m {shift}", "{alt} , {space} . {bksp}"],
     };
     model(

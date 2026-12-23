@@ -69,6 +69,23 @@ pub fn valid_ssid(ssid: &str) -> bool {
 }
 
 /// WPA-Passwort: 8–63 druckbare ASCII-Zeichen oder 64 Hex-Zeichen; leer nur für offene Netze
+/// Warum ein WLAN-Passwort nicht geht, in Worten fürs Display (None: es geht)
+pub fn password_problem(password: &str, secured: bool) -> Option<&'static str> {
+    if valid_password(password, secured) {
+        return None;
+    }
+    let zeichen = password.chars().count();
+    Some(if password.chars().any(|c| "äöüÄÖÜß".contains(c)) {
+        "WLAN-Passwörter haben keine Umlaute und kein ß."
+    } else if !password.is_ascii() || password.bytes().any(|b| b < 32 || b == 127) {
+        "Dieses Zeichen kommt in WLAN-Passwörtern nicht vor."
+    } else if zeichen == 64 {
+        "Ein Passwort mit 64 Zeichen besteht nur aus 0–9 und a–f."
+    } else {
+        "Das Passwort braucht 8 bis 63 Zeichen."
+    })
+}
+
 pub fn valid_password(password: &str, secured: bool) -> bool {
     if password.is_empty() {
         return !secured;
@@ -811,5 +828,10 @@ mod tests {
         assert!(!valid_password("zeile\nneu1", true));
         assert!(valid_password(&"ab".repeat(32), true));
         assert!(!valid_password(&"x".repeat(64), true));
+        // der Grund fürs Display
+        assert_eq!(password_problem("Bärenhöhle1", true), Some("WLAN-Passwörter haben keine Umlaute und kein ß."));
+        assert_eq!(password_problem(&"x".repeat(64), true), Some("Ein Passwort mit 64 Zeichen besteht nur aus 0–9 und a–f."));
+        assert_eq!(password_problem("kurz", true), Some("Das Passwort braucht 8 bis 63 Zeichen."));
+        assert_eq!(password_problem("geheim123", true), None);
     }
 }

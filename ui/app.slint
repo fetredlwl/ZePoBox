@@ -1844,6 +1844,11 @@ export component AppWindow inherits Window {
     callback setup-new-qr;
 
     // Passwort gültig? (8–63 Zeichen bzw. 64 Hex; offenes Netz: leer)
+    // Hinweis unter dem Passwort: zu kurz, 64 Zeichen (dann nur Hex), zu lang
+    property <string> form-hint: !root.form-secured || root.form-password == "" ? ""
+        : root.form-password.character-count < 8 ? "Mindestens 8 Zeichen (" + root.form-password.character-count + "/8)"
+        : root.form-password.character-count == 64 ? "64 Zeichen: nur 0–9 und a–f"
+        : root.form-password.character-count > 64 ? "Höchstens 63 Zeichen" : "";
     property <bool> form-valid: (!root.form-ask-ssid || root.form-ssid != "")
         && (root.form-secured ? (root.form-password.character-count >= 8 && root.form-password.character-count <= 64) : true);
 
@@ -3323,43 +3328,49 @@ export component AppWindow inherits Window {
                 root.back();
             }
         }
-        VerticalLayout {
+        // Knöpfe rechts neben den Feldern (wie bei „Wie soll die Box heißen?“): untereinander passten Felder,
+        // Hinweis und Knöpfe nicht über die Tastatur
+        HorizontalLayout {
             x: 16px;
             y: 64px;
             width: parent.width - 32px;
-            spacing: 8px;
-            if root.form-ask-ssid: DField {
-                text: root.form-ssid;
-                placeholder: "WLAN-Name (SSID)";
-                focused: root.form-focus == 0;
-                tapped => {
-                    root.form-focus = 0;
+            spacing: 12px;
+            alignment: stretch;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 8px;
+                alignment: start;
+                if root.form-ask-ssid: DField {
+                    text: root.form-ssid;
+                    placeholder: "WLAN-Name (SSID)";
+                    focused: root.form-focus == 0;
+                    tapped => {
+                        root.form-focus = 0;
+                    }
+                }
+                DField {
+                    text: root.form-password;
+                    placeholder: root.form-secured ? "WLAN-Passwort" : "offenes Netz – kein Passwort";
+                    focused: root.form-focus == 1;
+                    tapped => {
+                        root.form-focus = 1;
+                    }
+                }
+                HorizontalLayout {
+                    height: 22px;
+                    Text {
+                        text: root.form-hint;
+                        color: D.muted;
+                        font-size: 14px;
+                    }
                 }
             }
-            DField {
-                text: root.form-password;
-                placeholder: root.form-secured ? "WLAN-Passwort" : "offenes Netz – kein Passwort";
-                focused: root.form-focus == 1;
-                tapped => {
-                    root.form-focus = 1;
-                }
-            }
-            HorizontalLayout {
-                height: 22px;
-                Text {
-                    text: root.form-secured && root.form-password != "" && root.form-password.character-count < 8
-                        ? "Mindestens 8 Zeichen (" + root.form-password.character-count + "/8)"
-                        : root.form-password.character-count > 64 ? "Höchstens 63 Zeichen" : "";
-                    color: D.muted;
-                    font-size: 14px;
-                }
-            }
-            HorizontalLayout {
-                spacing: 12px;
-                height: 52px;
+            VerticalLayout {
+                width: 160px;
+                spacing: 8px;
+                alignment: start;
                 DButton {
                     height: 52px;
-                    horizontal-stretch: 1;
                     font: 18px;
                     text: "Verbinden";
                     enabled: root.form-valid;
@@ -3369,7 +3380,6 @@ export component AppWindow inherits Window {
                 }
                 DButton {
                     height: 52px;
-                    horizontal-stretch: 1;
                     font: 18px;
                     text: "Abbrechen";
                     tint: D.danger;
