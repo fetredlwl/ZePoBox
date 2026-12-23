@@ -35,6 +35,7 @@ pub fn spawn(_socket: std::path::PathBuf, events: Events) -> MpvHandle {
 /// Was nach dem Ende eines Streams (`end-file`, Grund `eof`) zu tun ist. Ein abgerissener Stream meldet sich bei mpv
 /// genauso wie ein echtes Ende; wie die MuPiBox (`reconnectEpisode`) wird deshalb neu verbunden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub enum NachEof {
     /// Wirklich zu Ende gehört
     Ende,
@@ -45,10 +46,12 @@ pub enum NachEof {
 }
 
 /// Höchstens so oft neu verbinden
+#[cfg_attr(not(unix), allow(dead_code))]
 pub const VERSUCHE: u32 = 3;
 
 /// `pos`/`dur`: Stelle und Länge (ms, 0 = unbekannt); `versuche`: bisher neu verbunden; `letztes_ende`: Stelle des
 /// vorigen Abrisses. Endet eine Folge zweimal an derselben Stelle (unter 10 s Abstand), ist das das echte Ende.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn nach_eof(pos: u64, dur: u64, live: bool, versuche: u32, letztes_ende: Option<u64>) -> NachEof {
     if live {
         return if versuche < VERSUCHE { NachEof::NeuLaden { start_ms: 0 } } else { NachEof::Aufgeben };
@@ -223,7 +226,8 @@ mod real {
                                         now.status = if v["data"].as_bool() == Some(true) { Status::Paused } else { Status::Playing };
                                     }
                                 }
-                                Some("idle-active") if v["data"].as_bool() == Some(true) => now.status = Status::Idle,
+                                // (während neu verbunden wird, ist mpv kurz untätig: das ist kein Ende)
+                                Some("idle-active") if v["data"].as_bool() == Some(true) && neu_laden.is_none() => now.status = Status::Idle,
                                 Some("paused-for-cache") => match (v["data"].as_bool() == Some(true), puffert) {
                                     (true, None) => puffert = Some(std::time::Instant::now()),
                                     (false, Some(seit)) => {

@@ -106,7 +106,8 @@ pub async fn push_button(ifaces: &[String], simulated: bool, cancel: oneshot::Re
         log::warn!("WPS: ProcessCredentials zurück: {e}");
     }
     match &result {
-        Ok(c) => log::info!("WPS: Zugangsdaten für „{}“ erhalten", c.ssid),
+        // (ohne den Namen des Netzes: Protokolle lassen sich herunterladen und weitergeben)
+        Ok(_) => log::info!("WPS: Zugangsdaten erhalten"),
         Err(e) => log::info!("WPS: {e:?}"),
     }
     result

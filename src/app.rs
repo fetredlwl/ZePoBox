@@ -955,11 +955,6 @@ impl App {
             _ => Grund::ElternSeite,
         });
         match r {
-            Remote::Play(id) => {
-                if let Err(e) = self.play_from_parents(&id) {
-                    self.popup(&e);
-                }
-            }
             Remote::PlayAnswer(id, reply) => {
                 let _ = reply.send(self.play_from_parents(&id));
             }
@@ -1692,7 +1687,13 @@ impl App {
         if failed && self.screen == Screen::List {
             self.go(self.list_back);
             let what = if self.media.item(item).is_some_and(|i| crate::kuenstler::Woher::von(&i.source).is_some()) { "Alben" } else { "Folgen" };
-            self.popup(&format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"));
+            // geladen, aber leer (keine Folgen oder alle ausgeblendet) ist kein WLAN-Problem
+            let geladen = artist.items.iter().any(|id| matches!(self.shows.get(id), Some(Some(_))));
+            if geladen && what == "Folgen" {
+                self.popup("Hier gibt es gerade keine Folgen.");
+            } else {
+                self.popup(&format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"));
+            }
         }
     }
 

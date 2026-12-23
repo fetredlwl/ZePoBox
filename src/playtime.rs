@@ -133,7 +133,8 @@ impl Rules {
 /// "HH:MM" → Minuten des Tages
 pub fn hhmm(s: &str) -> Option<u32> {
     let (h, m) = s.split_once(':')?;
-    if h.len() != 2 || m.len() != 2 {
+    // (nur Ziffern: „+1“ ließe sich sonst als Zahl lesen)
+    if h.len() != 2 || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()) {
         return None;
     }
     let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
@@ -637,6 +638,8 @@ mod tests {
         assert_eq!(hhmm("24:00"), None);
         assert_eq!(hhmm("7:30"), None);
         assert_eq!(hhmm("ab:cd"), None);
+        assert_eq!(hhmm("+1:+2"), None);
+        assert_eq!(hhmm("-1:30"), None);
         // Montag 21.12.2026, 2 Uhr, Tageswechsel um 4: zählt noch zum Sonntag
         assert_eq!(logical_day(&at(2026, 12, 21, 2, 0), 4), ("2026-12-20".to_string(), 6));
         assert_eq!(logical_day(&at(2026, 12, 21, 5, 0), 4), ("2026-12-21".to_string(), 0));

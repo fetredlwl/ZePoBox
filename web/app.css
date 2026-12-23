@@ -592,6 +592,12 @@ a.btn { text-decoration: none; color: inherit; }
 .hit .lbl b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hit .lbl small { color: var(--mp-muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hit .chev { color: var(--mp-primary-text); }
+/* Sehr schmale Handys (320 px): Knöpfe einer Zeile (Ablehnen/Freigeben) in die nächste Zeile statt seitlich hinaus */
+@media (max-width: 360px) {
+  .hit { flex-wrap: wrap; }
+  .hit .lbl { flex-basis: calc(100% - 60px); }
+  .hit > .btn { flex: 1 1 auto; }
+}
 /* (im Blatt von unten: die Reiter nicht zusammendrücken) */
 .sheet .pills { flex-shrink: 0; }
 

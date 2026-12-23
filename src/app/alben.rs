@@ -225,7 +225,7 @@ mod tests {
     async fn parents_choose_and_play() {
         let mut p = with_tile("kuenstler-wahl", r#"{"sorting":"new","pick":"newest:3","shuffle":true}"#).await;
         // vom Handy gestartet, bevor die Alben da sind
-        p.app.on_remote(Remote::Play("k1".into())).await;
+        p.app.on_remote(Remote::PlayAnswer("k1".into(), tokio::sync::oneshot::channel().0)).await;
         settle(&mut p).await;
         assert_eq!(p.app.current.as_ref().map(|c| c.item.as_str()), Some("k1~Artist1Album14"));
         p.app.on_command(Command::Stop).await;
@@ -276,7 +276,7 @@ mod tests {
         p.app.save_progress(true);
         assert_eq!(p.app.episode_start("k1", "Show1Folge22"), 57_000);
         p.app.on_command(Command::Stop).await;
-        p.app.on_remote(Remote::Play("k1".into())).await;
+        p.app.on_remote(Remote::PlayAnswer("k1".into(), tokio::sync::oneshot::channel().0)).await;
         assert_eq!(p.app.current.as_ref().unwrap().engine, EngineKind::Spotify);
         assert_eq!(p.app.current.as_ref().unwrap().episode.as_ref().unwrap().id, "Show1Folge22");
     }

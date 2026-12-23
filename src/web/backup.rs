@@ -21,16 +21,31 @@ pub async fn einspielen(
     }
     let media = serde_json::to_vec_pretty(media).unwrap_or_default();
     let settings = serde_json::to_vec_pretty(&settings.clamped()).unwrap_or_default();
-    state::write_atomic(&web.config.media_file(), &media).and_then(|_| state::write_atomic(&web.config.parent_settings_file(), &settings)).map_err(internal)?;
-    if let Some(sync) = sync {
-        sync.clamped().save(&web.config.spotify.sync_file).map_err(internal)?;
-        crate::spotify_sync::trigger();
+    // Schreiben; klappt ein späterer Teil nicht, muss die Box trotzdem neu laden, was schon ersetzt ist (sonst zeigte
+    // sie bis zum Neustart den alten Stand, obwohl Bibliothek und Einstellungen schon neu sind)
+    // (Err mit true: die Bibliothek ist schon ersetzt)
+    let geschrieben = state::write_atomic(&web.config.media_file(), &media)
+        .map_err(|e| (e.to_string(), false))
+        .and_then(|()| state::write_atomic(&web.config.parent_settings_file(), &settings).map_err(|e| (e.to_string(), true)))
+        .and_then(|()| match sync {
+            Some(sync) => sync.clamped().save(&web.config.spotify.sync_file).map(|()| crate::spotify_sync::trigger()).map_err(|e| (e.to_string(), true)),
+            None => Ok(()),
+        });
+    let teilweise = matches!(geschrieben, Err((_, true)));
+    if let Err((e, _)) = &geschrieben
+        && !teilweise
+    {
+        // (nichts ersetzt: alles bleibt, wie es war)
+        return Err(internal(e));
     }
     web.suche.offline.abgleichen();
     let _ = web.remote.send(match state {
-        Some(st) => Remote::RestoreState(Box::new(st)),
-        None => Remote::Reload,
+        Some(st) if !teilweise => Remote::RestoreState(Box::new(st)),
+        _ => Remote::Reload,
     });
+    if let Err((e, _)) = geschrieben {
+        return Err(internal(format!("Backup nur zum Teil eingespielt: {e}")));
+    }
     if let Some(rules) = playtime {
         let (tx, _rx) = tokio::sync::oneshot::channel();
         let _ = web.remote.send(Remote::Playtime(PlaytimeCmd::Rules(Box::new(rules)), tx));

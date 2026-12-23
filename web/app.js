@@ -164,8 +164,10 @@ const currentId = () => {
   return PAGES[id] ? id : 'start'
 }
 const areaOf = (id) => PAGES[id]?.parent || id
+// Wie tief man in der Eltern-Seite ist (je Wechsel eins mehr): „Zurück“ geht nur innerhalb der Seite zurück, nicht
+// auf eine fremde Seite davor (Lesezeichen, QR-Code)
 function go(id) {
-  if (location.hash !== `#/${id}`) history.pushState(null, '', `#/${id}`)
+  if (location.hash !== `#/${id}`) history.pushState({ tiefe: (history.state?.tiefe || 0) + 1 }, '', `#/${id}`)
   route()
 }
 window.addEventListener('popstate', () => (location.hash.startsWith('#login=') ? boot() : route()))
@@ -222,7 +224,7 @@ function renderChrome(id) {
     <button class="icon-btn" id="theme-btn" aria-label="Hell oder dunkel">${icon(document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun')}</button>
     <button class="icon-btn soft" id="power-btn" aria-label="Neu starten oder ausschalten">${icon('power')}</button>
     <button class="icon-btn" id="logout-btn" aria-label="Abmelden">${icon('logout')}</button>`
-  $('#back')?.addEventListener('click', () => (history.length > 1 ? history.back() : go(page.parent)))
+  $('#back')?.addEventListener('click', () => (history.state?.tiefe > 0 ? history.back() : go(page.parent)))
   $('#theme-btn').onclick = toggleTheme
   $('#power-btn').onclick = openPowerSheet
   $('#logout-btn').onclick = () =>
@@ -1487,14 +1489,8 @@ async function pageSpotify(main) {
       ${step3 ? card('3 · Koppeln', `${sp.state === 'starting' ? note('Der Spotify-Player wird geladen …') : ''}${sp.state === 'broken' ? note(`Spotify geht gerade nicht. ${esc(sp.detail)}`, true) : ''}
         <p class="help">Öffne Spotify auf einem Handy <b>im selben WLAN</b>, angemeldet mit dem Konto der Box. Tippe auf das Geräte-Symbol und wähle <b>„${esc(sp.deviceName)}“</b>. Spiele kurz etwas ab.</p>
         <p class="help">Diese Seite wird von selbst grün, sobald die Box gekoppelt ist. Taucht die Box nicht auf: Ist das Handy im selben WLAN (kein Gast-WLAN, kein VPN)?</p>`) : ''}`
-    $('#copy').onclick = async () => {
-      try {
-        await navigator.clipboard.writeText('https://developer.spotify.com/dashboard/soloist')
-        toast('Link kopiert')
-      } catch {
-        toast('Kopieren geht hier nicht', 'info')
-      }
-    }
+    // (über http:// gibt es navigator.clipboard nicht: copyText weiß sich zu helfen)
+    $('#copy').onclick = () => copyText('https://developer.spotify.com/dashboard/soloist', $('#copy'))
     $('#savekey').onclick = async () => {
       const r = await api('/api/spotify/key', { method: 'POST', body: { key: $('#key').value } })
       if (!r.ok) return toast(errText(r), 'info')

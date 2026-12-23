@@ -107,7 +107,7 @@ async fn b06_bonus_im_ausblenden_haelt_die_musik() {
 async fn b13_abspielen_vom_handy_fuer_podcast() {
     let mut p = play("b13", SearchConfig::default());
     podcast(&mut p.app);
-    p.app.on_remote(Remote::Play("p1".into())).await;
+    p.app.on_remote(Remote::PlayAnswer("p1".into(), tokio::sync::oneshot::channel().0)).await;
     assert!(p.app.current.is_some(), "„Abspielen“ tut bei einem Podcast nichts");
 }
 
@@ -242,4 +242,30 @@ async fn b14_abspielen_bei_sperre_meldet_den_grund() {
     p.app.on_remote(Remote::PlayAnswer("r1".into(), tx)).await;
     assert!(rx.await.unwrap().is_ok());
     assert!(p.app.current.is_some());
+}
+
+#[tokio::test]
+async fn b28_leerer_podcast_ist_kein_wlan_problem() {
+    let mut p = play("b28", SearchConfig::default());
+    podcast(&mut p.app);
+    p.app.shows.insert("p1".into(), Some(Show { title: "Forscherfunk".into(), ..Default::default() }));
+    let artist = crate::media::Artist { name: "Forscherfunk".into(), items: vec!["p1".into()], standalone: false };
+    p.app.open_list(artist, Screen::Home);
+    p.app.list_arrived("p1");
+    assert_eq!(letzter_hinweis(&p.app), "Hier gibt es gerade keine Folgen.");
+}
+
+#[tokio::test]
+async fn b33_fast_fertige_folge_beginnt_von_vorn() {
+    let mut p = play("b33", SearchConfig::default());
+    podcast(&mut p.app);
+    // 10 s vor Schluss aufgehört: gilt als gehört, beginnt von vorn
+    p.app.mark_episode("p1", "1", 990_000, 1_000_000, false);
+    assert_eq!(p.app.episode_start("p1", "1"), 0);
+    // kaum angehört: von vorn
+    p.app.mark_episode("p1", "2", 8_000, 1_000_000, false);
+    assert_eq!(p.app.episode_start("p1", "2"), 0);
+    // mittendrin: 3 s vor der Stelle
+    p.app.mark_episode("p1", "2", 400_000, 1_000_000, false);
+    assert_eq!(p.app.episode_start("p1", "2"), 397_000);
 }
