@@ -75,6 +75,7 @@ Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf de
 | 23.12.2026 | Spotify-Podcast als Ordner mit seinen Folgen; „Spotify-Suche“ als Kachel |
 | 23.12.2026 | Podcast-Folgen auf der Box speichern (die neuesten von selbst oder einzelne), Folgenliste auf der Eltern-Seite |
 | 23.12.2026 | Lampe im Ein-/Ausschalter: Anschluss (GPIO), Helligkeit bei hellem und dunklem Display, blinkt beim Hoch- und Herunterfahren |
+| 23.12.2026 | Titel in der Titelliste antippen: Während Musik lief, ging ein Tippen manchmal verloren; behoben |
 | 23.12.2026 | Hinweis auf der Startseite, wenn es eine neue Version gibt; Erinnerung 14 und 3 Tage vor Ablauf der Spotify-Anmeldung und sobald Spotify sie ablehnt (verlängern lässt Spotify nur einen Menschen) |
 | 23.12.2026 | Smart-Sync: Konflikte zeigen und dem Abgleich übergeben |
 | 23.12.2026 | WLAN: verstecktes Netz, Passwort eines gespeicherten Netzes ändern, WLAN neu starten |

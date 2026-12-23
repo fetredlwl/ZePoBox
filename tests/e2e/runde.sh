@@ -2,36 +2,68 @@
 # Eine ganze Runde des Poweruser-Tests ohne Box: Programm mit --features poweruser, ohne Display, Ersatz-Abspieler,
 # erfundene Daten. Prüft vor allem den Test selbst (trifft der Finger, stimmen die Erwartungen?).
 # Aufruf im Projektordner: tests/e2e/runde.sh PROGRAMM [PORT]
+# Danach die Gegenprobe: Dieselben Tests müssen Fehler finden, die es auf einer echten Box gab (src/sim.rs, `fehler`).
+# Alles läuft in Teilen gleichzeitig, jeder mit eigener Box.
 set -euo pipefail
 PROGRAMM=$1
 PORT=${2:-8199}
 E=$(mktemp -d)
 command -v cygpath > /dev/null && E=$(cygpath -m "$E")
-mkdir -p "$E/daten"
-: > "$E/daten/poweruser"
-cat > "$E/config.toml" <<ENDE
+trap 'kill $(jobs -p) 2> /dev/null || true; wait 2> /dev/null || true; rm -rf "$E"' EXIT
+
+# teil NAME PORT FEHLER TESTS ERWARTET
+teil() {
+  local d="$E/$1" box
+  mkdir -p "$d/daten"
+  : > "$d/daten/poweruser"
+  cat > "$d/config.toml" <<ENDE
 simulate = true
-data_dir = "$E/daten"
-cache_dir = "$E/cache"
-runtime_dir = "$E/run"
+data_dir = "$d/daten"
+cache_dir = "$d/cache"
+runtime_dir = "$d/run"
 [spotify]
 auto_update = false
 [power]
 kind = "simulated"
 [web]
-port = $PORT
-https_port = $((PORT + 1000))
+port = $2
+https_port = $(($2 + 1000))
 ENDE
-ZEPOBOX_POWERUSER=1 "$PROGRAMM" --ohne-display "$E/config.toml" > "$E/box.log" 2>&1 &
-BOX=$!
-trap 'kill $BOX 2> /dev/null || true; wait $BOX 2> /dev/null || true; rm -rf "$E"' EXIT
-for _ in $(seq 420); do
-  grep -q 'Poweruser: Runde 1 fertig' "$E/box.log" && break
-  kill -0 $BOX 2> /dev/null || break
-  sleep 1
+  ZEPOBOX_POWERUSER=1 ZEPOBOX_SIM_FEHLER=$3 ZEPOBOX_NUR=$4 "$PROGRAMM" --ohne-display "$d/config.toml" > "$d/box.log" 2>&1 &
+  box=$!
+  for _ in $(seq 420); do
+    grep -q 'Poweruser: Runde 1 fertig' "$d/box.log" && break
+    kill -0 $box 2> /dev/null || break
+    sleep 1
+  done
+  kill $box 2> /dev/null || true
+  wait $box 2> /dev/null || true
+  if grep -q "Poweruser: $5" "$d/box.log"; then
+    echo ok > "$d/ergebnis"
+  fi
+}
+
+# Die Namen der Tests einer Runde stehen im Programm; sie werden reihum auf drei Teile verteilt
+NAMEN=$(sed -n '/^pub const ALLE/,/^];/p' src/poweruser/pruefungen.rs | sed -n 's/^ *Test::\([A-Za-z]*\),.*/\1/p' | sed 's/\([a-z]\)\([A-Z]\)/\1_\2/g' | tr '[:upper:]' '[:lower:]')
+LANGE='titel_liste|titel_reihenfolge|vorspulen|aufwachen'
+KURZE=$(grep -vxE "$LANGE" <<< "$NAMEN")
+GUT='Runde 1 fertig: [0-9]* ok, 0 Fehler, 0 wackelig'
+teil runde1 "$PORT" '' "$(awk 'NR % 2' <<< "$KURZE" | paste -sd,)" "$GUT" &
+teil runde2 $((PORT + 1)) '' "$(awk 'NR % 2 == 0' <<< "$KURZE" | paste -sd,)" "$GUT" &
+teil runde3 $((PORT + 2)) '' titel_liste,titel_reihenfolge "$GUT" &
+teil runde4 $((PORT + 3)) '' vorspulen,aufwachen "$GUT" &
+teil fehler_vorspulen $((PORT + 4)) vorspulen vorspulen 'Vorspulen Fehler' &
+teil fehler_langsam $((PORT + 5)) langsam titel_liste 'TitelListe Fehler' &
+teil fehler_titel $((PORT + 6)) falscher_titel titel_liste 'TitelListe Fehler' &
+teil fehler_reihenfolge $((PORT + 7)) reihenfolge titel_reihenfolge 'TitelReihenfolge Fehler' &
+teil fehler_schlaf $((PORT + 8)) schlaf aufwachen 'Aufwachen Fehler' &
+wait
+
+SCHLECHT=0
+for d in "$E"/*/; do
+  t=$(basename "$d")
+  if [ -f "$d/ergebnis" ]; then echo "== $t: wie erwartet"; else echo "== $t: FALSCH"; SCHLECHT=1; fi
+  grep -a 'Poweruser: [A-Z]' "$d/box.log" | sed 's/^.*Poweruser: /   /' || true
+  [ -f "$d/ergebnis" ] || grep -av 'Poweruser' "$d/box.log" | tail -n 25
 done
-grep 'Poweruser' "$E/box.log" || true
-if ! grep -q 'Poweruser: Runde 1 fertig: [0-9]* ok, 0 Fehler, 0 wackelig' "$E/box.log"; then
-  grep -v 'Poweruser' "$E/box.log" | tail -n 25
-  exit 1
-fi
+exit $SCHLECHT

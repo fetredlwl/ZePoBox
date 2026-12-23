@@ -83,7 +83,7 @@ impl Ablage {
         let mut text = String::new();
         let mut verworfen = 0;
         for z in zeilen {
-            let wichtig = matches!(z.inhalt, Inhalt::Kopf(_) | Inhalt::Befund(_) | Inhalt::Zaehler(_) | Inhalt::Ereignis(Ereignis::Test { .. } | Ereignis::TestRunde { .. }));
+            let wichtig = matches!(z.inhalt, Inhalt::Kopf(_) | Inhalt::Befund(_) | Inhalt::Zaehler(_) | Inhalt::Ereignis(Ereignis::Test { .. } | Ereignis::TestTon { .. } | Ereignis::TestRunde { .. }));
             let Ok(zeile) = serde_json::to_string(z) else { continue };
             if !wichtig && groesse + text.len() as u64 + zeile.len() as u64 > MAX_TAG {
                 verworfen += 1;

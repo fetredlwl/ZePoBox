@@ -104,6 +104,10 @@ pub struct Lage {
     pub tasten: bool,
     pub eltern_code: bool,
     pub aus: bool,
+    /// Player: welcher Titel (ab 0), wie viele, Titelliste offen
+    pub titel: i32,
+    pub titel_anzahl: usize,
+    pub titelliste: bool,
 }
 
 #[derive(Clone)]
@@ -146,9 +150,17 @@ impl Finger {
                 tasten: w.get_search_keys(),
                 eltern_code: w.get_parents_visible(),
                 aus: w.get_display_off(),
+                titel: w.get_track_index(),
+                titel_anzahl: w.get_tracks().row_count(),
+                titelliste: w.get_track_list_open(),
             }
         })
         .await
+    }
+
+    /// Die Titelliste, wie sie dasteht. Nur zum Vergleichen in der Box: nie melden, nie ins Protokoll
+    pub async fn titelnamen(&self) -> Vec<String> {
+        self.im_fenster(|w| w.get_tracks().iter().map(|t| t.name.to_string()).collect()).await.unwrap_or_default()
     }
 
     async fn ereignis(&self, e: WindowEvent) -> bool {

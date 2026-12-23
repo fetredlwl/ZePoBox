@@ -76,5 +76,14 @@ lto = true
 codegen-units = 1
 strip = true
 
+# Für die Werkzeuge am PC (tools/poweruser.ps1): schnell gebaut. Die Pakete bleiben optimiert, sonst fiele der
+# Passwortschutz des Schlüssels schwächer aus (age misst, wie viel der Rechner in einer Sekunde schafft)
+[profile.werkzeug]
+inherits = "dev"
+debug = false
+
+[profile.werkzeug.package."*"]
+opt-level = 3
+
 [dev-dependencies]
 tower = { version = "0.5", default-features = false, features = ["util"] }

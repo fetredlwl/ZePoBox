@@ -11,7 +11,8 @@ Auswertung macht daraus Verbesserungen, und die Box holt sich die verbesserte Ve
 ```
  04:10 / 12:10   Box holt das neueste Testpaket (und nach jedem Einschalten)
       │
- 9 bis 18 Uhr    alle 4 Stunden eine Runde: 37 Tests, danach Neustart mitten im Hören
+ 9 bis 18 Uhr    alle 4 Stunden eine Runde: 42 Tests, danach Neustart mitten im Hören (jedes zweite Mal
+      │          fährt die ganze Box neu hoch)
       │          (die erste 10 Minuten nach dem Einschalten; Töne leise, höchstens 20 %)
  nach 0 Uhr      Bericht des Tages geht verschlüsselt an die Empfangsstelle, wie bei jeder Box
       │
@@ -29,12 +30,31 @@ Auswertung macht daraus Verbesserungen, und die Box holt sich die verbesserte Ve
 | **Eltern** | echte Anmeldung, dieselben Aufrufe wie vom Handy (`eltern.rs`) | jede Seite lesen, Einstellungen und Bibliothek ändern, zwei Handys zugleich, Schlaftimer, Ruhe sofort, Durchsage, Backup zurückspielen |
 | **Angreifer** | dieselben Aufrufe ohne Anmeldung, ohne Schutzzeichen, mit Unsinn | muss 401, 403 bzw. 4xx geben |
 | **Beide zugleich** | Finger und Handy im selben Augenblick | danach muss alles noch spielen |
-| **Wiedergabe** | „spielt“ heißt: Zustand, die Stelle rückt vor, **und** das Tongerät läuft | Podcast, ARD, Radio, Spotify, schneller Wechsel, Pause, Titelwechsel, Dauerlauf |
+| **Wiedergabe** | „spielt“ heißt: Zustand, die Stelle rückt vor, **und** am Ausgang ist Ton zu messen | Podcast, ARD, Radio, Spotify, schneller Wechsel, Pause, Titelwechsel, Titel aus der Liste, etwas anderes mitten im Vorspulen, Aufwachen nach Stille, Dauerlauf |
 | **Box** | | wächst der Speicher? weiß sie nach dem Neustart noch, wo es weitergeht? |
 
 Ein Test, der scheitert, läuft sofort ein zweites Mal: *Fehler* heißt immer kaputt, *wackelig* heißt manchmal. Endet
 das Programm mitten im Test, meldet es das beim nächsten Start (*abgebrochen*). Ohne Internet oder Spotify wird
 *übersprungen*, nicht gemeckert. Fasst ein Mensch die Box an, wartet der Test zehn Minuten.
+
+### Ist wirklich etwas zu hören?
+
+„Läuft gerade“ und trotzdem still: Das gab es auf einer echten Box. Darum misst jeder Wiedergabe-Test am Ausgang
+(`src/poweruser/hoeren.rs`): Geht der Ton an ein echtes Tongerät, ist er dort nicht stumm, bewegt sich das Gerät, und wie
+laut ist es? Bei leisen Stellen hört die Box länger hin (bis 20 Sekunden), statt gleich „still“ zu melden. Behalten wird
+nur der Pegel als Zahl, eine Aufnahme entsteht nicht.
+
+| Test | Was er nachstellt |
+|---|---|
+| `titel_liste` | Titel mit dem Finger wählen: vor, weit nach hinten, zurück, denselben noch einmal, aus der Pause. Richtiger Titel, zu hören, und wie lange es bis zum Ton dauert (vorläufige Grenze: 5 Sekunden) |
+| `titel_reihenfolge` | Nach jedem Sprung steht das Album noch in seiner Reihenfolge da |
+| `vorspulen` | Spotify spult stumm vor, und das Kind wählt schon ein anderes Album |
+| `aufwachen` | Radio, Spotify und Podcast nach je 16 Sekunden Stille, jede Quelle nach jeder |
+| `nach_hochfahren` | Der erste Ton nach dem Einschalten |
+| `ton_messbar` | Geht das Messen selbst? Sonst sähe „nicht gemessen“ aus wie „alles gut“ |
+
+**Grenze:** Gemessen wird am **digitalen** Ausgang. Bleibt der Verstärker oder der Lautsprecher stumm, merkt es die Box
+nicht; das hört nur ein Mensch. So steht es auch im Bericht.
 
 **Nie angefasst:** WLAN, Bluetooth-Kopplung, Passwort, Spotify-Anmeldung, Home Assistant, Lampe, Ausschalten. Tippt der
 Finger beim Toben auf so etwas, kommt der Befehl nicht durch (`finger::gesperrt`).
@@ -104,9 +124,13 @@ das nur im Heimnetz und nur mit der Anmeldung an der Eltern-Seite. Von außen gi
 ## 7. Neue Tests
 
 In `src/poweruser/pruefungen.rs` schreiben, Namen in `Test` (`src/diagnose/ereignis.rs`) und in `ALLE` eintragen.
-Regel: Aus jedem Fehler, den ein Mensch findet, wird ein Test. `tests/e2e/runde.sh` fährt die ganze Runde am PC.
+Regel: Aus jedem Fehler, den ein Mensch findet, wird ein Test. `tests/e2e/runde.sh` fährt die ganze Runde am PC,
+aufgeteilt auf mehrere Ersatz-Boxen zugleich, und macht danach die Gegenprobe: Mit eingebauten Fehlern, wie es sie auf
+einer echten Box gab (`src/sim.rs`), müssen die Tests anschlagen.
 
 Der erste Lauf am PC hat gleich einen echten Fehler gefunden: Der Stopp-Knopf in „Läuft gerade“ öffnete den Player,
 statt anzuhalten (die Berührungsfläche des ganzen Feldes lag darüber).
 Der Durchgang der Eltern-Seite zeigte außerdem, dass „Zustand“ sekundenlang leer bleiben konnte, während die Karte
 schreibt, und dass die Box in dieser Zeit keine Ereignisse aufnahm. Beides ist behoben.
+Die Tests der Titelliste fanden den nächsten: Beim Spielen legte das Display die Titelzeilen jede Sekunde neu an. Lag
+dabei gerade ein Finger auf einer Zeile, ging das Tippen verloren. Auch das ist behoben.

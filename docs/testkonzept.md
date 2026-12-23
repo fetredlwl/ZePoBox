@@ -123,7 +123,7 @@ Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als B
 
 ### Ebene 8: Die Box testet sich selbst (Poweruser-Modus)
 
-Auf der Box des Entwicklers, mit echtem Display, Ton, WLAN und Spotify: 37 Tests je Runde, Ergebnisse in der Diagnose.
+Auf der Box des Entwicklers, mit echtem Display, Ton, WLAN und Spotify: 42 Tests je Runde, Ergebnisse in der Diagnose.
 Siehe [poweruser-konzept.md](poweruser-konzept.md). Bei jedem Build laufen dazu `tests/poweruser.sh` (Umschalten, exakt
 zurück, Stromausfall an jeder Stelle) und `tests/e2e/runde.sh` (eine Runde mit Ersatz-Abspielern).
 

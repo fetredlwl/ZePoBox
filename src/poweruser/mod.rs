@@ -11,6 +11,7 @@
 
 pub mod eltern;
 pub mod finger;
+pub mod hoeren;
 pub mod pruefungen;
 
 use std::path::PathBuf;
@@ -41,6 +42,10 @@ const ANLAUF: Duration = Duration::from_secs(10 * 60);
 const MENSCH: Duration = Duration::from_secs(10 * 60);
 /// Kein Test dauert länger
 const HOECHSTENS: Duration = Duration::from_secs(8 * 60);
+/// … außer denen, die oft auf Stille oder einen Titelsprung warten
+const HOECHSTENS_LANG: Duration = Duration::from_secs(20 * 60);
+/// So kurz nach dem Einschalten gilt: gerade hochgefahren
+const FRISCH: Duration = Duration::from_secs(5 * 60);
 
 static STEUER: OnceLock<Arc<Steuer>> = OnceLock::new();
 
@@ -173,12 +178,21 @@ pub async fn laufen(config: Config, fenster: slint::Weak<AppWindow>, auth: Auth,
     let anlauf = if s.config.simulate { Duration::from_secs(3) } else { ANLAUF };
     // (kam der Neustart aus einer Runde, hat die nächste Zeit)
     let mut naechste = Instant::now() + if neustart.is_some() { ABSTAND } else { anlauf };
-    if let Some((id, stelle)) = neustart {
+    // (hat der Mensch die Box gerade erst eingeschaltet, will er vielleicht selbst hören: nur in der Testzeit)
+    let frisch = !s.config.simulate && laeuft_seit().is_some_and(|t| t < FRISCH) && s.tageszeit();
+    if neustart.is_some() || frisch {
         // (der gewollte Neustart am Ende einer Runde: gleich nachsehen)
         tokio::time::sleep(Duration::from_secs(if s.config.simulate { 3 } else { 60 })).await;
-        let p = s.pruefer(&auth, 0);
+        let mut saat = [0u8; 4];
+        let _ = getrandom::fill(&mut saat);
+        let p = s.pruefer(&auth, u32::from_le_bytes(saat));
         p.eltern.anmelden().await;
-        s.durchfuehren(&p, Test::Neustart, Some((id, stelle))).await;
+        if frisch && !s.finger.mensch_vor(MENSCH) && crate::entwickler::testet(&s.config) {
+            s.durchfuehren(&p, Test::NachHochfahren, neustart.clone()).await;
+        }
+        if neustart.is_some() {
+            s.durchfuehren(&p, Test::Neustart, neustart).await;
+        }
         p.aufraeumen().await;
         p.eltern.abmelden().await;
         *s.laeuft.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -270,11 +284,13 @@ impl Steuer {
             p.grundstellung().await;
             let lauf = async {
                 match &neustart {
+                    n if test == Test::NachHochfahren => p.nach_hochfahren(n.is_some()).await,
                     Some((id, stelle)) => p.nach_neustart(id, *stelle).await,
                     None => p.pruefen(test).await,
                 }
             };
-            let r = tokio::time::timeout(HOECHSTENS, lauf).await.unwrap_or(Err(Aus::Fehler(0)));
+            let lang = matches!(test, Test::Aufwachen | Test::Vorspulen | Test::TitelListe);
+            let r = tokio::time::timeout(if lang { HOECHSTENS_LANG } else { HOECHSTENS }, lauf).await.unwrap_or(Err(Aus::Fehler(0)));
             match r {
                 Ok(()) => {
                     ergebnis = if versuch == 1 { TestErgebnis::Ok } else { TestErgebnis::Wackelig };
@@ -303,7 +319,13 @@ impl Steuer {
         self.runde.store(stand.runde, Ordering::Relaxed);
         p.inhalte_holen().await;
         let mut zahl = [0u32; 4];
+        // (am PC lässt sich die Runde aufteilen: tests/e2e/runde.sh)
+        let nur = std::env::var("ZEPOBOX_NUR").ok().filter(|_| self.config.simulate);
         for test in ALLE {
+            let name = serde_json::to_value(test).unwrap_or_default();
+            if nur.as_ref().is_some_and(|n| !n.split(',').any(|n| name == n)) {
+                continue;
+            }
             if self.stopp.load(Ordering::Relaxed) {
                 break;
             }
@@ -332,7 +354,9 @@ impl Steuer {
             let mut stand = self.stand_laden();
             stand.neustart = Some(merken);
             self.stand_speichern(&stand);
-            p.eltern.steuern("restart_app", None, None).await;
+            // (jedes zweite Mal fährt die ganze Box neu hoch: Kommt auch dann gleich Ton?)
+            let ganz = stand.runde.is_multiple_of(2) && !self.finger.mensch_vor(MENSCH);
+            p.eltern.steuern(if ganz { "reboot" } else { "restart_app" }, None, None).await;
             tokio::time::sleep(Duration::from_secs(60)).await;
         } else {
             p.aufraeumen().await;
@@ -380,6 +404,11 @@ impl Steuer {
             "ergebnisse": *self.ergebnisse.lock().unwrap_or_else(|e| e.into_inner()),
         })
     }
+}
+
+/// Wie lange die Box schon an ist
+fn laeuft_seit() -> Option<Duration> {
+    std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok().map(Duration::from_secs_f64)
 }
 
 #[cfg(test)]
