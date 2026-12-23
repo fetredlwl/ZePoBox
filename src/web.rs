@@ -31,6 +31,9 @@ use crate::state::{self, State as BoxState};
 
 mod backup;
 mod bilder;
+mod entwickler;
+#[cfg(feature = "poweruser")]
+mod poweruser;
 mod folgen;
 mod mehr;
 mod suche;
@@ -1312,6 +1315,8 @@ async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
         return r;
     }
     let installed = installed_version();
+    // (im Poweruser-Modus führt das Update zurück; dafür braucht es kein Internet)
+    let testmodus = self::entwickler::testmodus();
     let found = latest_release_info(&web.http).await;
     let (latest_short, published) = found.clone().unwrap_or_default();
     Json(json!({
@@ -1319,7 +1324,8 @@ async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
         "installed_date": if installed_date().is_empty() && installed == latest_short { published.as_str() } else { installed_date() },
         "latest": latest_short,
         "published": published,
-        "available": latest_short.len() == 7 && latest_short != installed,
+        "available": testmodus || (latest_short.len() == 7 && latest_short != installed),
+        "testmodus": testmodus,
         "reachable": found.is_some(),
         // (lief hier schon einmal nicht: die Seite rät dann, auf die nächste zu warten)
         "broken": !latest_short.is_empty() && broken_version() == latest_short,
@@ -1803,7 +1809,10 @@ async fn protect(State(web): Ctx, req: Request, next: Next) -> Response {
 }
 
 pub fn router(web: Arc<Web>) -> Router {
-    Router::new()
+    let router = Router::new();
+    #[cfg(feature = "poweruser")]
+    let router = router.route("/api/poweruser", get(poweruser::stand).post(poweruser::befehl));
+    router
         .route("/", get(index_html))
         .route("/app.js", get(app_js))
         .route("/icons.js", get(icons_js))
@@ -1872,6 +1881,8 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/info", get(get_info))
         .route("/api/name", post(set_name))
         .route("/api/update", get(get_update).post(start_update))
+        .route("/api/entwickler/anfrage", post(entwickler::stand))
+        .route("/api/entwickler/freigabe", post(entwickler::einschalten))
         .route("/api/system-update", get(get_system_update).post(start_system_update))
         .route("/api/logs", get(mehr::get_logs).post(mehr::set_debug))
         .route("/api/speech", get(mehr::get_speech).post(mehr::try_speech))
@@ -2077,6 +2088,31 @@ mod tests {
         let session = b.auth.redeem(&b.auth.magic_link()).unwrap();
         let csrf = auth::csrf_of(&session);
         (session, csrf)
+    }
+
+    /// Der Poweruser-Modus lässt sich ohne die Unterschrift des Entwicklers nicht einschalten, auch nicht angemeldet
+    #[tokio::test]
+    async fn poweruser_nur_mit_freigabe() {
+        let mut b = test_box("poweruser");
+        let (session, csrf) = log_in(&b);
+        let gefaelscht = |zahl: &str| format!(r#"{{"kennung":"{}","zahl":"{zahl}","von":1,"bis":9999999999,"signatur":"{}"}}"#, "a".repeat(32), "0".repeat(128));
+        for (pfad, body) in [("/api/entwickler/anfrage", "{}".to_string()), ("/api/entwickler/freigabe", gefaelscht("x"))] {
+            assert_eq!(send(&b, req("POST", pfad, None, None, Some(&body))).await.0, StatusCode::UNAUTHORIZED, "{pfad}");
+            assert_eq!(send(&b, req("POST", pfad, Some(&session), None, Some(&body))).await.0, StatusCode::FORBIDDEN, "{pfad}");
+        }
+        // auch mit einer echten Zahl der Box zählt nur die Unterschrift
+        let zahl = crate::entwickler::neue_zahl();
+        for body in [gefaelscht(&zahl), gefaelscht("0"), "{}".into(), r#"{"kennung":"","zahl":"","von":0,"bis":0,"signatur":"","dazu":1}"#.into()] {
+            let status = send(&b, req("POST", "/api/entwickler/freigabe", Some(&session), Some(&csrf), Some(&body))).await.0;
+            assert!(status.is_client_error(), "{status} {body}");
+        }
+        assert!(!entwickler::freigabe_datei(&b.web.config).exists());
+        assert!(b.remote.try_recv().is_err());
+        // im normalen Paket gibt es die Steuerung des Tests gar nicht
+        if cfg!(not(feature = "poweruser")) {
+            assert_eq!(send(&b, req("GET", "/api/poweruser", Some(&session), None, None)).await.0, StatusCode::NOT_FOUND);
+        }
+        let _ = std::fs::remove_dir_all(&b.dir);
     }
 
     #[test]

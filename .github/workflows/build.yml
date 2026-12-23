@@ -93,7 +93,10 @@ jobs:
       - name: Skripte prüfen (Eltern-Seite, Browser-Test, Shell)
         run: |
           for f in web/*.js tests/e2e/*.mjs; do node --check "$f"; done
-          for f in packaging/*.sh; do bash -n "$f"; done
+          for f in packaging/*.sh tests/*.sh; do bash -n "$f"; done
+
+      - name: "Poweruser-Modus: an, zurück, Stromausfall an jeder Stelle (Box in einem Ordner)"
+        run: bash tests/poweruser.sh
 
       - name: Tests
         # (schlägt ein Test fehl, steht er als Hinweis in der Zusammenfassung – lesbar auch ohne Anmeldung)
@@ -142,6 +145,7 @@ jobs:
           cp packaging/system-update.sh packaging/zepobox-system-update.service dist/
           cp packaging/startbild.sh packaging/zepobox-startbild.service dist/
           cp packaging/led.sh packaging/zepobox-led.service dist/
+          cp packaging/poweruser.sh packaging/zepobox-poweruser.service packaging/zepobox-poweruser.timer dist/
           cp packaging/bericht.sh packaging/zepobox-bericht.service packaging/zepobox-bericht.timer dist/
           echo "${GITHUB_SHA::7}" > dist/VERSION
           tar -czf zepobox-aarch64.tar.gz -C dist .
@@ -186,6 +190,72 @@ jobs:
             echo "::error title=Vorabversion::GitHub nennt noch die alte Kennung (${steht::7})"
             exit 1
           fi
+
+  poweruser:
+    name: Testpaket (nur für die Box des Entwicklers)
+    # Dasselbe Programm mit eingebautem Selbsttest (docs/poweruser-konzept.md). Es liegt in einer eigenen
+    # Vorabversion „poweruser“: Das normale Update holt nur „dev“ und sieht dieses Paket nie. Ohne die Freigabe des
+    # Entwicklers testet es auch dann nichts, wenn es jemand von Hand aufspielt.
+    needs: box
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pakete zum Bauen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libinput-dev libudev-dev libxkbcommon-dev libgbm-dev libssl-dev libfontconfig-dev fonts-dejavu-core
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy, Tests und Bauen
+        run: |
+          set -euo pipefail
+          export ZEPOBOX_STAND=$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
+          cargo clippy --release --features poweruser --all-targets -- -D warnings
+          cargo test --release --features poweruser
+          cargo build --release --features poweruser
+
+      - name: Eine Testrunde ohne Box (Ersatz-Abspieler, erfundene Daten)
+        run: bash tests/e2e/runde.sh ./target/release/zepobox
+
+      - name: Paket
+        run: |
+          mkdir -p dist
+          cp target/release/zepobox dist/
+          cp packaging/*.sh packaging/*.service packaging/*.timer packaging/config.example.toml packaging/media.example.json dist/
+          rm -f dist/abbild.sh
+          echo "${GITHUB_SHA::7}" > dist/VERSION
+          echo "${GITHUB_SHA::7}" > dist/POWERUSER
+          tar -czf zepobox-poweruser-aarch64.tar.gz -C dist .
+          gzip -t zepobox-poweruser-aarch64.tar.gz
+
+      - name: Vorabversion „poweruser“ erneuern
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # (ohne Schlüssel lässt sich der Modus nirgends einschalten: dann braucht es auch kein Paket)
+          if ! grep -qE '^[0-9a-f]{64}\s*$' src/entwickler-schluessel.txt; then
+            echo "::notice title=Testpaket::Noch kein Entwickler-Schlüssel eingetragen, nichts veröffentlicht"
+            exit 0
+          fi
+          text="Selbsttest für die Box des Entwicklers, gebaut aus ${GITHUB_SHA::7}. Für andere Boxen ohne Funktion."
+          if ! gh release view poweruser >/dev/null 2>&1; then
+            gh release create poweruser zepobox-poweruser-aarch64.tar.gz --prerelease --target "$GITHUB_SHA" --title "Selbsttest" --notes "$text"
+            exit 0
+          fi
+          gh release upload poweruser zepobox-poweruser-aarch64.tar.gz --clobber
+          gh release edit poweruser --notes "$text"
 
   abbild:
     name: SD-Karten-Abbild

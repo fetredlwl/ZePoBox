@@ -559,7 +559,7 @@ async function checkVersion() {
   versionAt = Date.now()
   const r = await api('/api/update')
   if (!r.ok || !r.body.reachable) versionAt = Date.now() - 5.5 * 3600 * 1000
-  else newVersion = r.body.available && !r.body.broken ? r.body : null
+  else newVersion = r.body.available && !r.body.broken && !r.body.testmodus ? r.body : null
 }
 function updateNotice() {
   const v = newVersion
@@ -2321,11 +2321,11 @@ async function zepoboxUpdateCard(main) {
   if (!r.ok) throw new Error(errText(r))
   const u = r.body
   main.innerHTML = card('ZePoBox', `${kv([['Installiert', versionText(u.installed, u.installed_date)], ['Neueste', u.latest ? versionText(u.latest, u.published) : '–']])}
-    ${!u.reachable ? note('GitHub ist gerade nicht erreichbar. Ist die Box online?', true) : !u.latest ? note('Es gibt noch keine veröffentlichte Version.') : u.broken ? note('Diese Version lief auf deiner Box nicht. Sie ist von selbst zur vorigen zurückgekehrt. Am besten auf die nächste Version warten.', true) : u.available ? note('Eine neue Version ist da.') : note('Die Box ist auf dem neuesten Stand.')}
+    ${u.testmodus ? note('Diese Box testet sich gerade selbst (Entwickler-Modus) und hat erfundene Testdaten. „Aktualisieren“ bringt sie zurück: Programm, Bibliothek und Einstellungen genau wie davor.', true) : !u.reachable ? note('GitHub ist gerade nicht erreichbar. Ist die Box online?', true) : !u.latest ? note('Es gibt noch keine veröffentlichte Version.') : u.broken ? note('Diese Version lief auf deiner Box nicht. Sie ist von selbst zur vorigen zurückgekehrt. Am besten auf die nächste Version warten.', true) : u.available ? note('Eine neue Version ist da.') : note('Die Box ist auf dem neuesten Stand.')}
     <div class="btns">${u.available ? `<button class="btn primary" id="upd">${icon('download', 18)}Jetzt aktualisieren</button>` : ''}<button class="btn" id="chk">Nochmal prüfen</button></div>`)
   $('#chk').onclick = () => zepoboxUpdateCard(main)
   $('#upd')?.addEventListener('click', () =>
-    confirmSheet('Aktualisieren', 'Die Box lädt die neue Version und startet das Programm neu. Was gerade läuft, hört kurz auf.', 'Aktualisieren', async () => {
+    confirmSheet('Aktualisieren', u.testmodus ? 'Die Box verlässt den Entwickler-Modus und hat danach wieder alles wie davor. Die Testdaten verschwinden.' : 'Die Box lädt die neue Version und startet das Programm neu. Was gerade läuft, hört kurz auf.', 'Aktualisieren', async () => {
       const r = await api('/api/update', { method: 'POST' })
       if (!r.ok) return toast(errText(r), 'info')
       main.innerHTML = card('', '<div class="loading"><p>Update läuft. Die Seite lädt sich gleich von selbst neu …</p></div>')

@@ -62,12 +62,13 @@ Diese Teile sind bewusst nicht dabei. Soll doch etwas davon hinein, genügt ein 
 ## 4. Kann nur die ZePoBox
 
 Einrichtungsassistent am Display, WLAN per WPS-Taste, Diagnose mit anonymen Fehlerberichten („Zustand“),
-Rückkehr zur vorigen Version nach einem missglückten Update.
+Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf der Box des Entwicklers.
 
 ## Erledigt
 
 | Datum | Neu in der ZePoBox |
 |---|---|
+| 23.12.2026 | Stopp-Knopf in „Läuft gerade“ auf der Startseite hält wieder an (er öffnete den Player) |
 | 23.12.2026 | **Umzug in beide Richtungen**: das Backup einer MuPiBox hier einspielen (Bibliothek, Einstellungen, Spielzeit, Wünsche, Vorrat, Smart-Sync, eigene Bilder, Spotify-Zugang) und ein Backup für eine MuPiBox herunterladen. Was es hier nicht gibt (TIDAL, NAS, MQTT, Telegram …), hebt die Box auf und schreibt es wieder hinein |
 | 23.12.2026 | Eigenes Maximum für Kopfhörer; Lautstärke angleichen (sanft, kräftig) für Podcasts und Radio; Akkustand der Kopfhörer; „Hören mit“ am Display abschaltbar |
 | 23.12.2026 | Zufall-Knopf im Player; Zurück im Player: Musik läuft weiter oder hört auf |

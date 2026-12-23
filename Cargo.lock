@@ -8395,6 +8395,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "resvg",
+ "ring",
  "rpassword",
  "rss",
  "rustix 1.1.6",

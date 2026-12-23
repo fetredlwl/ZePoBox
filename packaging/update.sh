@@ -9,12 +9,16 @@
 #
 # Die Einstellungen der ersten Installation (Display, MupiHAT) stehen in /etc/zepobox/install.conf
 # und gelten weiter. Kacheln, Spotify-Schlüssel und Einstellungen der Eltern bleiben, wie sie sind.
+#
+# Ist die Box im Poweruser-Modus (nur für den Entwickler, docs/poweruser-konzept.md), führt das Update zurück zu dem
+# Stand, den sie davor hatte (poweruser.sh aus). poweruser.sh benutzt auch die Funktionen dieser Datei.
 
 set -euo pipefail
 
 REPO="fetredlwl/ZePoBox"
 PAKET_URL="https://github.com/${REPO}/releases/download/dev/zepobox-aarch64.tar.gz"
-ZIEL=/opt/zepobox
+W="${ZEPOBOX_WURZEL:-}"     # (nur für den Test: tests/poweruser.sh)
+ZIEL="${W}/opt/zepobox"
 
 ergebnis() { echo "$1" > "${ZIEL}/update-ergebnis"; }
 
@@ -53,6 +57,14 @@ laeuft() {
 }
 
 main() {
+	if [ -e "${W}/etc/zepobox/poweruser.json" ] || [ -d "${W}/var/lib/zepobox-vorher" ]; then
+		exec /bin/bash "${ZIEL}/poweruser.sh" aus
+	fi
+	aktualisieren
+}
+
+# Paket von PAKET_URL einspielen. ERZWINGEN=1: auch wenn die Kennung schon stimmt (Wechsel des Pakets)
+aktualisieren() {
 	ARBEIT=$(mktemp -d)
 	trap 'rm -rf "${ARBEIT}"' EXIT
 
@@ -63,7 +75,7 @@ main() {
 	fi
 	NEU=$(tr -dc '0-9a-f' < "${ARBEIT}/inhalt/VERSION" | head -c 40)
 	ALT=$(tr -dc '0-9a-f' < "${ZIEL}/VERSION" 2>/dev/null | head -c 40 || true)
-	if [ -n "${NEU}" ] && [ "${NEU}" = "${ALT}" ]; then
+	if [ "${ERZWINGEN:-0}" = 0 ] && [ -n "${NEU}" ] && [ "${NEU}" = "${ALT}" ]; then
 		echo "Schon auf dem neuesten Stand (${ALT})"
 		exit 0
 	fi
@@ -103,5 +115,7 @@ zurueck() {
 }
 
 # (alles in Funktionen: install.sh tauscht diese Datei aus, während sie läuft)
-main "$@"
-exit 0
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+	main "$@"
+	exit 0
+fi

@@ -141,6 +141,7 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 | Fremde Inhalte | Antworten fremder Server (Feeds, Cover, Suche) nur bis zu einer festen Größe; Bilder mit riesigen Abmessungen werden nicht ausgepackt; Folgen nur mit http(s)-Adresse |
 | Gleichzeitiges Speichern | Medienliste mit Stand: Speichern auf altem Stand wird abgewiesen (der Spotify-Abgleich überschreibt nichts) |
 | Tests | siehe [testkonzept.md](testkonzept.md): `cargo test` (u. a. die ganze Eltern-Seite von außen), Browser-Test jeder Seite bei jedem Build, RustSec-Prüfung der Bibliotheken |
+| Selbsttest (Poweruser-Modus) | nur mit einer Freigabe, die der Entwickler unterschreibt, nur für eine Box und höchstens 30 Tage; das normale Paket enthält das Testprogramm nicht ([poweruser-konzept.md](poweruser-konzept.md)) |
 | Bekannt | WLAN-Passwort und Soloist-Schlüssel stehen beim Start von `nmcli`/Soloist kurz in der Prozessliste (nur für Benutzer der Box sichtbar) |
 
 ## Noch offen

@@ -92,6 +92,7 @@ pub fn init(config: &Config) {
         display,
         mupihat,
         soloist_alter_tage: zustand::alter_tage(&config.spotify.soloist_path),
+        poweruser: crate::entwickler::testet(config),
     };
     let d = Diagnose {
         start: Instant::now(),
@@ -333,8 +334,17 @@ impl Diagnose {
     }
 }
 
-/// Puffer in die Datei von heute schreiben (beim Tageswechsel vorher weiterschalten)
+/// Puffer in die Datei von heute schreiben und warten, bis er auf der Karte ist
 pub fn schreiben() {
+    schreiben_ohne_warten();
+    // (erst jetzt, ohne die Sperre: Sonst stünde jeder still, der gerade ein Ereignis meldet)
+    if let Some(d) = D.get() {
+        d.ablage.sichern();
+    }
+}
+
+/// Puffer in die Datei von heute schreiben (beim Tageswechsel vorher weiterschalten)
+fn schreiben_ohne_warten() {
     let Some(d) = D.get() else { return };
     let heute = chrono::Local::now().format("%Y-%m-%d").to_string();
     let mut i = d.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -517,6 +527,7 @@ fn panik(file: &str, line: u32) {
         }
         Err(_) => {
             let _ = d.ablage.anhaengen(&[d.zeile(d.t(), Inhalt::Ereignis(e))]);
+            d.ablage.sichern();
         }
     }
 }
@@ -524,7 +535,7 @@ fn panik(file: &str, line: u32) {
 /// Für die Eltern-Seite
 pub fn uebersicht(config: &Config) -> serde_json::Value {
     let Some(d) = D.get() else { return anzeige::uebersicht(None, &[], config, None) };
-    schreiben();
+    schreiben_ohne_warten();
     let zustand = d.mit(|i, _| i.zustand.clone()).unwrap_or_default();
     let tage: Vec<String> = (0..datei::TAGE).map(|n| d.ablage.lesen(n)).collect();
     anzeige::uebersicht(Some(&zustand), &tage, config, senden::zuletzt(&d.ablage.dir))
@@ -533,7 +544,7 @@ pub fn uebersicht(config: &Config) -> serde_json::Value {
 /// Alle Tage als eine Datei (Herunterladen auf der Eltern-Seite)
 pub fn datei_text() -> String {
     let Some(d) = D.get() else { return String::new() };
-    schreiben();
+    schreiben_ohne_warten();
     d.ablage.alles()
 }
 

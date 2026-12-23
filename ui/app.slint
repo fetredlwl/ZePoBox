@@ -181,6 +181,13 @@ component PressButton inherits Rectangle {
         border-radius: root.radius * root.s;
         background: root.shadow-color;
     }
+    // (unter dem Inhalt: Ein Knopf im Knopf, z. B. Stopp in „Läuft gerade“, bekommt seine Berührung selbst)
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
     face := Rectangle {
         width: root.width * root.s;
         height: root.height * root.s;
@@ -189,12 +196,6 @@ component PressButton inherits Rectangle {
         border-radius: root.radius * root.s;
         background: root.fill;
         @children
-    }
-    touch := TouchArea {
-        enabled: root.enabled;
-        clicked => {
-            root.clicked();
-        }
     }
 }
 
