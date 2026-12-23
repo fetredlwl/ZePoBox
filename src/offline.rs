@@ -64,9 +64,15 @@ struct Stand {
     warten: VecDeque<Auftrag>,
     laeuft: Option<Auftrag>,
     fehler: String,
-    /// Die Liste war da, aber unlesbar: dann wird im Ordner nichts aufgeräumt
+    /// Die Liste war da, aber unlesbar, und der Schutz ließ sich nicht merken: dann wird im Ordner nichts aufgeräumt
     kaputt: bool,
+    /// Dateien, die schon dalagen, als die Liste unlesbar war: Sie bleiben, auch nach einem Neustart
+    /// (`geschuetzt.json`), denn welche davon gemerkt waren, weiß niemand mehr
+    geschuetzt: std::collections::BTreeSet<String>,
 }
+
+/// Datei mit den Namen der geschützten Dateien
+const GESCHUETZT: &str = "geschuetzt.json";
 
 pub struct Offline {
     dir: PathBuf,
@@ -108,12 +114,24 @@ impl Offline {
     pub fn new(config: &crate::config::Config, http: reqwest::Client) -> Arc<Offline> {
         let dir = config.data_dir.join("podcasts");
         let mut stand = Stand::default();
+        if let Ok(text) = std::fs::read(dir.join(GESCHUETZT)) {
+            stand.geschuetzt = serde_json::from_slice(&text).unwrap_or_default();
+        }
         if let Ok(text) = std::fs::read(dir.join("index.json")) {
             match serde_json::from_slice::<BTreeMap<String, Datei>>(&text) {
                 Ok(d) => stand.dateien = d,
                 Err(e) => {
                     log::warn!("Liste der gespeicherten Folgen unlesbar, die Dateien bleiben liegen: {e}");
-                    stand.kaputt = true;
+                    // Was jetzt daliegt, bleibt auch nach dem nächsten Speichern und Neustart (die neue Liste kennt es nicht)
+                    let da = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok());
+                    stand.geschuetzt.extend(da.filter(|n| name_ok(n)));
+                    let gemerkt = serde_json::to_vec(&stand.geschuetzt).map_err(std::io::Error::other).and_then(|b| crate::state::write_atomic(&dir.join(GESCHUETZT), &b));
+                    // (die unlesbare Liste zur Seite legen, zum Nachsehen)
+                    let _ = std::fs::rename(dir.join("index.json"), dir.join("index-unlesbar.json"));
+                    if let Err(e) = gemerkt {
+                        log::warn!("Schutz der Dateien nicht gemerkt, es wird nichts aufgeräumt: {e}");
+                        stand.kaputt = true;
+                    }
                 }
             }
         }
@@ -358,7 +376,7 @@ impl Offline {
         }
         for f in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let Ok(name) = f.file_name().into_string() else { continue };
-            let bekannt = s.dateien.values().any(|d| d.name == name);
+            let bekannt = s.geschuetzt.contains(&name) || s.dateien.values().any(|d| d.name == name);
             if !bekannt && name_ok(name.trim_end_matches(".part")) {
                 let _ = std::fs::remove_file(f.path());
             }
@@ -488,6 +506,34 @@ mod tests {
         std::fs::write(&name, "x").unwrap();
         Offline::new(&config, reqwest::Client::new()).aufraeumen();
         assert!(name.exists());
+        let _ = std::fs::remove_dir_all(&config.data_dir);
+    }
+
+    /// Unlesbare Liste, dann ein neuer Download (schreibt eine neue Liste) und ein Neustart: Die alten Dateien bleiben
+    #[tokio::test]
+    async fn kaputte_liste_ueberlebt_neustart() {
+        let host = server().await;
+        let (_, config) = neu("neustart");
+        let ordner = config.data_dir.join("podcasts");
+        std::fs::create_dir_all(&ordner).unwrap();
+        std::fs::write(ordner.join("index.json"), "{kaputt").unwrap();
+        let alt = ordner.join(dateiname("https://a.example/alt.mp3"));
+        std::fs::write(&alt, "x").unwrap();
+        let o = Offline::new(&config, reqwest::Client::new());
+        o.behalten("x", &folge(1, &host), true).unwrap();
+        alles_laden(&o).await;
+        o.aufraeumen();
+        assert!(alt.exists(), "vor dem Neustart geschützt");
+        let o = Offline::new(&config, reqwest::Client::new());
+        o.aufraeumen();
+        assert!(alt.exists(), "nach dem Neustart geschützt");
+        // der neue Download ist weiter da, Liegengebliebenes ohne Schutz wird aufgeräumt
+        assert_eq!(o.status(None)["files"].as_u64(), Some(1));
+        let rest = ordner.join(dateiname("https://a.example/rest.mp3"));
+        std::fs::write(&rest, "x").unwrap();
+        o.aufraeumen();
+        assert!(!rest.exists() && alt.exists());
+        assert!(ordner.join("index-unlesbar.json").exists());
         let _ = std::fs::remove_dir_all(&config.data_dir);
     }
 }
