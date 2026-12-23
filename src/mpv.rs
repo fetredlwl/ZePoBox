@@ -63,9 +63,28 @@ pub fn nach_eof(pos: u64, dur: u64, live: bool, versuche: u32, letztes_ende: Opt
     if versuche < VERSUCHE { NachEof::NeuLaden { start_ms: pos.saturating_sub(3_000) } } else { NachEof::Aufgeben }
 }
 
+/// Ein Sender, der nach dem Neuverbinden so lange lief, hat seine Versuche zurück: Ein Radio, das über den Tag
+/// mehrmals abreißt, gibt so nicht auf. Ein kaputter Sender, der gleich wieder abbricht, nach drei Versuchen schon.
+/// Folgen behalten die Grenze von drei Versuchen (wie die MuPiBox).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn versuche_zurueck(live: bool, versuche: u32, laeuft_seit: std::time::Duration) -> bool {
+    live && versuche > 0 && laeuft_seit >= std::time::Duration::from_secs(60)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{NachEof, nach_eof};
+    use super::{NachEof, nach_eof, versuche_zurueck};
+    use std::time::Duration;
+
+    #[test]
+    fn radio_bekommt_seine_versuche_zurueck() {
+        assert!(versuche_zurueck(true, 3, Duration::from_secs(61)));
+        // gleich wieder abgerissen: nicht
+        assert!(!versuche_zurueck(true, 3, Duration::from_secs(5)));
+        // Folgen: die Grenze bleibt
+        assert!(!versuche_zurueck(false, 3, Duration::from_secs(600)));
+        assert!(!versuche_zurueck(true, 0, Duration::from_secs(600)));
+    }
 
     #[test]
     fn abriss_oder_echtes_ende() {
@@ -196,6 +215,9 @@ mod real {
         let mut versuche = 0u32;
         let mut letztes_ende: Option<u64> = None;
         let mut neu_laden: Option<(std::time::Instant, u64)> = None;
+        // Angehalten (auch während auf das Neuverbinden gewartet wird); seit wann die Datei zuletzt geladen ist
+        let mut pausiert = false;
+        let mut geladen: Option<std::time::Instant> = None;
         let mut tick = tokio::time::interval(Duration::from_secs(1));
 
         loop {
@@ -249,7 +271,9 @@ mod real {
                                 _ => {}
                             },
                             "file-loaded" => {
-                                now.status = Status::Playing;
+                                // (nach dem Neuverbinden bleibt eine Pause stehen)
+                                now.status = if pausiert { Status::Paused } else { Status::Playing };
+                                geladen = Some(std::time::Instant::now());
                                 out.push(json!({"command": ["set_property", "start", "none"]}));
                             }
                             "end-file" => match v["reason"].as_str() {
@@ -286,15 +310,28 @@ mod real {
                     Some(MpvCmd::Play { url: u, title, subtitle, start_ms, live: l }) => {
                         live = l;
                         url = u.clone();
-                        (versuche, letztes_ende, neu_laden) = (0, None, None);
+                        (versuche, letztes_ende, neu_laden, pausiert) = (0, None, None, false);
                         now = NowPlaying { status: Status::Loading, title, subtitle, position_ms: start_ms, ..NowPlaying::default() };
                         let start = if start_ms > 0 { format!("{:.1}", start_ms as f64 / 1000.0) } else { "none".into() };
                         out.push(json!({"command": ["set_property", "start", start]}));
                         out.push(json!({"command": ["set_property", "pause", false]}));
                         out.push(json!({"command": ["loadfile", u, "replace"]}));
                     }
-                    Some(MpvCmd::Pause) => out.push(json!({"command": ["set_property", "pause", true]})),
-                    Some(MpvCmd::Resume) => out.push(json!({"command": ["set_property", "pause", false]})),
+                    Some(MpvCmd::Pause) => {
+                        pausiert = true;
+                        out.push(json!({"command": ["set_property", "pause", true]}));
+                        // (wartet aufs Neuverbinden: gleich als angehalten zeigen, mpv meldet dann nichts)
+                        if neu_laden.is_some() {
+                            now.status = Status::Paused;
+                        }
+                    }
+                    Some(MpvCmd::Resume) => {
+                        pausiert = false;
+                        out.push(json!({"command": ["set_property", "pause", false]}));
+                        if neu_laden.is_some() {
+                            now.status = Status::Loading;
+                        }
+                    }
                     Some(MpvCmd::SeekBy(ms)) if !live => {
                         out.push(json!({"command": ["seek", ms as f64 / 1000.0, "relative"]}));
                         now.position_ms = now.position_ms.saturating_add_signed(ms);
@@ -323,8 +360,14 @@ mod real {
                         neu_laden = None;
                         let start = if start_ms > 0 { format!("{:.1}", start_ms as f64 / 1000.0) } else { "none".into() };
                         out.push(json!({"command": ["set_property", "start", start]}));
-                        out.push(json!({"command": ["set_property", "pause", false]}));
+                        out.push(json!({"command": ["set_property", "pause", pausiert]}));
                         out.push(json!({"command": ["loadfile", url.clone(), "replace"]}));
+                    }
+                    if now.status == Status::Playing
+                        && geladen.is_some_and(|g| super::versuche_zurueck(live, versuche, g.elapsed()))
+                    {
+                        log::info!("mpv: Sender läuft wieder stabil, Versuche zurück");
+                        versuche = 0;
                     }
                     if now.status == Status::Playing && !live {
                         out.push(json!({"command": ["get_property", "time-pos"], "request_id": POS_REQUEST}));

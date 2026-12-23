@@ -577,6 +577,9 @@ function updateNotice() {
 let startBusy = false
 // Der Lautstärke-Regler wird gerade bewegt (zwischen Berühren und Loslassen)
 let volDragging = false
+// (nur angetippt, ohne zu verschieben, kommt kein „change“; abgebrochene Berührung beim Wischen ebenso: auch dann
+// darf die Startseite wieder nachsehen, sonst friert sie ein)
+for (const ende of ['pointerup', 'pointercancel']) addEventListener(ende, () => (volDragging = false), true)
 async function refreshStart() {
   const main = $('#content')
   if (currentId() !== 'start' || startBusy) return
@@ -701,14 +704,29 @@ async function loadPlaytime() {
   pt.status = r.body.status
 }
 
+// Was sich von `alt` zu `neu` geändert hat; in Listen gleicher Länge nur die geänderten Stellen ({"1": 33}), damit
+// zwei Handys verschiedene Tage ändern können, ohne sich zu überschreiben (die Box arbeitet es ein)
+function aenderung(alt, neu) {
+  if (JSON.stringify(alt) === JSON.stringify(neu)) return undefined
+  const liste = Array.isArray(alt) && Array.isArray(neu)
+  if (liste ? alt.length !== neu.length : !(alt && neu && typeof alt === 'object' && typeof neu === 'object' && !Array.isArray(alt) && !Array.isArray(neu))) return neu
+  const out = {}
+  for (const k of Object.keys(neu)) {
+    const d = aenderung(alt[k], neu[k])
+    if (d !== undefined) out[k] = d
+  }
+  return out
+}
+
 async function savePlaytime(rules, okText) {
-  const r = await api('/api/playtime', { method: 'PUT', body: rules })
+  const r = await api('/api/playtime', { method: 'PUT', body: aenderung(pt.rules, rules) ?? {} })
   if (!r.ok) {
     toast(errText(r), 'info')
     return false
   }
-  pt.rules = rules
   if (r.body?.status) pt.status = r.body.status
+  // (der Stand der Box: darin auch, was ein anderes Handy inzwischen geändert hat)
+  await loadPlaytime().catch(() => (pt.rules = rules))
   toast(okText)
   return true
 }

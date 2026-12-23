@@ -639,9 +639,8 @@ async fn put_settings(State(web): Ctx, headers: HeaderMap, Json(change): Json<Va
     if !change.is_object() {
         return bad("Ungültige Einstellungen");
     }
-    static SPERRE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let s = {
-        let _sperre = SPERRE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _sperre = EINSTELLUNGEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut config = web.config.clone();
         config.apply_parent_settings();
         let mut stand = serde_json::to_value(ParentSettings::from_config(&config)).unwrap_or_default();
@@ -665,16 +664,27 @@ async fn put_settings(State(web): Ctx, headers: HeaderMap, Json(change): Json<Va
 }
 
 /// Änderung in einen JSON-Stand einarbeiten: Objekte Feld für Feld, alles andere (Zahlen, Listen, null) ersetzt
-fn einarbeiten(stand: &mut Value, change: Value) {
+pub(super) fn einarbeiten(stand: &mut Value, change: Value) {
     match (stand, change) {
         (Value::Object(stand), Value::Object(change)) => {
             for (k, v) in change {
                 einarbeiten(stand.entry(k).or_insert(Value::Null), v);
             }
         }
+        // Einzelne Stellen einer Liste ({"1": 33}: der Dienstag), damit zwei Handys verschiedene Tage ändern können
+        (Value::Array(stand), Value::Object(change)) if change.keys().all(|k| k.parse::<usize>().is_ok_and(|i| i < stand.len())) => {
+            for (k, v) in change {
+                if let Ok(i) = k.parse::<usize>() {
+                    einarbeiten(&mut stand[i], v);
+                }
+            }
+        }
         (stand, change) => *stand = change,
     }
 }
+
+/// Eine Sperre für alle, die die Einstellungen der Eltern (eine Datei) lesen, ändern und schreiben
+pub(super) static EINSTELLUNGEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Diagnose: Ampel, Befunde der letzten 7 Tage, Einstellung „Fehlerberichte senden“
 async fn get_diagnose(State(web): Ctx, headers: HeaderMap) -> Response {
@@ -1654,10 +1664,27 @@ async fn playtime_send(web: &Web, cmd: PlaytimeCmd) -> Response {
     }
 }
 
-async fn put_playtime(State(web): Ctx, headers: HeaderMap, Json(rules): Json<crate::playtime::Rules>) -> Response {
+/// Spielzeit-Regeln ändern: Die Seite schickt nur, was sich geändert hat; es kommt in den aktuellen Stand (zwei Handys
+/// überschreiben sich so nicht). Ein ganzes Regelwerk geht weiter.
+async fn put_playtime(State(web): Ctx, headers: HeaderMap, Json(change): Json<Value>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
+    if !change.is_object() {
+        return bad("Ungültige Regeln");
+    }
+    // (bis der Kern gespeichert hat: sonst arbeitet ein zweites Handy in einen veralteten Stand ein)
+    static SPERRE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _sperre = SPERRE.lock().await;
+    let mut stand = serde_json::to_value(crate::playtime::Rules::load(&web.config.playtime_file())).unwrap_or_default();
+    einarbeiten(&mut stand, change);
+    let rules = match serde_json::from_value::<crate::playtime::Rules>(stand) {
+        Ok(r) => r,
+        Err(e) => {
+            log::info!("Spielzeit-Regeln: {e}");
+            return bad("Ungültige Regeln");
+        }
+    };
     match rules.checked() {
         Ok(rules) => playtime_send(&web, PlaytimeCmd::Rules(Box::new(rules))).await,
         Err(e) => bad(&e),
@@ -2385,6 +2412,44 @@ mod tests {
         let (status, _, body) = send(&b, get("/api/offline")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("\"files\""), "{body}");
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Zwei Handys ändern verschiedene Tage der Spielzeit und verschiedene Such-Einstellungen: beides bleibt
+    #[tokio::test]
+    async fn zwei_handys_ueberschreiben_sich_nicht() {
+        let mut b = test_box("zweihandys");
+        let (session, csrf) = log_in(&b);
+        // der Kern: speichert die Regeln wie der echte
+        let datei = b.web.config.playtime_file();
+        let (_, dummy) = tokio::sync::mpsc::unbounded_channel();
+        let mut rx = std::mem::replace(&mut b.remote, dummy);
+        tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                if let Remote::Playtime(cmd, reply) = r {
+                    if let PlaytimeCmd::Rules(rules) = cmd {
+                        std::fs::write(&datei, serde_json::to_vec(&rules).unwrap()).unwrap();
+                    }
+                    let _ = reply.send(Ok(()));
+                }
+            }
+        });
+        let put = |body: &str| req("PUT", "/api/playtime", Some(&session), Some(&csrf), Some(body));
+        assert_eq!(send(&b, put(r#"{"limit":{"minutes":{"1":33}}}"#)).await.0, StatusCode::OK);
+        assert_eq!(send(&b, put(r#"{"limit":{"minutes":{"4":44}}}"#)).await.0, StatusCode::OK);
+        let minuten = crate::playtime::Rules::load(&b.web.config.playtime_file()).limit.minutes;
+        assert_eq!((minuten[1], minuten[4]), (33, 44));
+        // kein Tag 9, kein Unsinn
+        for falsch in [r#"{"limit":{"minutes":{"9":5}}}"#, r#"{"limit":{"minutes":"viel"}}"#, "[]"] {
+            assert_eq!(send(&b, put(falsch)).await.0, StatusCode::BAD_REQUEST, "{falsch}");
+        }
+        // Suche: zwei Änderungen nacheinander, beide bleiben
+        let post = |body: &str| req("POST", "/api/suche/settings", Some(&session), Some(&csrf), Some(body));
+        assert_eq!(send(&b, post(r#"{"playlists_per_day":3}"#)).await.0, StatusCode::OK);
+        let (status, _, body) = send(&b, post(r#"{"background_seconds":45}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((&v["settings"]["playlists_per_day"], &v["settings"]["background_seconds"]), (&json!(3), &json!(45)));
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 

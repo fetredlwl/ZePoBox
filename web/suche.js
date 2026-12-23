@@ -247,7 +247,8 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
         ${d.blocked ? note('Spotify macht gerade Pause: zu viele Anfragen. Die Box versucht es von selbst wieder.', true) : ''}`,
       )
     const save = async (change) => {
-      const r = await post('settings', { ...s, ...change }, 'Gespeichert')
+      // (nur die Änderung: ein zweites Handy überschreibt sonst, was das erste gerade gesetzt hat)
+      const r = await post('settings', change, 'Gespeichert')
       const need = r.ok && r.body.missing && ['tracks', 'playlist_create', 'playlist_delete'].some((k) => change[k])
       await again()
       if (need) confirmSheet('Recht bei Spotify fehlt', 'Für neue Playlists und einzelne Songs braucht die Box das Recht, private Playlists im Spotify-Konto zu ändern. Jetzt bei Spotify neu anmelden (mit dem Konto der Box)?', 'Bei Spotify anmelden', connect, false)
