@@ -789,6 +789,14 @@ function renderDays(rules) {
   ).join('')}</div>`
 }
 
+// Ganze Zahl aus einem Eingabefeld, sonst null (leer, Komma, Minus, außerhalb der Grenzen)
+function ganzeZahl(text, min, max) {
+  const t = String(text ?? '').trim()
+  if (!/^\d+$/.test(t)) return null
+  const v = Number(t)
+  return v >= min && v <= max ? v : null
+}
+
 function openDay(i, main) {
   openSheet(
     `<h2>${DAY_LONG[i]}</h2><div class="field"><label for="day-min">Minuten (0 = gesperrt)</label>
@@ -797,7 +805,9 @@ function openDay(i, main) {
     (sheet, close) => {
       $('[data-close]', sheet).onclick = close
       $('[data-ok]', sheet).onclick = async () => {
-        const v = Math.max(0, Math.min(1440, Math.floor(Number($('#day-min', sheet).value) || 0)))
+        // (ein leeres Feld oder „-30“ darf den Tag nicht still sperren; eine eingetippte 0 schon)
+        const v = ganzeZahl($('#day-min', sheet).value, 0, 1440)
+        if (v === null) return toast('Bitte eine Zahl von 0 bis 1440 eingeben.', 'info')
         close()
         const rules = structuredClone(pt.rules)
         rules.limit.minutes[i] = v
@@ -974,8 +984,8 @@ function drawPlaytime(main) {
   }
   const hour = $('#reset-hour', main)
   hour.onchange = async () => {
-    const v = Math.floor(Number(hour.value))
-    if (!Number.isFinite(v) || v < 0 || v > 23) {
+    const v = ganzeZahl(hour.value, 0, 23)
+    if (v === null) {
       hour.value = pt.rules.limit.reset_hour
       return toast('Bitte eine Stunde von 0 bis 23 eintragen', 'info')
     }

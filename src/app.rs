@@ -187,6 +187,9 @@ pub struct App {
     playtime: Playtime,
     /// Spielzeit stoppt: leiser werden seit, von Lautstärke
     pt_fade: Option<(Instant, u8)>,
+    /// (Tests: welche Hinweise das Display bekommen hat)
+    #[cfg(test)]
+    popups: std::sync::Mutex<Vec<String>>,
     /// Zuletzt ans Display geschickt
     lock_view: LockView,
     /// Hör-Verlauf
@@ -305,6 +308,8 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         wizard: Wizard::new(setup),
         playtime,
         pt_fade: None,
+        #[cfg(test)]
+        popups: Default::default(),
         lock_view: LockView::default(),
         history: crate::history::History::load(&history_file),
         last_history_save: Instant::now(),
@@ -685,6 +690,8 @@ impl App {
     }
 
     fn popup(&self, text: &str) {
+        #[cfg(test)]
+        self.popups.lock().expect("popups").push(text.to_string());
         self.ui.send(UiMsg::Popup(Some(text.to_string())));
     }
 
@@ -884,14 +891,14 @@ impl App {
             Command::WifiRow(i) => self.wifi_row(i),
             Command::WifiAdd => self.wifi_add(),
             Command::WifiChange(i) => self.wifi_change(i),
-            Command::WifiForget(i) => self.wifi_forget(i),
+            Command::WifiForget(ssid) => self.wifi_forget(&ssid),
             Command::WifiSubmit { ssid, password } => self.wifi_submit(ssid, password),
             Command::WifiWps => self.wifi_wps(),
             Command::WpsCancel => self.wps_cancel(),
             Command::BtPower(on) => self.bt_power(on),
             Command::BtScan => self.bt_scan(),
             Command::BtPair(i) => self.bt_pair(i),
-            Command::BtRemove(i) => self.bt_remove(i),
+            Command::BtRemove(mac) => self.bt_remove(&mac),
             Command::OutputToggle => self.output_toggle(),
             Command::ParentsClose => self.close_parents(),
             Command::HaDecide(all) => self.ha.decide(all),

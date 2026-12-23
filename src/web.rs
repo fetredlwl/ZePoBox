@@ -1221,7 +1221,7 @@ async fn bt_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<BtBody>) -
                 Err(e) => internal(e),
             };
         }
-        "pair" => web.bt.pair(&b.mac).await,
+        "pair" => web.bt.pair(&b.mac).await.map(|_| ()),
         "remove" => web.bt.remove(&b.mac).await,
         "connect" => web.bt.connect(&b.mac).await,
         "disconnect" => web.bt.disconnect(&b.mac).await,

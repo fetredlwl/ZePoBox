@@ -195,3 +195,34 @@ fn b05_bonus_gibt_genau_die_minuten_frei() {
     let frei = u64::from(pt.limit_minutes(tag, &datum)) * 60 - st.used_seconds;
     assert!((15 * 60..16 * 60).contains(&frei), "nach dem Bonus sind {frei} s frei statt 15 Minuten");
 }
+
+fn letzter_hinweis(app: &App) -> String {
+    app.popups.lock().unwrap().last().cloned().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn b22_gekoppelt_aber_nicht_verbunden() {
+    let mut p = play("b22k", SearchConfig::default());
+    p.app.settings.pairing = Some("00:11:22:33:44:55".into());
+    p.app.on_settings(settings::SettingsMsg::Paired { result: Ok(false) }).await;
+    let text = letzter_hinweis(&p.app);
+    assert!(text.starts_with("Gekoppelt, aber noch nicht verbunden"), "Meldung: „{text}“");
+    p.app.on_settings(settings::SettingsMsg::Paired { result: Err("Zeit abgelaufen".into()) }).await;
+    assert!(letzter_hinweis(&p.app).starts_with("Koppeln hat nicht geklappt"));
+}
+
+#[tokio::test]
+async fn b23_fehler_bei_bluetooth_und_wlan_kommen_ans_display() {
+    let mut p = play("b23", SearchConfig::default());
+    let status = p.app.settings.bt.clone();
+    p.app.on_settings(settings::SettingsMsg::BtFehler(status, "Das Gerät ließ sich nicht entfernen.")).await;
+    assert_eq!(letzter_hinweis(&p.app), "Das Gerät ließ sich nicht entfernen.");
+    p.app.on_settings(settings::SettingsMsg::Forgot(Err("nmcli: Fehler".into()))).await;
+    assert_eq!(letzter_hinweis(&p.app), "Das WLAN ließ sich nicht löschen.");
+    p.app.on_settings(settings::SettingsMsg::Found(Err("bluetoothctl: Fehler".into()))).await;
+    assert_eq!(letzter_hinweis(&p.app), "Die Suche hat nicht geklappt.");
+    // Gegenprobe: gelungenes Vergessen bleibt still
+    let vorher = p.app.popups.lock().unwrap().len();
+    p.app.on_settings(settings::SettingsMsg::Forgot(Ok(()))).await;
+    assert_eq!(p.app.popups.lock().unwrap().len(), vorher);
+}

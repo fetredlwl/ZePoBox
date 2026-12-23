@@ -185,7 +185,8 @@ impl Bt {
     }
 
     /// Koppeln, vertrauen (verbindet sich später von selbst) und verbinden
-    pub async fn pair(&self, mac: &str) -> anyhow::Result<()> {
+    /// Koppeln und gleich verbinden. `Ok(false)`: gekoppelt, aber (noch) nicht verbunden.
+    pub async fn pair(&self, mac: &str) -> anyhow::Result<bool> {
         anyhow::ensure!(valid_mac(mac), "keine Bluetooth-Adresse");
         if self.simulated {
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -193,11 +194,17 @@ impl Bt {
             if !sim.paired.iter().any(|d| d.mac == mac) {
                 sim.paired.push(Device { mac: mac.into(), name: "Beispiel-Lautsprecher".into(), connected: true, battery: None });
             }
-            return Ok(());
+            return Ok(true);
         }
         run(&["--agent", "NoInputNoOutput", "--timeout", "25", "pair", mac], Duration::from_secs(35)).await?;
         run(&["trust", mac], Duration::from_secs(10)).await?;
-        self.connect(mac).await
+        match self.connect(mac).await {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                log::warn!("Bluetooth: gekoppelt, aber nicht verbunden: {e:#}");
+                Ok(false)
+            }
+        }
     }
 
     pub async fn connect(&self, mac: &str) -> anyhow::Result<()> {

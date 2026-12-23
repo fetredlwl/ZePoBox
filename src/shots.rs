@@ -535,4 +535,62 @@ mod tests {
         }
         println!("MESSUNG längste {laengste:?}, {n} Bilder je Sekunde");
     }
+
+    fn fenster() -> (Rc<MinimalSoftwareWindow>, AppWindow, tokio::sync::mpsc::UnboundedReceiver<crate::ui::Command>) {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(ShotPlatform { window: window.clone() })).unwrap();
+        let ui = AppWindow::new().unwrap();
+        window.set_size(PhysicalSize::new(800, 480));
+        ui.show().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        crate::ui::bind(&ui, tx);
+        (window, ui, rx)
+    }
+
+    fn tipp(window: &MinimalSoftwareWindow, x: i32, y: i32) {
+        let (position, button) = (LogicalPosition::new(x as f32, y as f32), PointerEventButton::Left);
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    /// Nachfrage „löschen?“ offen, dann ändert sich die Liste (neuer Suchlauf): Es muss das gemeinte Netz bleiben
+    #[test]
+    fn b19_nachfrage_trifft_das_gemeinte_netz() {
+        let (window, ui, mut rx) = fenster();
+        for m in base().into_iter().chain([UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi)]) {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 60);
+        'suche: for y in (100..480).step_by(8) {
+            for x in (400..800).step_by(8) {
+                tipp(&window, x, y);
+                if ui.get_confirm_kind() == 1 && ui.get_confirm_text().contains("Nachbar") {
+                    break 'suche;
+                }
+                ui.set_confirm_kind(0);
+            }
+        }
+        assert_eq!(ui.get_confirm_kind(), 1, "Nachfrage offen: {}", ui.get_confirm_text());
+        let mut neu = wifi();
+        neu.rows.swap(0, 1);
+        apply_now(&ui, UiMsg::Wifi(neu));
+        while rx.try_recv().is_ok() {}
+        let mut befehl = None;
+        'ja: for y in (100..480).step_by(8) {
+            for x in (100..700).step_by(8) {
+                tipp(&window, x, y);
+                while let Ok(c) = rx.try_recv() {
+                    if let crate::ui::Command::WifiForget(ssid) = c {
+                        befehl = Some(ssid);
+                    }
+                }
+                if befehl.is_some() {
+                    break 'ja;
+                }
+                ui.set_confirm_kind(1);
+            }
+        }
+        assert_eq!(befehl.expect("Löschen kommt an"), "Nachbar-WLAN", "gelöscht würde ein anderes Netz");
+    }
 }

@@ -15,12 +15,16 @@ pub enum SettingsMsg {
     Net(Status),
     Networks(Result<Vec<Network>, String>),
     Connected { ssid: String, result: Result<(), String> },
-    Forgot,
+    /// „WLAN vergessen“ ist fertig (Err: es ging nicht)
+    Forgot(Result<(), String>),
+    /// Bluetooth an/aus oder Entfernen ging nicht: neuer Stand und was das Display sagt
+    BtFehler(BtStatus, &'static str),
     Bt(BtStatus),
     /// Ein Versuch, von selbst zu verbinden, ist zu Ende
     BtAuto(BtStatus),
     Found(Result<Vec<Device>, String>),
-    Paired { result: Result<(), String> },
+    /// Ok(false): gekoppelt, aber nicht verbunden
+    Paired { result: Result<bool, String> },
     Output(Result<bool, String>),
     /// WPS: der Router hat geantwortet (jetzt wird verbunden) bzw. es ging nicht
     WpsGot(String),
@@ -319,15 +323,11 @@ impl App {
         self.ui.send(UiMsg::Wps(0));
     }
 
-    pub(super) fn wifi_forget(&mut self, i: usize) {
-        let Some(name) = self.settings.networks.get(i).and_then(|n| n.saved.clone()) else { return };
+    /// „Vergessen“ aus der Nachfrage: das Netz mit diesem Namen (nicht gefunden: nichts tun)
+    pub(super) fn wifi_forget(&mut self, ssid: &str) {
+        let Some(name) = self.settings.networks.iter().find(|n| n.ssid == ssid).and_then(|n| n.saved.clone()) else { return };
         let net = self.net.clone();
-        self.spawn_settings(async move {
-            if let Err(e) = net.forget(&name).await {
-                log::warn!("WLAN vergessen: {e:#}");
-            }
-            SettingsMsg::Forgot
-        });
+        self.spawn_settings(async move { SettingsMsg::Forgot(net.forget(&name).await.map_err(|e| format!("{e:#}"))) });
     }
 
     // ---------- Bluetooth ----------
@@ -367,6 +367,8 @@ impl App {
         self.spawn_settings(async move {
             if let Err(e) = bt.set_power(on).await {
                 log::warn!("Bluetooth {}: {e:#}", if on { "an" } else { "aus" });
+                let text = if on { "Bluetooth lässt sich gerade nicht einschalten." } else { "Bluetooth lässt sich gerade nicht ausschalten." };
+                return SettingsMsg::BtFehler(bt.status().await, text);
             }
             SettingsMsg::Bt(bt.status().await)
         });
@@ -393,12 +395,14 @@ impl App {
         self.spawn_settings(async move { SettingsMsg::Paired { result: bt.pair(&d.mac).await.map_err(|e| format!("{e:#}")) } });
     }
 
-    pub(super) fn bt_remove(&mut self, i: usize) {
-        let Some(d) = self.settings.bt.paired.get(i).cloned() else { return };
+    /// „Entfernen“ aus der Nachfrage: das Gerät mit dieser Adresse (nicht mehr gekoppelt: nichts tun)
+    pub(super) fn bt_remove(&mut self, mac: &str) {
+        let Some(d) = self.settings.bt.paired.iter().find(|d| d.mac == mac).cloned() else { return };
         let bt = self.bt.clone();
         self.spawn_settings(async move {
             if let Err(e) = bt.remove(&d.mac).await {
                 log::warn!("Bluetooth entfernen: {e:#}");
+                return SettingsMsg::BtFehler(bt.status().await, "Das Gerät ließ sich nicht entfernen.");
             }
             SettingsMsg::Bt(bt.status().await)
         });
@@ -429,6 +433,9 @@ impl App {
     // ---------- Ergebnisse ----------
 
     pub(super) async fn on_settings(&mut self, msg: SettingsMsg) {
+        if let SettingsMsg::BtFehler(_, text) = &msg {
+            self.popup(text);
+        }
         if matches!(msg, SettingsMsg::BtAuto(_)) {
             self.settings.bt_auto_runs = false;
         }
@@ -493,11 +500,15 @@ impl App {
                     self.popup(text);
                 }
             }
-            SettingsMsg::Forgot => {
+            SettingsMsg::Forgot(result) => {
+                if let Err(e) = result {
+                    log::warn!("WLAN vergessen: {e}");
+                    self.popup("Das WLAN ließ sich nicht löschen.");
+                }
                 self.refresh_net();
                 self.load_networks(false);
             }
-            SettingsMsg::Bt(status) | SettingsMsg::BtAuto(status) => {
+            SettingsMsg::Bt(status) | SettingsMsg::BtAuto(status) | SettingsMsg::BtFehler(status, _) => {
                 let was_connected = self.settings.bt.paired.iter().any(|d| d.connected);
                 let connected = status.paired.iter().any(|d| d.connected);
                 self.settings.bt = status;
@@ -515,15 +526,21 @@ impl App {
                 self.settings.scanning = false;
                 match result {
                     Ok(list) => self.settings.found = list,
-                    Err(e) => log::warn!("Bluetooth suchen: {e}"),
+                    Err(e) => {
+                        log::warn!("Bluetooth suchen: {e}");
+                        self.popup("Die Suche hat nicht geklappt.");
+                    }
                 }
                 self.push_bt();
             }
             SettingsMsg::Paired { result } => {
                 let mac = self.settings.pairing.take();
                 match result {
-                    Ok(()) => {
+                    Ok(verbunden) => {
                         self.settings.found.retain(|d| Some(&d.mac) != mac.as_ref());
+                        if !verbunden {
+                            self.popup("Gekoppelt, aber noch nicht verbunden.\nIst der Kopfhörer an und in der Nähe?");
+                        }
                     }
                     Err(e) => {
                         log::warn!("Bluetooth koppeln: {e}");

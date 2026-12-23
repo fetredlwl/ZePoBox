@@ -1795,7 +1795,8 @@ export component AppWindow inherits Window {
     in property <int> chip-level;
     // Nachfrage vor dem Löschen: 0 keine, 1 WLAN vergessen, 2 Bluetooth-Gerät entfernen
     in-out property <int> confirm-kind;
-    in-out property <int> confirm-index;
+    // (wen die Nachfrage meint: SSID bzw. Bluetooth-Adresse, nicht die Zeile, denn die Liste kann sich inzwischen ändern)
+    in-out property <string> confirm-id;
     in-out property <string> confirm-text;
 
     callback settings-tile(int);
@@ -1804,13 +1805,13 @@ export component AppWindow inherits Window {
     callback wifi-row(int);
     callback wifi-add;
     callback wifi-change(int);
-    callback wifi-forget(int);
+    callback wifi-forget(string);
     callback wifi-submit;
     callback key-pressed(string);
     callback bt-power(bool);
     callback bt-scan;
     callback bt-pair(int);
-    callback bt-remove(int);
+    callback bt-remove(string);
     callback output-toggle;
     callback shuffle;
     callback parents-close;
@@ -3285,7 +3286,7 @@ export component AppWindow inherits Window {
                         tint: D.danger;
                         clicked => {
                             root.confirm-kind = 1;
-                            root.confirm-index = i;
+                            root.confirm-id = net.ssid;
                             root.confirm-text = "„" + net.ssid + "“ vergessen? Die Box verbindet sich dann nicht mehr von selbst damit.";
                         }
                     }
@@ -3486,7 +3487,7 @@ export component AppWindow inherits Window {
                         tint: D.danger;
                         clicked => {
                             root.confirm-kind = 2;
-                            root.confirm-index = i;
+                            root.confirm-id = d.mac;
                             root.confirm-text = "„" + d.name + "“ entfernen? Danach muss das Gerät neu gekoppelt werden.";
                         }
                     }
@@ -4158,9 +4159,9 @@ export component AppWindow inherits Window {
                         clicked => {
                             if i == 1 {
                                 if root.confirm-kind == 1 {
-                                    root.wifi-forget(root.confirm-index);
+                                    root.wifi-forget(root.confirm-id);
                                 } else {
-                                    root.bt-remove(root.confirm-index);
+                                    root.bt-remove(root.confirm-id);
                                 }
                             }
                             root.confirm-kind = 0;

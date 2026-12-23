@@ -54,7 +54,8 @@ pub enum Command {
     WifiRow(usize),
     WifiAdd,
     WifiChange(usize),
-    WifiForget(usize),
+    /// SSID aus der Nachfrage
+    WifiForget(String),
     WifiSubmit { ssid: String, password: String },
     /// WLAN per WPS-Taste am Router
     WifiWps,
@@ -62,7 +63,8 @@ pub enum Command {
     BtPower(bool),
     BtScan,
     BtPair(usize),
-    BtRemove(usize),
+    /// Bluetooth-Adresse aus der Nachfrage
+    BtRemove(String),
     /// „Hören mit“: Lautsprecher ↔ Kopfhörer
     OutputToggle,
     /// Zufall-Knopf im Player
@@ -1206,11 +1208,11 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_wifi_wps, | | Command::WifiWps);
     on!(on_wps_cancel, | | Command::WpsCancel);
     on!(on_wifi_change, |i| Command::WifiChange(i.max(0) as usize));
-    on!(on_wifi_forget, |i| Command::WifiForget(i.max(0) as usize));
+    on!(on_wifi_forget, |id| Command::WifiForget(id.to_string()));
     on!(on_bt_power, |on| Command::BtPower(on));
     on!(on_bt_scan, | | Command::BtScan);
     on!(on_bt_pair, |i| Command::BtPair(i.max(0) as usize));
-    on!(on_bt_remove, |i| Command::BtRemove(i.max(0) as usize));
+    on!(on_bt_remove, |id| Command::BtRemove(id.to_string()));
     on!(on_output_toggle, | | Command::OutputToggle);
     on!(on_shuffle, | | Command::Shuffle);
     on!(on_parents_close, | | Command::ParentsClose);
