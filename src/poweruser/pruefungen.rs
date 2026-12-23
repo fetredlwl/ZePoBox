@@ -222,7 +222,10 @@ impl Pruefer {
     async fn startseite(&self) -> bool {
         for _ in 0..8 {
             let Some(l) = self.finger.lage().await else { return false };
-            if l.aus {
+            if l.hinweis {
+                // (Runde 1 auf der Box: ein Hinweis vom Test davor schluckte den ersten Tipp auf einen Reiter)
+                self.finger.hinweis_schliessen().await;
+            } else if l.aus {
                 self.finger.tippe(l.breite / 2.0, l.hoehe / 2.0).await;
             } else if l.eltern_code {
                 self.finger.tippe(l.breite / 2.0, l.hoehe - 34.0).await;
@@ -364,7 +367,14 @@ impl Pruefer {
         for i in (0..l.reiter).rev() {
             self.finger.vergessen();
             self.finger.tippe(reiter_x(&l, i), 36.0).await;
-            soll!(self.finger.kam(|c| matches!(c, Command::Category(n) if *n == i)).await);
+            if !self.finger.kam(|c| matches!(c, Command::Category(n) if *n == i)).await {
+                // Woran es lag, steht in der Zeile: Hinweis davor, Display aus, andere Seite, sonst daneben
+                let jetzt = self.finger.lage().await.unwrap_or_default();
+                soll!(!jetzt.hinweis);
+                soll!(!jetzt.aus);
+                soll!(jetzt.seite == Screen::Home as i32);
+                return Err(Aus::Fehler(line!()));
+            }
             soll!(self.zeigt(3, |l| l.kacheln > 0).await);
         }
         Ok(())
@@ -784,11 +794,26 @@ impl Pruefer {
         // (Soloist liefert die Liste in Stücken)
         Self::warte(3_000).await;
         let album = self.finger.titelnamen().await;
-        for n in [album.len().clamp(1, 6) - 1, 1, 2] {
+        // Wie die Liste abweicht, steht in der Zeile des Berichts (Runde 1 auf der Box meldete nur „anders“):
+        // eine leere Zeile im Album
+        soll!(album.iter().all(|t| !t.trim().is_empty()));
+        for (sprung, n) in [album.len().clamp(1, 6) - 1, 1, 2].into_iter().enumerate() {
             self.titel_antippen(n).await?;
             soll!(self.zeigt(30, |l| l.titel == n as i32).await);
             Self::warte(3_000).await;
-            soll!(self.finger.titelnamen().await == album);
+            let jetzt = self.finger.titelnamen().await;
+            if jetzt != album {
+                // (ohne Namen: welcher Sprung, 0 = nach hinten, 1 und 2 = zurück)
+                log::warn!("Poweruser: Titelliste nach Sprung {sprung}: {} statt {} Zeilen", jetzt.len(), album.len());
+            }
+            // kürzer oder länger
+            soll!(jetzt.len() == album.len());
+            // ein Titel doppelt (der Name des neuen Titels kam zu spät)
+            soll!(doppelte(&jetzt) <= doppelte(&album));
+            // dieselben Titel, aber verdreht
+            soll!(sortiert(&jetzt) == sortiert(&album));
+            // sonst anders
+            soll!(jetzt == album);
         }
         Ok(())
     }
@@ -1353,6 +1378,17 @@ fn jede_folge(da: &[&'static str]) -> Vec<&'static str> {
 }
 
 /// Wonach die Box sucht: allgemeine Wörter, zu denen es immer etwas für Kinder gibt
+/// Wie viele Namen kommen mehrfach vor
+fn doppelte(liste: &[String]) -> usize {
+    liste.len() - sortiert(liste).into_iter().collect::<std::collections::BTreeSet<_>>().len()
+}
+
+fn sortiert(liste: &[String]) -> Vec<&str> {
+    let mut v: Vec<&str> = liste.iter().map(String::as_str).collect();
+    v.sort_unstable();
+    v
+}
+
 fn suchwort(art: &str) -> &'static str {
     match art {
         "podcast" => "Gute Nacht Geschichten",

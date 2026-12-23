@@ -104,6 +104,8 @@ pub struct Lage {
     pub tasten: bool,
     pub eltern_code: bool,
     pub aus: bool,
+    /// Ein Hinweis steht da (er schluckt jeden Tipp, bis jemand „OK“ drückt)
+    pub hinweis: bool,
     /// Player: welcher Titel (ab 0), wie viele, Titelliste offen
     pub titel: i32,
     pub titel_anzahl: usize,
@@ -152,6 +154,7 @@ impl Finger {
                 tasten: w.get_search_keys(),
                 eltern_code: w.get_parents_visible(),
                 aus: w.get_display_off(),
+                hinweis: w.get_popup_visible(),
                 titel: w.get_track_index(),
                 titel_anzahl: w.get_tracks().row_count(),
                 titelliste: w.get_track_list_open(),
@@ -187,6 +190,17 @@ impl Finger {
         tokio::time::sleep(Duration::from_millis(ms)).await;
         let ok = self.ereignis(WindowEvent::PointerReleased { position, button: PointerEventButton::Left }).await && ok;
         self.ereignis(WindowEvent::PointerExited).await && ok
+    }
+
+    /// Einen stehen gebliebenen Hinweis schließen, wie mit „OK“ (für die Grundstellung vor jedem Test)
+    pub async fn hinweis_schliessen(&self) {
+        Self::eigen(200);
+        self.im_fenster(|w| {
+            if w.get_popup_visible() {
+                w.invoke_popup_ok();
+            }
+        })
+        .await;
     }
 
     pub async fn tippe(&self, x: f32, y: f32) -> bool {

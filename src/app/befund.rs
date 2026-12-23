@@ -74,10 +74,17 @@ async fn b03_zurueck_merkt_die_stelle() {
     assert!(pos >= 390_000, "Liste zeigt nach „Zurück“ einen alten Stand: {pos}");
 }
 
+/// Heute, 10 Uhr: Tests, die eine halbe Stunde durchspielen, sollen nicht über Mitternacht in einen neuen Tag geraten
+/// (b05 scheiterte am 23.12.2026 um 23:40, weil das Tageslimit um 0 Uhr richtig von vorn anfing)
+fn vormittag() -> chrono::DateTime<chrono::Local> {
+    let zehn = chrono::Local::now().date_naive().and_hms_opt(10, 0, 0).expect("10 Uhr");
+    zehn.and_local_timezone(chrono::Local).earliest().expect("10 Uhr gibt es an jedem Tag")
+}
+
 #[tokio::test]
 async fn b05_bonus_nach_nachlauf_gibt_frei() {
     let mut p = play("b05", SearchConfig::default());
-    let now = chrono::Local::now();
+    let now = vormittag();
     let mut r = crate::playtime::Rules::default();
     r.limit.enabled = true;
     r.limit.minutes = [1; 7];
@@ -240,7 +247,7 @@ fn b10_langer_feed_behaelt_die_neueste() {
 
 #[test]
 fn b05_bonus_gibt_genau_die_minuten_frei() {
-    let now = chrono::Local::now();
+    let now = vormittag();
     let mut pt = crate::playtime::Playtime::new(crate::playtime::Rules::default(), crate::playtime::Saved::default());
     let mut r = crate::playtime::Rules::default();
     r.limit.enabled = true;

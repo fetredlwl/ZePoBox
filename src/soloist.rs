@@ -561,6 +561,24 @@ fn cmd_with(name: &str, key: &str, value: Value) -> Value {
     v
 }
 
+/// Die Titelliste aus einer neuen Warteschlange übernehmen? Ergebnis: die neue Liste, oder None (die alte bleibt).
+///
+/// Im selben Album (die Liste beginnt bei jedem neuen Abspielen leer) steht die Reihenfolge nach dem ersten Mal fest.
+/// Nach Sprüngen meldet Soloist „zuletzt gespielt“ in der Reihenfolge des Hörens, und der Name des neuen Titels kommt
+/// manchmal erst nach der Warteschlange: Daraus würde eine verdrehte Liste oder ein Titel doppelt (Selbsttest auf
+/// der Box, Runde 1 am 23.12.2026: `titel_reihenfolge`). Übernommen wird deshalb nur eine längere Liste (der Rest
+/// kam dazu) oder eine, die nur leere Namen füllt. Bei Zufall zählt, was Spotify als Nächstes spielt.
+fn liste_uebernehmen(alt: &[String], neu: Vec<String>, zufall: bool) -> Option<Vec<String>> {
+    if zufall || alt.is_empty() || neu.len() > alt.len() {
+        return (alt != neu.as_slice()).then_some(neu);
+    }
+    if neu.len() < alt.len() {
+        return None;
+    }
+    let nur_fuellen = alt.iter().zip(&neu).all(|(a, n)| a == n || a.is_empty());
+    (nur_fuellen && alt != neu.as_slice()).then_some(neu)
+}
+
 impl Session {
     fn new(events: Events) -> Session {
         Session {
@@ -1054,7 +1072,7 @@ impl Session {
                     let mut tracks: Vec<String> = previous.iter().rev().filter(from_context).map(name).collect();
                     tracks.push(self.now.title.clone());
                     tracks.extend(upcoming.iter().filter(from_context).map(name));
-                    if self.now.tracks != tracks {
+                    if let Some(tracks) = liste_uebernehmen(&self.now.tracks, tracks, self.shuffle) {
                         self.now.tracks = tracks;
                         changed = true;
                     }
@@ -1326,6 +1344,45 @@ mod tests {
         s.now.title = "Titel 3".into();
         s.on_message(&schlange(3, 6));
         assert_eq!(s.now.tracks, (0..6).map(|n| format!("Titel {n}")).collect::<Vec<_>>());
+    }
+
+    /// Runde 1 auf der Box: Nach Sprüngen stand das Album nicht mehr in seiner Reihenfolge da
+    #[test]
+    fn titelliste_bleibt_nach_spruengen_wie_das_album() {
+        let (mut s, _rx) = album(0);
+        let album: Vec<String> = (0..6).map(|n| format!("Titel {n}")).collect();
+        // (der Name des ersten Titels kam erst nach der ersten Warteschlange: die Lücke füllt sich)
+        assert_eq!(s.now.tracks[0], "");
+        s.now.title = "Titel 0".into();
+        s.on_message(&schlange(0, 6));
+        assert_eq!(s.now.tracks, album);
+        let e = |n: usize| json!({ "source": "context", "item": { "decorations": { "identity": { "name": format!("Titel {n}") } } } });
+        // „zuletzt gespielt“ in der Reihenfolge des Hörens: nach 0 → 5 → 1
+        s.now.title = "Titel 1".into();
+        s.on_message(&json!({ "type": "queue_changed", "previous": [e(0)], "upcoming": [e(5), e(2), e(3), e(4)] }).to_string());
+        assert_eq!(s.now.tracks, album, "verdreht");
+        // der Name des neuen Titels kommt erst nach der Warteschlange: kein Titel doppelt
+        s.now.title = "Titel 5".into();
+        s.on_message(&schlange(1, 6).replace("Titel 1", "x"));
+        assert_eq!(s.now.tracks, album, "doppelt");
+        assert_eq!(s.now.track_index, Some(1));
+        // eine kürzere (abgeschnittene) Liste ersetzt die ganze nicht
+        s.on_message(&schlange(1, 4));
+        assert_eq!(s.now.tracks, album, "gekürzt");
+        // ein neues Album beginnt mit seiner eigenen Liste
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:anderes".into(), track: 0, position_ms: 0, shuffle: false });
+        s.now.title = "Titel 0".into();
+        s.on_message(&schlange(0, 3));
+        assert_eq!(s.now.tracks.len(), 3);
+    }
+
+    #[test]
+    fn titelliste_fuellt_leere_namen_und_folgt_bei_zufall() {
+        assert_eq!(liste_uebernehmen(&["".into(), "b".into()], vec!["a".into(), "b".into()], false), Some(vec!["a".into(), "b".into()]));
+        assert_eq!(liste_uebernehmen(&["a".into(), "b".into()], vec!["b".into(), "a".into()], false), None);
+        assert_eq!(liste_uebernehmen(&["a".into(), "b".into()], vec!["b".into(), "a".into()], true), Some(vec!["b".into(), "a".into()]));
+        assert_eq!(liste_uebernehmen(&["a".into()], vec!["a".into(), "b".into()], false), Some(vec!["a".into(), "b".into()]));
+        assert_eq!(liste_uebernehmen(&["a".into()], vec!["a".into()], false), None);
     }
 
     #[test]

@@ -465,6 +465,50 @@ mod tests {
         assert_eq!(last.1, 5, "am Rand läuft die Liste bis zum Ende: {last:?}");
     }
 
+    /// Wischen auf der Bühne: Die Meldungen des Touchscreens kommen gebündelt und mit Lücken. Die Bühne folgt
+    /// trotzdem gleichmäßig, ohne Sprung von einem Bild zum nächsten (Rückmeldung 23.12.2026: Wischen wackelte, die
+    /// Leiste lief flüssig), und landet dort, wo der Finger sie hingeschoben hat
+    #[test]
+    fn wischen_auf_der_buehne_ohne_sprung() {
+        let (window, ui, _rx) = fenster();
+        for m in base() {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 300);
+        let start = ui.get_home_at();
+        let button = PointerEventButton::Left;
+        let zu = |x: f32| WindowEvent::PointerMoved { position: LogicalPosition::new(x, 230.0) };
+        window.dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(640.0, 230.0), button });
+        window.dispatch_event(zu(630.0));
+        window.dispatch_event(zu(620.0));
+        frames(&window, &mut buffer, 60);
+        // gebündelt: 270 px (anderthalb Cover) auf einmal, dann eine Lücke
+        // (ohne zu zeichnen: Ein Bild dauert hier in der Prüffassung eine halbe Sekunde, auf der Box wenige ms)
+        let takt = || {
+            let bis = Instant::now() + Duration::from_millis(16);
+            while Instant::now() < bis {
+                slint::platform::update_timers_and_animations();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let mut stellen = vec![ui.get_home_at()];
+        for x in [560.0, 500.0, 440.0, 380.0, 350.0] {
+            window.dispatch_event(zu(x));
+        }
+        for _ in 0..20 {
+            takt();
+            stellen.push(ui.get_home_at());
+        }
+        let groesster = stellen.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        let weg = (stellen.last().unwrap() - stellen[0]).abs();
+        assert!(weg > 1.3, "die Bühne folgt dem Finger nicht ({weg:.2} Cover)");
+        assert!(groesster < 0.75 * weg, "Sprung von {groesster:.2} Cover in einem Bild (ganzer Weg {weg:.2}): {stellen:.2?}");
+        window.dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(350.0, 230.0), button });
+        frames(&window, &mut buffer, 600);
+        assert_eq!(ui.get_home_index(), (start.round() as i32 + 2).min(5), "landet, wo der Finger sie hinschob");
+    }
+
     /// Eine Folgenliste mit 300 Bildern, und ständig kommt eins an: Die Bedienung stockt nie, ein Finger auf dem
     /// Cover oder auf „Zurück“ zählt, und im Speicher sind nur die Bilder, die man gleich sehen kann.
     #[test]

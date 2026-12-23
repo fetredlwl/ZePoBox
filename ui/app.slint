@@ -690,6 +690,8 @@ component Stage inherits Rectangle {
     // lange drücken: sortieren. Die Cover wackeln und lassen sich an ihren Platz ziehen (swiper.component, dragStart)
     in property <bool> sortable;
     in property <bool> sorting;
+    // wo die Bühne gerade steht (in Covern; für Tests und den Selbsttest)
+    in-out property <float> at;
     callback open(int);
     callback say(string);
     callback held;
@@ -701,6 +703,10 @@ component Stage inherits Rectangle {
     changed jump-count => {
         root.shown = root.current;
         root.drag = 0;
+        root.drag-ziel = 0;
+    }
+    changed pos => {
+        root.at = root.pos;
     }
     changed current => {
         root.seen(root.current);
@@ -748,6 +754,26 @@ component Stage inherits Rectangle {
     }
     property <float> shown: 0;
     property <float> drag: 0;
+    // Beim Wischen gibt der Finger nur das Ziel vor; ein Takt holt im Bild auf. Auf der Box kommen die Meldungen des
+    // Touchscreens unregelmäßig (mal gebündelt, mal mit Lücke): Folgte die Bühne jeder direkt, wackelte sie, während
+    // sie mit der Leiste flüssig fährt (Rückmeldung 23.12.2026)
+    property <float> drag-ziel: 0;
+    property <duration> drag-tick;
+    property <bool> drag-frisch;
+    Timer {
+        interval: 16ms;
+        running: swipe.swiping && Math.abs(root.drag - root.drag-ziel) > 0.001;
+        triggered => {
+            // (nach der Uhr: Halbwertszeit 20 ms, gleich schnell, auch wenn ein Bild länger braucht)
+            // (der erste Takt nach einer Pause zählt als einer: Die Uhr des letzten Bildes kann alt sein)
+            let now = animation-tick();
+            let dt = root.drag-frisch ? 16 : Math.min(100, Math.max(0, (now - root.drag-tick) / 1ms));
+            root.drag-tick = now;
+            root.drag-frisch = false;
+            let rest = Math.pow(0.5, dt / 20);
+            root.drag = Math.abs(root.drag-ziel - root.drag) < 0.004 ? root.drag-ziel : root.drag-ziel + (root.drag - root.drag-ziel) * rest;
+        }
+    }
     property <int> last: Math.max(0, root.items.length - 1);
     // drei Cover nebeneinander (Bühne aus); beim Sortieren immer
     property <bool> flat: !Opt.stage || root.sorting;
@@ -796,17 +822,25 @@ component Stage inherits Rectangle {
         handle-swipe-left: true;
         handle-swipe-right: true;
         moved => {
-            root.drag = (self.current-position.x - self.pressed-position.x) / root.step;
+            if Math.abs(root.drag - root.drag-ziel) <= 0.001 {
+                // (erste Bewegung nach einer Pause: Der Takt rechnet ab jetzt)
+                root.drag-frisch = true;
+            }
+            root.drag-ziel = (self.current-position.x - self.pressed-position.x) / root.step;
         }
         swiped => {
             let moved-by = Math.round((self.current-position.x - self.pressed-position.x) / root.step);
+            root.drag = root.drag-ziel;
             root.shown = root.pos;
             root.drag = 0;
+            root.drag-ziel = 0;
             root.go(root.current - moved-by);
         }
         cancelled => {
+            root.drag = root.drag-ziel;
             root.shown = root.pos;
             root.drag = 0;
+            root.drag-ziel = 0;
         }
         for item[i] in root.items: cell := Rectangle {
             property <bool> carried: root.dragging && i == root.drag-index;
@@ -1634,6 +1668,8 @@ export component AppWindow inherits Window {
     in property <int> category;
     in property <[StageItem]> home-items;
     in-out property <int> home-index;
+    // wo die Bühne der Startseite gerade steht (in Covern)
+    in-out property <float> home-at;
     // Albumliste
     in property <string> list-title;
     in property <[StageItem]> list-items;
@@ -1973,6 +2009,7 @@ export component AppWindow inherits Window {
             }
             items: root.home-items;
             index <=> root.home-index;
+            at <=> root.home-at;
             jump-count: root.home-jump;
             sortable: root.sort-on;
             sorting: root.sorting;
