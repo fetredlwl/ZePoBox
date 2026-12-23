@@ -7,6 +7,12 @@ After=local-fs.target
 [Service]
 Type=simple
 ExecStart=/bin/sh /opt/zepobox/led.sh
+# Schutz, der led.sh nicht im Weg steht (schreibt config.txt unter /boot und die Lampe unter /sys, darum kein
+# ProtectSystem und kein ProtectKernelTunables)
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
 
 [Install]
 WantedBy=multi-user.target

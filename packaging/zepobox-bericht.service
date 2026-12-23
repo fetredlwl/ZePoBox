@@ -8,3 +8,8 @@ Type=oneshot
 Nice=10
 IOSchedulingClass=idle
 ExecStart=/opt/zepobox/bericht.sh
+# Schutz, der bericht.sh nicht im Weg steht (schreibt auf die Boot-Partition, liest dmesg und /sys/kernel/debug,
+# fragt NetworkManager über D-Bus: darum kein ProtectSystem, ProtectKernelLogs oder PrivateNetwork)
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
