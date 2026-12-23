@@ -2072,7 +2072,7 @@ impl App {
     /// Läuft gerade ein Update (ZePoBox oder Betriebssystem)? Dann der Hinweis fürs Display.
     async fn update_laeuft(&self) -> Option<&'static str> {
         // (nach dem Neustart in die neue Version prüft update.sh noch eine Weile, ob sie läuft: nicht abschneiden)
-        if self.wizard.updating || wizard::update_dienst_laeuft(self.config.simulate).await {
+        if self.wizard.updating || wizard::update_dienst_laeuft(&self.config).await {
             Some("Die Box bekommt gerade ein Update.\nDanach geht sie von selbst aus.")
         } else if crate::system_update::laeuft(self.config.simulate).await {
             Some("Die Box aktualisiert gerade ihr Betriebssystem.\nDanach geht sie von selbst aus.")

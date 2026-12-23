@@ -160,6 +160,27 @@ async fn b02_ausschalten_nach_dem_update_wird_nachgeholt() {
     assert!(!p.app.aus_nach_update_datei().exists());
 }
 
+/// BUG-39: Nach dem Neustart in die neue Version prüft zepobox-update.service noch, ob sie läuft. Das nachgeholte
+/// Ausschalten wartet so lange und schaltet erst danach aus
+#[tokio::test]
+async fn b39_nachgeholtes_ausschalten_wartet_auf_die_pruefung() {
+    let mut p = play("b39", SearchConfig::default());
+    std::fs::write(p.app.aus_nach_update_datei(), "aus").unwrap();
+    let dienst = p.app.config.runtime_dir.join("sim-update-dienst-laeuft");
+    std::fs::create_dir_all(&p.app.config.runtime_dir).unwrap();
+    std::fs::write(&dienst, "").unwrap();
+    p.app.aus_nach_update_nachholen();
+    p.app.on_tick().await;
+    assert!(!p.app.shutting_down && p.app.shutdown_later.is_some(), "schaltet aus, während die neue Version geprüft wird");
+    // Prüfung fertig: beim nächsten Nachsehen (alle 10 s) geht sie aus
+    std::fs::remove_file(&dienst).unwrap();
+    let (why, reboot, _) = p.app.shutdown_later.clone().unwrap();
+    p.app.shutdown_later = Some((why, reboot, Instant::now() - Duration::from_secs(11)));
+    p.app.on_tick().await;
+    // (im Ersatz geht die Box nach dem Ausschalten von selbst wieder an: Es lief, wenn nichts mehr wartet)
+    assert!(p.app.shutdown_later.is_none() && !p.app.aus_nach_update_datei().exists(), "nach der Prüfung nicht ausgeschaltet");
+}
+
 #[test]
 fn b10_langer_feed_behaelt_die_neueste() {
     let item = |n: u32| format!("<item><title>F{n}</title><guid>{n}</guid><pubDate>{}</pubDate><enclosure url=\"https://f.example/{n}.mp3\" type=\"audio/mpeg\" length=\"1\"/></item>",

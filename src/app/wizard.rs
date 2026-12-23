@@ -396,9 +396,10 @@ impl App {
 /// vorher neu, und diese Funktion kommt nie zurück.
 /// Läuft update.sh gerade (Paket einspielen oder die neue Version prüfen)? Auch nach dem Neustart des Programms, wenn
 /// `wizard.updating` schon nicht mehr gilt
-pub(super) async fn update_dienst_laeuft(simulated: bool) -> bool {
-    if simulated {
-        return false;
+pub(super) async fn update_dienst_laeuft(config: &crate::config::Config) -> bool {
+    // (Ersatz: Die Datei steht für den laufenden Dienst, damit die Tests den Fall nachstellen können)
+    if config.simulate {
+        return config.runtime_dir.join("sim-update-dienst-laeuft").exists();
     }
     tokio::process::Command::new("systemctl")
         .args(["is-active", "zepobox-update.service"])
