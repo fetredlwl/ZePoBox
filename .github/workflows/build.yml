@@ -11,14 +11,14 @@ name: Bauen
 #
 # Drei Kanäle (docs/updates.md):
 #   dev      jede Änderung auf main; Vorabversion „dev“, dazu das Abbild mit allen Kanälen
-#   tag      ein festgehaltener Entwicklungsstand; Vorabversion „dev-2026-12-23-name“
+#   tag      ein festgehaltener Entwicklungsstand; Vorabversion „dev-2026-12-23-name“ oder mit Nummer „dev-0.0.1“
 #   stabil   die geprüfte Version; Veröffentlichung „v1.0“, dazu das Abbild „nur stabil“
 # tag und stabil entstehen von Hand (Actions › Bauen › Run workflow) oder durch eine Marke mit diesem Namen.
 
 on:
   push:
     branches: [main]
-    tags: ['v[0-9]*', 'dev-2*']
+    tags: ['v[0-9]*', 'dev-[0-9]*']
     # (nur Texte geändert: kein neuer Build, das spart Zeit und Speicher bei GitHub)
     paths-ignore:
       - 'docs/**'
@@ -91,7 +91,7 @@ jobs:
           fehler() { echo "::error title=Name der Version::$1"; exit 1; }
           case "${art}" in
             stabil) [[ "${name}" =~ ^v[0-9]{1,6}(\.[0-9]{1,6}){1,2}$ ]] || fehler "Eine stabile Version heißt v1.0 oder v1.0.1" ;;
-            tag) [[ "${name}" =~ ^dev-[0-9]{4}-[0-9]{2}-[0-9]{2}[a-z0-9.-]{0,60}$ ]] || fehler "Nur kleine Buchstaben, Ziffern, Punkt und Bindestrich" ;;
+            tag) [[ "${name}" =~ ^dev-([0-9]{4}-[0-9]{2}-[0-9]{2}[a-z0-9.-]{0,60}|[0-9]{1,6}(\.[0-9]{1,6}){1,2})$ ]] || fehler "dev-Datum-name oder dev-0.0.1; nur kleine Buchstaben, Ziffern, Punkt und Bindestrich" ;;
           esac
           if [ -n "${name}" ] && gh release view "${name}" >/dev/null 2>&1; then
             fehler "Die Version ${name} gibt es schon"

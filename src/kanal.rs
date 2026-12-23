@@ -78,9 +78,12 @@ fn nummern(name: &str) -> Option<Vec<u32>> {
     ok.then(|| teile.iter().filter_map(|t| t.parse().ok()).collect())
 }
 
-/// `dev-2026-12-23`, danach darf noch etwas stehen (`dev-2026-12-23-kanaele`)
+/// `dev-2026-12-23`, danach darf noch etwas stehen (`dev-2026-12-23-kanaele`); oder mit Nummer: `dev-0.0.1`
 fn tag_name(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("dev-") else { return false };
+    if nummern(&format!("v{rest}")).is_some() {
+        return true;
+    }
     let muster = rest.len() >= 10 && rest.bytes().take(10).enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
     muster && rest.len() <= 70 && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
 }
@@ -265,13 +268,13 @@ mod tests {
 
     #[test]
     fn nur_bekannte_worte() {
-        for (kanal, name) in [("stabil", "v1.0"), ("stabil", "v1.12.3"), ("dev", ""), ("tag", "dev-2026-12-23"), ("tag", "dev-2026-12-23-kanaele.2")] {
+        for (kanal, name) in [("stabil", "v1.0"), ("stabil", "v1.12.3"), ("dev", ""), ("tag", "dev-2026-12-23"), ("tag", "dev-2026-12-23-kanaele.2"), ("tag", "dev-0.0.1"), ("tag", "dev-1.2")] {
             let wahl = Wahl::lesen(kanal, name).unwrap_or_else(|| panic!("{kanal} {name}"));
             assert_eq!(wahl.zeile(), format!("{kanal} {name}").trim_end());
         }
         for (kanal, name) in [
             ("stabil", ""), ("stabil", "v1"), ("stabil", "v1.0.0.0"), ("stabil", "v1.x"), ("stabil", "dev"), ("stabil", "v1.0\nboese"), ("dev", "v1.0"), ("beta", ""),
-            ("tag", "dev"), ("tag", "dev-heute"), ("tag", "dev-2026-12-23/../../x"), ("tag", "dev-2026-12-23 x"), ("tag", "dev-2026-12-23$(x)"), ("tag", "v1.0"),
+            ("tag", "dev"), ("tag", "dev-heute"), ("tag", "dev-2026-12-23/../../x"), ("tag", "dev-2026-12-23 x"), ("tag", "dev-2026-12-23$(x)"), ("tag", "v1.0"), ("tag", "dev-0.0.1.1"), ("tag", "dev-1"), ("tag", "dev-0.0.1-x"), ("tag", "dev-0..1"),
         ] {
             assert!(Wahl::lesen(kanal, name).is_none(), "{kanal} {name}");
         }

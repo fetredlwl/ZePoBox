@@ -1313,6 +1313,12 @@ async fn bt_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<BtBody>) -
 
 // ---------- System: Über, Updates, Backup, Protokoll ----------
 
+/// Name der installierten Version, wie die Eltern ihn sehen: `dev-0.0.1`, `v1.0`; aus „Entwicklung“ ohne Namen
+fn version_name() -> String {
+    let w = crate::kanal::installiert();
+    if w.name.is_empty() { "Entwicklung".into() } else { w.name }
+}
+
 pub fn installed_version() -> String {
     std::fs::read_to_string("/opt/zepobox/VERSION").map(|s| s.trim().to_string()).unwrap_or_else(|_| "Entwicklung".into())
 }
@@ -1336,7 +1342,7 @@ async fn get_info(State(web): Ctx, headers: HeaderMap) -> Response {
     let s = web.shared.read().map(|s| s.clone()).unwrap_or_default();
     Json(json!({
         "name": s.box_name,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": version_name(),
         "build": installed_version(),
         "date": installed_date(),
         // (am PC nicht den Namen des Rechners zeigen)

@@ -2294,7 +2294,7 @@ async function pageAbout(main) {
   main.innerHTML = `${card('Name der Box', `<p class="help">So heißt die Box überall: in der Spotify-App, am Display (Update, Neustart, Ausschalten), hier auf der Eltern-Seite und in Home Assistant. Zum Übernehmen startet die Box kurz neu.</p>
       <div class="field"><label for="box-name">Name</label><input class="input" id="box-name" maxlength="30" value="${esc(i.name)}" autocomplete="off"></div>
       <div class="btns"><button class="btn primary" id="name-save">Speichern</button></div>`)}
-    ${card('', kv([['Version', versionText(`${i.version} (${i.build})`, i.date)], ['Adresse', i.ip], ['WLAN', i.ssid], ['Name im Netz', `${i.host}.local`], ['Angemeldete Geräte', String(i.sessions)]]))}
+    ${card('', kv([['Version', versionText(i.build && i.build !== i.version ? `${i.version} (${i.build})` : i.version, i.date)], ['Adresse', i.ip], ['WLAN', i.ssid], ['Name im Netz', `${i.host}.local`], ['Angemeldete Geräte', String(i.sessions)]]))}
     ${storageCard(i.storage)}
     ${card('', `<div class="navlist">${navRow('rechtliches')}</div>`, 'nav-card')}`
   for (const el of $$('[data-w]', main)) el.style.setProperty('--w', `${el.dataset.w}%`)

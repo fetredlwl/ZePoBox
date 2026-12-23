@@ -7,7 +7,7 @@ Eine Box holt ihre Versionen aus einem von drei Kanälen, wie die MuPiBox. Auf d
 |---|---|---|
 | **Stabil** (grün) | die geprüfte Version für den Alltag | `v1.0`, `v1.1` …, dort als **Latest** markiert |
 | **Entwicklung** (orange) | der letzte Stand, bei jeder Änderung neu | `dev` (Pre-release) |
-| **Letzter Tag** (orange) | ein festgehaltener Entwicklungsstand; bleibt, wie er ist | `dev-2026-12-23-name` (Pre-release) |
+| **Letzter Tag** (orange) | ein festgehaltener Entwicklungsstand; bleibt, wie er ist | `dev-2026-12-23-name` oder mit Nummer `dev-0.0.1` (Pre-release) |
 
 **Stabil ist nur, was eine Nummer mit `v` trägt und auf GitHub keine Vorabversion ist.** Alles mit `dev` ist nicht
 geprüft.
@@ -30,7 +30,8 @@ Stunde. Sind die Anfragen aufgebraucht, sagt die Seite, ab wann es wieder geht.
    - `tag`, dazu ein kurzer Name, z. B. `startseite`; daraus wird `dev-2026-12-23-startseite`
 4. **Run workflow**. Der Bau prüft alles wie sonst und veröffentlicht erst danach.
 
-Dasselbe macht eine Marke mit so einem Namen, die mit Git hochgeladen wird (`v1.0`, `dev-2026-12-23-startseite`).
+Dasselbe macht eine Marke mit so einem Namen, die mit Git hochgeladen wird (`v1.0`, `dev-2026-12-23-startseite`,
+`dev-0.0.1`). Den Namen zeigt die Eltern-Seite unter Einstellungen › Über die Box und unter Updates.
 Eine Nummer gibt es nur einmal; für eine Korrektur die nächste nehmen (`v1.0.1`).
 
 ## SD-Karten, die nur stabile Versionen holen

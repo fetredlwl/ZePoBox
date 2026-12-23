@@ -10,7 +10,7 @@
 # Woher das Paket kommt (Kanal, wie auf der MuPiBox):
 #   stabil   die letzte stabile Version (Veröffentlichung v1.0, v1.1 …)
 #   dev      der letzte Entwicklungsstand
-#   tag      ein benannter Entwicklungsstand (dev-2026-12-23…)
+#   tag      ein benannter Entwicklungsstand (dev-2026-12-23… oder mit Nummer dev-0.0.1)
 # Die Eltern-Seite legt ihre Wahl in /var/lib/zepobox/update-wunsch ab („stabil v1.0“). Ohne Wunsch bleibt es bei dem
 # Kanal, aus dem die installierte Version kommt (/opt/zepobox/KANAL). Steht in install.conf KANAELE=stabil, nimmt
 # dieses Skript nur stabile Versionen, gleich was gewünscht ist.
@@ -103,7 +103,7 @@ kanal_waehlen() {
 			fi
 			;;
 		tag)
-			[[ "${name}" =~ ^dev-[0-9]{4}-[0-9]{2}-[0-9]{2}[a-z0-9.-]{0,60}$ ]] || { echo "Unbekannter Stand: ${name}" >&2; ergebnis laden; exit 1; }
+			[[ "${name}" =~ ^dev-([0-9]{4}-[0-9]{2}-[0-9]{2}[a-z0-9.-]{0,60}|[0-9]{1,6}(\.[0-9]{1,6}){1,2})$ ]] || { echo "Unbekannter Stand: ${name}" >&2; ergebnis laden; exit 1; }
 			PAKET_URL="${QUELLE}/download/${name}/zepobox-aarch64.tar.gz"
 			;;
 		*)
