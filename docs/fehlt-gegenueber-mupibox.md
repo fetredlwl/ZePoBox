@@ -60,7 +60,7 @@ Diese Teile sind bewusst nicht dabei. Soll doch etwas davon hinein, genügt ein 
 ## 4. Kann nur die ZePoBox
 
 Einrichtungsassistent am Display, WLAN per WPS-Taste, Diagnose mit anonymen Fehlerberichten („Zustand“),
-Rückkehr zur vorigen Version nach einem missglückten Update.
+Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf der Box des Entwicklers.
 
 ## Erledigt
 
@@ -68,6 +68,7 @@ Rückkehr zur vorigen Version nach einem missglückten Update.
 |---|---|
 | 23.12.2026 | Titel in der Liste antippen: springt im laufenden Album direkt dorthin, ohne das Album neu zu starten |
 | 23.12.2026 | Protokolle: „Ton“ (Meldungen von PipeWire, Zustand des Ausgangs); Geräte- und IP-Adressen geschwärzt |
+| 23.12.2026 | Stopp-Knopf in „Läuft gerade“ auf der Startseite hält wieder an (er öffnete den Player) |
 | 23.12.2026 | **Update-Kanäle**: Stabil, Entwicklung und „Letzter Tag“ mit je einem Knopf, auch zurück zu einer älteren Version; SD-Karte wahlweise nur mit stabilen Versionen ([Anleitung](updates.md)). „Beta“ gibt es hier nicht |
 | 23.12.2026 | **Folge vor dem Hinzufügen anhören**: bei Podcasts und ARD-Sendungen, am Handy; die Box bleibt still. Bei Spotify-Podcasts geht das nur in der Spotify-App |
 | 23.12.2026 | **Umzug in beide Richtungen**: das Backup einer MuPiBox hier einspielen (Bibliothek, Einstellungen, Spielzeit, Wünsche, Vorrat, Smart-Sync, eigene Bilder, Spotify-Zugang) und ein Backup für eine MuPiBox herunterladen. Was es hier nicht gibt (TIDAL, NAS, MQTT, Telegram …), hebt die Box auf und schreibt es wieder hinein |

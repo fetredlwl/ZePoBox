@@ -394,6 +394,19 @@ impl App {
 
 /// Wartet, bis der Update-Dienst fertig ist (true: mit Fehler). Klappt das Update, startet `install.sh` die Box
 /// vorher neu, und diese Funktion kommt nie zurück.
+/// Läuft update.sh gerade (Paket einspielen oder die neue Version prüfen)? Auch nach dem Neustart des Programms, wenn
+/// `wizard.updating` schon nicht mehr gilt
+pub(super) async fn update_dienst_laeuft(simulated: bool) -> bool {
+    if simulated {
+        return false;
+    }
+    tokio::process::Command::new("systemctl")
+        .args(["is-active", "zepobox-update.service"])
+        .output()
+        .await
+        .is_ok_and(|o| matches!(String::from_utf8_lossy(&o.stdout).trim(), "active" | "activating" | "reloading"))
+}
+
 async fn watch_update(simulated: bool) -> bool {
     if simulated {
         tokio::time::sleep(Duration::from_secs(6)).await;

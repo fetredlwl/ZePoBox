@@ -133,7 +133,8 @@ impl Rules {
 /// "HH:MM" → Minuten des Tages
 pub fn hhmm(s: &str) -> Option<u32> {
     let (h, m) = s.split_once(':')?;
-    if h.len() != 2 || m.len() != 2 {
+    // (nur Ziffern: „+1“ ließe sich sonst als Zahl lesen)
+    if h.len() != 2 || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()) {
         return None;
     }
     let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
@@ -482,12 +483,17 @@ impl Playtime {
 
     /// + N Minuten zum heutigen Limit
     pub fn add_bonus(&mut self, now: &DateTime<Local>, minutes: u32) {
-        let (date, _) = logical_day(now, self.rules.limit.reset_hour);
+        let (date, day) = logical_day(now, self.rules.limit.reset_hour);
         if self.saved.bonus_date != date {
-            self.saved.bonus_date = date;
+            self.saved.bonus_date = date.clone();
             self.saved.bonus_minutes = 0;
         }
-        self.saved.bonus_minutes = (self.saved.bonus_minutes + minutes).min(1440);
+        // Lief der Nachlauf schon über das Limit, ist dieser Überhang mit drin: ab jetzt sind wirklich N Minuten frei
+        // (nur ganze Minuten Überhang: ein paar Sekunden über dem Limit sind kein Nachlauf)
+        let used = if self.saved.date == date { self.saved.used_seconds / 60 } else { 0 };
+        let limit = u64::from(self.rules.limit.minutes[day]) + u64::from(self.saved.bonus_minutes);
+        let overhang = u32::try_from(used.saturating_sub(limit)).unwrap_or(1440);
+        self.saved.bonus_minutes = (self.saved.bonus_minutes + overhang + minutes).min(1440);
     }
 
     /// N Minuten freie Wiedergabe (hebt „Ruhe sofort“ auf)
@@ -632,6 +638,8 @@ mod tests {
         assert_eq!(hhmm("24:00"), None);
         assert_eq!(hhmm("7:30"), None);
         assert_eq!(hhmm("ab:cd"), None);
+        assert_eq!(hhmm("+1:+2"), None);
+        assert_eq!(hhmm("-1:30"), None);
         // Montag 21.12.2026, 2 Uhr, Tageswechsel um 4: zählt noch zum Sonntag
         assert_eq!(logical_day(&at(2026, 12, 21, 2, 0), 4), ("2026-12-20".to_string(), 6));
         assert_eq!(logical_day(&at(2026, 12, 21, 5, 0), 4), ("2026-12-21".to_string(), 0));

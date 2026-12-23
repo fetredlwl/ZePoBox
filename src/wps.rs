@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use tokio::sync::oneshot;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant as OwnedValue, Variant as Value};
 
 /// So lange wartet die Box auf den Router (wie der Router selbst: 2 Minuten)
 pub const WAIT: Duration = Duration::from_secs(120);
@@ -106,7 +106,8 @@ pub async fn push_button(ifaces: &[String], simulated: bool, cancel: oneshot::Re
         log::warn!("WPS: ProcessCredentials zurück: {e}");
     }
     match &result {
-        Ok(c) => log::info!("WPS: Zugangsdaten für „{}“ erhalten", c.ssid),
+        // (ohne den Namen des Netzes: Protokolle lassen sich herunterladen und weitergeben)
+        Ok(_) => log::info!("WPS: Zugangsdaten erhalten"),
         Err(e) => log::info!("WPS: {e:?}"),
     }
     result
@@ -171,7 +172,7 @@ fn credentials(dict: &HashMap<String, OwnedValue>) -> Option<Credentials> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zbus::zvariant::Array;
+    use zbus::Array;
 
     fn ay(b: &[u8]) -> OwnedValue {
         OwnedValue::try_from(Value::from(Array::from(b.to_vec()))).unwrap()

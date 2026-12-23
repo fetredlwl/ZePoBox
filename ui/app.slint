@@ -181,6 +181,13 @@ component PressButton inherits Rectangle {
         border-radius: root.radius * root.s;
         background: root.shadow-color;
     }
+    // (unter dem Inhalt: Ein Knopf im Knopf, z. B. Stopp in „Läuft gerade“, bekommt seine Berührung selbst)
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
     face := Rectangle {
         width: root.width * root.s;
         height: root.height * root.s;
@@ -189,12 +196,6 @@ component PressButton inherits Rectangle {
         border-radius: root.radius * root.s;
         background: root.fill;
         @children
-    }
-    touch := TouchArea {
-        enabled: root.enabled;
-        clicked => {
-            root.clicked();
-        }
     }
 }
 
@@ -1795,7 +1796,8 @@ export component AppWindow inherits Window {
     in property <int> chip-level;
     // Nachfrage vor dem Löschen: 0 keine, 1 WLAN vergessen, 2 Bluetooth-Gerät entfernen
     in-out property <int> confirm-kind;
-    in-out property <int> confirm-index;
+    // (wen die Nachfrage meint: SSID bzw. Bluetooth-Adresse, nicht die Zeile, denn die Liste kann sich inzwischen ändern)
+    in-out property <string> confirm-id;
     in-out property <string> confirm-text;
 
     callback settings-tile(int);
@@ -1804,13 +1806,13 @@ export component AppWindow inherits Window {
     callback wifi-row(int);
     callback wifi-add;
     callback wifi-change(int);
-    callback wifi-forget(int);
+    callback wifi-forget(string);
     callback wifi-submit;
     callback key-pressed(string);
     callback bt-power(bool);
     callback bt-scan;
     callback bt-pair(int);
-    callback bt-remove(int);
+    callback bt-remove(string);
     callback output-toggle;
     callback shuffle;
     callback parents-close;
@@ -1843,6 +1845,11 @@ export component AppWindow inherits Window {
     callback setup-new-qr;
 
     // Passwort gültig? (8–63 Zeichen bzw. 64 Hex; offenes Netz: leer)
+    // Hinweis unter dem Passwort: zu kurz, 64 Zeichen (dann nur Hex), zu lang
+    property <string> form-hint: !root.form-secured || root.form-password == "" ? ""
+        : root.form-password.character-count < 8 ? "Mindestens 8 Zeichen (" + root.form-password.character-count + "/8)"
+        : root.form-password.character-count == 64 ? "64 Zeichen: nur 0–9 und a–f"
+        : root.form-password.character-count > 64 ? "Höchstens 63 Zeichen" : "";
     property <bool> form-valid: (!root.form-ask-ssid || root.form-ssid != "")
         && (root.form-secured ? (root.form-password.character-count >= 8 && root.form-password.character-count <= 64) : true);
 
@@ -3285,7 +3292,7 @@ export component AppWindow inherits Window {
                         tint: D.danger;
                         clicked => {
                             root.confirm-kind = 1;
-                            root.confirm-index = i;
+                            root.confirm-id = net.ssid;
                             root.confirm-text = "„" + net.ssid + "“ vergessen? Die Box verbindet sich dann nicht mehr von selbst damit.";
                         }
                     }
@@ -3322,43 +3329,49 @@ export component AppWindow inherits Window {
                 root.back();
             }
         }
-        VerticalLayout {
+        // Knöpfe rechts neben den Feldern (wie bei „Wie soll die Box heißen?“): untereinander passten Felder,
+        // Hinweis und Knöpfe nicht über die Tastatur
+        HorizontalLayout {
             x: 16px;
             y: 64px;
             width: parent.width - 32px;
-            spacing: 8px;
-            if root.form-ask-ssid: DField {
-                text: root.form-ssid;
-                placeholder: "WLAN-Name (SSID)";
-                focused: root.form-focus == 0;
-                tapped => {
-                    root.form-focus = 0;
+            spacing: 12px;
+            alignment: stretch;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 8px;
+                alignment: start;
+                if root.form-ask-ssid: DField {
+                    text: root.form-ssid;
+                    placeholder: "WLAN-Name (SSID)";
+                    focused: root.form-focus == 0;
+                    tapped => {
+                        root.form-focus = 0;
+                    }
+                }
+                DField {
+                    text: root.form-password;
+                    placeholder: root.form-secured ? "WLAN-Passwort" : "offenes Netz – kein Passwort";
+                    focused: root.form-focus == 1;
+                    tapped => {
+                        root.form-focus = 1;
+                    }
+                }
+                HorizontalLayout {
+                    height: 22px;
+                    Text {
+                        text: root.form-hint;
+                        color: D.muted;
+                        font-size: 14px;
+                    }
                 }
             }
-            DField {
-                text: root.form-password;
-                placeholder: root.form-secured ? "WLAN-Passwort" : "offenes Netz – kein Passwort";
-                focused: root.form-focus == 1;
-                tapped => {
-                    root.form-focus = 1;
-                }
-            }
-            HorizontalLayout {
-                height: 22px;
-                Text {
-                    text: root.form-secured && root.form-password != "" && root.form-password.character-count < 8
-                        ? "Mindestens 8 Zeichen (" + root.form-password.character-count + "/8)"
-                        : root.form-password.character-count > 64 ? "Höchstens 63 Zeichen" : "";
-                    color: D.muted;
-                    font-size: 14px;
-                }
-            }
-            HorizontalLayout {
-                spacing: 12px;
-                height: 52px;
+            VerticalLayout {
+                width: 160px;
+                spacing: 8px;
+                alignment: start;
                 DButton {
                     height: 52px;
-                    horizontal-stretch: 1;
                     font: 18px;
                     text: "Verbinden";
                     enabled: root.form-valid;
@@ -3368,7 +3381,6 @@ export component AppWindow inherits Window {
                 }
                 DButton {
                     height: 52px;
-                    horizontal-stretch: 1;
                     font: 18px;
                     text: "Abbrechen";
                     tint: D.danger;
@@ -3486,7 +3498,7 @@ export component AppWindow inherits Window {
                         tint: D.danger;
                         clicked => {
                             root.confirm-kind = 2;
-                            root.confirm-index = i;
+                            root.confirm-id = d.mac;
                             root.confirm-text = "„" + d.name + "“ entfernen? Danach muss das Gerät neu gekoppelt werden.";
                         }
                     }
@@ -4158,9 +4170,9 @@ export component AppWindow inherits Window {
                         clicked => {
                             if i == 1 {
                                 if root.confirm-kind == 1 {
-                                    root.wifi-forget(root.confirm-index);
+                                    root.wifi-forget(root.confirm-id);
                                 } else {
-                                    root.bt-remove(root.confirm-index);
+                                    root.bt-remove(root.confirm-id);
                                 }
                             }
                             root.confirm-kind = 0;

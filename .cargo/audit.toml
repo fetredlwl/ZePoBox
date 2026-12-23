@@ -1,0 +1,25 @@
+# Bewusste Ausnahmen für `cargo audit --deny warnings` (GitHub Actions, Job „Bibliotheken“).
+# Hier steht nur, was über Bibliotheken Dritter kommt und sich bei uns nicht austauschen lässt – jede Zeile mit Grund.
+# Eine echte Sicherheitslücke gehört nie hierher. Bei jedem Update von Slint, age, image oder rss prüfen, ob eine
+# Ausnahme wegfallen kann (`cargo tree -i <paket>`).
+
+[advisories]
+ignore = [
+    # nicht mehr gepflegt; kommt über age (Verschlüsselung der Diagnose: i18n-config)
+    "RUSTSEC-2026-0374", # basic-toml
+    # nicht mehr gepflegt; kommt über Slint
+    "RUSTSEC-2025-0141", # bincode
+    # nicht mehr gepflegt; kommt über rss (atom_syndication) und Slint (i-slint-core). Unser eigener Code
+    # benutzt chrono auch: Ein Umstieg auf jiff nähme es nicht aus dem Baum (siehe Qualitätsbericht, Punkt 2)
+    "RUSTSEC-2026-0543", # chrono
+    # nicht mehr gepflegt; kommt über Slint und image (ravif, rav1e)
+    "RUSTSEC-2024-0436", # paste
+    # nicht mehr gepflegt; kommt über Slint
+    "RUSTSEC-2026-0441", # pin-utils
+    # nicht mehr gepflegt; kommt über Slint (winit, ab_glyph)
+    "RUSTSEC-2026-0192", # ttf-parser
+    # nicht mehr gepflegt (in zbus 6 aufgegangen); zbus 5 kommt über Slint (accesskit, atspi) – wir selbst nutzen 6
+    "RUSTSEC-2026-0371", # zbus_names
+    "RUSTSEC-2026-0370", # zvariant
+    "RUSTSEC-2026-0372", # zvariant_derive
+]

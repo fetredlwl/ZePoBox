@@ -29,11 +29,16 @@ impl App {
         }
         let Some(m) = self.state.episodes.get(&State::episode_key(item, episode)) else { return 0 };
         let old = d.episode_days > 0 && crate::state::now_secs().saturating_sub(m.updated) > u64::from(d.episode_days) * 86_400;
+        // Wie die MuPiBox: kaum angehört (höchstens 10 s) oder fast fertig (unter 30 s übrig) beginnt von vorn
+        let kaum = m.position_ms <= 10_000;
+        let fast_fertig = m.duration_ms > 0 && m.position_ms + 30_000 > m.duration_ms;
         // (3 Sekunden vorher, damit man wieder hineinfindet)
-        if m.done || old { 0 } else { m.position_ms.saturating_sub(3000) }
+        if m.done || old || kaum || fast_fertig { 0 } else { m.position_ms.saturating_sub(3000) }
     }
 
     pub(super) fn mark_episode(&mut self, item: &str, episode: &str, position_ms: u64, duration_ms: u64, done: bool) {
+        // in den letzten 30 Sekunden (Abspann) gilt die Folge schon als gehört
+        let done = done || (duration_ms > 60_000 && position_ms + 30_000 >= duration_ms);
         let key = State::episode_key(item, episode);
         self.state.episodes.insert(key, EpisodeMark { position_ms, duration_ms, done, updated: crate::state::now_secs() });
         if self.state.episodes.len() > MAX_MARKS {

@@ -17,7 +17,7 @@ const CATS = [
   ['music', 'Musik', 'music'],
   ['other', 'Radio & Podcasts', 'wifi'],
 ]
-const KINDS = { spotify: 'Spotify', podcast: 'Podcast', ard: 'ARD Audiothek', radio: 'Radio' }
+const KINDS = { spotify: 'Spotify', podcast: 'Podcast', ard: 'ARD Sounds', radio: 'Radio' }
 
 /* ---------- Aussehen: dunkel (Vorgabe) oder hell ---------- */
 
@@ -37,7 +37,9 @@ function toggleTheme() {
     localStorage.setItem(THEME_KEY, next)
   } catch {}
   applyTheme()
-  route()
+  // (nicht neu zeichnen: das löschte, was gerade eingetippt ist; die Farben kommen aus CSS)
+  const btn = $('#theme-btn')
+  if (btn) btn.innerHTML = icon(next === 'light' ? 'moon' : 'sun')
 }
 applyTheme()
 
@@ -162,8 +164,10 @@ const currentId = () => {
   return PAGES[id] ? id : 'start'
 }
 const areaOf = (id) => PAGES[id]?.parent || id
+// Wie tief man in der Eltern-Seite ist (je Wechsel eins mehr): „Zurück“ geht nur innerhalb der Seite zurück, nicht
+// auf eine fremde Seite davor (Lesezeichen, QR-Code)
 function go(id) {
-  if (location.hash !== `#/${id}`) history.pushState(null, '', `#/${id}`)
+  if (location.hash !== `#/${id}`) history.pushState({ tiefe: (history.state?.tiefe || 0) + 1 }, '', `#/${id}`)
   route()
 }
 window.addEventListener('popstate', () => (location.hash.startsWith('#login=') ? boot() : route()))
@@ -220,7 +224,7 @@ function renderChrome(id) {
     <button class="icon-btn" id="theme-btn" aria-label="Hell oder dunkel">${icon(document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun')}</button>
     <button class="icon-btn soft" id="power-btn" aria-label="Neu starten oder ausschalten">${icon('power')}</button>
     <button class="icon-btn" id="logout-btn" aria-label="Abmelden">${icon('logout')}</button>`
-  $('#back')?.addEventListener('click', () => (history.length > 1 ? history.back() : go(page.parent)))
+  $('#back')?.addEventListener('click', () => (history.state?.tiefe > 0 ? history.back() : go(page.parent)))
   $('#theme-btn').onclick = toggleTheme
   $('#power-btn').onclick = openPowerSheet
   $('#logout-btn').onclick = () =>
@@ -350,10 +354,7 @@ function renderLogin(message = '') {
   $('#tabbar').innerHTML = ''
   $('#sidebar').innerHTML = ''
   $('#topbar').innerHTML = `<div class="login-bar"><button class="icon-btn" id="manual-btn" aria-label="Handbuch">${icon('book')}</button><button class="icon-btn" id="theme-btn" aria-label="Hell oder dunkel">${icon(document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun')}</button></div>`
-  $('#theme-btn').onclick = () => {
-    toggleTheme()
-    renderLogin(message)
-  }
+  $('#theme-btn').onclick = toggleTheme
   // (das Handbuch geht wie bei der MuPiBox auch ohne Anmeldung)
   $('#manual-btn').onclick = () => {
     $('#topbar').innerHTML = `<button class="icon-btn" id="back" aria-label="Zurück">${icon('back')}</button><div class="title">Handbuch</div>`
@@ -489,11 +490,17 @@ function wireNow(main) {
   }
   const vol = $('#vol', main)
   if (vol) {
+    vol.onpointerdown = () => (volDragging = true)
     vol.oninput = () => {
+      volDragging = true
       $('#vol-out').textContent = `${vol.value} %`
       vol.style.setProperty('--fill', `${(vol.value / vol.max) * 100}%`)
     }
-    vol.onchange = () => api('/api/control', { method: 'POST', body: { action: 'volume', value: Number(vol.value) } })
+    vol.onchange = () => {
+      // (losgelassen: die Seite darf wieder nachsehen, auch wenn der Regler den Fokus behält)
+      volDragging = false
+      api('/api/control', { method: 'POST', body: { action: 'volume', value: Number(vol.value) } })
+    }
   }
   for (const b of $$('[data-sleep]', main)) {
     b.onclick = async () => {
@@ -559,7 +566,7 @@ async function checkVersion() {
   versionAt = Date.now()
   const r = await api('/api/update')
   if (!r.ok || !r.body.reachable) versionAt = Date.now() - 5.5 * 3600 * 1000
-  else newVersion = r.body.available && !r.body.broken ? r.body : null
+  else newVersion = r.body.available && !r.body.broken && !r.body.testmodus ? r.body : null
 }
 function updateNotice() {
   const v = newVersion
@@ -568,11 +575,16 @@ function updateNotice() {
 }
 
 let startBusy = false
+// Der Lautstärke-Regler wird gerade bewegt (zwischen Berühren und Loslassen)
+let volDragging = false
+// (nur angetippt, ohne zu verschieben, kommt kein „change“; abgebrochene Berührung beim Wischen ebenso: auch dann
+// darf die Startseite wieder nachsehen, sonst friert sie ein)
+for (const ende of ['pointerup', 'pointercancel']) addEventListener(ende, () => (volDragging = false), true)
 async function refreshStart() {
   const main = $('#content')
   if (currentId() !== 'start' || startBusy) return
   // (nicht neu zeichnen, während der Lautstärke-Regler bewegt wird)
-  if (document.activeElement?.type === 'range') return
+  if (volDragging) return
   startBusy = true
   const s = await loadSnap()
   startBusy = false
@@ -618,9 +630,11 @@ function quickCard(s) {
   const p = s.playtime || {}
   const now = Date.now() / 1000
   const quiet = p.block_until > now
+  // (+15 min nur mit Tageslimit, wie die MuPiBox: ohne Limit gäbe es nichts zu verlängern)
+  const bonus = p.limit_enabled ? `<button class="btn" id="q-bonus">${icon('time', 18)}+15 min</button>` : ''
   return card(
     'Sofort-Aktionen',
-    `<div class="btns"><button class="btn" id="q-bonus">${icon('time', 18)}+15 min</button>
+    `<div class="btns">${bonus}
       <button class="btn" id="q-quiet" data-on="${quiet ? 1 : 0}">${icon('moon', 18)}${quiet ? 'Ruhe beenden' : 'Ruhe sofort'}</button>
       <button class="btn" id="q-say">${icon('text', 18)}Durchsage</button></div>`,
   )
@@ -690,14 +704,29 @@ async function loadPlaytime() {
   pt.status = r.body.status
 }
 
+// Was sich von `alt` zu `neu` geändert hat; in Listen gleicher Länge nur die geänderten Stellen ({"1": 33}), damit
+// zwei Handys verschiedene Tage ändern können, ohne sich zu überschreiben (die Box arbeitet es ein)
+function aenderung(alt, neu) {
+  if (JSON.stringify(alt) === JSON.stringify(neu)) return undefined
+  const liste = Array.isArray(alt) && Array.isArray(neu)
+  if (liste ? alt.length !== neu.length : !(alt && neu && typeof alt === 'object' && typeof neu === 'object' && !Array.isArray(alt) && !Array.isArray(neu))) return neu
+  const out = {}
+  for (const k of Object.keys(neu)) {
+    const d = aenderung(alt[k], neu[k])
+    if (d !== undefined) out[k] = d
+  }
+  return out
+}
+
 async function savePlaytime(rules, okText) {
-  const r = await api('/api/playtime', { method: 'PUT', body: rules })
+  const r = await api('/api/playtime', { method: 'PUT', body: aenderung(pt.rules, rules) ?? {} })
   if (!r.ok) {
     toast(errText(r), 'info')
     return false
   }
-  pt.rules = rules
   if (r.body?.status) pt.status = r.body.status
+  // (der Stand der Box: darin auch, was ein anderes Handy inzwischen geändert hat)
+  await loadPlaytime().catch(() => (pt.rules = rules))
   toast(okText)
   return true
 }
@@ -789,6 +818,14 @@ function renderDays(rules) {
   ).join('')}</div>`
 }
 
+// Ganze Zahl aus einem Eingabefeld, sonst null (leer, Komma, Minus, außerhalb der Grenzen)
+function ganzeZahl(text, min, max) {
+  const t = String(text ?? '').trim()
+  if (!/^\d+$/.test(t)) return null
+  const v = Number(t)
+  return v >= min && v <= max ? v : null
+}
+
 function openDay(i, main) {
   openSheet(
     `<h2>${DAY_LONG[i]}</h2><div class="field"><label for="day-min">Minuten (0 = gesperrt)</label>
@@ -797,7 +834,9 @@ function openDay(i, main) {
     (sheet, close) => {
       $('[data-close]', sheet).onclick = close
       $('[data-ok]', sheet).onclick = async () => {
-        const v = Math.max(0, Math.min(1440, Math.floor(Number($('#day-min', sheet).value) || 0)))
+        // (ein leeres Feld oder „-30“ darf den Tag nicht still sperren; eine eingetippte 0 schon)
+        const v = ganzeZahl($('#day-min', sheet).value, 0, 1440)
+        if (v === null) return toast('Bitte eine Zahl von 0 bis 1440 eingeben.', 'info')
         close()
         const rules = structuredClone(pt.rules)
         rules.limit.minutes[i] = v
@@ -974,8 +1013,8 @@ function drawPlaytime(main) {
   }
   const hour = $('#reset-hour', main)
   hour.onchange = async () => {
-    const v = Math.floor(Number(hour.value))
-    if (!Number.isFinite(v) || v < 0 || v > 23) {
+    const v = ganzeZahl(hour.value, 0, 23)
+    if (v === null) {
       hour.value = pt.rules.limit.reset_hour
       return toast('Bitte eine Stunde von 0 bis 23 eintragen', 'info')
     }
@@ -1341,9 +1380,9 @@ function openItemSheet(item, after, back = null) {
     }
     if ($('#i-eps', s)) $('#i-eps', s).onclick = () => openEpisodes(item)
     $('#i-play', s)?.addEventListener('click', async () => {
-      await api('/api/control', { method: 'POST', body: { action: 'play', id: item.id } })
+      const r = await api('/api/control', { method: 'POST', body: { action: 'play', id: item.id } })
       close()
-      toast('Läuft auf der Box')
+      toast(r.ok ? 'Läuft auf der Box' : errText(r), r.ok ? 'ok' : 'info')
     })
     $('#i-del', s).onclick = () =>
       confirmSheet('Löschen', `„${item.title}“ von der Box nehmen?`, 'Löschen', async () => {
@@ -1468,14 +1507,8 @@ async function pageSpotify(main) {
       ${step3 ? card('3 · Koppeln', `${sp.state === 'starting' ? note('Der Spotify-Player wird geladen …') : ''}${sp.state === 'broken' ? note(`Spotify geht gerade nicht. ${esc(sp.detail)}`, true) : ''}
         <p class="help">Öffne Spotify auf einem Handy <b>im selben WLAN</b>, angemeldet mit dem Konto der Box. Tippe auf das Geräte-Symbol und wähle <b>„${esc(sp.deviceName)}“</b>. Spiele kurz etwas ab.</p>
         <p class="help">Diese Seite wird von selbst grün, sobald die Box gekoppelt ist. Taucht die Box nicht auf: Ist das Handy im selben WLAN (kein Gast-WLAN, kein VPN)?</p>`) : ''}`
-    $('#copy').onclick = async () => {
-      try {
-        await navigator.clipboard.writeText('https://developer.spotify.com/dashboard/soloist')
-        toast('Link kopiert')
-      } catch {
-        toast('Kopieren geht hier nicht', 'info')
-      }
-    }
+    // (über http:// gibt es navigator.clipboard nicht: copyText weiß sich zu helfen)
+    $('#copy').onclick = () => copyText('https://developer.spotify.com/dashboard/soloist', $('#copy'))
     $('#savekey').onclick = async () => {
       const r = await api('/api/spotify/key', { method: 'POST', body: { key: $('#key').value } })
       if (!r.ok) return toast(errText(r), 'info')
@@ -1787,9 +1820,10 @@ async function loadSettings() {
   if (!r.ok) throw new Error(errText(r))
   return r.body
 }
+// Nur die Änderung schicken (auch in display, led, speech nur die geänderten Felder): Die Box arbeitet sie in ihren
+// aktuellen Stand ein, so überschreiben sich zwei Handys nichts
 async function saveSettings(change) {
-  const now = await loadSettings()
-  const r = await api('/api/settings', { method: 'PUT', body: { ...now, ...change } })
+  const r = await api('/api/settings', { method: 'PUT', body: change })
   if (r.ok) toast('Gespeichert')
   else toast(errText(r), 'info')
   return r.ok ? r.body : null
@@ -1818,7 +1852,7 @@ async function pageVolume(main) {
   $('#vol-bt', main).onchange = async (e) => (await saveSettings({ volume_bt_max: e.target.checked ? Math.min(60, st.volume_max) : null })) && pageVolume(main)
   $('#vol-loud', main).onchange = async (e) => (await saveSettings({ loudness: e.target.checked ? 'soft' : 'off' })) && pageVolume(main)
   mehr.onSeg(main, 'vol-mode', async (v) => (await saveSettings({ loudness: v })) && pageVolume(main))
-  mehr.onSeg(main, 'vol-back', async (v) => (await saveSettings({ display: { ...st.display, player_back: v } })) && pageVolume(main))
+  mehr.onSeg(main, 'vol-back', async (v) => (await saveSettings({ display: { player_back: v } })) && pageVolume(main))
   $('#vol-fixed', main).onchange = async (e) => (await saveSettings({ volume_fixed_start: e.target.checked })) && pageVolume(main)
   const pct = (v) => `${v} %`
   wireSlider(main, 'vol', pct, (v) => api('/api/control', { method: 'POST', body: { action: 'volume', value: v } }))
@@ -1956,7 +1990,7 @@ async function pageAutoOff(main) {
   const pick = (list, v) => Math.max(0, list.findIndex((x) => x >= v))
   const led = { pin: 0, max: 100, min: 10, ...st.led }
   const saveLed = async (change) => {
-    const saved = await saveSettings({ led: { ...led, ...change } })
+    const saved = await saveSettings({ led: change })
     if (saved) Object.assign(led, saved.led)
     return saved
   }
@@ -1987,7 +2021,7 @@ async function pageDisplay(main) {
   const d = { brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40, hidden: [], ...st.display }
   const hours = (sel) => Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === sel ? 'selected' : ''}>${h} Uhr</option>`).join('')
   const save = async (change) => {
-    const saved = await saveSettings({ display: { ...d, ...change } })
+    const saved = await saveSettings({ display: change })
     if (saved) Object.assign(d, saved.display)
     return saved
   }
@@ -2320,11 +2354,42 @@ const KANAL = {
   dev: ['Entwicklung', 'warn', 'Der allerneueste Stand. Kann Fehler haben.'],
   tag: ['Letzter Tag', 'warn', 'Ein festgehaltener Entwicklungsstand mit Namen.'],
 }
+// Die Box des Entwicklers testet sich gerade selbst (docs/poweruser-konzept.md): Das Update führt zurück
+function testmodusCard(main, u) {
+  main.innerHTML = card('ZePoBox', `${kv([['Installiert', versionText(u.installed, u.installed_date)]])}
+    ${note('Diese Box testet sich gerade selbst (Entwickler-Modus) und hat erfundene Testdaten. „Jetzt aktualisieren“ bringt sie zurück: Programm, Bibliothek und Einstellungen genau wie davor.', true)}
+    <div class="btns"><button class="btn primary" id="upd">${icon('download', 18)}Jetzt aktualisieren</button></div>`)
+  $('#upd').onclick = () =>
+    confirmSheet('Aktualisieren', 'Die Box verlässt den Entwickler-Modus und hat danach wieder alles wie davor. Die Testdaten verschwinden.', 'Aktualisieren', () => updateStarten(main, { channel: 'dev', name: '' }), false)
+}
+
+async function updateStarten(main, body, u = {}) {
+  const r = await api('/api/update', { method: 'POST', body })
+  if (!r.ok) return toast(errText(r), 'info')
+  main.innerHTML = card('', '<div class="loading"><p>Update läuft. Die Seite lädt sich gleich von selbst neu …</p></div>')
+  // Erst neu laden, wenn eine andere Version läuft oder das Update ein Ergebnis hat (die alte Version antwortet
+  // noch eine Weile, ein frühes Neuladen zeigte wieder die alte Version)
+  // (Entwickler-Modus: Er kommt mit derselben Version zurück, dann wie bisher nach einer Weile neu laden)
+  const start = Date.now()
+  let lange = false
+  let tries = 0
+  every(5000, async () => {
+    const s = await api('/api/update?stand=1')
+    if (s.ok && !u.installed && ++tries > 2) return location.reload()
+    if (s.ok && u.installed && (s.body.installed !== u.installed || s.body.result_time !== u.result_time)) return location.reload()
+    if (!lange && Date.now() - start > 15 * 60 * 1000) {
+      lange = true
+      main.innerHTML = card('', note('Das dauert länger als sonst. Bitte am Display nachsehen.', true))
+    }
+  })
+}
+
 async function zepoboxUpdateCard(main) {
   main.innerHTML = card('', '<p class="help">Frage GitHub nach einer neuen Version …</p>')
   const r = await api('/api/update')
   if (!r.ok) throw new Error(errText(r))
   const u = r.body
+  if (u.testmodus) return testmodusCard(main, u)
   const from = u.installed_from
   const [ownName] = KANAL[u.channel]
   const row = (id) => {
@@ -2357,17 +2422,7 @@ async function zepoboxUpdateCard(main) {
         id === 'stabil' ? '' : 'Das ist keine geprüfte Version, sie kann Fehler haben. Startet sie nicht, kommt die vorige von selbst zurück.',
         id === u.channel ? '' : `Danach kommen auch die nächsten Updates aus „${label}“.`,
       ]
-      confirmSheet(b.textContent, text.filter(Boolean).join(' '), b.textContent, async () => {
-        const r = await api('/api/update', { method: 'POST', body: { channel: id, name: v.name } })
-        if (!r.ok) return toast(errText(r), 'info')
-        main.innerHTML = card('', '<div class="loading"><p>Update läuft. Die Seite lädt sich gleich von selbst neu …</p></div>')
-        let tries = 0
-        every(5000, async () => {
-          tries++
-          const s = await api('/api/session')
-          if (s.ok && tries > 2) location.reload()
-        })
-      }, id !== 'stabil')
+      confirmSheet(b.textContent, text.filter(Boolean).join(' '), b.textContent, () => updateStarten(main, { channel: id, name: v.name }, u), id !== 'stabil')
     }
 }
 
@@ -2542,7 +2597,20 @@ async function pageDiagnose(main) {
       <a class="btn" href="/api/diagnose/datei" download>${icon('download', 18)}Diagnose-Datei herunterladen</a></div>`)}`
   api('/api/offline').then((r) => {
     const el = $('#off-state', main)
-    if (r.ok && el) el.textContent = `Gespeicherte Podcast-Folgen: ${r.body.files || r.body.queued ? offlineText(r.body) : 'keine'}`
+    if (!r.ok || !el) return
+    el.textContent = `Gespeicherte Podcast-Folgen: ${r.body.files || r.body.queued ? offlineText(r.body) : 'keine'}`
+    // (lagen schon da, als die Liste der Folgen unlesbar war: zu keiner Sendung mehr zuzuordnen)
+    if (!r.body.protected) return
+    const mb = Math.max(1, Math.round(r.body.protected_bytes / 1e6))
+    el.insertAdjacentHTML('afterend', `<p class="help">Dazu ${r.body.protected} ältere Folgen ohne Sendung (${mb} MB): Sie lagen auf der Karte, als die Liste der Folgen unlesbar war, und bleiben deshalb, bis du sie löschst.</p>
+      <div class="btns"><button class="btn" id="off-weg">${icon('close', 18)}Ältere Folgen löschen</button></div>`)
+    $('#off-weg', main).onclick = () =>
+      confirmSheet('Ältere Folgen löschen?', `${r.body.protected} Folgen ohne Sendung werden von der Karte gelöscht. Gemerkte Folgen der Sendungen bleiben.`, 'Löschen', async () => {
+        const res = await api('/api/offline', { method: 'DELETE' })
+        if (!res.ok) return toast(errText(res), 'info')
+        toast('Gelöscht')
+        pageDiagnose(main)
+      })
   })
   const setzen = async (on) => {
     const res = await saveSettings({ diagnose_senden: on, diagnose_gefragt: true })

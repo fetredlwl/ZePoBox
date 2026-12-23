@@ -39,8 +39,9 @@ on:
     # (montags früh: neues Abbild mit den aktuellen Paketen von Raspberry Pi OS)
     - cron: '20 3 * * 1'
 
+# (nur lesen; schreiben dürfen allein die kleinen Jobs, die fertige Pakete veröffentlichen)
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   # (eine Änderung auf main bricht nie den Bau einer stabilen Version ab)
@@ -52,12 +53,16 @@ jobs:
     name: Box (aarch64)
     # Ubuntu 24.04 hat glibc 2.39, Trixie 2.41: was hier gebaut wird, läuft auf der Box
     runs-on: ubuntu-24.04-arm
+    # (nur lesen: hier laufen fremde Actions, npm und Build-Skripte; veröffentlicht wird in eigenen kleinen Jobs)
+    permissions:
+      contents: read
     outputs:
       abbild: ${{ steps.abbild.outputs.bauen }}
       art: ${{ steps.art.outputs.art }}
       name: ${{ steps.art.outputs.name }}
+      stand: ${{ steps.bauen.outputs.stand }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -120,36 +125,26 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config libinput-dev libudev-dev libxkbcommon-dev libgbm-dev libssl-dev libfontconfig-dev fonts-dejavu-core
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Clippy
-        run: cargo clippy --release --all-targets -- -D warnings
+        run: cargo clippy --locked --release --all-targets -- -D warnings
 
-      - uses: taiki-e/install-action@v2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          tool: cargo-audit
-
-      - name: Bekannte Sicherheitslücken in den Bibliotheken (RustSec)
-        # (meldet, bricht aber den Build nicht ab: eine neue Meldung soll nicht alle Updates aufhalten)
-        continue-on-error: true
-        run: |
-          if ! cargo audit; then
-            echo "::warning title=Sicherheitslücke in einer Bibliothek::cargo audit hat etwas gefunden, siehe Protokoll"
-            exit 1
-          fi
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
+          node-version: 26
 
       - name: Skripte prüfen (Eltern-Seite, Browser-Test, Shell)
         run: |
           for f in web/*.js tests/e2e/*.mjs; do node --check "$f"; done
           for f in packaging/*.sh tests/*.sh; do bash -n "$f"; done
+
+      - name: "Poweruser-Modus: an, zurück, Stromausfall an jeder Stelle (Box in einem Ordner)"
+        run: bash tests/poweruser.sh
 
       - name: "Update-Kanäle: Was holt sich die Box?"
         run: bash tests/kanal.sh
@@ -158,19 +153,20 @@ jobs:
         # (schlägt ein Test fehl, steht er als Hinweis in der Zusammenfassung – lesbar auch ohne Anmeldung)
         run: |
           set -o pipefail
-          if ! cargo test --release 2>&1 | tee test.log; then
+          if ! cargo test --locked --release 2>&1 | tee test.log; then
             msg=$(grep -A12 -E '^---- ' test.log | head -80 | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
             echo "::error title=Tests fehlgeschlagen::${msg:-siehe Protokoll}"
             exit 1
           fi
 
       - name: Bauen
+        id: bauen
         # (das Datum des Commits kommt ins Programm; die Eltern-Seite zeigt es neben der Version)
         run: |
           export ZEPOBOX_STAND=$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
           echo "Stand: ${ZEPOBOX_STAND}"
-          echo "ZEPOBOX_STAND=${ZEPOBOX_STAND}" >> "$GITHUB_ENV"
-          cargo build --release
+          echo "stand=${ZEPOBOX_STAND}" >> "$GITHUB_OUTPUT"
+          cargo build --locked --release
 
       - name: Display-Prüfung (Bilder aller Seiten)
         run: ./target/release/zepobox --screenshots screenshots
@@ -179,12 +175,12 @@ jobs:
         # (Testkonzept Ebene 4: jede Seite, die wichtigsten Abläufe, Schutz der Schnittstellen)
         run: |
           set -euo pipefail
-          (cd tests/e2e && npm install --no-audit --no-fund --no-save playwright@1.66.1 && npx playwright install --with-deps chromium)
+          (cd tests/e2e && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
           bash tests/e2e/lauf.sh ./target/release/zepobox
 
       # (Artefakte sind nur Zwischenablage: Bilder zum Nachsehen, wenn etwas schiefging, und das Paket für das
       # Abbild. Die Boxen laden nie von hier, sondern aus der Vorabversion.)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: display-bilder
@@ -204,6 +200,7 @@ jobs:
           cp packaging/system-update.sh packaging/zepobox-system-update.service dist/
           cp packaging/startbild.sh packaging/zepobox-startbild.service dist/
           cp packaging/led.sh packaging/zepobox-led.service dist/
+          cp packaging/poweruser.sh packaging/zepobox-poweruser.service packaging/zepobox-poweruser.timer dist/
           cp packaging/bericht.sh packaging/zepobox-bericht.service packaging/zepobox-bericht.timer dist/
           echo "${GITHUB_SHA::7}" > dist/VERSION
           # (daran erkennt die Box, aus welchem Kanal sie ihre nächsten Updates holt)
@@ -212,17 +209,32 @@ jobs:
           gzip -t zepobox-aarch64.tar.gz
           ls -l zepobox-aarch64.tar.gz
 
-      - uses: actions/upload-artifact@v4
-        if: steps.abbild.outputs.bauen == 'ja'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.art.outputs.art != 'nichts'
         with:
           name: zepobox-aarch64
           path: zepobox-aarch64.tar.gz
           retention-days: 1
 
+  veroeffentlichen:
+    name: Veröffentlichen
+    # Eigener kleiner Job mit Schreibrecht: nur das fertige, geprüfte Paket, keine fremden Build-Schritte
+    needs: box
+    if: needs.box.outputs.art != 'nichts'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zepobox-aarch64
+
       - name: Vorabversion „dev“ erneuern
-        if: steps.art.outputs.art == 'dev'
+        if: needs.box.outputs.art == 'dev'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ZEPOBOX_STAND: ${{ needs.box.outputs.stand }}
         run: |
           set -euo pipefail
           api="repos/${GITHUB_REPOSITORY}"
@@ -252,11 +264,13 @@ jobs:
           fi
 
       - name: Benannten Stand oder stabile Version veröffentlichen
-        if: steps.art.outputs.art == 'tag' || steps.art.outputs.art == 'stabil'
+        if: needs.box.outputs.art == 'tag' || needs.box.outputs.art == 'stabil'
         env:
           GH_TOKEN: ${{ github.token }}
-          ART: ${{ steps.art.outputs.art }}
-          NAME: ${{ steps.art.outputs.name }}
+          GH_REPO: ${{ github.repository }}
+          ZEPOBOX_STAND: ${{ needs.box.outputs.stand }}
+          ART: ${{ needs.box.outputs.art }}
+          NAME: ${{ needs.box.outputs.name }}
         run: |
           set -euo pipefail
           stand="Automatisch gebaut aus ${GITHUB_SHA::7}. Stand: ${ZEPOBOX_STAND}"
@@ -273,12 +287,154 @@ jobs:
           gh release create "${NAME}" zepobox-aarch64.tar.gz --latest="${latest}" --target "$GITHUB_SHA" \
             --title "Stabil ${NAME}" --notes "Stabile Version für den Alltag. ${stand}"
 
+  pruefen:
+    name: Bibliotheken (RustSec)
+    # Eigener Job: Eine neue Meldung macht ihn rot, hält aber das Paket für die Boxen nicht auf. Jede bewusste
+    # Ausnahme steht mit Grund in .cargo/audit.toml; alles andere (auch „nicht mehr gepflegt“) lässt ihn scheitern.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-audit
+
+      - name: cargo audit
+        run: cargo audit --deny warnings
+
+  abdeckung:
+    name: Testabdeckung
+    # Misst, wie viel vom Programm die Tests durchlaufen (Zeilen), und schreibt es in die Zusammenfassung. Noch ohne
+    # Untergrenze: Nach dem ersten Lauf den Wert als --fail-under-lines eintragen (Qualitätsbericht, Punkt 4).
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Pakete zum Bauen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libinput-dev libudev-dev libxkbcommon-dev libgbm-dev libssl-dev libfontconfig-dev fonts-dejavu-core
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Messen
+        run: |
+          set -o pipefail
+          cargo llvm-cov --locked --summary-only 2>&1 | tee abdeckung.txt
+          { echo '### Testabdeckung'; echo '```'; grep -E '^(Filename|TOTAL)' abdeckung.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  poweruser:
+    name: Testpaket (nur für die Box des Entwicklers)
+    # Dasselbe Programm mit eingebautem Selbsttest (docs/poweruser-konzept.md). Es liegt in einer eigenen
+    # Vorabversion „poweruser“: Die Kanäle des normalen Updates (src/kanal.rs) kennen sie nicht. Ohne die Freigabe des
+    # Entwicklers testet es auch dann nichts, wenn es jemand von Hand aufspielt.
+    needs: box
+    if: needs.box.outputs.art == 'dev' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    outputs:
+      schluessel: ${{ steps.paket.outputs.schluessel }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Pakete zum Bauen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libinput-dev libudev-dev libxkbcommon-dev libgbm-dev libssl-dev libfontconfig-dev fonts-dejavu-core
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clippy, Tests und Bauen
+        run: |
+          set -euo pipefail
+          export ZEPOBOX_STAND=$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
+          cargo clippy --locked --release --features poweruser --all-targets -- -D warnings
+          cargo test --locked --release --features poweruser
+          cargo build --locked --release --features poweruser
+
+      - name: Eine Testrunde ohne Box (Ersatz-Abspieler, erfundene Daten)
+        run: bash tests/e2e/runde.sh ./target/release/zepobox
+
+      - name: Paket
+        id: paket
+        run: |
+          mkdir -p dist
+          cp target/release/zepobox dist/
+          cp packaging/*.sh packaging/*.service packaging/*.timer packaging/config.example.toml packaging/media.example.json dist/
+          rm -f dist/abbild.sh
+          echo "${GITHUB_SHA::7}" > dist/VERSION
+          echo "${GITHUB_SHA::7}" > dist/POWERUSER
+          tar -czf zepobox-poweruser-aarch64.tar.gz -C dist .
+          gzip -t zepobox-poweruser-aarch64.tar.gz
+          # (ohne Schlüssel lässt sich der Modus nirgends einschalten: dann braucht es auch kein Paket)
+          if grep -qE '^[0-9a-f]{64}\s*$' src/entwickler-schluessel.txt; then
+            echo "schluessel=ja" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Testpaket::Noch kein Entwickler-Schlüssel eingetragen, nichts veröffentlicht"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.paket.outputs.schluessel == 'ja'
+        with:
+          name: zepobox-poweruser-aarch64
+          path: zepobox-poweruser-aarch64.tar.gz
+          retention-days: 1
+
+  poweruser-veroeffentlichen:
+    name: Testpaket veröffentlichen
+    needs: poweruser
+    if: needs.poweruser.outputs.schluessel == 'ja'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zepobox-poweruser-aarch64
+
+      - name: Vorabversion „poweruser“ erneuern
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          text="Selbsttest für die Box des Entwicklers, gebaut aus ${GITHUB_SHA::7}. Für andere Boxen ohne Funktion."
+          if ! gh release view poweruser >/dev/null 2>&1; then
+            gh release create poweruser zepobox-poweruser-aarch64.tar.gz --prerelease --target "$GITHUB_SHA" --title "Selbsttest" --notes "$text"
+            exit 0
+          fi
+          gh release upload poweruser zepobox-poweruser-aarch64.tar.gz --clobber
+          gh release edit poweruser --notes "$text"
+
   abbild:
     name: SD-Karten-Abbild
     # Raspberry Pi OS Lite mit der ZePoBox darauf: im Imager unter „Eigenes Image“ auf die Karte schreiben
-    needs: box
+    needs: [box, veroeffentlichen]
     if: needs.box.outputs.abbild == 'ja'
     runs-on: ubuntu-24.04-arm
+    # Schreibrecht nur für den letzten Schritt: Das Abbild (rund 700 MB) geht nicht als Artefakt in einen eigenen Job,
+    # weil GitHub für Artefakte eine Speichergrenze von 500 MB nennt. Darum legt checkout das Token nicht ab, und nur
+    # der Schritt „An die Veröffentlichung hängen“ bekommt es; abbild.sh sieht es nie.
+    permissions:
+      contents: write
     timeout-minutes: 60
     env:
       # (stabil: Diese Karte holt sich nie etwas anderes; dev: auf der Eltern-Seite stehen alle Kanäle zur Wahl)
@@ -286,9 +442,11 @@ jobs:
       BILD: ${{ needs.box.outputs.art == 'stabil' && 'zepobox-sd-karte-nur-stabil.img' || 'zepobox-sd-karte.img' }}
       VERSION: ${{ needs.box.outputs.name || 'dev' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: zepobox-aarch64
 
@@ -321,4 +479,5 @@ jobs:
       - name: An die Veröffentlichung hängen
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: gh release upload "${VERSION}" "${BILD}.xz" "${BILD}.xz.sha256" --clobber

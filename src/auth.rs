@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::{PasswordHash, PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -139,8 +139,7 @@ pub fn csrf_of(session: &str) -> String {
 fn hash_password(password: &str) -> anyhow::Result<String> {
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).map_err(|e| anyhow::anyhow!("Zufall: {e}"))?;
-    let salt = SaltString::encode_b64(&salt).map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(Argon2::default().hash_password(password.as_bytes(), &salt).map_err(|e| anyhow::anyhow!("{e}"))?.to_string())
+    Ok(Argon2::default().hash_password_with_salt(password.as_bytes(), &salt).map_err(|e| anyhow::anyhow!("{e}"))?.to_string())
 }
 
 fn verify_password(password: &str, phc: &str) -> bool {
@@ -433,6 +432,17 @@ impl Auth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ein Hash, den argon2 0.5 geschrieben hat (erfundenes Passwort): Nach einem Update der Bibliothek muss er
+    /// weiter gelten, sonst kommen Eltern mit Passwort nicht mehr hinein
+    #[test]
+    fn alter_hash_gilt_weiter() {
+        let alt = "$argon2id$v=19$m=19456,t=2,p=1$Za3vRw3yt6oThy0nK3bZ5g$MtF9odCWf0aoJBKnrkqYNa+444AhkK5Q1jTtr0ACxzw";
+        assert!(verify_password("Erfundenes-Testwort-42", alt));
+        assert!(!verify_password("Erfundenes-Testwort-43", alt));
+        let neu = hash_password("Erfundenes-Testwort-42").unwrap();
+        assert!(neu.starts_with("$argon2id$v=19$") && verify_password("Erfundenes-Testwort-42", &neu));
+    }
 
     #[test]
     fn magic_link_once() {

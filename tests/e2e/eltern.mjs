@@ -79,7 +79,8 @@ try {
     await warte(900)
     const t = await text()
     pruefe(t.trim().length > 20, `Seite ${id}: zeigt Inhalt`)
-    pruefe(!/Das hat nicht geklappt|nicht erreichbar|Bitte anmelden/.test(t), `Seite ${id}: keine Fehlermeldung`)
+    // (GitHub lässt nur 60 Anfragen je Stunde zu: Dann sagt die Seite das zu Recht)
+    pruefe(!/Das hat nicht geklappt|nicht erreichbar|Bitte anmelden/.test(t.replace('GitHub ist gerade nicht erreichbar', '')), `Seite ${id}: keine Fehlermeldung`)
     if (fehler.length > vorher) fehler.push(`(auf Seite ${id})`)
   }
 
@@ -145,12 +146,25 @@ try {
   pruefe((await setzeHelligkeit(50)) === 50, 'Display: Helligkeit 50 % gespeichert')
   pruefe((await setzeHelligkeit(100)) === 100, 'Display: Helligkeit zurück auf 100 %')
 
-  // Startseite: +15 min und Durchsage
+  // Startseite: +15 min (nur mit Tageslimit) und Durchsage
+  const tageslimit = (an) => page.evaluate(async (an) => {
+    const csrf = (await (await fetch('/api/session')).json()).csrf
+    const { rules } = await (await fetch('/api/playtime')).json()
+    rules.limit.enabled = an
+    return (await fetch('/api/playtime', { method: 'PUT', headers: { 'content-type': 'application/json', 'X-CSRF': csrf }, body: JSON.stringify(rules) })).status
+  }, an)
+  await page.evaluate(() => (location.hash = '#/start'))
+  await page.waitForSelector('#q-quiet', { timeout: 10000 })
+  pruefe((await page.locator('#q-bonus').count()) === 0, 'Start: ohne Tageslimit kein +15 min')
+  pruefe((await tageslimit(true)) === 200, 'Tageslimit eingeschaltet')
+  await page.evaluate(() => (location.hash = '#/bibliothek'))
+  await warte(500)
   await page.evaluate(() => (location.hash = '#/start'))
   await warte(1200)
   await page.click('#q-bonus')
   await warte(800)
   pruefe((await toasts()).includes('15 Minuten'), 'Start: +15 min')
+  await tageslimit(false)
   await page.click('#q-say')
   await page.fill('#say-text', 'Abendessen ist fertig')
   await page.click('#say-go')

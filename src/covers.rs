@@ -355,7 +355,7 @@ fn auspacken(pfad: &Path) -> Option<Bildpunkte> {
 /// (nur die Beispiel-Cover am PC sind SVG)
 fn svg(bytes: &[u8]) -> Option<Bildpunkte> {
     use resvg::{tiny_skia, usvg};
-    let baum = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
+    let baum = usvg::Tree::from_data(bytes, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
     let groesse = baum.size().to_int_size().scale_to(tiny_skia::IntSize::from_wh(MAX_SIDE, MAX_SIDE)?);
     let mut bild = tiny_skia::Pixmap::new(groesse.width(), groesse.height())?;
     let massstab = tiny_skia::Transform::from_scale(groesse.width() as f32 / baum.size().width(), groesse.height() as f32 / baum.size().height());

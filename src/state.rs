@@ -108,6 +108,11 @@ pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 fn write_with_mode(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+    // Leer ist nie ein gültiges JSON: So endet ein `to_vec(…).unwrap_or_default()`, dessen Umwandlung scheitert. Dann
+    // lieber die alte Datei behalten als Bibliothek oder Einstellungen durch eine leere ersetzen
+    if data.is_empty() && path.extension().is_some_and(|e| e == "json") {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "leer: nicht geschrieben"));
+    }
     let r = write_inner(path, data, mode);
     if r.is_err() {
         crate::diagnose::sd_fehler(path);
@@ -155,6 +160,20 @@ mod tests {
         assert_eq!(back.resume["k1"].track, 3);
         assert_eq!(back.resume["k1"].position_ms, 61_000);
         assert!(back.resume["k1"].updated > 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Eine gescheiterte Umwandlung (leere Bytes) ersetzt nie eine vorhandene Liste
+    #[test]
+    fn leeres_json_wird_nicht_geschrieben() {
+        let dir = std::env::temp_dir().join(format!("zepobox-leer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("media.json");
+        write_atomic(&path, br#"{"items":[]}"#).unwrap();
+        assert!(write_atomic(&path, b"").is_err() && write_private(&path, b"").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), br#"{"items":[]}"#);
+        // (andere Dateien dürfen leer sein)
+        write_atomic(&dir.join("notiz.txt"), b"").unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 }

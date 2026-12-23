@@ -16,6 +16,8 @@ mod folgen;
 mod settings;
 mod suche;
 mod wizard;
+#[cfg(test)]
+mod befund;
 
 use crate::auth::Auth;
 use crate::bt::Bt;
@@ -185,6 +187,9 @@ pub struct App {
     playtime: Playtime,
     /// Spielzeit stoppt: leiser werden seit, von Lautstärke
     pt_fade: Option<(Instant, u8)>,
+    /// (Tests: welche Hinweise das Display bekommen hat)
+    #[cfg(test)]
+    popups: std::sync::Mutex<Vec<String>>,
     /// Zuletzt ans Display geschickt
     lock_view: LockView,
     /// Hör-Verlauf
@@ -303,6 +308,8 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         wizard: Wizard::new(setup),
         playtime,
         pt_fade: None,
+        #[cfg(test)]
+        popups: Default::default(),
         lock_view: LockView::default(),
         history: crate::history::History::load(&history_file),
         last_history_save: Instant::now(),
@@ -387,6 +394,7 @@ impl App {
         self.push_output();
         self.search_reload();
         self.wizard_start();
+        self.aus_nach_update_nachholen();
         self.publish();
         // (erst wenn die Startseite steht und die Box Zeit hat)
         self.prepare_picture(Duration::from_secs(if self.config.simulate { 1 } else { 20 }));
@@ -614,6 +622,16 @@ impl App {
         if self.now.duration_ms > 0 { pos.min(self.now.duration_ms) } else { pos }
     }
 
+    /// Was gerade läuft (Titelzeile): beim Radio das Lied, das der Sender schickt (sonst leer statt noch einmal
+    /// der Sendername), sonst der Titel
+    fn track_name(&self, current: &Current) -> String {
+        if current.live {
+            if self.now.subtitle == self.now.title { String::new() } else { self.now.subtitle.clone() }
+        } else {
+            self.now.title.clone()
+        }
+    }
+
     fn push_now(&mut self) {
         let Some(current) = self.current.clone() else {
             self.ui.send(UiMsg::Now(NowData::default()));
@@ -633,7 +651,7 @@ impl App {
         let item_title = item.as_ref().map(|i| i.title.clone()).unwrap_or_default();
         let (album, track) = match &current.episode {
             Some(e) => (if current.show_title.is_empty() { item_title } else { current.show_title.clone() }, e.title.clone()),
-            None => (item_title, self.now.title.clone()),
+            None => (item_title, self.track_name(&current)),
         };
         let kind = match item.as_ref().map(|i| &i.source) {
             Some(Source::Radio { .. }) => NowKind::Radio,
@@ -672,6 +690,8 @@ impl App {
     }
 
     fn popup(&self, text: &str) {
+        #[cfg(test)]
+        self.popups.lock().expect("popups").push(text.to_string());
         self.ui.send(UiMsg::Popup(Some(text.to_string())));
     }
 
@@ -683,6 +703,11 @@ impl App {
         }
         diagnose::bedient(Grund::Display);
         self.last_touch = Instant::now();
+        if matches!(cmd, Command::PowerButton) {
+            // Der Taster schaltet immer aus, auch bei dunklem Display (wie die MuPiBox)
+            self.set_display(true);
+            return self.shutdown("Taster", false).await;
+        }
         if !self.display_on {
             // Die erste Berührung weckt nur das Display
             self.set_display(true);
@@ -784,8 +809,19 @@ impl App {
                     // („Zurück im Player: Beenden“)
                     if self.config.display.player_back == "stop" {
                         self.stop_playing();
+                    } else {
+                        // die Liste soll den Hörstand von eben zeigen, nicht den vom letzten Sichern
+                        self.save_progress(true);
                     }
                     self.go(back);
+                    match back {
+                        Screen::List => self.push_list(false),
+                        Screen::Resume => {
+                            self.build_resume_page();
+                            self.push_resume();
+                        }
+                        _ => {}
+                    }
                 }
                 Screen::WifiForm => {
                     self.settings.form = None;
@@ -855,14 +891,14 @@ impl App {
             Command::WifiRow(i) => self.wifi_row(i),
             Command::WifiAdd => self.wifi_add(),
             Command::WifiChange(i) => self.wifi_change(i),
-            Command::WifiForget(i) => self.wifi_forget(i),
+            Command::WifiForget(ssid) => self.wifi_forget(&ssid),
             Command::WifiSubmit { ssid, password } => self.wifi_submit(ssid, password),
             Command::WifiWps => self.wifi_wps(),
             Command::WpsCancel => self.wps_cancel(),
             Command::BtPower(on) => self.bt_power(on),
             Command::BtScan => self.bt_scan(),
             Command::BtPair(i) => self.bt_pair(i),
-            Command::BtRemove(i) => self.bt_remove(i),
+            Command::BtRemove(mac) => self.bt_remove(&mac),
             Command::OutputToggle => self.output_toggle(),
             Command::ParentsClose => self.close_parents(),
             Command::HaDecide(all) => self.ha.decide(all),
@@ -919,14 +955,8 @@ impl App {
             _ => Grund::ElternSeite,
         });
         match r {
-            Remote::Play(id) => {
-                if self.media.item(&id).is_some_and(|i| self.opens(i)) {
-                    if let Err(e) = self.play_any(&id) {
-                        self.popup(&e);
-                    }
-                } else if self.media.item(&id).is_some() {
-                    self.play_item(&id, true, Screen::Home);
-                }
+            Remote::PlayAnswer(id, reply) => {
+                let _ = reply.send(self.play_from_parents(&id));
             }
             Remote::PlayEpisode { item, show, episode } => self.play_episode(&item, *episode, show, Screen::Home),
             Remote::TogglePlay => self.toggle_play(),
@@ -1130,9 +1160,30 @@ impl App {
     }
 
     /// Einen Eintrag spielen, auch Podcasts und ARD-Sendungen (angefangene Folge, sonst die neueste)
+    /// „Abspielen“ von der Eltern-Seite: Err sagt ehrlich, warum nichts läuft (statt „Läuft auf der Box“)
+    fn play_from_parents(&mut self, id: &str) -> Result<(), String> {
+        let Some(item) = self.media.item(id).cloned() else {
+            return Err("Diesen Eintrag gibt es nicht mehr.".into());
+        };
+        if self.playtime.locked(chrono::Local::now().timestamp()) {
+            return Err("Die Box ist gerade gesperrt (Spielzeit).".into());
+        }
+        if matches!(item.source, Source::Spotify { .. })
+            && let Some(problem) = self.spotify_problem()
+        {
+            return Err(problem.replace('\n', " "));
+        }
+        if self.opens(&item) {
+            self.play_any(id)
+        } else {
+            self.play_item(id, true, Screen::Home);
+            Ok(())
+        }
+    }
+
     fn play_any(&mut self, id: &str) -> Result<(), String> {
         let Some(item) = self.media.item(id).cloned() else {
-            return Err("This entry is no longer in the library".into());
+            return Err("Diesen Eintrag gibt es nicht mehr.".into());
         };
         if self.has_episodes(&item) {
             if let Some(r) = self.state.resume.get(id).cloned()
@@ -1253,7 +1304,7 @@ impl App {
                 .unwrap_or_default();
                 match &c.episode {
                     Some(e) => (if c.show_title.is_empty() { title } else { c.show_title.clone() }, e.title.clone(), cover),
-                    None => (title, self.now.title.clone(), cover),
+                    None => (title, self.track_name(c), cover),
                 }
             }
             None => Default::default(),
@@ -1529,9 +1580,14 @@ impl App {
                         let quelle = self.current.as_ref().and_then(|c| self.diag_quelle(&c.item));
                         diagnose::wiedergabe_status(now.status == Status::Playing, quelle);
                     }
+                    let stops = was_playing && now.status != Status::Playing;
+                    if stops {
+                        // mit der letzten Stelle sichern: danach kann sie weg sein (Idle, z. B. nach einem Absturz von mpv)
+                        self.save_progress(true);
+                    }
                     self.now = now;
                     self.now_at = Instant::now();
-                    if was_playing && self.now.status != Status::Playing || track_changed {
+                    if stops && self.now.status == Status::Paused || track_changed {
                         self.save_progress(true);
                     }
                     if self.now.status == Status::Playing {
@@ -1631,7 +1687,13 @@ impl App {
         if failed && self.screen == Screen::List {
             self.go(self.list_back);
             let what = if self.media.item(item).is_some_and(|i| crate::kuenstler::Woher::von(&i.source).is_some()) { "Alben" } else { "Folgen" };
-            self.popup(&format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"));
+            // geladen, aber leer (keine Folgen oder alle ausgeblendet) ist kein WLAN-Problem
+            let geladen = artist.items.iter().any(|id| matches!(self.shows.get(id), Some(Some(_))));
+            if geladen && what == "Folgen" {
+                self.popup("Hier gibt es gerade keine Folgen.");
+            } else {
+                self.popup(&format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"));
+            }
         }
     }
 
@@ -1761,7 +1823,7 @@ impl App {
             && checked.elapsed() >= Duration::from_secs(10)
         {
             self.shutdown_later = None;
-            if crate::system_update::laeuft(self.config.simulate).await {
+            if self.update_laeuft().await.is_some() {
                 self.shutdown_later = Some((why, reboot, Instant::now()));
             } else {
                 self.shutdown(&why, reboot).await;
@@ -1971,13 +2033,12 @@ impl App {
     async fn playtime_cmd(&mut self, cmd: PlaytimeCmd) -> Result<(), String> {
         let now = chrono::Local::now();
         match cmd {
-            PlaytimeCmd::Bonus(m) => self.playtime.add_bonus(&now, m.clamp(1, 1440)),
-            PlaytimeCmd::Allow(m) => {
-                self.playtime.allow_for(now.timestamp(), m.clamp(1, 1440));
-                if let Some((_, from)) = self.pt_fade.take() {
-                    system::set_volume(from, self.config.simulate).await;
-                }
+            PlaytimeCmd::Bonus(_) if !self.playtime.rules.limit.enabled => {
+                // (sonst meldete die Seite „15 Minuten mehr“, und nichts ändert sich)
+                return Err("Ohne Tageslimit gibt es keine Bonus-Zeit.".into());
             }
+            PlaytimeCmd::Bonus(m) => self.playtime.add_bonus(&now, m.clamp(1, 1440)),
+            PlaytimeCmd::Allow(m) => self.playtime.allow_for(now.timestamp(), m.clamp(1, 1440)),
             PlaytimeCmd::Quiet(m) => self.playtime.block_for(now.timestamp(), m.clamp(1, 1440)),
             PlaytimeCmd::Clear => self.playtime.clear_override(),
             PlaytimeCmd::Rules(rules) => {
@@ -1989,6 +2050,12 @@ impl App {
         self.save_playtime(true);
         // (gleich auswerten, nicht erst in einer Sekunde)
         self.playtime_tick_now().await;
+        // Wieder frei (erlaubt, Bonus, Ruhe beendet, neue Regeln): ein laufendes Ausblenden abbrechen, die Musik bleibt
+        if !self.playtime.locked(chrono::Local::now().timestamp())
+            && let Some((_, from)) = self.pt_fade.take()
+        {
+            system::set_volume(from, self.config.simulate).await;
+        }
         Ok(())
     }
 
@@ -2002,18 +2069,57 @@ impl App {
         self.publish();
     }
 
+    /// Läuft gerade ein Update (ZePoBox oder Betriebssystem)? Dann der Hinweis fürs Display.
+    async fn update_laeuft(&self) -> Option<&'static str> {
+        // (nach dem Neustart in die neue Version prüft update.sh noch eine Weile, ob sie läuft: nicht abschneiden)
+        if self.wizard.updating || wizard::update_dienst_laeuft(self.config.simulate).await {
+            Some("Die Box bekommt gerade ein Update.\nDanach geht sie von selbst aus.")
+        } else if crate::system_update::laeuft(self.config.simulate).await {
+            Some("Die Box aktualisiert gerade ihr Betriebssystem.\nDanach geht sie von selbst aus.")
+        } else {
+            None
+        }
+    }
+
+    /// Hier merkt sich die Box, dass sie nach dem Update ausgehen soll
+    fn aus_nach_update_datei(&self) -> std::path::PathBuf {
+        self.config.data_dir.join("aus-nach-update")
+    }
+
+    /// Nach dem Start: wurde während des Updates ausgeschaltet? Dann jetzt (höchstens 30 Minuten alt).
+    fn aus_nach_update_nachholen(&mut self) {
+        let datei = self.aus_nach_update_datei();
+        let Ok(text) = std::fs::read_to_string(&datei) else { return };
+        let frisch = std::fs::metadata(&datei)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|alter| alter < Duration::from_secs(30 * 60));
+        let _ = std::fs::remove_file(&datei);
+        if frisch {
+            log::warn!("Ausschalten nach dem Update wird nachgeholt");
+            let warte = Instant::now().checked_sub(Duration::from_secs(10)).unwrap_or_else(Instant::now);
+            self.shutdown_later = Some(("nach dem Update".into(), text.trim() == "neustart", warte));
+        }
+    }
+
     async fn shutdown(&mut self, why: &str, reboot: bool) {
         if self.shutting_down || self.shutdown_later.is_some() {
             return;
         }
-        // Mitten in einer Aktualisierung des Betriebssystems ginge die SD-Karte kaputt: erst fertig werden lassen
-        if crate::system_update::laeuft(self.config.simulate).await {
-            log::warn!("Ausschalten ({why}) wartet, bis das Betriebssystem aktualisiert ist");
+        // Mitten in einem Update ginge das Programm oder die SD-Karte kaputt: erst fertig werden lassen
+        if let Some(text) = self.update_laeuft().await {
+            log::warn!("Ausschalten ({why}) wartet auf das Update");
             self.stop_remote();
-            self.popup("Die Box aktualisiert gerade ihr Betriebssystem.\nDanach geht sie von selbst aus.");
+            self.popup(text);
             self.shutdown_later = Some((why.to_string(), reboot, Instant::now()));
+            // (startet das Programm nach dem Update neu, holt es das Ausschalten nach)
+            if let Err(e) = std::fs::write(self.aus_nach_update_datei(), if reboot { "neustart" } else { "aus" }) {
+                log::warn!("Ausschalten nach dem Update merken: {e}");
+            }
             return;
         }
+        let _ = std::fs::remove_file(self.aus_nach_update_datei());
         log::warn!("Ausschalten ({why})");
         self.shutting_down = true;
         diagnose::bedient(if why == "Schlaftimer" { Grund::Schlaftimer } else { Grund::Ausschalten });

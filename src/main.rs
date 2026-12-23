@@ -17,6 +17,7 @@ mod config;
 mod cover_suche;
 mod covers;
 mod diagnose;
+mod entwickler;
 mod episodes;
 mod ha;
 mod headless;
@@ -30,6 +31,8 @@ mod media;
 mod mpv;
 mod net;
 mod player;
+#[cfg(feature = "poweruser")]
+mod poweruser;
 mod playtime;
 mod remote;
 mod search;
@@ -91,13 +94,34 @@ fn main() -> anyhow::Result<()> {
         return diagnose::auswerten::auswerten(&args);
     }
 
+    if let Some(befehl) = std::env::args().nth(1).filter(|a| a.starts_with("--entwickler-")) {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        return match befehl.as_str() {
+            "--entwickler-schluessel" => entwickler::schluessel_erzeugen(std::path::Path::new(args.first().map_or("entwickler-schluessel.age", |s| s.as_str()))),
+            "--entwickler-freigabe" => entwickler::freigabe_ausstellen(&args),
+            "--entwickler-pruefen" => entwickler::pruefen_befehl(&args),
+            _ => anyhow::bail!("Unbekannter Aufruf: {befehl}"),
+        };
+    }
+
     let headless = std::env::args().nth(1).as_deref() == Some("--ohne-display");
     let config_path = std::env::args().nth(if headless { 2 } else { 1 }).map(PathBuf::from).unwrap_or_else(|| {
         if cfg!(target_os = "linux") { PathBuf::from("/etc/zepobox/config.toml") } else { PathBuf::from("dev-data/config.toml") }
     });
-    let config = config::Config::load(&config_path)?;
+    #[allow(unused_mut)]
+    let mut config = config::Config::load(&config_path)?;
     for dir in [&config.data_dir, &config.cache_dir, &config.runtime_dir] {
         std::fs::create_dir_all(dir).map_err(|e| anyhow::anyhow!("{}: {e}", dir.display()))?;
+    }
+    // Poweruser-Modus: Testdaten einrichten, dann mit ihnen starten (nur im Testpaket, nur mit Freigabe)
+    #[cfg(feature = "poweruser")]
+    let testet = entwickler::testet(&config);
+    #[cfg(feature = "poweruser")]
+    if testet {
+        poweruser::nur_testordner(&mut config);
+        poweruser::vorbereiten(&config)?;
+        config = config::Config::load(&config_path)?;
+        poweruser::nur_testordner(&mut config);
     }
     // Diagnose: ab hier zeichnet die Box auf, wo es hakt (ohne Namen und Inhalte)
     diagnose::init(&config);
@@ -107,6 +131,13 @@ fn main() -> anyhow::Result<()> {
     }
     let window = AppWindow::new()?;
     let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    #[cfg(feature = "poweruser")]
+    if testet {
+        ui::bind(&window, poweruser::finger::zwischen(command_tx.clone()));
+    } else {
+        ui::bind(&window, command_tx.clone());
+    }
+    #[cfg(not(feature = "poweruser"))]
     ui::bind(&window, command_tx.clone());
     let handle = ui::Ui::new(&window);
 
@@ -155,11 +186,17 @@ fn main() -> anyhow::Result<()> {
     runtime.spawn(spotify_konto::auffrischen(web_state.http.clone(), config.spotify.search_file.clone(), config.spotify.konto_file.clone()));
     runtime.spawn(web::serve(web_state, config.web.port));
     runtime.spawn(diagnose::laufen(config.clone(), shared.clone()));
+    #[cfg(feature = "poweruser")]
+    if testet {
+        runtime.spawn(poweruser::laufen(config.clone(), window.as_weak(), auth.clone(), shared.clone()));
+    }
     #[cfg(unix)]
     runtime.spawn(async {
         // systemd beendet den Dienst (Ausschalten, Update, Neustart): sauber vermerken
         if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
             term.recv().await;
+            #[cfg(feature = "poweruser")]
+            poweruser::beenden();
             diagnose::beenden(diagnose::ereignis::Grund::System);
             std::process::exit(0);
         }

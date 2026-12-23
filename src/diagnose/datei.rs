@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::ereignis::{Inhalt, Zeile};
+use super::ereignis::{Ereignis, Inhalt, Zeile};
 
 pub const TAGE: usize = 7;
 /// Größte Datei je Tag; darüber werden nur noch Befunde gespeichert
@@ -83,7 +83,7 @@ impl Ablage {
         let mut text = String::new();
         let mut verworfen = 0;
         for z in zeilen {
-            let wichtig = matches!(z.inhalt, Inhalt::Kopf(_) | Inhalt::Befund(_) | Inhalt::Zaehler(_));
+            let wichtig = matches!(z.inhalt, Inhalt::Kopf(_) | Inhalt::Befund(_) | Inhalt::Zaehler(_) | Inhalt::Ereignis(Ereignis::Test { .. } | Ereignis::TestRunde { .. }));
             let Ok(zeile) = serde_json::to_string(z) else { continue };
             if !wichtig && groesse + text.len() as u64 + zeile.len() as u64 > MAX_TAG {
                 verworfen += 1;
@@ -130,7 +130,7 @@ pub fn ist_bericht(p: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnose::ereignis::{Ereignis, Zaehler};
+    use crate::diagnose::ereignis::Zaehler;
 
     #[test]
     fn tage_weiterschalten_und_grenze() {

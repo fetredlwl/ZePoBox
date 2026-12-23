@@ -1,0 +1,421 @@
+//! Poweruser-Modus: Die Box testet sich selbst (nur im Testpaket, nur mit Freigabe des Entwicklers).
+//! Konzept: docs/poweruser-konzept.md
+//!
+//! - `finger.rs`      tippt am Display wie ein Kind: echte Berührungen an echten Stellen, kein Abkürzen
+//! - `eltern.rs`      bedient gleichzeitig die Eltern-Seite über dieselben Adressen wie ein Handy
+//! - `pruefungen.rs`  die Tests
+//! - hier             wann getestet wird, Wiederholen, Ergebnis in die Diagnose
+//!
+//! Die Box hat dabei erfundene Daten (packaging/poweruser.sh hat die der Familie weggeschlossen). Nie angefasst
+//! werden WLAN, Bluetooth-Kopplung, Passwort, Spotify-Anmeldung, Home Assistant, Lampe und das Ausschalten.
+
+pub mod eltern;
+pub mod finger;
+pub mod pruefungen;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
+
+use crate::AppWindow;
+use crate::auth::Auth;
+use crate::config::{Config, ParentSettings};
+use crate::diagnose::{self, ereignis::Ereignis, ereignis::Test, ereignis::TestErgebnis};
+use crate::remote::Shared;
+use crate::state::write_atomic;
+use finger::Finger;
+use pruefungen::{ALLE, Aus, Pruefer};
+
+/// Lauter wird es im Test nie
+const LAUT_MAX: u8 = 20;
+const LAUT_START: u8 = 12;
+/// Zwischen zwei Runden
+const ABSTAND: Duration = Duration::from_secs(4 * 3600);
+/// Nach dem Einschalten: erst soll alles hochgefahren sein
+const ANLAUF: Duration = Duration::from_secs(10 * 60);
+/// Fasst ein Mensch die Box an, wartet der Test so lange
+const MENSCH: Duration = Duration::from_secs(10 * 60);
+/// Kein Test dauert länger
+const HOECHSTENS: Duration = Duration::from_secs(8 * 60);
+
+static STEUER: OnceLock<Arc<Steuer>> = OnceLock::new();
+
+pub fn steuer() -> Option<Arc<Steuer>> {
+    STEUER.get().cloned()
+}
+
+/// Das System beendet das Programm (neues Testpaket, Ausschalten): Der laufende Test ist nicht schuld
+#[cfg(unix)]
+pub fn beenden() {
+    if let Some(s) = steuer() {
+        let mut stand = s.stand_laden();
+        stand.laeuft = None;
+        s.stand_speichern(&stand);
+    }
+}
+
+/// Was über einen Neustart hinweg bleibt
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Stand {
+    runde: u32,
+    /// Dieser Test lief, als das Programm endete
+    laeuft: Option<Test>,
+    /// Nach dem Neustart muss dieser Eintrag ab hier (ms) weiterspielen
+    neustart: Option<(String, u64)>,
+}
+
+/// Auftrag von außen (tools/poweruser.ps1)
+#[derive(Debug, Clone, PartialEq)]
+pub enum Auftrag {
+    Runde,
+    Test(Test),
+}
+
+/// Letztes Ergebnis je Test (nur feste Wörter und Zahlen)
+#[derive(Debug, Clone, Serialize)]
+pub struct Zeile {
+    pub test: Test,
+    pub ergebnis: TestErgebnis,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zeile: Option<u32>,
+    pub ms: u64,
+}
+
+pub struct Steuer {
+    config: Config,
+    shared: Shared,
+    pub finger: Finger,
+    auftrag: Mutex<Option<Auftrag>>,
+    wecker: Notify,
+    stopp: AtomicBool,
+    runde: AtomicU32,
+    laeuft: Mutex<Option<Test>>,
+    ergebnisse: Mutex<Vec<Zeile>>,
+    /// Von Stunde bis Stunde wird von selbst getestet (es ist zu hören)
+    von: AtomicU32,
+    bis: AtomicU32,
+    speicher_erst: AtomicU64,
+}
+
+/// Bibliothek und Spotify-Listen liegen im Testordner, auch wenn config.toml sie woanders hat: Nur der Datenordner ist
+/// weggeschlossen, anderswo träfe der Test die echten Dateien der Familie
+pub fn nur_testordner(config: &mut Config) {
+    config.media_file = None;
+    config.spotify.search_file = config.data_dir.join("spotify-suche.json");
+    config.spotify.konto_file = config.data_dir.join("spotify-konto.json");
+    config.spotify.sync_file = config.data_dir.join("spotify-sync.json");
+}
+
+/// Testdaten einrichten: eine fertig eingerichtete Box mit leerer Bibliothek. Nur im Ordner, den poweruser.sh dafür
+/// angelegt hat (`entwickler::testet` hat das geprüft), und nur einmal.
+pub fn vorbereiten(config: &Config) -> anyhow::Result<()> {
+    let fertig = config.data_dir.join("poweruser-bereit");
+    if fertig.exists() {
+        return Ok(());
+    }
+    let vorher = config.data_dir.join("settings-vorher.json");
+    let alt: ParentSettings = std::fs::read_to_string(&vorher).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let ab_werk = ParentSettings::from_config(&Config::default());
+    // (nur was die Bauart der Box betrifft: Lampe und Taster. Falsch gesetzt, änderten sie die Boot-Einstellungen)
+    let mut s = ParentSettings {
+        led: alt.led,
+        button_hold: alt.button_hold,
+        diagnose_senden: true,
+        diagnose_gefragt: true,
+        volume_max: LAUT_MAX,
+        volume_start: LAUT_START,
+        volume_fixed_start: true,
+        idle_off_minutes: 0,
+        display_off_minutes: 3,
+        bt_auto: false,
+        ..ab_werk
+    };
+    // (die Lupe ist ab Werk aus; getestet werden soll sie trotzdem)
+    s.search.display = true;
+    crate::setup::Setup { done: true, step: crate::setup::Step::Done }.save(config);
+    write_atomic(&config.name_file(), b"ZePoBox Test")?;
+    write_atomic(&config.parent_settings_file(), &serde_json::to_vec_pretty(&s.clamped())?)?;
+    write_atomic(&config.media_file(), br#"{"items":[]}"#)?;
+    let _ = std::fs::remove_file(vorher);
+    write_atomic(&fertig, b"")?;
+    Ok(())
+}
+
+pub async fn laufen(config: Config, fenster: slint::Weak<AppWindow>, auth: Auth, shared: Shared) {
+    let s = Arc::new(Steuer {
+        finger: Finger::new(fenster),
+        shared,
+        auftrag: Mutex::new(None),
+        wecker: Notify::new(),
+        stopp: AtomicBool::new(false),
+        runde: AtomicU32::new(0),
+        laeuft: Mutex::new(None),
+        ergebnisse: Mutex::new(Vec::new()),
+        von: AtomicU32::new(9),
+        bis: AtomicU32::new(18),
+        speicher_erst: AtomicU64::new(0),
+        config,
+    });
+    let _ = STEUER.set(s.clone());
+    log::info!("Poweruser-Modus: Die Box testet sich selbst");
+    let mut stand = s.stand_laden();
+    s.runde.store(stand.runde, Ordering::Relaxed);
+    if let Some(test) = stand.laeuft.take() {
+        s.melden(test, TestErgebnis::Abgebrochen, None, 0);
+    }
+    let neustart = stand.neustart.take();
+    s.stand_speichern(&stand);
+    let anlauf = if s.config.simulate { Duration::from_secs(3) } else { ANLAUF };
+    // (kam der Neustart aus einer Runde, hat die nächste Zeit)
+    let mut naechste = Instant::now() + if neustart.is_some() { ABSTAND } else { anlauf };
+    if let Some((id, stelle)) = neustart {
+        // (der gewollte Neustart am Ende einer Runde: gleich nachsehen)
+        tokio::time::sleep(Duration::from_secs(if s.config.simulate { 3 } else { 60 })).await;
+        let p = s.pruefer(&auth, 0);
+        p.eltern.anmelden().await;
+        s.durchfuehren(&p, Test::Neustart, Some((id, stelle))).await;
+        p.aufraeumen().await;
+        p.eltern.abmelden().await;
+        *s.laeuft.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    let mut fehlschlaege = 0u32;
+    loop {
+        let warten = naechste.saturating_duration_since(Instant::now()).min(Duration::from_secs(60));
+        let _ = tokio::time::timeout(warten.max(Duration::from_secs(1)), s.wecker.notified()).await;
+        let auftrag = s.auftrag.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if auftrag.is_none() && (Instant::now() < naechste || !s.tageszeit() || s.finger.mensch_vor(MENSCH)) {
+            continue;
+        }
+        // (die Freigabe kann inzwischen abgelaufen sein; der Zeitgeber bringt die Box dann zurück)
+        if !crate::entwickler::testet(&s.config) {
+            continue;
+        }
+        s.stopp.store(false, Ordering::Relaxed);
+        let mut saat = [0u8; 4];
+        let _ = getrandom::fill(&mut saat);
+        let p = s.pruefer(&auth, u32::from_le_bytes(saat));
+        if !p.eltern.anmelden().await {
+            log::warn!("Poweruser: Die Eltern-Seite antwortet nicht");
+            fehlschlaege += 1;
+            if fehlschlaege == 1 {
+                s.melden(Test::SeitenLesen, TestErgebnis::Fehler, Some(line!()), 0);
+            }
+            naechste = Instant::now() + Duration::from_secs(300);
+            continue;
+        }
+        fehlschlaege = 0;
+        match auftrag {
+            Some(Auftrag::Test(t)) => {
+                p.inhalte_holen().await;
+                s.durchfuehren(&p, t, None).await;
+                p.aufraeumen().await;
+            }
+            _ => {
+                s.runde(&p).await;
+                naechste = Instant::now() + ABSTAND;
+            }
+        }
+        p.eltern.abmelden().await;
+        *s.laeuft.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+impl Steuer {
+    fn pruefer(&self, auth: &Auth, saat: u32) -> Pruefer {
+        Pruefer::new(self.config.clone(), self.shared.clone(), self.finger.clone(), eltern::Eltern::new(self.config.web.port, auth.clone()), saat)
+    }
+
+    fn stand_datei(&self) -> PathBuf {
+        self.config.data_dir.join("poweruser-stand.json")
+    }
+
+    fn stand_laden(&self) -> Stand {
+        std::fs::read_to_string(self.stand_datei()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    fn stand_speichern(&self, s: &Stand) {
+        let _ = write_atomic(&self.stand_datei(), &serde_json::to_vec(s).unwrap_or_default());
+    }
+
+    fn tageszeit(&self) -> bool {
+        use chrono::Timelike;
+        let h = chrono::Local::now().hour();
+        self.config.simulate || (self.von.load(Ordering::Relaxed)..self.bis.load(Ordering::Relaxed)).contains(&h)
+    }
+
+    fn melden(&self, test: Test, ergebnis: TestErgebnis, zeile: Option<u32>, ms: u64) {
+        log::info!("Poweruser: {test:?} {ergebnis:?}{}", zeile.map(|z| format!(" (Zeile {z})")).unwrap_or_default());
+        diagnose::ereignis(Ereignis::Test { test, ergebnis, zeile, ms });
+        let mut e = self.ergebnisse.lock().unwrap_or_else(|e| e.into_inner());
+        e.retain(|z| z.test != test);
+        e.push(Zeile { test, ergebnis, zeile, ms });
+    }
+
+    /// Ein Test, bei einem Fehler ein zweites Mal: So ist „immer kaputt“ von „manchmal“ zu unterscheiden
+    async fn durchfuehren(&self, p: &Pruefer, test: Test, neustart: Option<(String, u64)>) -> TestErgebnis {
+        *self.laeuft.lock().unwrap_or_else(|e| e.into_inner()) = Some(test);
+        let mut stand = self.stand_laden();
+        stand.laeuft = Some(test);
+        self.stand_speichern(&stand);
+        diagnose::ereignis(Ereignis::TestStart { test });
+        let t0 = Instant::now();
+        let mut erste: Option<u32> = None;
+        let mut ergebnis = TestErgebnis::Fehler;
+        for versuch in 1..=2 {
+            p.grundstellung().await;
+            let lauf = async {
+                match &neustart {
+                    Some((id, stelle)) => p.nach_neustart(id, *stelle).await,
+                    None => p.pruefen(test).await,
+                }
+            };
+            let r = tokio::time::timeout(HOECHSTENS, lauf).await.unwrap_or(Err(Aus::Fehler(0)));
+            match r {
+                Ok(()) => {
+                    ergebnis = if versuch == 1 { TestErgebnis::Ok } else { TestErgebnis::Wackelig };
+                    break;
+                }
+                Err(Aus::GehtNicht) => {
+                    // (nach einem Fehler nicht mehr prüfbar, z. B. Internet weg: Der Fehler zählt trotzdem als wackelig)
+                    ergebnis = if versuch == 1 { TestErgebnis::Uebersprungen } else { TestErgebnis::Wackelig };
+                    break;
+                }
+                Err(Aus::Fehler(zeile)) => {
+                    erste.get_or_insert(zeile);
+                }
+            }
+        }
+        self.melden(test, ergebnis, erste, t0.elapsed().as_millis() as u64);
+        stand.laeuft = None;
+        self.stand_speichern(&stand);
+        ergebnis
+    }
+
+    async fn runde(&self, p: &Pruefer) {
+        let mut stand = self.stand_laden();
+        stand.runde += 1;
+        self.stand_speichern(&stand);
+        self.runde.store(stand.runde, Ordering::Relaxed);
+        p.inhalte_holen().await;
+        let mut zahl = [0u32; 4];
+        for test in ALLE {
+            if self.stopp.load(Ordering::Relaxed) {
+                break;
+            }
+            // Ein Mensch an der Box hat Vorrang
+            while self.finger.mensch_vor(MENSCH) && !self.stopp.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            let r = if test == Test::Speicher { self.speicher() } else { self.durchfuehren(p, test, None).await };
+            match r {
+                TestErgebnis::Ok => zahl[0] += 1,
+                TestErgebnis::Fehler | TestErgebnis::Abgebrochen => zahl[1] += 1,
+                TestErgebnis::Wackelig => zahl[2] += 1,
+                TestErgebnis::Uebersprungen => zahl[3] += 1,
+            }
+        }
+        p.grundstellung().await;
+        let [ok, fehler, wackelig, uebersprungen] = zahl;
+        log::info!("Poweruser: Runde {} fertig: {ok} ok, {fehler} Fehler, {wackelig} wackelig, {uebersprungen} übersprungen", stand.runde);
+        diagnose::ereignis(Ereignis::TestRunde { runde: stand.runde, ok, fehler, wackelig, uebersprungen, saat: p.saat });
+        diagnose::schreiben();
+        // Zum Schluss mitten im Hören neu starten: Die Box muss an derselben Stelle weiterwissen
+        if !self.stopp.load(Ordering::Relaxed)
+            && !self.config.simulate
+            && let Some(merken) = p.vor_neustart().await
+        {
+            let mut stand = self.stand_laden();
+            stand.neustart = Some(merken);
+            self.stand_speichern(&stand);
+            p.eltern.steuern("restart_app", None, None).await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        } else {
+            p.aufraeumen().await;
+        }
+    }
+
+    /// Wächst das Programm von Runde zu Runde? (Vergleich mit dem Ende der ersten Runde seit dem Start)
+    fn speicher(&self) -> TestErgebnis {
+        let Some(kb) = std::fs::read_to_string("/proc/self/status").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("VmRSS:")?.split_whitespace().next()?.parse::<u64>().ok())) else {
+            self.melden(Test::Speicher, TestErgebnis::Uebersprungen, None, 0);
+            return TestErgebnis::Uebersprungen;
+        };
+        let erst = self.speicher_erst.load(Ordering::Relaxed);
+        if erst == 0 {
+            self.speicher_erst.store(kb, Ordering::Relaxed);
+        }
+        let (r, zeile) = if erst > 0 && kb > erst + 60 * 1024 { (TestErgebnis::Fehler, Some(line!())) } else { (TestErgebnis::Ok, None) };
+        self.melden(Test::Speicher, r, zeile, 0);
+        r
+    }
+
+    // ---------- Von außen (src/web/poweruser.rs) ----------
+
+    pub fn beauftragen(&self, a: Auftrag) {
+        *self.auftrag.lock().unwrap_or_else(|e| e.into_inner()) = Some(a);
+        self.wecker.notify_one();
+    }
+
+    pub fn anhalten(&self) {
+        self.stopp.store(true, Ordering::Relaxed);
+    }
+
+    pub fn stunden(&self, von: u32, bis: u32) {
+        self.von.store(von.min(24), Ordering::Relaxed);
+        self.bis.store(bis.min(24), Ordering::Relaxed);
+    }
+
+    pub fn uebersicht(&self) -> serde_json::Value {
+        serde_json::json!({
+            "runde": self.runde.load(Ordering::Relaxed),
+            "laeuft": *self.laeuft.lock().unwrap_or_else(|e| e.into_inner()),
+            "mensch": self.finger.mensch_vor(MENSCH),
+            "von": self.von.load(Ordering::Relaxed),
+            "bis": self.bis.load(Ordering::Relaxed),
+            "ergebnisse": *self.ergebnisse.lock().unwrap_or_else(|e| e.into_inner()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn testdaten_ohne_die_der_familie() {
+        let dir = std::env::temp_dir().join(format!("zepobox-poweruser-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // (die Bibliothek der Familie liegt hier außerhalb des Datenordners: Sie bleibt, wie sie ist)
+        let familie = std::env::temp_dir().join(format!("zepobox-familie-{}.json", std::process::id()));
+        std::fs::write(&familie, "familie").unwrap();
+        let mut config = Config { data_dir: dir.clone(), media_file: Some(familie.clone()), ..Config::default() };
+        nur_testordner(&mut config);
+        assert!([&config.media_file(), &config.spotify.search_file, &config.spotify.konto_file, &config.spotify.sync_file].iter().all(|p| p.starts_with(&dir)));
+        let mut alt = ParentSettings { button_hold: 4, volume_max: 90, theme: "erfunden".into(), idle_off_minutes: 30, ..ParentSettings::default() };
+        alt.led.pin = 25;
+        std::fs::write(dir.join("settings-vorher.json"), serde_json::to_vec(&alt).unwrap()).unwrap();
+        vorbereiten(&config).unwrap();
+        let neu: ParentSettings = serde_json::from_str(&std::fs::read_to_string(config.parent_settings_file()).unwrap()).unwrap();
+        // Lampe und Taster wie davor, sonst nichts; leise, geht nicht von selbst aus
+        assert_eq!((neu.led.pin, neu.button_hold), (25, 4));
+        assert_ne!(neu.theme, "erfunden");
+        assert!(neu.volume_max <= LAUT_MAX && neu.idle_off_minutes == 0 && neu.diagnose_senden);
+        assert!(!dir.join("settings-vorher.json").exists());
+        assert!(crate::setup::Setup::load(&config).done);
+        // nur einmal: Was die Tests ändern, bleibt nach einem Neustart
+        std::fs::write(config.media_file(), "x").unwrap();
+        vorbereiten(&config).unwrap();
+        assert_eq!(std::fs::read_to_string(config.media_file()).unwrap(), "x");
+        // ohne die Marke von poweruser.sh ist es keine Test-Box (die Daten könnten echt sein)
+        assert!(!crate::entwickler::testet(&config));
+        assert_eq!(std::fs::read_to_string(&familie).unwrap(), "familie");
+        let _ = std::fs::remove_file(familie);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

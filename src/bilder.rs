@@ -6,7 +6,7 @@
 //! und Update steht das passende Bild am Display und im Bildspeicher, damit es auch bleibt, wenn das Programm endet.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use resvg::{tiny_skia, usvg};
 
@@ -25,11 +25,13 @@ const SZENEN: &[(&str, &str)] = szenen!(
     "nordpol", "pirat", "regen", "spielplatz", "stadt", "strand", "suess", "wueste", "zauberwald", "zirkus",
 );
 
-static SCHRIFT: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
-    let mut db = usvg::fontdb::Database::new();
-    db.load_font_data(include_bytes!("../ui/assets/fonts/Fredoka-Variable.ttf").to_vec());
-    db.set_sans_serif_family("Fredoka");
-    Arc::new(db)
+static SCHRIFT: LazyLock<usvg::FontdbResolver> = LazyLock::new(|| {
+    usvg::FontdbResolver::new(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../ui/assets/fonts/Fredoka-Variable.ttf").to_vec());
+        db.set_sans_serif_family("Fredoka");
+        db
+    })
 });
 
 /// Wann das Bild zu sehen ist
@@ -135,14 +137,19 @@ fn xml(text: &str) -> String {
         .collect()
 }
 
-fn optionen() -> usvg::Options<'static> {
-    usvg::Options { fontdb: SCHRIFT.clone(), font_family: "Fredoka".into(), ..Default::default() }
+fn optionen() -> usvg::Options {
+    usvg::Options { font_family: "Fredoka".into(), ..Default::default() }
+}
+
+/// Die eigene Schrift (Fredoka) für Texte in den Bildern
+fn quellen() -> usvg::Resolvers<'static> {
+    usvg::Resolvers { font: &*SCHRIFT, ..Default::default() }
 }
 
 /// Breite eines Textes bei Schriftgröße 100
 fn textbreite(text: &str) -> f32 {
     let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><text x="0" y="100" font-size="100" font-weight="600">{}</text></svg>"#, xml(text));
-    usvg::Tree::from_str(&svg, &optionen()).map(|t| t.root().abs_bounding_box().width()).unwrap_or(0.0).max(1.0)
+    usvg::Tree::from_str(&svg, &optionen(), &quellen()).ok().and_then(|t| t.root().abs_bounding_box()).map(|b| b.width()).unwrap_or(0.0).max(1.0)
 }
 
 /// Eine Zeile, mittig bei x, so groß wie gewünscht, aber nie breiter als erlaubt
@@ -198,7 +205,7 @@ pub fn malen(szene: &str, foto: Option<&[u8]>, name: &str, anlass: Anlass, breit
             (fassung(datei, anlass.fassung()).replace("<!--text-->", &beschriftung(&k, name, anlass)), k.grund.to_string())
         }
     };
-    let baum = match usvg::Tree::from_str(&svg, &optionen()) {
+    let baum = match usvg::Tree::from_str(&svg, &optionen(), &quellen()) {
         Ok(b) => b,
         Err(e) => {
             log::warn!("Bild {szene}: {e}");
@@ -466,7 +473,7 @@ mod tests {
             for art in ["start", "wartung", "tschuess"] {
                 let s = fassung(svg, art);
                 assert!(s.len() < svg.len() && !s.contains("<!--/-->"), "{id} {art}");
-                usvg::Tree::from_str(&s, &optionen()).unwrap_or_else(|e| panic!("{id} {art}: {e}"));
+                usvg::Tree::from_str(&s, &optionen(), &quellen()).unwrap_or_else(|e| panic!("{id} {art}: {e}"));
             }
         }
         let leer = malen("mond", None, " ", Anlass::Start, 400, 240).unwrap();

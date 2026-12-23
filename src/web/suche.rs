@@ -36,17 +36,33 @@ pub async fn get_suche(State(web): Ctx, headers: HeaderMap) -> Response {
 }
 
 /// Die Schalter der Suche (die übrigen Einstellungen bleiben, wie sie sind)
-pub async fn set_settings(State(web): Ctx, headers: HeaderMap, Json(s): Json<crate::config::SearchConfig>) -> Response {
+/// Such-Einstellungen ändern: nur die Änderung, eingearbeitet in den aktuellen Stand (wie `put_settings`)
+pub async fn set_settings(State(web): Ctx, headers: HeaderMap, Json(change): Json<Value>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
-    let mut config = web.config.clone();
-    config.apply_parent_settings();
-    config.search = s.clamped();
-    let all = ParentSettings::from_config(&config).clamped();
-    if let Err(e) = state::write_atomic(&web.config.parent_settings_file(), &serde_json::to_vec_pretty(&all).unwrap_or_default()) {
-        return internal(e);
+    if !change.is_object() {
+        return bad("Ungültige Einstellungen");
     }
+    let all = {
+        let _sperre = super::EINSTELLUNGEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut config = web.config.clone();
+        config.apply_parent_settings();
+        let mut stand = serde_json::to_value(&config.search).unwrap_or_default();
+        super::einarbeiten(&mut stand, change);
+        config.search = match serde_json::from_value::<crate::config::SearchConfig>(stand) {
+            Ok(s) => s.clamped(),
+            Err(e) => {
+                log::info!("Such-Einstellungen: {e}");
+                return bad("Ungültige Einstellungen");
+            }
+        };
+        let all = ParentSettings::from_config(&config).clamped();
+        if let Err(e) = state::write_atomic(&web.config.parent_settings_file(), &serde_json::to_vec_pretty(&all).unwrap_or_default()) {
+            return internal(e);
+        }
+        all
+    };
     let _ = web.remote.send(Remote::Reload);
     let konto = crate::spotify_konto::load(&web.config.spotify.konto_file);
     Json(json!({ "settings": all.search, "missing": konto.is_some_and(|k| crate::spotify_konto::missing(&k, &all.search)) })).into_response()

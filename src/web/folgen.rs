@@ -119,6 +119,17 @@ pub async fn aktion(State(web): Ctx, headers: HeaderMap, Json(b): Json<FolgenBod
     Json(json!({ "offline": offline.status(Some(&item.source.ident())) })).into_response()
 }
 
+/// Geschützte Folgen löschen (lagen da, als die Liste unlesbar war; sie gehören zu keiner Sendung mehr)
+pub async fn geschuetzte_loeschen(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    match web.suche.offline.geschuetzte_loeschen() {
+        Ok(_) => Json(web.suche.offline.status(None)).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
 /// Was insgesamt auf der Karte liegt (Zustand der Box)
 pub async fn offline(State(web): Ctx, headers: HeaderMap) -> Response {
     match guard(&web, &headers, false) {

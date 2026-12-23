@@ -148,6 +148,13 @@ if [ -f "${ARBEIT}/inhalt/system-update.sh" ]; then
 	install -m 0755 "${ARBEIT}/inhalt/system-update.sh" /opt/zepobox/system-update.sh
 	install -m 0644 "${ARBEIT}/inhalt/zepobox-system-update.service" /etc/systemd/system/zepobox-system-update.service
 fi
+if [ -f "${ARBEIT}/inhalt/poweruser.sh" ]; then
+	# (Testmodus des Entwicklers: Der Dienst tut nur mit einer von ihm unterschriebenen Freigabe etwas. Der Zeitgeber
+	# wird hier nicht eingeschaltet, das macht poweruser.sh selbst)
+	install -m 0755 "${ARBEIT}/inhalt/poweruser.sh" /opt/zepobox/poweruser.sh
+	install -m 0644 "${ARBEIT}/inhalt/zepobox-poweruser.service" "${ARBEIT}/inhalt/zepobox-poweruser.timer" /etc/systemd/system/
+fi
+if [ -f "${ARBEIT}/inhalt/POWERUSER" ]; then install -m 0644 "${ARBEIT}/inhalt/POWERUSER" /opt/zepobox/POWERUSER; else rm -f /opt/zepobox/POWERUSER; fi
 if [ -f "${ARBEIT}/inhalt/VERSION" ]; then install -m 0644 "${ARBEIT}/inhalt/VERSION" /opt/zepobox/VERSION; fi
 # Woher diese Version kommt (steht im Paket: „dev“, „stabil v1.0“ oder „tag dev-2026-12-23“)
 if [ -f "${ARBEIT}/inhalt/KANAL" ]; then install -m 0644 "${ARBEIT}/inhalt/KANAL" /opt/zepobox/KANAL; fi
@@ -184,9 +191,11 @@ polkit.addRule(function (action, subject) {
 	if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0) {
 		return polkit.Result.YES;
 	}
-	// Das Update der ZePoBox, das des Betriebssystems und die Lampe im Schalter (nur diese Dienste, nur starten)
+	// Das Update der ZePoBox, das des Betriebssystems, die Lampe im Schalter und der Testmodus des Entwicklers
+	// (nur diese Dienste, nur starten; der Testmodus prüft selbst, ob er freigegeben ist)
 	if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("verb") == "start" &&
-		(action.lookup("unit") == "zepobox-update.service" || action.lookup("unit") == "zepobox-system-update.service" || action.lookup("unit") == "zepobox-led.service")) {
+		(action.lookup("unit") == "zepobox-update.service" || action.lookup("unit") == "zepobox-system-update.service" || action.lookup("unit") == "zepobox-led.service" ||
+		action.lookup("unit") == "zepobox-poweruser.service")) {
 		return polkit.Result.YES;
 	}
 	return polkit.Result.NOT_HANDLED;

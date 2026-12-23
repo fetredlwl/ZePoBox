@@ -88,6 +88,10 @@ Beispiele für Ereignisse (Auswahl, vollständige Liste im Code):
 
 **Nicht erfasst:** Uhrzeiten, Datum, Titel, Kachel-Nummer, Lautstärke, Spielzeit-Regeln, wer bedient hat.
 
+**Poweruser-Modus (seit Format 3, nur die Box des Entwicklers):** `TEST_START`, `TEST` (welcher Test aus fester Liste,
+Ergebnis, Zeile im Quellcode, Dauer) und `TEST_RUNDE` (Zähler). Im Kopf steht dann `poweruser: true`; die Auswertung
+trennt diese Box damit von den anderen. Konzept: [poweruser-konzept.md](poweruser-konzept.md).
+
 ### 2.2 Zustand (Schnappschuss)
 
 Alle 10 s misst die Box einige Werte und hängt sie **an jeden Befund** an (Abschnitt 3). Damit sieht man bei jedem

@@ -31,6 +31,9 @@ use crate::state::{self, State as BoxState};
 
 mod backup;
 mod bilder;
+mod entwickler;
+#[cfg(feature = "poweruser")]
+mod poweruser;
 mod folgen;
 mod mehr;
 mod suche;
@@ -283,7 +286,18 @@ async fn control(State(web): Ctx, headers: HeaderMap, Json(b): Json<ControlBody>
         "volume" => Remote::Volume(b.value.unwrap_or(0).clamp(0, 100) as u8),
         "sleep" => Remote::Sleep(b.value.unwrap_or(0).clamp(0, 600) as u32),
         "play" => match b.id {
-            Some(id) if valid_id(&id) => Remote::Play(id),
+            Some(id) if valid_id(&id) => {
+                // mit Antwort: die Seite meldet nur „Läuft auf der Box“, wenn wirklich etwas startet
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                if web.remote.send(Remote::PlayAnswer(id, tx)).is_err() {
+                    return internal("Kern antwortet nicht");
+                }
+                return match tokio::time::timeout(Duration::from_secs(5), rx).await {
+                    Ok(Ok(Ok(()))) => ok(),
+                    Ok(Ok(Err(e))) => fail(StatusCode::CONFLICT, &e),
+                    _ => internal("Kern antwortet nicht"),
+                };
+            }
             _ => return bad("Unbekannter Eintrag"),
         },
         "reboot" => Remote::Power(true),
@@ -538,15 +552,22 @@ pub fn spotify_uri_from(link: &str) -> Option<String> {
 }
 
 /// ARD-Audiothek-Link → Nummer der Sendung (`…/sendung/name/12345678/`)
+/// Sendung hinter einem Link von ARD Sounds (früher ARD Audiothek): Sendungsnummer oder Kennung „urn:ard:show:…“.
+/// Nur diese beiden Adressen und ihre Unterdomains (nicht etwa „xardaudiothek.de“).
 pub fn ard_show_from(link: &str) -> Option<String> {
-    let url = reqwest::Url::parse(link).ok()?;
-    if !url.host_str()?.ends_with("ardaudiothek.de") {
+    let url = reqwest::Url::parse(link.trim()).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    if url.scheme() != "https" || !["ardaudiothek.de", "ardsounds.de"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}"))) {
         return None;
     }
     let parts: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
     let at = parts.iter().position(|p| *p == "sendung")?;
     let id = parts.get(at + 2).or(parts.get(at + 1))?;
-    (id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| id.to_string())
+    let id = id.replace("%3A", ":").replace("%3a", ":");
+    if crate::episodes::ard_urn(&id) {
+        return Some(id);
+    }
+    (id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(id)
 }
 
 /// Kachel „Spotify-Suche“: Gibt es zu dem Suchbegriff überhaupt Alben?
@@ -578,12 +599,17 @@ async fn resolve_link(web: &Web, link: &str) -> Result<Value, String> {
         }));
     }
     if let Some(show) = ard_show_from(link) {
+        let show = if crate::episodes::ard_urn(&show) {
+            crate::episodes::ard_id_from_urn(&web.http, &show).await.map_err(|_| "Diese Sendung kennt ARD Sounds nicht.".to_string())?
+        } else {
+            show
+        };
         let found = crate::episodes::load_ard(&web.http, &show, &web.config.cache_dir).await.map_err(|_| "Diese ARD-Sendung lässt sich nicht laden.".to_string())?;
         let cover = if found.image.starts_with("https://") { found.image.clone() } else { String::new() };
         return Ok(json!({ "title": found.title, "cover": cover, "category": "other", "source": { "kind": "ard", "show": show } }));
     }
     if !is_web_url(link) {
-        return Err("Bitte einen Link einfügen (Spotify, ARD Audiothek, Podcast-Feed oder Radio-Stream).".into());
+        return Err("Bitte einen Link einfügen (Spotify, ARD Sounds (früher Audiothek), Podcast-Feed oder Radio-Stream).".into());
     }
     // Podcast-Feed oder Radio-Stream? Nur die Kopfzeilen lesen (ein Stream endet nie)
     let res = web.http.get(link).timeout(Duration::from_secs(10)).send().await.map_err(|_| "Der Link ist nicht erreichbar.".to_string())?;
@@ -611,19 +637,61 @@ async fn get_settings(State(web): Ctx, headers: HeaderMap) -> Response {
     Json(ParentSettings::from_config(&config)).into_response()
 }
 
-async fn put_settings(State(web): Ctx, headers: HeaderMap, Json(s): Json<ParentSettings>) -> Response {
+/// Nur die geänderten Felder kommen an und werden unter einer Sperre in den aktuellen Stand eingearbeitet: Zwei
+/// Handys, die gleichzeitig verschiedene Seiten offen haben, überschreiben sich so nichts.
+async fn put_settings(State(web): Ctx, headers: HeaderMap, Json(change): Json<Value>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
-    let s = s.clamped();
-    let text = serde_json::to_vec_pretty(&s).unwrap_or_default();
-    if let Err(e) = state::write_atomic(&web.config.parent_settings_file(), &text) {
-        return internal(e);
+    if !change.is_object() {
+        return bad("Ungültige Einstellungen");
     }
+    let s = {
+        let _sperre = EINSTELLUNGEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut config = web.config.clone();
+        config.apply_parent_settings();
+        let mut stand = serde_json::to_value(ParentSettings::from_config(&config)).unwrap_or_default();
+        einarbeiten(&mut stand, change);
+        let s = match serde_json::from_value::<ParentSettings>(stand) {
+            Ok(s) => s.clamped(),
+            Err(e) => {
+                log::info!("Einstellungen: {e}");
+                return bad("Ungültige Einstellungen");
+            }
+        };
+        let text = serde_json::to_vec_pretty(&s).unwrap_or_default();
+        if let Err(e) = state::write_atomic(&web.config.parent_settings_file(), &text) {
+            return internal(e);
+        }
+        s
+    };
     crate::diagnose::senden_einstellen(s.diagnose_senden);
     let _ = web.remote.send(Remote::Reload);
     Json(s).into_response()
 }
+
+/// Änderung in einen JSON-Stand einarbeiten: Objekte Feld für Feld, alles andere (Zahlen, Listen, null) ersetzt
+pub(super) fn einarbeiten(stand: &mut Value, change: Value) {
+    match (stand, change) {
+        (Value::Object(stand), Value::Object(change)) => {
+            for (k, v) in change {
+                einarbeiten(stand.entry(k).or_insert(Value::Null), v);
+            }
+        }
+        // Einzelne Stellen einer Liste ({"1": 33}: der Dienstag), damit zwei Handys verschiedene Tage ändern können
+        (Value::Array(stand), Value::Object(change)) if change.keys().all(|k| k.parse::<usize>().is_ok_and(|i| i < stand.len())) => {
+            for (k, v) in change {
+                if let Ok(i) = k.parse::<usize>() {
+                    einarbeiten(&mut stand[i], v);
+                }
+            }
+        }
+        (stand, change) => *stand = change,
+    }
+}
+
+/// Eine Sperre für alle, die die Einstellungen der Eltern (eine Datei) lesen, ändern und schreiben
+pub(super) static EINSTELLUNGEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Diagnose: Ampel, Befunde der letzten 7 Tage, Einstellung „Fehlerberichte senden“
 async fn get_diagnose(State(web): Ctx, headers: HeaderMap) -> Response {
@@ -1225,7 +1293,7 @@ async fn bt_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<BtBody>) -
                 Err(e) => internal(e),
             };
         }
-        "pair" => web.bt.pair(&b.mac).await,
+        "pair" => web.bt.pair(&b.mac).await.map(|_| ()),
         "remove" => web.bt.remove(&b.mac).await,
         "connect" => web.bt.connect(&b.mac).await,
         "disconnect" => web.bt.disconnect(&b.mac).await,
@@ -1278,11 +1346,35 @@ async fn get_info(State(web): Ctx, headers: HeaderMap) -> Response {
     .into_response()
 }
 
-async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
+/// Wie das letzte Update ausging (Wort aus update.sh) und wann (Sekunden der Box; 0 = noch keins)
+fn update_result() -> (String, u64) {
+    let datei = std::path::Path::new("/opt/zepobox/update-ergebnis");
+    let zeit = std::fs::metadata(datei)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    (std::fs::read_to_string(datei).unwrap_or_default().trim().to_string(), zeit)
+}
+
+#[derive(Deserialize, Default)]
+struct UpdateQuery {
+    /// Nur nachsehen, ob das laufende Update fertig ist (ohne GitHub zu fragen)
+    #[serde(default)]
+    stand: Option<String>,
+}
+
+async fn get_update(State(web): Ctx, headers: HeaderMap, query: axum::extract::Query<UpdateQuery>) -> Response {
     if let Err(r) = guard(&web, &headers, false) {
         return r;
     }
     let installed = installed_version();
+    let (ergebnis, ergebnis_zeit) = update_result();
+    if query.stand.is_some() {
+        return Json(json!({ "installed": installed, "result": ergebnis, "result_time": ergebnis_zeit })).into_response();
+    }
+    // (im Poweruser-Modus führt das Update zurück; dafür braucht es kein Internet)
+    let testmodus = self::entwickler::testmodus();
     let (eigener, nur_stabil) = (crate::kanal::eigener(), crate::kanal::nur_stabil());
     let found = crate::kanal::auf_github(&web.http, crate::kanal::FRISCH).await;
     let reachable = found.is_ok();
@@ -1304,7 +1396,8 @@ async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
         "latest": latest,
         "latest_name": own.map(|v| v.name.as_str()).unwrap_or_default(),
         "published": published,
-        "available": !latest.is_empty() && latest != installed,
+        "available": testmodus || (!latest.is_empty() && latest != installed),
+        "testmodus": testmodus,
         "reachable": reachable,
         // (GitHub bremst: Sekunden seit 1970, ab dann geht es wieder; 0: nicht gebremst)
         "blocked_until": blocked_until,
@@ -1312,6 +1405,8 @@ async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
         "broken": !latest.is_empty() && broken_version() == latest,
         "broken_version": broken_version(),
         "channels": kanaele,
+        "result": ergebnis,
+        "result_time": ergebnis_zeit,
     }))
     .into_response()
 }
@@ -1332,7 +1427,8 @@ async fn start_update(State(web): Ctx, headers: HeaderMap, Json(b): Json<UpdateB
     let Some(wahl) = crate::kanal::Wahl::lesen(&b.channel, &b.name) else {
         return bad("Diese Version gibt es nicht.");
     };
-    if crate::kanal::nur_stabil() && wahl.kanal != crate::kanal::Kanal::Stabil {
+    // (im Poweruser-Modus holt das Update nichts, es führt zurück)
+    if !self::entwickler::testmodus() && crate::kanal::nur_stabil() && wahl.kanal != crate::kanal::Kanal::Stabil {
         return bad("Diese Box nimmt nur stabile Versionen.");
     }
     if web.config.simulate {
@@ -1577,10 +1673,27 @@ async fn playtime_send(web: &Web, cmd: PlaytimeCmd) -> Response {
     }
 }
 
-async fn put_playtime(State(web): Ctx, headers: HeaderMap, Json(rules): Json<crate::playtime::Rules>) -> Response {
+/// Spielzeit-Regeln ändern: Die Seite schickt nur, was sich geändert hat; es kommt in den aktuellen Stand (zwei Handys
+/// überschreiben sich so nicht). Ein ganzes Regelwerk geht weiter.
+async fn put_playtime(State(web): Ctx, headers: HeaderMap, Json(change): Json<Value>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
+    if !change.is_object() {
+        return bad("Ungültige Regeln");
+    }
+    // (bis der Kern gespeichert hat: sonst arbeitet ein zweites Handy in einen veralteten Stand ein)
+    static SPERRE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _sperre = SPERRE.lock().await;
+    let mut stand = serde_json::to_value(crate::playtime::Rules::load(&web.config.playtime_file())).unwrap_or_default();
+    einarbeiten(&mut stand, change);
+    let rules = match serde_json::from_value::<crate::playtime::Rules>(stand) {
+        Ok(r) => r,
+        Err(e) => {
+            log::info!("Spielzeit-Regeln: {e}");
+            return bad("Ungültige Regeln");
+        }
+    };
     match rules.checked() {
         Ok(rules) => playtime_send(&web, PlaytimeCmd::Rules(Box::new(rules))).await,
         Err(e) => bad(&e),
@@ -1757,6 +1870,10 @@ pub fn local_peer(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// Adressen unter /api, die ohne Anmeldung gehen: Anmelden selbst, der Stand der Anmeldung und das Zertifikat der Box
+/// (ein neues Gerät braucht es, bevor es sich anmelden kann). Home Assistant (/api/ha/v1) prüft sein eigenes Token.
+const OFFEN: &[&str] = &["/api/session", "/api/login/link", "/api/login/password", "/api/login/code", "/api/tls/ca.crt"];
+
 async fn protect(State(web): Ctx, req: Request, next: Next) -> Response {
     if let Some(ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<SocketAddr>>()
         && !local_peer(peer.ip())
@@ -1783,6 +1900,18 @@ async fn protect(State(web): Ctx, req: Request, next: Next) -> Response {
             Err(_) => bad("Ungültige Adresse"),
         };
     }
+    // Anmeldung und CSRF-Token schon hier, vor dem Lesen des Inhalts: So antwortet jede Adresse gleich (401/403),
+    // auch eine, deren Inhalt nicht passt. Die Prüfung in den Adressen selbst (guard) bleibt als zweite Sicherung.
+    if api && !OFFEN.contains(&path) && !path.starts_with("/api/ha/v1") {
+        let Some(token) = session_token(&web, req.headers()) else {
+            return fail(StatusCode::UNAUTHORIZED, "Bitte anmelden.");
+        };
+        let liest = matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
+        let gesendet = req.headers().get("x-csrf").and_then(|v| v.to_str().ok()).unwrap_or_default();
+        if !liest && !auth::same(gesendet, &auth::csrf_of(&token)) {
+            return fail(StatusCode::FORBIDDEN, "Bitte die Seite neu laden.");
+        }
+    }
     // (über http prüft die Seite, ob dieses Gerät der Box schon über https vertraut)
     let link = web.https.settings().link_host;
     let also = [name, link].iter().filter(|n| crate::https::valid_name(n)).map(|n| format!(" {}", web.https.https_url(n))).collect::<String>();
@@ -1806,7 +1935,10 @@ async fn protect(State(web): Ctx, req: Request, next: Next) -> Response {
 }
 
 pub fn router(web: Arc<Web>) -> Router {
-    Router::new()
+    let router = Router::new();
+    #[cfg(feature = "poweruser")]
+    let router = router.route("/api/poweruser", get(poweruser::stand).post(poweruser::befehl));
+    router
         .route("/", get(index_html))
         .route("/app.js", get(app_js))
         .route("/icons.js", get(icons_js))
@@ -1840,7 +1972,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/media/resolve", post(resolve))
         .route("/api/episodes", get(folgen::liste).post(folgen::aktion))
         .route("/api/episodes/probe", post(folgen::probe))
-        .route("/api/offline", get(folgen::offline))
+        .route("/api/offline", get(folgen::offline).delete(folgen::geschuetzte_loeschen))
         .route("/api/media/import-mupibox", post(import_mupibox))
         .route("/api/setup", get(get_setup))
         .route("/api/setup/done", post(setup_done))
@@ -1876,6 +2008,8 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/info", get(get_info))
         .route("/api/name", post(set_name))
         .route("/api/update", get(get_update).post(start_update))
+        .route("/api/entwickler/anfrage", post(entwickler::stand))
+        .route("/api/entwickler/freigabe", post(entwickler::einschalten))
         .route("/api/system-update", get(get_system_update).post(start_system_update))
         .route("/api/logs", get(mehr::get_logs).post(mehr::set_debug))
         .route("/api/speech", get(mehr::get_speech).post(mehr::try_speech))
@@ -1928,6 +2062,15 @@ pub async fn serve(web: Arc<Web>, port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn einstellungen_werden_eingearbeitet() {
+        // Handy A hat den Hörschutz gesenkt, Handy B schickt nur seine Abschaltzeit und einen Display-Schalter
+        let mut stand = json!({ "volume_max": 55, "idle_off_minutes": 30, "display": { "player_back": "stop", "auto_read": false } });
+        super::einarbeiten(&mut stand, json!({ "idle_off_minutes": 15, "display": { "auto_read": true }, "volume_bt_max": null }));
+        assert_eq!(stand, json!({ "volume_max": 55, "idle_off_minutes": 15, "display": { "player_back": "stop", "auto_read": true }, "volume_bt_max": null }));
+    }
+
 
     fn item(source: Source) -> MediaItem {
         MediaItem { id: "a1".into(), artist: String::new(), title: "Titel".into(), category: "audiobook".into(), cover: String::new(), options: Default::default(), source, sync: String::new(), kid: None }
@@ -1999,6 +2142,14 @@ mod tests {
         assert_eq!(spotify_uri_from("spotify:show:abc123").as_deref(), Some("spotify:show:abc123"));
         assert_eq!(ard_show_from("https://www.ardaudiothek.de/sendung/beispiel-sendung/12345678/").as_deref(), Some("12345678"));
         assert_eq!(ard_show_from("https://example.org/sendung/x/1/"), None);
+        // ARD Sounds (neuer Name), Kennung als urn, fremde Namen mit „ardaudiothek.de“ am Ende
+        assert_eq!(ard_show_from("https://www.ardsounds.de/sendung/beispiel-sendung/12345678/").as_deref(), Some("12345678"));
+        assert_eq!(
+            ard_show_from("https://www.ardsounds.de/sendung/beispiel-sendung/urn:ard:show:0123456789abcdef/").as_deref(),
+            Some("urn:ard:show:0123456789abcdef")
+        );
+        assert_eq!(ard_show_from("https://xardaudiothek.de/sendung/x/12345678/"), None);
+        assert_eq!(ard_show_from("https://ardsounds.de.example.org/sendung/x/12345678/"), None);
     }
 
     #[test]
@@ -2076,11 +2227,55 @@ mod tests {
         (status, headers, String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// Ersatz für den Kern: bestätigt Spielzeit-Befehle (das Einspielen wartet darauf), alles andere kommt weiter in
+    /// `b.remote` an (in derselben Reihenfolge)
+    fn kern_bestaetigt(b: &mut Box_) {
+        let (tx, neu) = tokio::sync::mpsc::unbounded_channel();
+        let mut alt = std::mem::replace(&mut b.remote, neu);
+        tokio::spawn(async move {
+            while let Some(r) = alt.recv().await {
+                match r {
+                    Remote::Playtime(_, reply) => {
+                        let _ = reply.send(Ok(()));
+                    }
+                    r => {
+                        let _ = tx.send(r);
+                    }
+                }
+            }
+        });
+    }
+
     /// Angemeldet: Sitzung und CSRF-Token
     fn log_in(b: &Box_) -> (String, String) {
         let session = b.auth.redeem(&b.auth.magic_link()).unwrap();
         let csrf = auth::csrf_of(&session);
         (session, csrf)
+    }
+
+    /// Der Poweruser-Modus lässt sich ohne die Unterschrift des Entwicklers nicht einschalten, auch nicht angemeldet
+    #[tokio::test]
+    async fn poweruser_nur_mit_freigabe() {
+        let mut b = test_box("poweruser");
+        let (session, csrf) = log_in(&b);
+        let gefaelscht = |zahl: &str| format!(r#"{{"kennung":"{}","zahl":"{zahl}","von":1,"bis":9999999999,"signatur":"{}"}}"#, "a".repeat(32), "0".repeat(128));
+        for (pfad, body) in [("/api/entwickler/anfrage", "{}".to_string()), ("/api/entwickler/freigabe", gefaelscht("x"))] {
+            assert_eq!(send(&b, req("POST", pfad, None, None, Some(&body))).await.0, StatusCode::UNAUTHORIZED, "{pfad}");
+            assert_eq!(send(&b, req("POST", pfad, Some(&session), None, Some(&body))).await.0, StatusCode::FORBIDDEN, "{pfad}");
+        }
+        // auch mit einer echten Zahl der Box zählt nur die Unterschrift
+        let zahl = crate::entwickler::neue_zahl();
+        for body in [gefaelscht(&zahl), gefaelscht("0"), "{}".into(), r#"{"kennung":"","zahl":"","von":0,"bis":0,"signatur":"","dazu":1}"#.into()] {
+            let status = send(&b, req("POST", "/api/entwickler/freigabe", Some(&session), Some(&csrf), Some(&body))).await.0;
+            assert!(status.is_client_error(), "{status} {body}");
+        }
+        assert!(!entwickler::freigabe_datei(&b.web.config).exists());
+        assert!(b.remote.try_recv().is_err());
+        // im normalen Paket gibt es die Steuerung des Tests gar nicht
+        if cfg!(not(feature = "poweruser")) {
+            assert_eq!(send(&b, req("GET", "/api/poweruser", Some(&session), None, None)).await.0, StatusCode::NOT_FOUND);
+        }
+        let _ = std::fs::remove_dir_all(&b.dir);
     }
 
     #[test]
@@ -2133,7 +2328,8 @@ mod tests {
 
     #[tokio::test]
     async fn speech_covers_devices_and_reset() {
-        let b = test_box("mehr");
+        let mut b = test_box("mehr");
+        kern_bestaetigt(&mut b);
         let (session, csrf) = log_in(&b);
         let get = |path: &str| req("GET", path, Some(&session), None, None);
         let post = |path: &str, body: &str| req("POST", path, Some(&session), Some(&csrf), Some(body));
@@ -2202,6 +2398,138 @@ mod tests {
         assert_eq!(send(&b, post("/api/reset", r#"{"what":"settings"}"#)).await.0, StatusCode::OK);
         let v: Value = serde_json::from_str(&send(&b, get("/api/settings")).await.2).unwrap();
         assert_eq!((&v["volume_max"], &v["display"]["scrollbar"], &v["diagnose_gefragt"]), (&json!(70), &json!("standard"), &json!(true)));
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Alle Adressen aus `router()` mit ihren Methoden (aus dem Quelltext gelesen: eine neue Adresse ist so von selbst
+    /// im Schutz-Test dabei)
+    fn alle_adressen() -> Vec<(String, String)> {
+        let quelle = include_str!("web.rs");
+        let start = quelle.find("pub fn router(").expect("router()");
+        let ende = start + quelle[start..].find("\n}\n").expect("Ende von router()");
+        let mut alle = Vec::new();
+        for zeile in quelle[start..ende].lines() {
+            let Some(rest) = zeile.trim().strip_prefix(".route(\"") else { continue };
+            let Some((pfad, aufruf)) = rest.split_once('"') else { continue };
+            // ({id}, {name}, {*rest}: irgendein Wert)
+            let pfad: String = pfad.split('/').map(|t| if t.starts_with('{') { "x" } else { t }).collect::<Vec<_>>().join("/");
+            for (wort, methode) in [("get(", "GET"), ("post(", "POST"), ("put(", "PUT"), ("delete(", "DELETE"), ("any(", "POST")] {
+                let treffer = aufruf.match_indices(wort).any(|(i, _)| i == 0 || !aufruf.as_bytes()[i - 1].is_ascii_alphanumeric() && aufruf.as_bytes()[i - 1] != b'_');
+                if treffer {
+                    alle.push((methode.to_string(), pfad.clone()));
+                }
+            }
+        }
+        alle
+    }
+
+    /// Grundsatz 3 im Testkonzept: Jede Adresse unter /api sagt ohne Anmeldung 401, jede ändernde ohne CSRF-Token 403
+    /// und mit unlesbarem Inhalt 400 – außer den wenigen, die ausdrücklich offen sind (mit Grund)
+    #[tokio::test]
+    async fn jede_adresse_ist_geschuetzt() {
+        let b = test_box("adressen");
+        let alle = alle_adressen();
+        assert!(alle.len() > 90, "Adressen nicht gefunden: {}", alle.len());
+        let mut falsch = Vec::new();
+        // (lesen keinen Inhalt: ein unlesbarer stört sie nicht)
+        let ohne_inhalt = ["/api/logout", "/api/logout-others", "/api/setup/done", "/api/spotify/konto/end", "/api/wifi/restart", "/api/update", "/api/system-update", "/api/bilder-foto", "/api/ha/pairing", "/api/ha/clients/x", "/api/offline", "/api/entwickler/anfrage"];
+        let geprueft = |p: &str| p.starts_with("/api/") && !OFFEN.contains(&p) && !p.starts_with("/api/ha/v1");
+        for (methode, pfad) in alle.iter().filter(|(_, p)| geprueft(p)) {
+            let ohne = send(&b, req(methode, pfad, None, None, None)).await.0;
+            if ohne != StatusCode::UNAUTHORIZED {
+                falsch.push(format!("{methode} {pfad} ohne Anmeldung: {ohne}"));
+            }
+            if methode != "GET" {
+                let (session, csrf) = log_in(&b);
+                let ohne_csrf = send(&b, req(methode, pfad, Some(&session), None, Some("{}"))).await.0;
+                if ohne_csrf != StatusCode::FORBIDDEN {
+                    falsch.push(format!("{methode} {pfad} ohne CSRF: {ohne_csrf}"));
+                }
+                let kaputt = send(&b, req(methode, pfad, Some(&session), Some(&csrf), Some("{kaputt"))).await.0;
+                if kaputt != StatusCode::BAD_REQUEST && !ohne_inhalt.contains(&pfad.as_str()) {
+                    falsch.push(format!("{methode} {pfad} unlesbar: {kaputt}"));
+                }
+            }
+        }
+        assert!(falsch.is_empty(), "{}", falsch.join("\n"));
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Folgen einer Sendung auf der Eltern-Seite: ansehen, auf der Box spielen, behalten und wieder löschen
+    #[tokio::test]
+    async fn folgen_ansehen_spielen_behalten() {
+        let mut b = test_box("folgen");
+        let (session, csrf) = log_in(&b);
+        let liste = r#"{"items":[{"id":"p1","title":"Forscherfunk","category":"other","source":{"kind":"podcast","feed":"fixtures/podcast-beispiel.xml"}},{"id":"r1","title":"Wellenfunk","category":"other","source":{"kind":"radio","stream":"https://example.org/x.mp3"}}]}"#;
+        std::fs::write(b.dir.join("media.json"), liste).unwrap();
+        let get = |path: &str| req("GET", path, Some(&session), None, None);
+        let post = |body: &str| req("POST", "/api/episodes", Some(&session), Some(&csrf), Some(body));
+        let (status, _, body) = send(&b, get("/api/episodes?id=p1")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let folgen = v["episodes"].as_array().unwrap();
+        assert_eq!(folgen.len(), 3);
+        assert_eq!((&folgen[0]["saveable"], &folgen[0]["saved"], &folgen[0]["done"]), (&json!(true), &json!(false), &json!(false)));
+        let erste = folgen[0]["id"].as_str().unwrap().to_string();
+        // ohne Folgen oder nicht da
+        for id in ["r1", "weg"] {
+            assert_eq!(send(&b, get(&format!("/api/episodes?id={id}"))).await.0, StatusCode::BAD_REQUEST, "{id}");
+        }
+        // spielen: geht an den Kern
+        while b.remote.try_recv().is_ok() {}
+        let spielen = format!(r#"{{"id":"p1","episode":"{erste}","action":"play"}}"#);
+        assert_eq!(send(&b, post(&spielen)).await.0, StatusCode::OK);
+        assert!(matches!(b.remote.try_recv(), Ok(Remote::PlayEpisode { item, .. }) if item == "p1"));
+        // behalten: wartet auf das Laden; löschen nimmt es wieder heraus
+        let (status, _, body) = send(&b, post(&spielen.replace("play", "keep"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["offline"]["queued"], json!(1));
+        assert_eq!(send(&b, post(&spielen.replace("play", "delete"))).await.0, StatusCode::OK);
+        // Unsinn
+        assert_eq!(send(&b, post(&spielen.replace("play", "tanzen"))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, post(&spielen.replace(&erste, "gibt-es-nicht"))).await.0, StatusCode::BAD_REQUEST);
+        // Zustand der Karte
+        let (status, _, body) = send(&b, get("/api/offline")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("\"files\""), "{body}");
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Zwei Handys ändern verschiedene Tage der Spielzeit und verschiedene Such-Einstellungen: beides bleibt
+    #[tokio::test]
+    async fn zwei_handys_ueberschreiben_sich_nicht() {
+        let mut b = test_box("zweihandys");
+        let (session, csrf) = log_in(&b);
+        // der Kern: speichert die Regeln wie der echte
+        let datei = b.web.config.playtime_file();
+        let (_, dummy) = tokio::sync::mpsc::unbounded_channel();
+        let mut rx = std::mem::replace(&mut b.remote, dummy);
+        tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                if let Remote::Playtime(cmd, reply) = r {
+                    if let PlaytimeCmd::Rules(rules) = cmd {
+                        std::fs::write(&datei, serde_json::to_vec(&rules).unwrap()).unwrap();
+                    }
+                    let _ = reply.send(Ok(()));
+                }
+            }
+        });
+        let put = |body: &str| req("PUT", "/api/playtime", Some(&session), Some(&csrf), Some(body));
+        assert_eq!(send(&b, put(r#"{"limit":{"minutes":{"1":33}}}"#)).await.0, StatusCode::OK);
+        assert_eq!(send(&b, put(r#"{"limit":{"minutes":{"4":44}}}"#)).await.0, StatusCode::OK);
+        let minuten = crate::playtime::Rules::load(&b.web.config.playtime_file()).limit.minutes;
+        assert_eq!((minuten[1], minuten[4]), (33, 44));
+        // kein Tag 9, kein Unsinn
+        for falsch in [r#"{"limit":{"minutes":{"9":5}}}"#, r#"{"limit":{"minutes":"viel"}}"#, "[]"] {
+            assert_eq!(send(&b, put(falsch)).await.0, StatusCode::BAD_REQUEST, "{falsch}");
+        }
+        // Suche: zwei Änderungen nacheinander, beide bleiben
+        let post = |body: &str| req("POST", "/api/suche/settings", Some(&session), Some(&csrf), Some(body));
+        assert_eq!(send(&b, post(r#"{"playlists_per_day":3}"#)).await.0, StatusCode::OK);
+        let (status, _, body) = send(&b, post(r#"{"background_seconds":45}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((&v["settings"]["playlists_per_day"], &v["settings"]["background_seconds"]), (&json!(3), &json!(45)));
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 
@@ -2605,6 +2933,7 @@ mod tests {
     #[tokio::test]
     async fn backup_from_and_for_a_mupibox() {
         let mut b = test_box("mupibox");
+        kern_bestaetigt(&mut b);
         let (session, csrf) = log_in(&b);
         let laden = async |b: &Box_| {
             let r = b.router.clone().oneshot(req("GET", "/api/backup/mupibox", Some(&session), None, None)).await.unwrap();
@@ -2631,7 +2960,8 @@ mod tests {
         // alles weg, dann einspielen: Einträge, Einstellungen und der Zugang zu Spotify sind wieder da
         std::fs::write(b.dir.join("media.json"), r#"{"items":[]}"#).unwrap();
         std::fs::remove_file(&b.web.config.spotify.search_file).unwrap();
-        assert_eq!(send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(r#"{"diagnose_gefragt":true}"#))).await.0, StatusCode::OK);
+        // (Einstellungen zurück auf ab Werk; die Seite schickt nur Änderungen, also direkt in die Datei)
+        std::fs::write(b.web.config.parent_settings_file(), r#"{"diagnose_gefragt":true}"#).unwrap();
         assert_eq!(einspielen(&b, zip.to_vec(), None).await.0, StatusCode::FORBIDDEN);
         assert_eq!(einspielen(&b, b"kein zip".to_vec(), Some(&csrf)).await.0, StatusCode::BAD_REQUEST);
         while b.remote.try_recv().is_ok() {}

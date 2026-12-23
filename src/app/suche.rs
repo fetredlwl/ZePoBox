@@ -236,7 +236,8 @@ pub(super) enum SearchMsg {
     Containing { song: String, lists: HashSet<String> },
     Explicit { album: String },
     /// Eine Aktion ist fertig: der Satz dazu
-    Done(Result<String, Fehler>),
+    /// Eine Aktion ist fertig; `page`: Nummer der Seite, auf der sie begann (None: am Start der Suche)
+    Done { page: Option<u64>, result: Result<String, Fehler> },
 }
 
 #[derive(Default)]
@@ -250,6 +251,9 @@ pub(super) struct SearchUi {
     found: HashMap<&'static str, Found>,
     /// Seiten über der Suche, jede mit der Stelle, an der das Kind darunter stand
     pages: Vec<(Page, usize)>,
+    /// … und ihre laufenden Nummern (eine späte Antwort schließt nur die Seite, auf der die Aktion begann)
+    page_nrs: Vec<u64>,
+    next_page_nr: u64,
     /// … und die Stelle am Start der Suche, während ein Bereich gewählt ist
     start_at: usize,
     taps: Vec<Tap>,
@@ -323,6 +327,7 @@ impl App {
         }
         if !self.config.search.display {
             self.search.pages.clear();
+            self.search.page_nrs.clear();
             if self.screen == Screen::Search {
                 self.go(Screen::Home);
             }
@@ -341,7 +346,7 @@ impl App {
             return;
         }
         let toast_until = self.search.toast_until;
-        self.search = SearchUi { toast_until, ..SearchUi::default() };
+        self.search = SearchUi { toast_until, next_page_nr: self.search.next_page_nr, ..SearchUi::default() };
         self.search_read();
         self.push_search(Some(0));
         self.go(Screen::Search);
@@ -363,6 +368,7 @@ impl App {
                 }
                 _ => {
                     s.pages.pop();
+                    s.page_nrs.pop();
                     self.push_search(Some(at));
                 }
             }
@@ -577,12 +583,15 @@ impl App {
                     }
                 }
             }
-            SearchMsg::Done(result) => {
+            SearchMsg::Done { page, result } => {
                 self.search_read();
+                // (ist das Kind inzwischen woanders, bleibt dessen Seite offen; der Hinweis kommt trotzdem)
+                let same = page.is_some() && self.search.page_nrs.last().copied() == page;
                 match result {
                     Ok(text) => {
                         self.toast(&text);
-                        if let Some((_, at)) = self.search.pages.pop() {
+                        if same && let Some((_, at)) = self.search.pages.pop() {
+                            self.search.page_nrs.pop();
                             if self.search.naming {
                                 self.search.naming = false;
                                 self.search.text.clear();
@@ -597,9 +606,9 @@ impl App {
                         let text = Self::error_text(&e);
                         self.toast(text);
                         match self.search.pages.last_mut() {
-                            Some((Page::Album(p), _)) => p.busy = false,
-                            Some((Page::Artist(p), _)) => p.busy = false,
-                            None => {}
+                            Some((Page::Album(p), _)) if same => p.busy = false,
+                            Some((Page::Artist(p), _)) if same => p.busy = false,
+                            _ => {}
                         }
                     }
                 }
@@ -978,6 +987,8 @@ impl App {
         }
         page.busy = false;
         self.search.pages.push((Page::Album(Box::new(page)), at));
+        self.search.next_page_nr += 1;
+        self.search.page_nrs.push(self.search.next_page_nr);
         self.push_search(Some(0));
     }
 
@@ -985,6 +996,8 @@ impl App {
         let load = pool.is_none();
         let page = ArtistPage { ding, pool, hits: Vec::new(), more: false, next: 0, loading: false, failed: None, choosing: false, busy: false };
         self.search.pages.push((Page::Artist(Box::new(page)), at));
+        self.search.next_page_nr += 1;
+        self.search.page_nrs.push(self.search.next_page_nr);
         if load {
             self.load_albums();
         }
@@ -1165,8 +1178,8 @@ impl App {
         F: FnOnce(Arc<Suche>) -> Fut,
         Fut: Future<Output = Result<String, Fehler>> + Send + 'static,
     {
-        let (send, job) = (self.search_msg(), f(self.suche.clone()));
-        tokio::spawn(async move { send(SearchMsg::Done(job.await)) });
+        let (send, job, page) = (self.search_msg(), f(self.suche.clone()), self.search.page_nrs.last().copied());
+        tokio::spawn(async move { send(SearchMsg::Done { page, result: job.await }) });
         self.push_search(None);
     }
 

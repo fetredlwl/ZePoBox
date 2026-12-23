@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +43,9 @@ pub struct Kopf {
     /// Alter des Soloist-Builds in Tagen (fehlt: kein Soloist da)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soloist_alter_tage: Option<u16>,
+    /// Die Box testet sich selbst (Poweruser-Modus des Entwicklers); fehlt bei allen anderen
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub poweruser: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -522,6 +525,20 @@ pub enum Ereignis {
     // ----- Eltern -----
     /// Die Eltern melden ein akutes Problem und senden die Diagnose einmal sofort
     ProblemGemeldet { bereich: Bereich },
+
+    // ----- Poweruser-Modus (nur die Box des Entwicklers) -----
+    /// Ein Test beginnt; was bis zum Ergebnis passiert, gehört dazu
+    TestStart { test: Test },
+    Test {
+        test: Test,
+        ergebnis: TestErgebnis,
+        /// Zeile in src/poweruser/pruefungen.rs, an der es nicht stimmte
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zeile: Option<u32>,
+        ms: u64,
+    },
+    /// Eine Runde ist fertig. `saat`: Mit ihr tippt „toben“ noch einmal genauso
+    TestRunde { runde: u32, ok: u32, fehler: u32, wackelig: u32, uebersprungen: u32, saat: u32 },
 }
 
 impl Ereignis {
@@ -529,6 +546,68 @@ impl Ereignis {
     pub fn name(&self) -> String {
         serde_json::to_value(self).ok().and_then(|v| v["e"].as_str().map(str::to_string)).unwrap_or_default()
     }
+}
+
+/// Was die Box im Poweruser-Modus an sich selbst testet (src/poweruser/pruefungen.rs)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Test {
+    // mit dem Finger am Display
+    Reiter,
+    KachelOeffnen,
+    PlayerKnoepfe,
+    Weiterhoeren,
+    SucheTippen,
+    Einstellungen,
+    ElternCode,
+    Toben,
+    // Wiedergabe, bedient von der Eltern-Seite
+    PodcastSpielt,
+    ArdSpielt,
+    RadioSpielt,
+    SpotifySpielt,
+    PauseWeiter,
+    Lautstaerke,
+    TitelWechsel,
+    Stopp,
+    SchnellerWechsel,
+    BeideZugleich,
+    Dauerlauf,
+    // Eltern-Seite
+    SeitenLesen,
+    OhneAnmeldung,
+    OhneSchutz,
+    FalscheEingaben,
+    EinstellungenSpeichern,
+    BibliothekAendern,
+    BibliothekKonflikt,
+    Folgen,
+    Schlaftimer,
+    RuheSofort,
+    Durchsage,
+    Backup,
+    DisplayBild,
+    // Dienste im Internet
+    SuchePodcast,
+    SucheArd,
+    SucheRadio,
+    SucheSpotify,
+    // Box
+    Speicher,
+    Neustart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestErgebnis {
+    Ok,
+    Fehler,
+    /// Beim ersten Mal nicht, beim zweiten doch
+    Wackelig,
+    /// Ging nicht zu prüfen (kein Internet, kein Spotify)
+    Uebersprungen,
+    /// Das Programm endete mitten im Test
+    Abgebrochen,
 }
 
 /// Erkannte Fehlerbilder
