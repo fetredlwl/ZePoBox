@@ -94,14 +94,8 @@ impl Ablage {
         }
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&pfad)?;
         f.write_all(text.as_bytes())?;
+        f.sync_data()?;
         Ok(verworfen)
-    }
-
-    /// Warten, bis die Datei von heute wirklich auf der Karte ist (kann Sekunden dauern, wenn sie gerade viel schreibt)
-    pub fn sichern(&self) {
-        if let Ok(f) = std::fs::OpenOptions::new().append(true).open(self.tag(0)) {
-            let _ = f.sync_data();
-        }
     }
 
     /// Inhalt eines Tages (leer, wenn es ihn nicht gibt)

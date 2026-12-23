@@ -109,6 +109,8 @@ Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als B
 | Verschlüsselung | Zertifikat auf dem Handy installieren, Seite über https ohne Warnung, Umleitung an und wieder aus |
 | Sprachausgabe | Probe anhören, dieselbe Ansage ohne Internet noch einmal, Durchsage bei laufender Musik (leiser bzw. Pause und weiter), Restzeit-Ansage |
 | Eigene Cover | Foto vom Handy hochladen, erscheint am Display |
+| Update-Kanäle | Von Entwicklung zu einem benannten Stand und zurück; zu einer stabilen Version; danach kommt der Hinweis nur für den gewählten Kanal. Karte „nur stabil“: Seite zeigt nur Stabil |
+| Reinhören | Podcast und ARD-Sendung suchen, „Folgen ansehen und reinhören“: spielt am Handy (auch über https), Box bleibt still |
 | Update | Update auf der Eltern-Seite (Wartungsbild bleibt bis zum Neustart stehen), Betriebssystem aktualisieren, danach läuft die neue Version, Box startet bei geänderten Boot-Einstellungen selbst neu |
 | Selbsthilfe | Router kurz aus: WLAN kommt von selbst wieder; „Spotify neu starten“ während ein Album läuft |
 | Lampe im Taster | blinkt beim Hochfahren, leuchtet bei hellem Display, wird mit ihm dunkler, blinkt beim Ausschalten dreimal; Anschluss ändern und neu starten |

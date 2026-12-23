@@ -24,6 +24,7 @@ mod headless;
 mod history;
 mod https;
 mod import;
+mod kanal;
 mod kuenstler;
 mod led;
 mod media;

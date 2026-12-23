@@ -50,6 +50,8 @@ Die Datei `data.json` liegt danach im aktuellen Ordner und bleibt auf deinem PC.
 
 1. Auf <https://github.com/fetredlwl/ZePoBox/releases/tag/dev> unter **Assets** die Datei
    **`zepobox-sd-karte.img.xz`** herunterladen (etwa 660 MB). Nicht entpacken, der Imager nimmt sie so.
+   Soll die Box später **nur stabile Versionen** holen: stattdessen `zepobox-sd-karte-nur-stabil.img.xz` bei der
+   letzten [stabilen Version](https://github.com/fetredlwl/ZePoBox/releases/latest) nehmen (siehe [Updates](updates.md)).
 2. Raspberry Pi Imager starten.
 3. **Gerät:** Raspberry Pi 3. **Betriebssystem:** ganz unten **„Eigenes Image verwenden“** › die heruntergeladene
    Datei. **Speicher:** die neue SD-Karte.
@@ -108,6 +110,7 @@ sudo bash install.sh --display ws-43 --mupihat --import ~/data.json
 
 Ohne Kacheln aus der MuPiBox fällt `--import ~/data.json` weg. `--display ws-43` steht für das Waveshare
 4,3″-Display, `--mupihat` für den MupiHAT (Verstärker und Ein-/Aus-Taster).
+Mit `--nur-stabil` nimmt die Box nur stabile Versionen (siehe [Updates](updates.md)).
 
 Das Skript lädt Pakete und die ZePoBox (5–15 Minuten). Am Ende steht entweder
 

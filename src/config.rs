@@ -733,6 +733,11 @@ impl Config {
         }
     }
 
+    /// Welche Version update.sh als Nächstes holen soll (kanal.rs)
+    pub fn update_wish_file(&self) -> PathBuf {
+        self.data_dir.join("update-wunsch")
+    }
+
     /// Gewählter Anschluss der Lampe im Schalter (für den Dienst zepobox-led)
     pub fn led_pin_file(&self) -> PathBuf {
         self.data_dir.join("led-pin")

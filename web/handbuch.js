@@ -65,6 +65,7 @@ export const KAPITEL = [
       li(
         '<b>Auf Spotify suchen</b>: Alben, Titel, Playlists und Künstler. Bei einem Künstler einzelne Alben wählen oder alle abonnieren.',
         '<b>Podcasts suchen</b>: Podcasts und Sendungen der ARD Audiothek. Neue Folgen kommen von selbst.',
+        '<b>Erst reinhören</b>: beim Hinzufügen eines Podcasts „Folgen ansehen und reinhören“ antippen. Die Folge spielt am Handy, die Box bleibt still. (Podcasts von Spotify nur in der Spotify-App.)',
         '<b>Radiosender suchen</b>: nur Sender, die die Box auch spielt.',
         '<b>Link einfügen</b>: in der Spotify-App „Teilen › Link kopieren“, oder die Adresse eines Podcast-Feeds.',
         '<b>Spotify-Suche als Kachel</b>: ein festes Suchwort. Das Kind tippt die Kachel an und sieht die Treffer.',
@@ -180,7 +181,10 @@ export const KAPITEL = [
       ol('Hier: <b>Backup für die MuPiBox</b> herunterladen.', 'An der MuPiBox unter Einstellungen › Backup wiederherstellen.', 'Dort kurz Passwort und Ton-Ausgabe ansehen.') +
       p('In dieser Datei stehen wie bei der MuPiBox auch die Spotify-Zugangsdaten. Bitte sicher aufheben.') +
       h('Updates') +
-      p('Gibt es eine neue Version, steht das auf der Startseite. Einstellungen › Updates › „Jetzt aktualisieren“; das dauert 5 bis 15 Minuten, dabei nicht ausschalten. Startet die neue Version nicht, kommt die vorige von selbst zurück.'),
+      p('Gibt es eine neue Version, steht das auf der Startseite. Einstellungen › Updates › „Aktualisieren“; das dauert 5 bis 15 Minuten, dabei nicht ausschalten. Startet die neue Version nicht, kommt die vorige von selbst zurück.') +
+      p('Dort wählst du auch, woher die Box ihre Versionen holt:') +
+      li('<b>Stabil</b>: die geprüfte Version für den Alltag. Sie heißt v1.0, v1.1 …', '<b>Entwicklung</b>: der allerneueste Stand, kann Fehler haben.', '<b>Letzter Tag</b>: ein festgehaltener Entwicklungsstand mit Datum im Namen.') +
+      p('Die nächsten Updates kommen aus dem Kanal, den du zuletzt installiert hast. Manche Boxen bieten nur „Stabil“ an: Das wurde beim Bau ihrer SD-Karte so festgelegt.'),
   ],
   [
     'hilfe',

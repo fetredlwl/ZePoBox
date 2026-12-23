@@ -50,7 +50,7 @@ kommen in eine Sicherung.
 
 **Zurück** auf vier Wegen, immer mit demselben Ergebnis:
 
-1. auf der Eltern-Seite ganz normal **Updates › Jetzt aktualisieren** (oder `tools\poweruser.ps1 -Zurueck`),
+1. auf der Eltern-Seite ganz normal **Updates › Jetzt aktualisieren**, gleich aus welchem Kanal die Box ihre Updates holt (oder `tools\poweruser.ps1 -Zurueck`),
 2. von selbst, wenn die Freigabe abläuft (höchstens 30 Tage),
 3. von selbst, wenn die Karte in ein anderes Gerät kommt,
 4. sofort, wenn das Testpaket beim Einschalten nicht startet.
@@ -67,7 +67,7 @@ einmal ab (über 50) und vergleicht danach jede Datei. Der Test läuft bei jedem
 
 | Was könnte passieren? | Was es verhindert |
 |---|---|
-| Ein Freund macht ein normales Update | Es holt nur das Paket „dev“. Darin **steckt das Testprogramm gar nicht** (eigene Übersetzung `--features poweruser`, eigene Vorabversion „poweruser“) |
+| Ein Freund macht ein normales Update | Es kennt nur die Kanäle Stabil, Entwicklung und Letzter Tag ([updates.md](updates.md)). In deren Paketen **steckt das Testprogramm gar nicht** (eigene Übersetzung `--features poweruser`, eigene Vorabversion „poweruser“) |
 | Er sucht einen Schalter | Es gibt keinen, weder am Display noch auf der Eltern-Seite |
 | Er findet die Adresse zum Einschalten | Sie verlangt eine **Freigabe, unterschrieben mit dem Schlüssel des Entwicklers** (Ed25519). Der liegt mit Passwort nur auf dessen PC; in der Box steckt nur der Teil zum Prüfen |
 | Er kopiert eine alte Freigabe | Sie gilt nur für **eine** Box (Kennung aus Karte und Gerät), nur zu einer Zahl, die die Box einmal nennt, und nur eine Stunde lang |
@@ -108,3 +108,5 @@ Regel: Aus jedem Fehler, den ein Mensch findet, wird ein Test. `tests/e2e/runde.
 
 Der erste Lauf am PC hat gleich einen echten Fehler gefunden: Der Stopp-Knopf in „Läuft gerade“ öffnete den Player,
 statt anzuhalten (die Berührungsfläche des ganzen Feldes lag darüber).
+Der Durchgang der Eltern-Seite zeigte außerdem, dass „Zustand“ sekundenlang leer bleiben konnte, während die Karte
+schreibt, und dass die Box in dieser Zeit keine Ereignisse aufnahm. Beides ist behoben.

@@ -9,6 +9,8 @@
 #   --mupihat              MupiHAT: Verstärker (MAX98357A), Ein-/Aus-Taster, Strom aus nach dem Herunterfahren
 #   --import DATEI         Kacheln aus der data.json einer MuPiBox übernehmen
 #   --paket DATEI          eigenes Paket (zepobox-aarch64.tar.gz) statt des Entwicklungsstands von GitHub
+#   --nur-stabil           die Box nimmt nur stabile Versionen; andere bietet sie gar nicht erst an
+#   --alle-kanaele         das wieder aufheben: stabil, Entwicklung und benannte Stände stehen zur Wahl (Vorgabe)
 #   --update               wie bei der ersten Installation (Optionen aus /etc/zepobox/install.conf), ohne Fragen
 #   --abbild               für das fertige SD-Karten-Abbild (läuft in einer chroot-Umgebung: nichts starten, nur einschalten)
 #
@@ -18,13 +20,14 @@
 set -euo pipefail
 
 REPO="fetredlwl/ZePoBox"
-PAKET_URL="https://github.com/${REPO}/releases/download/dev/zepobox-aarch64.tar.gz"
+QUELLE="https://github.com/${REPO}/releases"
 DISPLAY_MODEL=""
 MUPIHAT=0
 IMPORT=""
 PAKET=""
 UPDATE=0
 ABBILD=0
+KANAELE=""
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -32,9 +35,11 @@ while [ $# -gt 0 ]; do
 		--mupihat) MUPIHAT=1; shift ;;
 		--import) IMPORT="${2:-}"; shift 2 ;;
 		--paket) PAKET="${2:-}"; shift 2 ;;
+		--nur-stabil) KANAELE=stabil; shift ;;
+		--alle-kanaele) KANAELE=alle; shift ;;
 		--update) UPDATE=1; shift ;;
 		--abbild) ABBILD=1; shift ;;
-		-h | --help) sed -n '2,17p' "$0"; exit 0 ;;
+		-h | --help) sed -n '2,19p' "$0"; exit 0 ;;
 		*) echo "Unbekannte Option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -61,6 +66,10 @@ if [ "${UPDATE}" = 1 ] && [ -f "${INSTALL_CONF}" ]; then
 	MUPIHAT=$(sed -n 's/^MUPIHAT=\([01]\)$/\1/p' "${INSTALL_CONF}")
 	MUPIHAT=${MUPIHAT:-0}
 fi
+# (die Kanäle bleiben auch bei einer Installation von Hand, wie sie waren, bis jemand etwas anderes angibt)
+if [ -z "${KANAELE}" ]; then KANAELE=$(sed -n 's/^KANAELE=\(stabil\|alle\)$/\1/p' "${INSTALL_CONF}" 2>/dev/null || true); fi
+KANAELE=${KANAELE:-alle}
+if [ "${KANAELE}" = stabil ]; then PAKET_URL="${QUELLE}/latest/download/zepobox-aarch64.tar.gz"; else PAKET_URL="${QUELLE}/download/dev/zepobox-aarch64.tar.gz"; fi
 case "${DISPLAY_MODEL}" in "" | ws-43) ;; *) echo "Unbekanntes Display: ${DISPLAY_MODEL} (bekannt: ws-43)" >&2; exit 2 ;; esac
 
 BOOT_CONFIG=/boot/firmware/config.txt
@@ -96,7 +105,7 @@ if [ "${ABBILD}" = 1 ] || ! loginctl enable-linger zepobox 2>/dev/null; then
 fi
 install -d -o zepobox -g zepobox -m 0755 /var/lib/zepobox /var/cache/zepobox
 install -d -m 0755 /etc/zepobox /opt/zepobox
-printf 'DISPLAY_MODEL=%s\nMUPIHAT=%s\n' "${DISPLAY_MODEL}" "${MUPIHAT}" > "${INSTALL_CONF}"
+printf 'DISPLAY_MODEL=%s\nMUPIHAT=%s\nKANAELE=%s\n' "${DISPLAY_MODEL}" "${MUPIHAT}" "${KANAELE}" > "${INSTALL_CONF}"
 # Bluetooth-Kopfhörer auch ohne angemeldeten Benutzer am Display (WirePlumber prüft sonst den „Sitz“)
 install -d -o zepobox -g zepobox -m 0755 /var/lib/zepobox/.config /var/lib/zepobox/.config/wireplumber /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d
 cat > /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf <<'EOF'
@@ -147,7 +156,9 @@ if [ -f "${ARBEIT}/inhalt/poweruser.sh" ]; then
 fi
 if [ -f "${ARBEIT}/inhalt/POWERUSER" ]; then install -m 0644 "${ARBEIT}/inhalt/POWERUSER" /opt/zepobox/POWERUSER; else rm -f /opt/zepobox/POWERUSER; fi
 if [ -f "${ARBEIT}/inhalt/VERSION" ]; then install -m 0644 "${ARBEIT}/inhalt/VERSION" /opt/zepobox/VERSION; fi
-echo "Version: $(cat /opt/zepobox/VERSION 2>/dev/null || echo unbekannt)"
+# Woher diese Version kommt (steht im Paket: „dev“, „stabil v1.0“ oder „tag dev-2026-12-23“)
+if [ -f "${ARBEIT}/inhalt/KANAL" ]; then install -m 0644 "${ARBEIT}/inhalt/KANAL" /opt/zepobox/KANAL; fi
+echo "Version: $(cat /opt/zepobox/VERSION 2>/dev/null || echo unbekannt), Kanal: $(cat /opt/zepobox/KANAL 2>/dev/null || echo dev), erlaubt: ${KANAELE}"
 
 [ -f /etc/zepobox/config.toml ] || install -m 0644 /opt/zepobox/config.example.toml /etc/zepobox/config.toml
 

@@ -79,7 +79,8 @@ try {
     await warte(900)
     const t = await text()
     pruefe(t.trim().length > 20, `Seite ${id}: zeigt Inhalt`)
-    pruefe(!/Das hat nicht geklappt|nicht erreichbar|Bitte anmelden/.test(t), `Seite ${id}: keine Fehlermeldung`)
+    // (GitHub lässt nur 60 Anfragen je Stunde zu: Dann sagt die Seite das zu Recht)
+    pruefe(!/Das hat nicht geklappt|nicht erreichbar|Bitte anmelden/.test(t.replace('GitHub ist gerade nicht erreichbar', '')), `Seite ${id}: keine Fehlermeldung`)
     if (fehler.length > vorher) fehler.push(`(auf Seite ${id})`)
   }
 
@@ -464,13 +465,58 @@ try {
   pruefe((await page.locator('[data-pic="eigenes"]').count()) === 0 && (await page.locator('[data-pic="zufall"]').getAttribute('aria-pressed')) === 'true', 'Startbilder: Foto gelöscht, wieder zufällig')
 
   // Updates: neben jeder Version ihr Datum (Antwort von GitHub vorgegeben)
-  await page.route('**/api/update', (r) => r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: 'bbbbbbb', published: '2026-12-15T12:00:00Z', available: true, reachable: true, broken: false } }))
+  const STABIL = { kanal: 'stabil', name: 'v1.0', version: 'ccccccc', datum: '2026-11-20T12:00:00Z' }
+  let nurStabil = false
+  let gewaehlt = null
+  await page.route('**/api/update', (r) => {
+    if (r.request().method() === 'POST') {
+      gewaehlt = r.request().postDataJSON()
+      return r.fulfill({ status: 400, json: { error: 'Nur ein Test' } })
+    }
+    return r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: 'bbbbbbb', latest_name: '', published: '2026-12-15T12:00:00Z', available: true, reachable: true, broken: false, broken_version: '', channel: 'dev', only_stable: nurStabil, installed_from: { kanal: 'dev', name: '' }, channels: nurStabil ? [STABIL] : [STABIL, { kanal: 'dev', name: '', version: 'bbbbbbb', datum: '2026-12-15T12:00:00Z' }, { kanal: 'tag', name: 'dev-2026-12-10-probe', version: 'ddddddd', datum: '2026-12-10T12:00:00Z' }] } })
+  })
   await page.evaluate(() => (location.hash = '#/start'))
   await warte(500)
   await page.evaluate(() => (location.hash = '#/updates'))
-  await page.waitForSelector('#upd', { timeout: 15000 })
+  await page.waitForSelector('[data-kanal]', { timeout: 15000 })
   const versionen = await page.locator('#upd-box').innerText()
-  pruefe(/aaaaaaa · 01\.12\.2026/.test(versionen) && /bbbbbbb · 15\.12\.2026/.test(versionen), 'Updates: Datum neben beiden Versionen')
+  pruefe(/aaaaaaa · 01\.12\.2026/.test(versionen) && /bbbbbbb\s+15\.12\.2026/.test(versionen), 'Updates: Datum neben beiden Versionen')
+  // … drei Kanäle, und es ist klar, welcher stabil ist und woher die Updates kommen
+  const knopf = async (id) => (await page.locator(`[data-kanal="${id}"]`).innerText()).trim()
+  pruefe((await knopf('stabil')) === 'Installieren (älter)' && (await knopf('dev')) === 'Aktualisieren' && (await knopf('tag')) === 'Installieren', 'Updates: ein Knopf je Kanal')
+  pruefe(/Stabil\s+v1\.0/.test(versionen) && versionen.includes('geprüfte Version') && versionen.includes('dev-2026-12-10-probe') && versionen.split('Von hier kommen deine Updates').length === 2, 'Updates: Kanäle sind beschriftet')
+  await page.click('[data-kanal="stabil"]')
+  await page.click('#c-yes')
+  await warte(400)
+  pruefe(gewaehlt?.channel === 'stabil' && gewaehlt.name === 'v1.0', 'Updates: gewählter Kanal geht an die Box')
+  nurStabil = true
+  await page.click('#chk')
+  await page.waitForFunction(() => document.querySelectorAll('[data-kanal]').length === 1, null, { timeout: 5000 }).catch(() => {})
+  pruefe((await page.locator('[data-kanal]').count()) === 1 && (await page.locator('#upd-box').innerText()).includes('nimmt nur stabile Versionen'), 'Updates: Karte „nur stabil“ zeigt nur stabil')
+  nurStabil = false
+
+  // Reinhören vor dem Hinzufügen: Link prüfen, Folgen zeigen, am Handy abspielen (Ton und Feed erfunden)
+  await page.route('**/api/media/resolve', (r) => r.fulfill({ json: { title: 'Probe-Podcast', cover: '', category: 'other', source: { kind: 'podcast', feed: 'https://example.org/probe.xml' } } }))
+  await page.route('**/api/episodes/probe', (r) => r.fulfill({ json: { total: 7, episodes: Array.from({ length: 7 }, (_, i) => ({ title: `Probefolge ${7 - i}`, date: '01.12.2026', duration: 600, url: `https://example.org/${i}.wav` })) } }))
+  // (eine Sekunde Stille als WAV)
+  const wav = Buffer.alloc(44 + 8000, 128)
+  wav.write('RIFF', 0), wav.writeUInt32LE(36 + 8000, 4), wav.write('WAVEfmt ', 8), wav.writeUInt32LE(16, 16), wav.writeUInt16LE(1, 20), wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(8000, 24), wav.writeUInt32LE(8000, 28), wav.writeUInt16LE(1, 32), wav.writeUInt16LE(8, 34), wav.write('data', 36), wav.writeUInt32LE(8000, 40)
+  await page.route('https://example.org/*.wav', (r) => r.fulfill({ contentType: 'audio/wav', body: wav }))
+  await page.evaluate(() => (location.hash = '#/link'))
+  await page.fill('#l-url', 'https://example.org/probe.xml')
+  await page.click('#l-check')
+  await page.click('[data-probe-open]')
+  await page.waitForSelector('.probe [data-ep]', { timeout: 5000 })
+  pruefe((await page.locator('.probe [data-ep]').count()) === 5, 'Reinhören: die neuesten Folgen')
+  await page.click('.probe [data-more]')
+  pruefe((await page.locator('.probe [data-ep]').count()) === 7, 'Reinhören: weitere Folgen')
+  await page.click('.probe [data-ep="1"]')
+  await page.waitForFunction(() => document.querySelector('.probe audio')?.played.length > 0, null, { timeout: 5000 }).catch(() => {})
+  pruefe(await page.evaluate(() => { const a = document.querySelector('.probe audio'); return a.src.endsWith('/1.wav') && a.played.length > 0 && !a.error && !a.hidden }), 'Reinhören: die Folge spielt am Handy')
+  await page.unroute('**/api/media/resolve')
+  await page.unroute('**/api/episodes/probe')
+
   // … und ein Hinweis auf der Startseite, der sich für diese Version schließen lässt
   // (die Box im Test ist noch nicht fertig eingerichtet: nach dem Laden öffnet sie zuerst den Assistenten)
   await page.goto(`${BASE}/?neu#/start`)

@@ -8,16 +8,33 @@ name: Bauen
 # Das SD-Karten-Abbild (Raspberry Pi OS Lite mit der ZePoBox darauf, 700 MB) ist nur für neue Karten. Es wird neu
 # gebaut, wenn sich etwas in packaging/ ändert, einmal in der Woche und von Hand; sonst bleibt das vorige.
 # Eine neue Karte holt sich die neueste Version bei der Einrichtung selbst.
+#
+# Drei Kanäle (docs/updates.md):
+#   dev      jede Änderung auf main; Vorabversion „dev“, dazu das Abbild mit allen Kanälen
+#   tag      ein festgehaltener Entwicklungsstand; Vorabversion „dev-2026-12-23-name“
+#   stabil   die geprüfte Version; Veröffentlichung „v1.0“, dazu das Abbild „nur stabil“
+# tag und stabil entstehen von Hand (Actions › Bauen › Run workflow) oder durch eine Marke mit diesem Namen.
 
 on:
   push:
     branches: [main]
+    tags: ['v[0-9]*', 'dev-2*']
     # (nur Texte geändert: kein neuer Build, das spart Zeit und Speicher bei GitHub)
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
   pull_request:
   workflow_dispatch:
+    inputs:
+      veroeffentlichen:
+        description: 'Als was veröffentlichen?'
+        type: choice
+        options: [dev, tag, stabil]
+        default: dev
+      name:
+        description: 'stabil: Nummer, z. B. v1.0 – tag: kurzer Name, z. B. startseite (das Datum kommt von selbst davor)'
+        type: string
+        default: ''
   schedule:
     # (montags früh: neues Abbild mit den aktuellen Paketen von Raspberry Pi OS)
     - cron: '20 3 * * 1'
@@ -26,7 +43,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: bauen-${{ github.ref }}
+  # (eine Änderung auf main bricht nie den Bau einer stabilen Version ab)
+  group: bauen-${{ github.ref }}-${{ inputs.veroeffentlichen || 'dev' }}
   cancel-in-progress: true
 
 jobs:
@@ -36,20 +54,58 @@ jobs:
     runs-on: ubuntu-24.04-arm
     outputs:
       abbild: ${{ steps.abbild.outputs.bauen }}
+      art: ${{ steps.art.outputs.art }}
+      name: ${{ steps.art.outputs.name }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Braucht es ein neues SD-Karten-Abbild?
-        id: abbild
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      - name: Welcher Kanal?
+        id: art
         env:
           GH_TOKEN: ${{ github.token }}
+          WAHL: ${{ inputs.veroeffentlichen }}
+          NAME: ${{ inputs.name }}
+        run: |
+          set -euo pipefail
+          art=nichts name=""
+          case "${GITHUB_EVENT_NAME}:${GITHUB_REF}" in
+            pull_request:*) ;;
+            push:refs/tags/v*) art=stabil name="${GITHUB_REF_NAME}" ;;
+            push:refs/tags/dev-*) art=tag name="${GITHUB_REF_NAME}" ;;
+            workflow_dispatch:*)
+              case "${WAHL}" in
+                stabil) art=stabil name="${NAME}" ;;
+                tag) art=tag name="dev-$(TZ=Europe/Berlin date +%F)${NAME:+-${NAME}}" ;;
+                *) if [ "${GITHUB_REF}" = refs/heads/main ]; then art=dev; fi ;;
+              esac ;;
+            *:refs/heads/main) art=dev ;;
+          esac
+          # (dieselben Regeln wie in src/kanal.rs und packaging/update.sh: sonst fände die Box die Version nicht)
+          fehler() { echo "::error title=Name der Version::$1"; exit 1; }
+          case "${art}" in
+            stabil) [[ "${name}" =~ ^v[0-9]{1,6}(\.[0-9]{1,6}){1,2}$ ]] || fehler "Eine stabile Version heißt v1.0 oder v1.0.1" ;;
+            tag) [[ "${name}" =~ ^dev-[0-9]{4}-[0-9]{2}-[0-9]{2}[a-z0-9.-]{0,60}$ ]] || fehler "Nur kleine Buchstaben, Ziffern, Punkt und Bindestrich" ;;
+          esac
+          if [ -n "${name}" ] && gh release view "${name}" >/dev/null 2>&1; then
+            fehler "Die Version ${name} gibt es schon"
+          fi
+          echo "art=${art}" >> "$GITHUB_OUTPUT"
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+          echo "Kanal: ${art} ${name}"
+
+      - name: Braucht es ein neues SD-Karten-Abbild?
+        id: abbild
+        if: steps.art.outputs.art == 'dev' || steps.art.outputs.art == 'stabil'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ART: ${{ steps.art.outputs.art }}
           VORHER: ${{ github.event.before }}
         run: |
           bauen=ja
-          if [ "${GITHUB_EVENT_NAME}" = push ] && git cat-file -e "${VORHER}^{commit}" 2>/dev/null; then
+          # (zu jeder stabilen Version gehört eine Karte „nur stabil“)
+          if [ "${ART}" = dev ] && [ "${GITHUB_EVENT_NAME}" = push ] && git cat-file -e "${VORHER}^{commit}" 2>/dev/null; then
             # (install.sh, Dienste, Overlay …; das Programm selbst holt sich eine neue Karte bei der Einrichtung)
             if git diff --quiet "${VORHER}" "${GITHUB_SHA}" -- packaging; then bauen=nein; fi
             # (kein Abbild da, z. B. weil der vorige Lauf abgebrochen wurde: dann doch)
@@ -98,6 +154,9 @@ jobs:
       - name: "Poweruser-Modus: an, zurück, Stromausfall an jeder Stelle (Box in einem Ordner)"
         run: bash tests/poweruser.sh
 
+      - name: "Update-Kanäle: Was holt sich die Box?"
+        run: bash tests/kanal.sh
+
       - name: Tests
         # (schlägt ein Test fehl, steht er als Hinweis in der Zusammenfassung – lesbar auch ohne Anmeldung)
         run: |
@@ -137,6 +196,9 @@ jobs:
           retention-days: 2
 
       - name: Paket
+        env:
+          ART: ${{ steps.art.outputs.art }}
+          NAME: ${{ steps.art.outputs.name }}
         run: |
           mkdir -p dist
           cp target/release/zepobox dist/
@@ -148,6 +210,8 @@ jobs:
           cp packaging/poweruser.sh packaging/zepobox-poweruser.service packaging/zepobox-poweruser.timer dist/
           cp packaging/bericht.sh packaging/zepobox-bericht.service packaging/zepobox-bericht.timer dist/
           echo "${GITHUB_SHA::7}" > dist/VERSION
+          # (daran erkennt die Box, aus welchem Kanal sie ihre nächsten Updates holt)
+          case "${ART}" in stabil|tag) echo "${ART} ${NAME}" ;; *) echo dev ;; esac > dist/KANAL
           tar -czf zepobox-aarch64.tar.gz -C dist .
           gzip -t zepobox-aarch64.tar.gz
           ls -l zepobox-aarch64.tar.gz
@@ -160,7 +224,7 @@ jobs:
           retention-days: 1
 
       - name: Vorabversion „dev“ erneuern
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: steps.art.outputs.art == 'dev'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -191,13 +255,35 @@ jobs:
             exit 1
           fi
 
+      - name: Benannten Stand oder stabile Version veröffentlichen
+        if: steps.art.outputs.art == 'tag' || steps.art.outputs.art == 'stabil'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ART: ${{ steps.art.outputs.art }}
+          NAME: ${{ steps.art.outputs.name }}
+        run: |
+          set -euo pipefail
+          stand="Automatisch gebaut aus ${GITHUB_SHA::7}. Stand: ${ZEPOBOX_STAND}"
+          # (gh legt erst einen Entwurf an und veröffentlicht ihn, wenn das Paket vollständig hochgeladen ist)
+          if [ "${ART}" = tag ]; then
+            gh release create "${NAME}" zepobox-aarch64.tar.gz --prerelease --target "$GITHUB_SHA" \
+              --title "Entwicklungsstand ${NAME#dev-}" --notes "Festgehaltener Entwicklungsstand, nicht geprüft. ${stand}"
+            exit 0
+          fi
+          # „Latest“ ist immer die höchste Nummer, auch wenn eine ältere Reihe noch eine Korrektur bekommt
+          hoechste=$( { gh release list --exclude-pre-releases --exclude-drafts --limit 100 --json tagName --jq '.[].tagName'; echo "${NAME}"; } \
+            | grep -E '^v[0-9]+(\.[0-9]+){1,2}$' | sort -V | tail -n 1)
+          if [ "${hoechste}" = "${NAME}" ]; then latest=true; else latest=false; fi
+          gh release create "${NAME}" zepobox-aarch64.tar.gz --latest="${latest}" --target "$GITHUB_SHA" \
+            --title "Stabil ${NAME}" --notes "Stabile Version für den Alltag. ${stand}"
+
   poweruser:
     name: Testpaket (nur für die Box des Entwicklers)
     # Dasselbe Programm mit eingebautem Selbsttest (docs/poweruser-konzept.md). Es liegt in einer eigenen
-    # Vorabversion „poweruser“: Das normale Update holt nur „dev“ und sieht dieses Paket nie. Ohne die Freigabe des
+    # Vorabversion „poweruser“: Die Kanäle des normalen Updates (src/kanal.rs) kennen sie nicht. Ohne die Freigabe des
     # Entwicklers testet es auch dann nichts, wenn es jemand von Hand aufspielt.
     needs: box
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
+    if: needs.box.outputs.art == 'dev' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -264,6 +350,11 @@ jobs:
     if: needs.box.outputs.abbild == 'ja'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
+    env:
+      # (stabil: Diese Karte holt sich nie etwas anderes; dev: auf der Eltern-Seite stehen alle Kanäle zur Wahl)
+      KANAELE: ${{ needs.box.outputs.art == 'stabil' && 'nur-stabil' || '' }}
+      BILD: ${{ needs.box.outputs.art == 'stabil' && 'zepobox-sd-karte-nur-stabil.img' || 'zepobox-sd-karte.img' }}
+      VERSION: ${{ needs.box.outputs.name || 'dev' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -279,7 +370,7 @@ jobs:
       - name: Abbild bauen
         run: |
           set -o pipefail
-          sudo --preserve-env=GITHUB_ACTIONS bash packaging/abbild.sh zepobox-aarch64.tar.gz zepobox-sd-karte.img 2>&1 | tee abbild.log
+          sudo --preserve-env=GITHUB_ACTIONS bash packaging/abbild.sh zepobox-aarch64.tar.gz "${BILD}" ${KANAELE} 2>&1 | tee abbild.log
 
       - name: Fehler zeigen
         # (die letzten Zeilen als Hinweis in der Zusammenfassung – lesbar auch ohne Anmeldung)
@@ -291,13 +382,13 @@ jobs:
       - name: Packen
         run: |
           # (das Abbild gehört root; ohne eigenen Besitz meldet xz eine Warnung und bricht ab)
-          sudo chown "$(id -u):$(id -g)" zepobox-sd-karte.img
-          xz -T0 -6 zepobox-sd-karte.img
-          sha256sum zepobox-sd-karte.img.xz > zepobox-sd-karte.img.xz.sha256
-          ls -l zepobox-sd-karte.img.xz
-          cat zepobox-sd-karte.img.xz.sha256
+          sudo chown "$(id -u):$(id -g)" "${BILD}"
+          xz -T0 -6 "${BILD}"
+          sha256sum "${BILD}.xz" > "${BILD}.xz.sha256"
+          ls -l "${BILD}.xz"
+          cat "${BILD}.xz.sha256"
 
-      - name: An die Vorabversion „dev“ hängen
+      - name: An die Veröffentlichung hängen
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload dev zepobox-sd-karte.img.xz zepobox-sd-karte.img.xz.sha256 --clobber
+        run: gh release upload "${VERSION}" "${BILD}.xz" "${BILD}.xz.sha256" --clobber

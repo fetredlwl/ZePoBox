@@ -122,7 +122,7 @@ if ($Ein) {
 }
 
 if ($Zurueck) {
-  Invoke-Box POST '/api/update' @{} | Out-Null
+  Invoke-Box POST '/api/update' @{ channel = 'dev'; name = '' } | Out-Null
   Write-Host 'Die Box geht zurück zu dem Stand, den sie davor hatte (einige Minuten).'
 }
 

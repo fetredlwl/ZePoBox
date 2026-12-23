@@ -564,7 +564,7 @@ async function checkVersion() {
 function updateNotice() {
   const v = newVersion
   if (!v || remembered('zb-update-weg') === v.latest) return ''
-  return `<div class="notice"><button class="notice-body" data-go="updates">${icon('sync', 20)}<span><b>Neue Version verfügbar</b><small>${esc(versionText(v.latest, v.published))} · Hier tippen: ansehen und holen.</small></span></button><button class="notice-x" id="up-close" aria-label="Hinweis schließen">${icon('close', 18)}</button></div>`
+  return `<div class="notice"><button class="notice-body" data-go="updates">${icon('sync', 20)}<span><b>Neue Version verfügbar</b><small>${esc(`${KANAL[v.channel][0]}${v.latest_name ? ` ${v.latest_name}` : ''} · ${versionText(v.latest, v.published)}`)} · Hier tippen: ansehen und holen.</small></span></button><button class="notice-x" id="up-close" aria-label="Hinweis schließen">${icon('close', 18)}</button></div>`
 }
 
 let startBusy = false
@@ -2315,28 +2315,73 @@ async function pageUpdates(main) {
   systemUpdateCard($('#sys-box', main))
   await zepoboxUpdateCard($('#upd-box', main))
 }
+// Update-Kanäle wie auf der MuPiBox: Name, Farbe, wofür
+const KANAL = {
+  stabil: ['Stabil', 'ok', 'Die geprüfte Version für den Alltag.'],
+  dev: ['Entwicklung', 'warn', 'Der allerneueste Stand. Kann Fehler haben.'],
+  tag: ['Letzter Tag', 'warn', 'Ein festgehaltener Entwicklungsstand mit Namen.'],
+}
+// Die Box des Entwicklers testet sich gerade selbst (docs/poweruser-konzept.md): Das Update führt zurück
+function testmodusCard(main, u) {
+  main.innerHTML = card('ZePoBox', `${kv([['Installiert', versionText(u.installed, u.installed_date)]])}
+    ${note('Diese Box testet sich gerade selbst (Entwickler-Modus) und hat erfundene Testdaten. „Jetzt aktualisieren“ bringt sie zurück: Programm, Bibliothek und Einstellungen genau wie davor.', true)}
+    <div class="btns"><button class="btn primary" id="upd">${icon('download', 18)}Jetzt aktualisieren</button></div>`)
+  $('#upd').onclick = () =>
+    confirmSheet('Aktualisieren', 'Die Box verlässt den Entwickler-Modus und hat danach wieder alles wie davor. Die Testdaten verschwinden.', 'Aktualisieren', () => updateStarten(main, { channel: 'dev', name: '' }), false)
+}
+
+async function updateStarten(main, body) {
+  const r = await api('/api/update', { method: 'POST', body })
+  if (!r.ok) return toast(errText(r), 'info')
+  main.innerHTML = card('', '<div class="loading"><p>Update läuft. Die Seite lädt sich gleich von selbst neu …</p></div>')
+  let tries = 0
+  every(5000, async () => {
+    tries++
+    const s = await api('/api/session')
+    if (s.ok && tries > 2) location.reload()
+  })
+}
+
 async function zepoboxUpdateCard(main) {
   main.innerHTML = card('', '<p class="help">Frage GitHub nach einer neuen Version …</p>')
   const r = await api('/api/update')
   if (!r.ok) throw new Error(errText(r))
   const u = r.body
-  main.innerHTML = card('ZePoBox', `${kv([['Installiert', versionText(u.installed, u.installed_date)], ['Neueste', u.latest ? versionText(u.latest, u.published) : '–']])}
-    ${u.testmodus ? note('Diese Box testet sich gerade selbst (Entwickler-Modus) und hat erfundene Testdaten. „Aktualisieren“ bringt sie zurück: Programm, Bibliothek und Einstellungen genau wie davor.', true) : !u.reachable ? note('GitHub ist gerade nicht erreichbar. Ist die Box online?', true) : !u.latest ? note('Es gibt noch keine veröffentlichte Version.') : u.broken ? note('Diese Version lief auf deiner Box nicht. Sie ist von selbst zur vorigen zurückgekehrt. Am besten auf die nächste Version warten.', true) : u.available ? note('Eine neue Version ist da.') : note('Die Box ist auf dem neuesten Stand.')}
-    <div class="btns">${u.available ? `<button class="btn primary" id="upd">${icon('download', 18)}Jetzt aktualisieren</button>` : ''}<button class="btn" id="chk">Nochmal prüfen</button></div>`)
+  if (u.testmodus) return testmodusCard(main, u)
+  const from = u.installed_from
+  const [ownName] = KANAL[u.channel]
+  const row = (id) => {
+    const [label, color, info] = KANAL[id]
+    const v = u.channels.find((x) => x.kanal === id)
+    const chip = `<span class="chip ${color}">${label}</span>`
+    const own = id === u.channel ? ' <b class="own">Von hier kommen deine Updates.</b>' : ''
+    if (!v) return `<div class="entry kanal"><span class="lbl"><span>${chip}</span><small>${info} Gibt es noch nicht.${own}</small></span></div>`
+    const same = v.version === u.installed && from.kanal === id && (from.name || '') === v.name
+    const older = !same && Date.parse(v.datum) < Date.parse(u.installed_date)
+    const news = u.available && id === u.channel && !older
+    const broken = u.broken_version === v.version
+    return `<div class="entry kanal"><span class="lbl"><span>${chip} <b>${esc(v.name || v.version)}</b></span>
+        <small>${esc(versionText(v.name ? v.version : '', v.datum).replace(/^ · /, ''))}<br>${info}${own}${broken ? ' <b>Lief auf dieser Box nicht.</b>' : ''}</small></span>
+      <button class="btn sm${news && !broken ? ' primary' : ''}" data-kanal="${id}">${same ? 'Neu installieren' : older ? 'Installieren (älter)' : news ? 'Aktualisieren' : 'Installieren'}</button></div>`
+  }
+  main.innerHTML = card('ZePoBox', `${kv([['Installiert', `${KANAL[from.kanal][0]}${from.name ? ` ${from.name}` : ''} · ${versionText(u.installed, u.installed_date)}`]])}
+    ${!u.reachable ? note('GitHub ist gerade nicht erreichbar. Ist die Box online?', true) : !u.latest ? note(`Unter „${ownName}“ gibt es noch keine Version.`) : u.broken ? note('Die neueste Version lief auf deiner Box nicht. Sie ist von selbst zur vorigen zurückgekehrt. Am besten auf die nächste Version warten.', true) : u.available ? note(`Neue Version unter „${ownName}“ verfügbar.`) : note('Die Box ist auf dem neuesten Stand.')}
+    ${u.reachable ? `<div class="rows">${(u.only_stable ? ['stabil'] : ['stabil', 'dev', 'tag']).map(row).join('')}</div>` : ''}
+    ${u.only_stable ? '<p class="help">Diese Box nimmt nur stabile Versionen. Das wurde beim Bau ihrer SD-Karte so festgelegt.</p>' : ''}
+    <div class="btns"><button class="btn" id="chk">Nochmal prüfen</button></div>`)
   $('#chk').onclick = () => zepoboxUpdateCard(main)
-  $('#upd')?.addEventListener('click', () =>
-    confirmSheet('Aktualisieren', u.testmodus ? 'Die Box verlässt den Entwickler-Modus und hat danach wieder alles wie davor. Die Testdaten verschwinden.' : 'Die Box lädt die neue Version und startet das Programm neu. Was gerade läuft, hört kurz auf.', 'Aktualisieren', async () => {
-      const r = await api('/api/update', { method: 'POST' })
-      if (!r.ok) return toast(errText(r), 'info')
-      main.innerHTML = card('', '<div class="loading"><p>Update läuft. Die Seite lädt sich gleich von selbst neu …</p></div>')
-      let tries = 0
-      every(5000, async () => {
-        tries++
-        const s = await api('/api/session')
-        if (s.ok && tries > 2) location.reload()
-      })
-    }, false),
-  )
+  for (const b of $$('[data-kanal]', main))
+    b.onclick = () => {
+      const id = b.dataset.kanal
+      const v = u.channels.find((x) => x.kanal === id)
+      const [label] = KANAL[id]
+      const text = [
+        `${label} ${v.name || v.version}: Die Box lädt die Version und startet das Programm neu. Was gerade läuft, hört kurz auf.`,
+        id === 'stabil' ? '' : 'Das ist keine geprüfte Version, sie kann Fehler haben. Startet sie nicht, kommt die vorige von selbst zurück.',
+        id === u.channel ? '' : `Danach kommen auch die nächsten Updates aus „${label}“.`,
+      ]
+      confirmSheet(b.textContent, text.filter(Boolean).join(' '), b.textContent, () => updateStarten(main, { channel: id, name: v.name }), id !== 'stabil')
+    }
 }
 
 async function pageBackup(main) {

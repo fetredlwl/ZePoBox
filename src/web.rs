@@ -362,16 +362,20 @@ pub fn check_item(item: &MediaItem, allow_local: bool) -> Result<(), String> {
     if !item.options.valid() {
         return Err(format!("Die Auswahl der Folgen von „{}“ passt nicht.", item.title));
     }
-    let source_ok = match &item.source {
-        Source::Spotify { uri } => valid_spotify_uri(uri),
-        Source::Podcast { feed } => is_web_url(feed) || local(feed),
-        Source::Ard { show } => (1..=64).contains(&show.len()) && show.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-        Source::Radio { stream } => is_web_url(stream),
-    };
-    if !source_ok {
+    if !check_source(&item.source, allow_local) {
         return Err(format!("Die Quelle von „{}“ passt nicht.", item.title));
     }
     Ok(())
+}
+
+/// Nur Quellen, die es geben kann (keine Dateien der Box)
+fn check_source(source: &Source, allow_local: bool) -> bool {
+    match source {
+        Source::Spotify { uri } => valid_spotify_uri(uri),
+        Source::Podcast { feed } => is_web_url(feed) || (allow_local && is_local_example(feed)),
+        Source::Ard { show } => (1..=64).contains(&show.len()) && show.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        Source::Radio { stream } => is_web_url(stream),
+    }
 }
 
 pub fn check_media(list: &MediaList, allow_local: bool) -> Result<(), String> {
@@ -1251,43 +1255,10 @@ fn installed_date() -> &'static str {
     option_env!("ZEPOBOX_STAND").unwrap_or_default()
 }
 
-/// Dasselbe Datum für die Version auf GitHub: „Stand: …“ im Text der Vorabversion (siehe build.yml)
-fn release_date(body: &str) -> Option<&str> {
-    let date = body.split("Stand: ").nth(1)?.split_whitespace().next()?;
-    chrono::DateTime::parse_from_rfc3339(date).is_ok().then_some(date)
-}
-
 /// Eine Version, die auf dieser Box nicht lief (update.sh hat die vorige zurückgeholt); leer: keine
 fn broken_version() -> String {
     let text = std::fs::read_to_string("/opt/zepobox/VERSION.fehlerhaft").unwrap_or_default();
     text.trim().chars().take(7).filter(char::is_ascii_hexdigit).collect()
-}
-
-/// Die neueste Version auf GitHub (Kurz-Kennung, Datum); None: GitHub nicht erreichbar,
-/// leere Kennung: noch keine Version veröffentlicht
-pub async fn latest_release_info(http: &reqwest::Client) -> Option<(String, String)> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/dev");
-    let latest = match http.get(&url).header("Accept", "application/vnd.github+json").send().await {
-        // (404: noch keine Version veröffentlicht – GitHub ist trotzdem erreichbar)
-        Ok(res) if res.status() == StatusCode::NOT_FOUND => Value::Null,
-        Ok(res) if res.status().is_success() => res.json().await.unwrap_or(Value::Null),
-        Ok(res) => {
-            crate::diagnose::dienst_fehler(crate::diagnose::ereignis::Dienst::Github, crate::diagnose::ereignis::DienstFehlerArt::Status, Some(res.status().as_u16()));
-            return None;
-        }
-        Err(_) => return None,
-    };
-    let sha = latest["target_commitish"].as_str().unwrap_or_default();
-    let short: String = sha.chars().take(7).filter(char::is_ascii_hexdigit).collect();
-    // (ohne „Stand“ im Text: wann das Paket hochgeladen wurde, denn die Vorabversion selbst bleibt immer dieselbe)
-    let package = latest["assets"].as_array().and_then(|a| a.iter().find(|a| a["name"] == "zepobox-aarch64.tar.gz"));
-    let date = package.map_or(&latest["published_at"], |p| &p["updated_at"]);
-    let date = release_date(latest["body"].as_str().unwrap_or_default()).or(date.as_str()).unwrap_or_default();
-    Some((short, date.to_string()))
-}
-
-pub async fn latest_release(http: &reqwest::Client) -> Option<String> {
-    latest_release_info(http).await.map(|(short, _)| short)
 }
 
 async fn get_info(State(web): Ctx, headers: HeaderMap) -> Response {
@@ -1317,38 +1288,64 @@ async fn get_update(State(web): Ctx, headers: HeaderMap) -> Response {
     let installed = installed_version();
     // (im Poweruser-Modus führt das Update zurück; dafür braucht es kein Internet)
     let testmodus = self::entwickler::testmodus();
-    let found = latest_release_info(&web.http).await;
-    let (latest_short, published) = found.clone().unwrap_or_default();
+    let (eigener, nur_stabil) = (crate::kanal::eigener(), crate::kanal::nur_stabil());
+    let found = crate::kanal::auf_github(&web.http).await;
+    let reachable = found.is_some();
+    let kanaele = found.unwrap_or_default();
+    // (ein Hinweis kommt nur für den Kanal, aus dem die Box ihre Updates bekommt)
+    let own = kanaele.iter().find(|v| v.kanal == eigener);
+    let published = own.map(|v| v.datum.as_str()).unwrap_or_default();
+    let latest = own.map(|v| v.version.as_str()).unwrap_or_default();
     Json(json!({
         "installed": installed,
-        "installed_date": if installed_date().is_empty() && installed == latest_short { published.as_str() } else { installed_date() },
-        "latest": latest_short,
+        "installed_date": if installed_date().is_empty() && installed == latest { published } else { installed_date() },
+        "installed_from": crate::kanal::installiert(),
+        "channel": eigener,
+        "only_stable": nur_stabil,
+        "latest": latest,
+        "latest_name": own.map(|v| v.name.as_str()).unwrap_or_default(),
         "published": published,
-        "available": testmodus || (latest_short.len() == 7 && latest_short != installed),
+        "available": testmodus || (!latest.is_empty() && latest != installed),
         "testmodus": testmodus,
-        "reachable": found.is_some(),
-        // (lief hier schon einmal nicht: die Seite rät dann, auf die nächste zu warten)
-        "broken": !latest_short.is_empty() && broken_version() == latest_short,
+        "reachable": reachable,
+        // (liefen hier schon einmal nicht: die Seite rät dann, auf die nächste zu warten)
+        "broken": !latest.is_empty() && broken_version() == latest,
+        "broken_version": broken_version(),
+        "channels": kanaele,
     }))
     .into_response()
 }
 
-async fn start_update(State(web): Ctx, headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+struct UpdateBody {
+    /// stabil, dev oder tag
+    channel: String,
+    /// Name der Version darin (v1.0, dev-2026-12-23)
+    #[serde(default)]
+    name: String,
+}
+
+async fn start_update(State(web): Ctx, headers: HeaderMap, Json(b): Json<UpdateBody>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
+    let Some(wahl) = crate::kanal::Wahl::lesen(&b.channel, &b.name) else {
+        return bad("Diese Version gibt es nicht.");
+    };
+    // (im Poweruser-Modus holt das Update nichts, es führt zurück)
+    if !self::entwickler::testmodus() && crate::kanal::nur_stabil() && wahl.kanal != crate::kanal::Kanal::Stabil {
+        return bad("Diese Box nimmt nur stabile Versionen.");
+    }
     if web.config.simulate {
-        log::warn!("Update würde jetzt starten (Ersatz)");
+        log::warn!("Update würde jetzt starten (Ersatz): {wahl:?}");
         let _ = web.remote.send(Remote::Updating);
         return ok();
     }
-    // Das Update läuft als eigener Dienst mit root-Rechten (polkit erlaubt nur diesen einen Start)
-    match tokio::process::Command::new("systemctl").args(["start", "--no-block", "zepobox-update.service"]).status().await {
-        Ok(s) if s.success() => {
+    match crate::kanal::starten(&web.config.update_wish_file(), &wahl).await {
+        Ok(()) => {
             let _ = web.remote.send(Remote::Updating);
             ok()
         }
-        Ok(s) => internal(format!("systemctl start zepobox-update: {s}")),
         Err(e) => internal(e),
     }
 }
@@ -1792,6 +1789,7 @@ async fn protect(State(web): Ctx, req: Request, next: Next) -> Response {
     let also = [name, link].iter().filter(|n| crate::https::valid_name(n)).map(|n| format!(" {}", web.https.https_url(n))).collect::<String>();
     let csp = format!(
         "default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'; connect-src 'self'{also}; \
+         media-src 'self' https: http:; \
          font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     );
     let mut res = next.run(req).await;
@@ -1845,6 +1843,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/media", get(get_media).put(put_media))
         .route("/api/media/resolve", post(resolve))
         .route("/api/episodes", get(folgen::liste).post(folgen::aktion))
+        .route("/api/episodes/probe", post(folgen::probe))
         .route("/api/offline", get(folgen::offline))
         .route("/api/media/import-mupibox", post(import_mupibox))
         .route("/api/setup", get(get_setup))
@@ -2116,12 +2115,51 @@ mod tests {
     }
 
     #[test]
-    fn date_of_a_release() {
-        assert_eq!(release_date("Automatisch gebaut aus 31df63a. Nur zum Testen. Stand: 2026-12-22T21:00:00Z"), Some("2026-12-22T21:00:00Z"));
-        assert_eq!(release_date("Automatisch gebaut aus 31df63a. Nur zum Testen."), None);
-        assert_eq!(release_date("Stand: gestern"), None);
+    fn date_of_the_build() {
         // (was build.yml einsetzt, muss lesbar sein; am PC ist es leer)
         assert!(installed_date().is_empty() || chrono::DateTime::parse_from_rfc3339(installed_date()).is_ok());
+    }
+
+    /// Updates: nur bekannte Kanäle und Namen, und nur angemeldet
+    #[tokio::test]
+    async fn update_channels() {
+        let mut b = test_box("kanaele");
+        let (session, csrf) = log_in(&b);
+        assert_eq!(send(&b, req("POST", "/api/update", Some(&session), None, Some(r#"{"channel":"dev"}"#))).await.0, StatusCode::FORBIDDEN);
+        for body in [r#"{"channel":"beta"}"#, r#"{"channel":"stabil"}"#, r#"{"channel":"stabil","name":"../v1.0"}"#, r#"{"channel":"tag","name":"dev"}"#, r#"{"channel":"dev","name":"x"}"#] {
+            assert_eq!(send(&b, req("POST", "/api/update", Some(&session), Some(&csrf), Some(body))).await.0, StatusCode::BAD_REQUEST, "{body}");
+        }
+        assert!(b.remote.try_recv().is_err());
+        for body in [r#"{"channel":"dev"}"#, r#"{"channel":"stabil","name":"v1.0"}"#, r#"{"channel":"tag","name":"dev-2026-12-23"}"#] {
+            assert_eq!(send(&b, req("POST", "/api/update", Some(&session), Some(&csrf), Some(body))).await.0, StatusCode::OK, "{body}");
+            assert!(matches!(b.remote.try_recv(), Ok(Remote::Updating)));
+        }
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Reinhören vor dem Hinzufügen: nur Sendungen, keine Dateien der Box, und die Box spielt dabei nichts
+    #[tokio::test]
+    async fn probe_before_adding() {
+        let mut b = test_box("probe");
+        let (session, csrf) = log_in(&b);
+        let path = "/api/episodes/probe";
+        let gut = r#"{"source":{"kind":"podcast","feed":"fixtures/podcast-beispiel.xml"}}"#;
+        assert_eq!(send(&b, req("POST", path, None, None, Some(gut))).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send(&b, req("POST", path, Some(&session), None, Some(gut))).await.0, StatusCode::FORBIDDEN);
+        let (status, headers, body) = send(&b, req("POST", path, Some(&session), Some(&csrf), Some(gut))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("media-src 'self' https: http:;"));
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((v["total"].as_u64(), v["episodes"][0]["url"].as_str()), (Some(3), Some("https://example.org/podcast/folge-3.mp3")));
+        for source in [
+            r#"{"kind":"podcast","feed":"/etc/passwd"}"#, r#"{"kind":"podcast","feed":"file:///etc/passwd"}"#, r#"{"kind":"podcast","feed":"../x"}"#,
+            r#"{"kind":"ard","show":"../x"}"#, r#"{"kind":"radio","stream":"https://example.org/x"}"#, r#"{"kind":"spotify","uri":"spotify:show:abc"}"#,
+        ] {
+            let body = format!(r#"{{"source":{source}}}"#);
+            assert_eq!(send(&b, req("POST", path, Some(&session), Some(&csrf), Some(&body))).await.0, StatusCode::BAD_REQUEST, "{source}");
+        }
+        assert!(b.remote.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(&b.dir);
     }
 
     #[tokio::test]

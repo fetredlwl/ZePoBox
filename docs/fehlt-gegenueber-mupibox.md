@@ -8,11 +8,9 @@ Was die ZePoBox schon kann, steht in der [Funktionsliste](funktionsliste.md).
 
 | Funktion im Fork | Was in der ZePoBox stattdessen gilt | Aufwand |
 |---|---|---|
-| Eine **Folge vor dem Hinzufügen anhören** | erst hinzufügen, dann unter „Folgen ansehen“ abspielen | klein |
 | **Eigenes Theme** mit eigenem Hintergrundbild (abdunkeln, Schrift hell/dunkel, Akzentfarbe, Schriftart, Schriftgröße) | 19 feste Themes | mittel |
 | **67 Themes**, darunter die Kinderwelten (Weltraum, Unterwasser, Feuerwehr, Pferdehof …) | 19 Themes: Sonnenhof, Weltkugel und die Farb-Themes. Bilder des Forks nur, soweit sie weitergegeben werden dürfen | groß |
 | Theme **coverflow** (schräge Cover, Vollbild per Wischgeste, Namen ein/aus) | Bühne oder drei gleich große Cover | mittel |
-| **Update-Kanäle** (Stabil, Beta, Entwicklung) | nur der Entwicklungsstand | klein |
 | **Backup vor jedem Update** von selbst (die drei neuesten bleiben) | das vorige Programm kommt von selbst zurück, wenn das neue nicht läuft; Einstellungen sichert man von Hand | klein |
 | **Neuigkeiten**: was eine Version bringt | nur Kennung und Datum der Version | klein |
 | **Support-Infos** zum Kopieren (ohne Passwörter und Konten) | Diagnose-Datei und Protokolle zum Herunterladen | klein |
@@ -69,6 +67,8 @@ Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf de
 | Datum | Neu in der ZePoBox |
 |---|---|
 | 23.12.2026 | Stopp-Knopf in „Läuft gerade“ auf der Startseite hält wieder an (er öffnete den Player) |
+| 23.12.2026 | **Update-Kanäle**: Stabil, Entwicklung und „Letzter Tag“ mit je einem Knopf, auch zurück zu einer älteren Version; SD-Karte wahlweise nur mit stabilen Versionen ([Anleitung](updates.md)). „Beta“ gibt es hier nicht |
+| 23.12.2026 | **Folge vor dem Hinzufügen anhören**: bei Podcasts und ARD-Sendungen, am Handy; die Box bleibt still. Bei Spotify-Podcasts geht das nur in der Spotify-App |
 | 23.12.2026 | **Umzug in beide Richtungen**: das Backup einer MuPiBox hier einspielen (Bibliothek, Einstellungen, Spielzeit, Wünsche, Vorrat, Smart-Sync, eigene Bilder, Spotify-Zugang) und ein Backup für eine MuPiBox herunterladen. Was es hier nicht gibt (TIDAL, NAS, MQTT, Telegram …), hebt die Box auf und schreibt es wieder hinein |
 | 23.12.2026 | Eigenes Maximum für Kopfhörer; Lautstärke angleichen (sanft, kräftig) für Podcasts und Radio; Akkustand der Kopfhörer; „Hören mit“ am Display abschaltbar |
 | 23.12.2026 | Zufall-Knopf im Player; Zurück im Player: Musik läuft weiter oder hört auf |
