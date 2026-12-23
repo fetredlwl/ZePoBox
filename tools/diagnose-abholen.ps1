@@ -28,6 +28,9 @@ param(
 $ErrorActionPreference = 'Stop'
 # (Umlaute in Zugangsdaten: PowerShell gäbe sie sonst als „?“ an curl und zepobox weiter)
 $OutputEncoding = New-Object System.Text.UTF8Encoding $false
+# (Läuft das Terminal auf UTF-8, schickt PowerShell 5.1 sonst ein unsichtbares Zeichen (BOM) voraus:
+#  curl kennt dann die Zeile „user“ nicht, und das Passwort des Schlüssels wäre falsch)
+if ([Console]::InputEncoding.GetPreamble().Length) { [Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false }
 
 $basis = Join-Path $HOME '.zepobox-diagnose'
 $ablage = Join-Path $basis 'berichte'
