@@ -11,7 +11,7 @@ Auswertung macht daraus Verbesserungen, und die Box holt sich die verbesserte Ve
 ```
  04:10 / 12:10   Box holt das neueste Testpaket (und nach jedem Einschalten)
       │
- 9 bis 18 Uhr    alle 4 Stunden eine Runde: 42 Tests, danach Neustart mitten im Hören (jedes zweite Mal
+ rund um die Uhr alle 4 Stunden eine Runde: 42 Tests, danach Neustart mitten im Hören (jedes zweite Mal
       │          fährt die ganze Box neu hoch)
       │          (die erste 10 Minuten nach dem Einschalten; Töne leise, höchstens 20 %)
  nach 0 Uhr      Bericht des Tages geht verschlüsselt an die Empfangsstelle, wie bei jeder Box
@@ -124,7 +124,7 @@ das nur im Heimnetz und nur mit der Anmeldung an der Eltern-Seite. Von außen gi
 ## 7. Neue Tests
 
 In `src/poweruser/pruefungen.rs` schreiben, Namen in `Test` (`src/diagnose/ereignis.rs`) und in `ALLE` eintragen.
-Regel: Aus jedem Fehler, den ein Mensch findet, wird ein Test. `tests/e2e/runde.sh` fährt die ganze Runde am PC,
+Regel: Aus jedem Fehler, den ein Mensch findet, wird ein Test. `tests/e2e/runde.sh` fährt die ganze Runde am PC (vor jedem Release, nicht bei GitHub),
 aufgeteilt auf mehrere Ersatz-Boxen zugleich, und macht danach die Gegenprobe: Mit eingebauten Fehlern, wie es sie auf
 einer echten Box gab (`src/sim.rs`), müssen die Tests anschlagen.
 

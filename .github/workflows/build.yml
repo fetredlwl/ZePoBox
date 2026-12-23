@@ -370,8 +370,7 @@ jobs:
           cargo test --locked --release --features poweruser
           cargo build --locked --release --features poweruser
 
-      - name: Eine Testrunde ohne Box (Ersatz-Abspieler, erfundene Daten)
-        run: bash tests/e2e/runde.sh ./target/release/zepobox
+      # (die Testrunde mit Ersatz-Abspielern, tests/e2e/runde.sh, läuft vor jedem Release am PC, nicht hier)
 
       - name: Paket
         id: paket

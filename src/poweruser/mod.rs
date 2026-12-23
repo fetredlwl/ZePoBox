@@ -101,7 +101,8 @@ pub struct Steuer {
     runde: AtomicU32,
     laeuft: Mutex<Option<Test>>,
     ergebnisse: Mutex<Vec<Zeile>>,
-    /// Von Stunde bis Stunde wird von selbst getestet (es ist zu hören)
+    /// Von Stunde bis Stunde wird von selbst getestet. Ab Werk rund um die Uhr (Entscheidung 23.12.2026); per Befehl
+    /// `stunden` enger, bis zum nächsten Neustart
     von: AtomicU32,
     bis: AtomicU32,
     speicher_erst: AtomicU64,
@@ -161,8 +162,8 @@ pub async fn laufen(config: Config, fenster: slint::Weak<AppWindow>, auth: Auth,
         runde: AtomicU32::new(0),
         laeuft: Mutex::new(None),
         ergebnisse: Mutex::new(Vec::new()),
-        von: AtomicU32::new(9),
-        bis: AtomicU32::new(18),
+        von: AtomicU32::new(0),
+        bis: AtomicU32::new(24),
         speicher_erst: AtomicU64::new(0),
         config,
     });
