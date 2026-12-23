@@ -164,7 +164,15 @@ pub async fn watch_power_button(config: PowerConfig, on_hold: impl Fn() + Send +
         }
         if held {
             on_hold();
-            return;
+            // Weiter beobachten (z. B. wenn das Ausschalten wegen eines Updates nur vorgemerkt ist):
+            // erst loslassen abwarten, sonst zählt derselbe Druck gleich noch einmal
+            loop {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let out = Command::new("gpioget").args(["--chip", "gpiochip0", "--numeric", &pin]).output().await;
+                if !matches!(out, Ok(o) if String::from_utf8_lossy(&o.stdout).trim() == "0") {
+                    break;
+                }
+            }
         }
     }
 }

@@ -766,6 +766,13 @@ impl Session {
                 self.emit();
                 vec![cmd_with("seek", "position_ms", json!(ms))]
             }
+            SpotifyCmd::Track(n) if self.shuffle => {
+                // Zufall: die Liste zeigt die gemischte Reihenfolge, also vom laufenden Titel aus so viele weiter
+                // oder zurück (ein neues Abspielen finge in Album-Reihenfolge an)
+                let jetzt = self.now.track_index.unwrap_or(0);
+                let schritt = if n >= jetzt { "skip_next" } else { "skip_prev" };
+                (0..n.abs_diff(jetzt)).map(|_| cmd(schritt)).collect()
+            }
             SpotifyCmd::Track(n) => {
                 // (wie Weiterhören: vom Anfang des Albums n Titel weiter, leise bis dahin)
                 let Some(uri) = self.context_uri.clone() else { return vec![] };
@@ -1107,6 +1114,17 @@ mod tests {
         let out = s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
         assert_eq!(names(&out).last().unwrap(), "play");
         assert!(s.resume.is_none());
+    }
+
+    #[test]
+    fn titel_antippen_bei_zufall_bleibt_gemischt() {
+        let (mut s, _rx) = session();
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: true });
+        s.now.track_index = Some(1);
+        let out = s.on_command(SpotifyCmd::Track(3));
+        assert_eq!(names(&out), ["skip_next", "skip_next"], "kein neues Abspielen in Album-Reihenfolge");
+        let out = s.on_command(SpotifyCmd::Track(0));
+        assert_eq!(names(&out), ["skip_prev"]);
     }
 
     #[test]

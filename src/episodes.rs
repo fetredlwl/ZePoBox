@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 const ARD_ENDPOINT: &str = "https://api.ardaudiothek.de/graphql";
 /// So viele Folgen holt die Box höchstens
-const MAX_EPISODES: usize = 300;
+pub(crate) const MAX_EPISODES: usize = 300;
 /// Breite der ARD-Bilder in Pixeln (die Kacheln sind kleiner)
 const ARD_PICTURE_WIDTH: u32 = 400;
 
@@ -225,10 +225,13 @@ pub fn parse_rss(bytes: &[u8]) -> anyhow::Result<Show> {
             url,
             ..Episode::default()
         });
-        if episodes.len() >= MAX_EPISODES {
-            break;
-        }
     }
+    // Neueste zuerst, wie die MuPiBox – auch wenn der Feed die älteste zuerst liefert. Erst danach kürzen, sonst
+    // fehlen bei langen Feeds genau die neuesten. (Hat keine Folge ein Datum, bleibt die Reihenfolge des Feeds.)
+    if episodes.iter().any(|e| e.published > 0) {
+        episodes.sort_by_key(|e| std::cmp::Reverse(e.published));
+    }
+    episodes.truncate(MAX_EPISODES);
     Ok(Show { title: channel.title().trim().to_string(), image: channel_image, episodes, gemerkt: false })
 }
 

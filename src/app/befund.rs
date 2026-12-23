@@ -1,0 +1,197 @@
+//! Nachstell-Tests der Tester: jeder beschreibt das ERWARTETE Verhalten; schlägt er fehl, ist der Fehler bestätigt.
+use super::suche::tests::play;
+use super::*;
+use crate::config::SearchConfig;
+use crate::episodes::Show;
+
+fn folge(id: &str) -> Episode {
+    Episode { id: id.into(), title: format!("Folge {id}"), url: format!("https://feed.example/{id}.mp3"), duration: 1000, date: String::new(), published: 0, image: String::new(), ..Default::default() }
+}
+
+fn podcast(app: &mut App) {
+    app.media.items.push(MediaItem {
+        id: "p1".into(), artist: String::new(), title: "Forscherfunk".into(), category: "other".into(), cover: String::new(),
+        source: Source::Podcast { feed: "https://feed.example/rss".into() }, sync: String::new(), kid: None, options: Default::default(),
+    });
+    app.shows.insert("p1".into(), Some(Show { title: "Forscherfunk".into(), image: String::new(), episodes: vec![folge("1"), folge("2")], ..Default::default() }));
+}
+
+fn spielt(app: &mut App, pos: u64, dur: u64) {
+    app.now.status = Status::Playing;
+    app.now.position_ms = pos;
+    app.now.duration_ms = dur;
+}
+
+#[tokio::test]
+async fn b01_taster_bei_dunklem_display_schaltet_aus() {
+    let mut p = play("b01", SearchConfig::default());
+    p.app.play_item("r1", false, Screen::Home);
+    p.app.set_display(false);
+    p.app.on_command(Command::PowerButton).await;
+    // (am PC läuft die Box nach dem Ausschalten weiter, die Wiedergabe ist dann aber weg)
+    assert!(p.app.current.is_none(), "Taster bei dunklem Display: Box bleibt an");
+}
+
+#[tokio::test]
+async fn b01_gegenprobe_taster_bei_hellem_display() {
+    let mut p = play("b01g", SearchConfig::default());
+    p.app.play_item("r1", false, Screen::Home);
+    p.app.on_command(Command::PowerButton).await;
+    assert!(p.app.current.is_none());
+}
+
+#[tokio::test]
+async fn b02_schlaftimer_wartet_auf_update() {
+    let mut p = play("b02", SearchConfig::default());
+    p.app.play_item("r1", false, Screen::Home);
+    p.app.update_started();
+    assert!(p.app.wizard.updating);
+    p.app.now.status = Status::Idle;
+    p.app.set_sleep(1);
+    p.app.sleep.as_mut().unwrap().until = Instant::now() - Duration::from_secs(1);
+    p.app.on_tick().await;
+    // (die Wiedergabe stoppt, ausgeschaltet wird erst nach dem Update)
+    assert!(!p.app.shutting_down && p.app.shutdown_later.is_some(), "Schlaftimer schaltet mitten im Update aus");
+}
+
+#[tokio::test]
+async fn b02_taster_wartet_auf_update() {
+    let mut p = play("b02b", SearchConfig::default());
+    p.app.play_item("r1", false, Screen::Home);
+    p.app.update_started();
+    p.app.on_command(Command::PowerButton).await;
+    assert!(!p.app.shutting_down && p.app.shutdown_later.is_some(), "Taster schaltet mitten im Update aus");
+}
+
+#[tokio::test]
+async fn b03_zurueck_merkt_die_stelle() {
+    let mut p = play("b03", SearchConfig::default());
+    podcast(&mut p.app);
+    p.app.play_episode("p1", folge("1"), "Forscherfunk".into(), Screen::List);
+    spielt(&mut p.app, 400_000, 1_000_000);
+    p.app.on_command(Command::Back).await;
+    let pos = p.app.state.resume.get("p1").map_or(0, |r| r.position_ms);
+    assert!(pos >= 390_000, "Liste zeigt nach „Zurück“ einen alten Stand: {pos}");
+}
+
+#[tokio::test]
+async fn b05_bonus_nach_nachlauf_gibt_frei() {
+    let mut p = play("b05", SearchConfig::default());
+    let now = chrono::Local::now();
+    let mut r = crate::playtime::Rules::default();
+    r.limit.enabled = true;
+    r.limit.minutes = [1; 7];
+    p.app.playtime.set_rules(r);
+    let aktiv = crate::playtime::Playing { active: true, live: false, episode: true, album: false };
+    // 1 Minute Limit, 20 Minuten Nachlauf
+    for i in 0..60 * 21 { p.app.playtime.tick(&(now + chrono::Duration::seconds(i)), aktiv); }
+    let da = now + chrono::Duration::seconds(60 * 21);
+    println!("benutzt: {} s", p.app.playtime.status(&da).used_seconds);
+    p.app.playtime.add_bonus(&da, 15);
+    p.app.playtime.evaluate(&da, crate::playtime::Playing::default());
+    assert!(!p.app.playtime.locked(da.timestamp()), "+15 Minuten geben nicht frei");
+}
+
+#[tokio::test]
+async fn b06_bonus_im_ausblenden_haelt_die_musik() {
+    let mut p = play("b06", SearchConfig::default());
+    p.app.play_item("r1", false, Screen::Home);
+    spielt(&mut p.app, 0, 0);
+    p.app.playtime_cmd(PlaytimeCmd::Quiet(10)).await.unwrap();
+    assert!(p.app.pt_fade.is_some(), "Ausblenden läuft");
+    p.app.playtime_cmd(PlaytimeCmd::Clear).await.unwrap();
+    assert!(p.app.pt_fade.is_none(), "„Ruhe beenden“ bricht das Ausblenden nicht ab: gleich stoppt die Musik trotzdem");
+}
+
+#[tokio::test]
+async fn b13_abspielen_vom_handy_fuer_podcast() {
+    let mut p = play("b13", SearchConfig::default());
+    podcast(&mut p.app);
+    p.app.on_remote(Remote::Play("p1".into())).await;
+    assert!(p.app.current.is_some(), "„Abspielen“ tut bei einem Podcast nichts");
+}
+
+#[test]
+fn b10_feed_alte_zuerst() {
+    let item = |n: u32, d: &str| format!("<item><title>F{n}</title><guid>{n}</guid><pubDate>{d}</pubDate><enclosure url=\"https://f.example/{n}.mp3\" type=\"audio/mpeg\" length=\"1\"/></item>");
+    let xml = format!("<rss version=\"2.0\"><channel><title>T</title><link>https://f.example</link><description>d</description>{}{}{}</channel></rss>",
+        item(1, "Mon, 05 Jan 2026 04:00:00 GMT"), item(2, "Mon, 12 Jan 2026 04:00:00 GMT"), item(3, "Mon, 19 Jan 2026 04:00:00 GMT"));
+    let show = crate::episodes::parse_rss(xml.as_bytes()).unwrap();
+    assert_eq!(show.episodes[0].title, "F3", "älteste zuerst geliefert: „Neueste zuerst“ stimmt nicht");
+}
+
+#[tokio::test]
+async fn b21_radio_zeigt_was_laeuft() {
+    let mut p = play("b21", SearchConfig::default());
+    p.app.play_item("r1", false, Screen::Home);
+    let now = NowPlaying { status: Status::Playing, title: "Beispielfunk".into(), subtitle: "Lied vom Mond".into(), ..NowPlaying::default() };
+    p.app.on_event(EngineEvent::Now(EngineKind::Mpv, now));
+    // was push_now an die Oberfläche gibt: Titelzeile
+    let titel = p.app.track_name(&p.app.current.clone().unwrap());
+    assert!(titel.contains("Lied vom Mond"), "die Oberfläche bekommt nur „{titel}“");
+}
+
+
+#[tokio::test]
+async fn b09_absturz_von_mpv_behaelt_die_stelle() {
+    let mut p = play("b09", SearchConfig::default());
+    podcast(&mut p.app);
+    p.app.play_episode("p1", folge("1"), "Forscherfunk".into(), Screen::List);
+    let laeuft = NowPlaying { status: Status::Playing, position_ms: 400_000, duration_ms: 1_000_000, ..NowPlaying::default() };
+    p.app.on_event(EngineEvent::Now(EngineKind::Mpv, laeuft));
+    // mpv ist abgestürzt: der Wächter meldet „nichts läuft“
+    p.app.on_event(EngineEvent::Now(EngineKind::Mpv, NowPlaying::default()));
+    let pos = p.app.state.resume.get("p1").map_or(0, |r| r.position_ms);
+    assert!(pos >= 400_000, "nach dem Absturz ist die Stelle weg: {pos}");
+}
+
+#[tokio::test]
+async fn b02_ausschalten_nach_dem_update_wird_nachgeholt() {
+    let mut p = play("b02c", SearchConfig::default());
+    p.app.play_item("r1", false, Screen::Home);
+    p.app.update_started();
+    p.app.on_command(Command::PowerButton).await;
+    assert!(p.app.aus_nach_update_datei().exists(), "Wunsch ist nicht gemerkt");
+    // das Programm startet nach dem Update neu
+    p.app.shutdown_later = None;
+    p.app.wizard.updating = false;
+    p.app.aus_nach_update_nachholen();
+    assert!(p.app.shutdown_later.is_some(), "nach dem Neustart wird das Ausschalten nicht nachgeholt");
+    assert!(!p.app.aus_nach_update_datei().exists());
+}
+
+#[test]
+fn b10_langer_feed_behaelt_die_neueste() {
+    let item = |n: u32| format!("<item><title>F{n}</title><guid>{n}</guid><pubDate>{}</pubDate><enclosure url=\"https://f.example/{n}.mp3\" type=\"audio/mpeg\" length=\"1\"/></item>",
+        (chrono::DateTime::from_timestamp(1_700_000_000 + i64::from(n) * 86_400, 0).unwrap()).to_rfc2822());
+    let items: String = (1..=crate::episodes::MAX_EPISODES as u32 + 1).map(item).collect();
+    let xml = format!("<rss version=\"2.0\"><channel><title>T</title><link>https://f.example</link><description>d</description>{items}</channel></rss>");
+    let show = crate::episodes::parse_rss(xml.as_bytes()).unwrap();
+    assert_eq!(show.episodes.len(), crate::episodes::MAX_EPISODES);
+    assert_eq!(show.episodes[0].title, format!("F{}", crate::episodes::MAX_EPISODES + 1), "die neueste Folge fehlt");
+}
+
+#[test]
+fn b05_bonus_gibt_genau_die_minuten_frei() {
+    let now = chrono::Local::now();
+    let mut pt = crate::playtime::Playtime::new(crate::playtime::Rules::default(), crate::playtime::Saved::default());
+    let mut r = crate::playtime::Rules::default();
+    r.limit.enabled = true;
+    r.limit.minutes = [1; 7];
+    pt.set_rules(r);
+    let aktiv = crate::playtime::Playing { active: true, live: false, episode: true, album: false };
+    // vor dem Limit: Bonus zählt unverändert
+    pt.tick(&now, aktiv);
+    pt.add_bonus(&now, 15);
+    assert_eq!(pt.saved.bonus_minutes, 15);
+    // 1 + 15 Minuten Limit, 20 Minuten Nachlauf darüber: weitere 15 Minuten müssen ab jetzt frei sein
+    for i in 1..60 * 36 {
+        pt.tick(&(now + chrono::Duration::seconds(i)), aktiv);
+    }
+    let da = now + chrono::Duration::seconds(60 * 36);
+    pt.add_bonus(&da, 15);
+    let st = pt.status(&da);
+    let (datum, tag) = crate::playtime::logical_day(&da, pt.rules.limit.reset_hour);
+    let frei = u64::from(pt.limit_minutes(tag, &datum)) * 60 - st.used_seconds;
+    assert!((15 * 60..16 * 60).contains(&frei), "nach dem Bonus sind {frei} s frei statt 15 Minuten");
+}

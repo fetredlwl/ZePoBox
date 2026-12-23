@@ -32,6 +32,57 @@ pub fn spawn(_socket: std::path::PathBuf, events: Events) -> MpvHandle {
     crate::sim::spawn_mpv(events)
 }
 
+/// Was nach dem Ende eines Streams (`end-file`, Grund `eof`) zu tun ist. Ein abgerissener Stream meldet sich bei mpv
+/// genauso wie ein echtes Ende; wie die MuPiBox (`reconnectEpisode`) wird deshalb neu verbunden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NachEof {
+    /// Wirklich zu Ende gehört
+    Ende,
+    /// Neu öffnen, ab dieser Stelle (Millisekunden)
+    NeuLaden { start_ms: u64 },
+    /// Versuche verbraucht: als Fehler melden, damit die Stelle bleibt
+    Aufgeben,
+}
+
+/// Höchstens so oft neu verbinden
+pub const VERSUCHE: u32 = 3;
+
+/// `pos`/`dur`: Stelle und Länge (ms, 0 = unbekannt); `versuche`: bisher neu verbunden; `letztes_ende`: Stelle des
+/// vorigen Abrisses. Endet eine Folge zweimal an derselben Stelle (unter 10 s Abstand), ist das das echte Ende.
+pub fn nach_eof(pos: u64, dur: u64, live: bool, versuche: u32, letztes_ende: Option<u64>) -> NachEof {
+    if live {
+        return if versuche < VERSUCHE { NachEof::NeuLaden { start_ms: 0 } } else { NachEof::Aufgeben };
+    }
+    let abgerissen = dur > 60_000 && pos >= 5_000 && pos + 30_000 < dur;
+    if !abgerissen || letztes_ende.is_some_and(|l| l.abs_diff(pos) < 10_000) {
+        return NachEof::Ende;
+    }
+    if versuche < VERSUCHE { NachEof::NeuLaden { start_ms: pos.saturating_sub(3_000) } } else { NachEof::Aufgeben }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NachEof, nach_eof};
+
+    #[test]
+    fn abriss_oder_echtes_ende() {
+        // echtes Ende: Stelle am Schluss
+        assert_eq!(nach_eof(1_190_000, 1_200_000, false, 0, None), NachEof::Ende);
+        // Abriss mitten in der Folge: 3 s vorher neu öffnen
+        assert_eq!(nach_eof(400_000, 1_200_000, false, 0, None), NachEof::NeuLaden { start_ms: 397_000 });
+        // zweimal an derselben Stelle: das ist das Ende
+        assert_eq!(nach_eof(401_000, 1_200_000, false, 1, Some(400_000)), NachEof::Ende);
+        // Versuche verbraucht: Fehler, die Stelle bleibt
+        assert_eq!(nach_eof(400_000, 1_200_000, false, 3, Some(200_000)), NachEof::Aufgeben);
+        // unbekannte Länge oder ganz kurze Datei: wie bisher zu Ende
+        assert_eq!(nach_eof(400_000, 0, false, 0, None), NachEof::Ende);
+        assert_eq!(nach_eof(2_000, 1_200_000, false, 0, None), NachEof::Ende);
+        // Radio: neu verbinden, höchstens dreimal
+        assert_eq!(nach_eof(0, 0, true, 0, None), NachEof::NeuLaden { start_ms: 0 });
+        assert_eq!(nach_eof(0, 0, true, 3, None), NachEof::Aufgeben);
+    }
+}
+
 #[cfg(unix)]
 mod real {
     use std::path::PathBuf;
@@ -66,9 +117,15 @@ mod real {
     pub async fn supervise(socket: PathBuf, events: Events, mut rx: UnboundedReceiver<MpvCmd>) {
         // (ein neu gestartetes mpv hat keinen Filter mehr)
         let mut af = "";
+        // Lief gerade etwas? (stirbt mpv, muss die Box „angehalten“ zeigen, sonst steht sie für immer auf „spielt“)
+        let mut lief = false;
         loop {
-            if let Err(e) = run_once(&socket, &events, &mut rx, &mut af).await {
+            if let Err(e) = run_once(&socket, &events, &mut rx, &mut af, &mut lief).await {
                 log::warn!("mpv: {e:#}");
+                let _ = events.send(EngineEvent::Now(EngineKind::Mpv, NowPlaying::default()));
+                if std::mem::take(&mut lief) {
+                    let _ = events.send(EngineEvent::Error(EngineKind::Mpv, "mpv beendet".into()));
+                }
             }
             if rx.is_closed() {
                 return;
@@ -77,7 +134,13 @@ mod real {
         }
     }
 
-    async fn run_once(socket: &PathBuf, events: &Events, rx: &mut UnboundedReceiver<MpvCmd>, af: &mut &'static str) -> anyhow::Result<()> {
+    async fn run_once(
+        socket: &PathBuf,
+        events: &Events,
+        rx: &mut UnboundedReceiver<MpvCmd>,
+        af: &mut &'static str,
+        lief: &mut bool,
+    ) -> anyhow::Result<()> {
         if let Some(dir) = socket.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -126,6 +189,10 @@ mod real {
         let mut now = NowPlaying::default();
         let mut live = false;
         let mut url = String::new();
+        // Abgerissener Stream: so oft schon neu verbunden, Stelle des letzten Abrisses, wann neu öffnen (und ab wo)
+        let mut versuche = 0u32;
+        let mut letztes_ende: Option<u64> = None;
+        let mut neu_laden: Option<(std::time::Instant, u64)> = None;
         let mut tick = tokio::time::interval(Duration::from_secs(1));
 
         loop {
@@ -182,10 +249,23 @@ mod real {
                                 out.push(json!({"command": ["set_property", "start", "none"]}));
                             }
                             "end-file" => match v["reason"].as_str() {
-                                Some("eof") => {
-                                    now.status = Status::Idle;
-                                    let _ = events.send(EngineEvent::Ended(EngineKind::Mpv));
-                                }
+                                Some("eof") => match super::nach_eof(now.position_ms, now.duration_ms, live, versuche, letztes_ende) {
+                                    super::NachEof::Ende => {
+                                        now.status = Status::Idle;
+                                        let _ = events.send(EngineEvent::Ended(EngineKind::Mpv));
+                                    }
+                                    super::NachEof::NeuLaden { start_ms } => {
+                                        versuche += 1;
+                                        letztes_ende = Some(now.position_ms);
+                                        log::warn!("mpv: Stream abgerissen, verbinde neu ({versuche}/{})", super::VERSUCHE);
+                                        now.status = Status::Loading;
+                                        neu_laden = Some((std::time::Instant::now() + Duration::from_secs(2), start_ms));
+                                    }
+                                    super::NachEof::Aufgeben => {
+                                        now.status = Status::Idle;
+                                        let _ = events.send(EngineEvent::Error(EngineKind::Mpv, "Verbindung abgerissen".into()));
+                                    }
+                                },
                                 Some("error") => {
                                     now.status = Status::Idle;
                                     let why = v["file_error"].as_str().unwrap_or("unbekannt");
@@ -202,6 +282,7 @@ mod real {
                     Some(MpvCmd::Play { url: u, title, subtitle, start_ms, live: l }) => {
                         live = l;
                         url = u.clone();
+                        (versuche, letztes_ende, neu_laden) = (0, None, None);
                         now = NowPlaying { status: Status::Loading, title, subtitle, position_ms: start_ms, ..NowPlaying::default() };
                         let start = if start_ms > 0 { format!("{:.1}", start_ms as f64 / 1000.0) } else { "none".into() };
                         out.push(json!({"command": ["set_property", "start", start]}));
@@ -228,15 +309,26 @@ mod real {
                     Some(MpvCmd::Stop) => {
                         out.push(json!({"command": ["stop"]}));
                         now.status = Status::Idle;
+                        neu_laden = None;
                     }
                 },
                 _ = tick.tick() => {
+                    if let Some((wann, start_ms)) = neu_laden
+                        && std::time::Instant::now() >= wann
+                    {
+                        neu_laden = None;
+                        let start = if start_ms > 0 { format!("{:.1}", start_ms as f64 / 1000.0) } else { "none".into() };
+                        out.push(json!({"command": ["set_property", "start", start]}));
+                        out.push(json!({"command": ["set_property", "pause", false]}));
+                        out.push(json!({"command": ["loadfile", url.clone(), "replace"]}));
+                    }
                     if now.status == Status::Playing && !live {
                         out.push(json!({"command": ["get_property", "time-pos"], "request_id": POS_REQUEST}));
                     }
                 }
             }
             if now != before {
+                *lief = matches!(now.status, Status::Playing | Status::Loading | Status::Paused);
                 let _ = events.send(EngineEvent::Now(EngineKind::Mpv, now.clone()));
             }
         }
