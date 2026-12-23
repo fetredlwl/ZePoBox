@@ -69,6 +69,9 @@ struct Stand {
     /// Dateien, die schon dalagen, als die Liste unlesbar war: Sie bleiben, auch nach einem Neustart
     /// (`geschuetzt.json`), denn welche davon gemerkt waren, weiß niemand mehr
     geschuetzt: std::collections::BTreeSet<String>,
+    /// index.json war da, ließ sich beim Start aber nicht lesen (SD-Karte): vor dem nächsten Schreiben noch einmal
+    /// lesen und einarbeiten, damit eine eigentlich gute Liste nicht überschrieben wird
+    nachlesen: bool,
 }
 
 /// Datei mit den Namen der geschützten Dateien
@@ -135,8 +138,11 @@ impl Offline {
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Ok(Err(e)) => Some((e.to_string(), true)),
-            // (nicht lesbar: liegen lassen, vielleicht geht es beim nächsten Start wieder)
-            Err(e) => Some((e.to_string(), false)),
+            // (nicht lesbar: liegen lassen; vor dem ersten Schreiben wird sie noch einmal gelesen)
+            Err(e) => {
+                stand.nachlesen = true;
+                Some((e.to_string(), false))
+            }
         };
         if let Some((e, zur_seite)) = unlesbar {
             log::warn!("Liste der gespeicherten Folgen unlesbar, die Dateien bleiben liegen: {e}");
@@ -160,6 +166,10 @@ impl Offline {
         }
         // (von Hand gelöscht oder eine andere Karte: nicht mehr als gespeichert zeigen)
         stand.dateien.retain(|_, d| name_ok(&d.name) && dir.join(&d.name).is_file());
+        // (wieder in der Liste, z. B. weil sie nach einem einmaligen Lesefehler wieder lesbar ist: nicht mehr geschützt)
+        if !stand.kaputt && entschuetzen(&mut stand) {
+            schutz_merken(&dir, &stand);
+        }
         Arc::new(Offline {
             dir,
             media_file: config.media_file(),
@@ -196,7 +206,7 @@ impl Offline {
         let dateien: Vec<&Datei> = s.dateien.values().filter(|d| meine(&d.sendung)).collect();
         // (geschützt: lagen schon da, als die Liste unlesbar war; keiner Sendung mehr zuzuordnen)
         let geschuetzt: Vec<u64> = if sendung.is_none() {
-            s.geschuetzt.iter().filter_map(|n| std::fs::metadata(self.dir.join(n)).ok()).map(|m| m.len()).collect()
+            s.geschuetzt.iter().filter(|n| !s.dateien.values().any(|d| &d.name == *n)).filter_map(|n| std::fs::metadata(self.dir.join(n)).ok()).map(|m| m.len()).collect()
         } else {
             Vec::new()
         };
@@ -210,8 +220,32 @@ impl Offline {
         })
     }
 
-    fn speichern(&self, s: &Stand) {
+    fn speichern(&self, s: &mut Stand) {
         let _ = std::fs::create_dir_all(&self.dir);
+        if s.nachlesen {
+            match std::fs::read(self.dir.join("index.json")).map(|t| serde_json::from_slice::<BTreeMap<String, Datei>>(&t)) {
+                // wieder lesbar: was darin steht und noch daliegt, gehört wieder dazu (samt „gemerkt“)
+                Ok(Ok(alt)) => {
+                    for (k, d) in alt {
+                        if name_ok(&d.name) && self.dir.join(&d.name).is_file() {
+                            s.dateien.entry(k).or_insert(d);
+                        }
+                    }
+                    s.nachlesen = false;
+                    log::info!("Liste der gespeicherten Folgen wieder lesbar, eingearbeitet");
+                }
+                Ok(Err(_)) => {
+                    let _ = std::fs::rename(self.dir.join("index.json"), self.dir.join("index-unlesbar.json"));
+                    s.nachlesen = false;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => s.nachlesen = false,
+                // (weiter nicht lesbar: dann hilft auch Warten nicht; die Dateien bleiben geschützt)
+                Err(_) => s.nachlesen = false,
+            }
+        }
+        if !s.kaputt && entschuetzen(s) {
+            schutz_merken(&self.dir, s);
+        }
         if let Err(e) = crate::state::write_atomic(&self.dir.join("index.json"), &serde_json::to_vec(&s.dateien).unwrap_or_default()) {
             log::warn!("Liste der gespeicherten Folgen nicht geschrieben: {e}");
         }
@@ -226,7 +260,7 @@ impl Offline {
             let neu = Datei { fest: d.fest || fest, url: e.url.clone(), until: e.until, ..d.clone() };
             if *d != neu {
                 *d = neu;
-                self.speichern(&s);
+                self.speichern(&mut s);
             }
             return Ok(());
         }
@@ -252,7 +286,7 @@ impl Offline {
         }
         if let Some(d) = s.dateien.remove(&key) {
             let _ = std::fs::remove_file(self.dir.join(&d.name));
-            self.speichern(&s);
+            self.speichern(&mut s);
         }
     }
 
@@ -260,7 +294,9 @@ impl Offline {
     pub fn geschuetzte_loeschen(&self) -> std::io::Result<usize> {
         let mut s = self.stand();
         let namen = std::mem::take(&mut s.geschuetzt);
-        let n = namen.iter().filter(|n| name_ok(n) && std::fs::remove_file(self.dir.join(n)).is_ok()).count();
+        // (was in der Liste steht, gehört zu einer Sendung: bleibt, auch wenn es noch als geschützt galt)
+        let in_liste = |n: &String| s.dateien.values().any(|d| &d.name == n);
+        let n = namen.iter().filter(|n| name_ok(n) && !in_liste(n) && std::fs::remove_file(self.dir.join(n)).is_ok()).count();
         match std::fs::remove_file(self.dir.join(GESCHUETZT)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 // (die Liste bleibt: dann auch der Schutz der noch übrigen)
@@ -320,7 +356,7 @@ impl Offline {
             Ok(bytes) => {
                 log::info!("Folge auf der Karte ({} MB)", bytes / 1_000_000);
                 s.dateien.insert(schluessel(&a.url), Datei { name, url: a.url, sendung: a.sendung, title: a.title, bytes, at: now_secs(), fest: a.fest, until: a.until });
-                self.speichern(&s);
+                self.speichern(&mut s);
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&teil);
@@ -434,6 +470,26 @@ impl Offline {
 }
 
 const KEIN_PLATZ: &str = "Zu wenig Platz auf der SD-Karte";
+
+/// Namen, die (wieder) in der Liste stehen, aus dem Schutz nehmen; true: etwas hat sich geändert
+fn entschuetzen(s: &mut Stand) -> bool {
+    let vorher = s.geschuetzt.len();
+    let Stand { geschuetzt, dateien, .. } = s;
+    geschuetzt.retain(|n| !dateien.values().any(|d| &d.name == n));
+    s.geschuetzt.len() != vorher
+}
+
+/// Die Schutzliste schreiben (leer: weg)
+fn schutz_merken(dir: &std::path::Path, s: &Stand) {
+    let r = if s.geschuetzt.is_empty() {
+        std::fs::remove_file(dir.join(GESCHUETZT)).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+    } else {
+        serde_json::to_vec(&s.geschuetzt).map_err(std::io::Error::other).and_then(|b| crate::state::write_atomic(&dir.join(GESCHUETZT), &b))
+    };
+    if let Err(e) = r {
+        log::warn!("Liste der geschützten Folgen nicht geschrieben: {e}");
+    }
+}
 
 /// Nur Namen, wie `dateiname` sie bildet
 fn name_ok(name: &str) -> bool {
@@ -613,6 +669,54 @@ mod tests {
         assert_eq!(o.geschuetzte_loeschen().unwrap(), 1);
         assert!(!alt.exists() && !ordner.join(GESCHUETZT).exists());
         assert_eq!(Offline::new(&config, reqwest::Client::new()).status(None)["protected"].as_u64(), Some(0));
+        let _ = std::fs::remove_dir_all(&config.data_dir);
+    }
+
+    /// Einmal nicht lesbar, beim nächsten Start wieder: Die gemerkte Folge gehört wieder zu ihrer Sendung, „Ältere
+    /// Folgen löschen“ lässt sie liegen
+    #[tokio::test]
+    async fn einmaliger_lesefehler_loescht_keine_gemerkte() {
+        let host = server().await;
+        let (o, config) = neu("einmalig");
+        o.behalten("x", &folge(1, &host), true).unwrap();
+        alles_laden(&o).await;
+        let ordner = config.data_dir.join("podcasts");
+        let liste = ordner.join("index.json");
+        std::fs::rename(&liste, ordner.join("beiseite")).unwrap();
+        std::fs::create_dir_all(&liste).unwrap();
+        let _ = Offline::new(&config, reqwest::Client::new());
+        std::fs::remove_dir(&liste).unwrap();
+        std::fs::rename(ordner.join("beiseite"), &liste).unwrap();
+        let o = Offline::new(&config, reqwest::Client::new());
+        assert_eq!((o.status(None)["files"].as_u64(), o.status(None)["protected"].as_u64()), (Some(1), Some(0)));
+        o.geschuetzte_loeschen().unwrap();
+        let datei = ordner.join(dateiname(&folge(1, &host).url));
+        assert!(datei.exists());
+        let _ = std::fs::remove_dir_all(&config.data_dir);
+    }
+
+    /// Lesefehler beim Start, die Liste ist danach wieder lesbar: Der nächste Download überschreibt sie nicht, sondern
+    /// arbeitet sie ein (die gemerkte Folge bleibt gemerkt)
+    #[tokio::test]
+    async fn gute_liste_wird_nicht_ueberschrieben() {
+        let host = server().await;
+        let (o, config) = neu("nachlesen");
+        o.behalten("x", &folge(1, &host), true).unwrap();
+        alles_laden(&o).await;
+        let ordner = config.data_dir.join("podcasts");
+        let liste = ordner.join("index.json");
+        std::fs::rename(&liste, ordner.join("beiseite")).unwrap();
+        std::fs::create_dir_all(&liste).unwrap();
+        let o = Offline::new(&config, reqwest::Client::new());
+        assert_eq!(o.status(None)["files"].as_u64(), Some(0));
+        // (die Karte liest wieder)
+        std::fs::remove_dir(&liste).unwrap();
+        std::fs::rename(ordner.join("beiseite"), &liste).unwrap();
+        o.behalten("x", &folge(2, &host), false).unwrap();
+        alles_laden(&o).await;
+        assert_eq!((o.status(None)["files"].as_u64(), o.status(None)["protected"].as_u64()), (Some(2), Some(0)));
+        let o = Offline::new(&config, reqwest::Client::new());
+        assert_eq!(o.status(None)["files"].as_u64(), Some(2));
         let _ = std::fs::remove_dir_all(&config.data_dir);
     }
 
