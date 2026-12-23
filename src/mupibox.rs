@@ -448,6 +448,7 @@ fn abgleich(config: &Value, media: &MediaList) -> SyncSettings {
         from: ganz(&a["range_from"], 1, 9999).unwrap_or(1),
         to: ganz(&a["range_to"], 0, 9999).unwrap_or(0),
         out: a["exclude_album_ids"].as_array().into_iter().flatten().map(wort).collect(),
+        singles: false,
         kid: None,
     });
     SyncSettings {

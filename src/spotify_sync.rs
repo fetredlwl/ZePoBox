@@ -42,6 +42,9 @@ pub struct Abo {
     /// Alben, die nicht mitkommen (Spotify-Nummern)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub out: Vec<String>,
+    /// Auch Singles, EPs und Zusammenstellungen
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub singles: bool,
     /// Vom Kind über die Suche am Display geholt („Alles von … holen“, freigegebener Wunsch)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kid: Option<Kid>,
@@ -49,9 +52,20 @@ pub struct Abo {
 
 impl Default for Abo {
     fn default() -> Self {
-        Abo { id: String::new(), name: String::new(), category: "audiobook".into(), from: 1, to: 0, out: Vec::new(), kid: None }
+        Abo { id: String::new(), name: String::new(), category: "audiobook".into(), from: 1, to: 0, out: Vec::new(), singles: false, kid: None }
     }
 }
+
+impl Abo {
+    /// Was Spotify liefern soll. Holt das Kind „Alles von …“, ist es alles, was im Vorrat stand
+    fn gruppen(&self) -> &'static str {
+        if self.singles || self.kid.is_some() { ALLES } else { "album" }
+    }
+}
+
+/// Alles, was ein Künstler selbst veröffentlicht hat (`include_groups`). Nur „album“ ließe Singles und EPs weg, bei
+/// Musik oft das meiste
+pub const ALLES: &str = "album,single,compilation";
 
 /// `spotify-sync.json`: Einstellungen und was der Abgleich schon angelegt hat
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -493,12 +507,12 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
     if !settings.abos.is_empty() {
         let token = crate::spotify_search::token(http, &keys).await.map_err(Fail::Other)?;
         for abo in settings.abos.clone() {
-            let url = format!("https://api.spotify.com/v1/artists/{}/albums?include_groups=album&market=DE&limit=50", abo.id);
+            let url = format!("https://api.spotify.com/v1/artists/{}/albums?include_groups={}&market=DE&limit=50", abo.id, abo.gruppen());
             let albums = match all_pages(http, &token, url, MAX_ALBUMS).await {
                 Ok(a) => a,
                 // (manche Zugänge erlauben nur 10 je Seite)
                 Err(Fail::Other(_)) => {
-                    match all_pages(http, &token, format!("https://api.spotify.com/v1/artists/{}/albums?include_groups=album&market=DE&limit=10", abo.id), MAX_ALBUMS).await {
+                    match all_pages(http, &token, format!("https://api.spotify.com/v1/artists/{}/albums?include_groups={}&market=DE&limit=10", abo.id, abo.gruppen()), MAX_ALBUMS).await {
                         Ok(a) => a,
                         Err(Fail::Slow(s)) => return Err(Fail::Slow(s)),
                         Err(Fail::Other(e)) => {
@@ -612,17 +626,17 @@ pub async fn run(web: std::sync::Arc<crate::web::Web>) {
 }
 
 /// Für die Eltern-Seite: die Alben eines Künstlers mit ihrer Nummer, älteste zuerst (zum Wählen von–bis)
-pub async fn artist_albums(http: &reqwest::Client, keys: &crate::spotify_search::Keys, id: &str) -> Result<Vec<(u32, String, String)>, String> {
+pub async fn artist_albums(http: &reqwest::Client, keys: &crate::spotify_search::Keys, id: &str, singles: bool) -> Result<Vec<(u32, String, String)>, String> {
     if !valid_spotify_id(id) {
         return Err("Unbekannter Künstler".into());
     }
     let token = crate::spotify_search::token(http, keys).await?;
-    let url = format!("https://api.spotify.com/v1/artists/{id}/albums?include_groups=album&market=DE&limit=10");
+    let abo = Abo { id: id.into(), singles, ..Abo::default() };
+    let url = format!("https://api.spotify.com/v1/artists/{id}/albums?include_groups={}&market=DE&limit=10", abo.gruppen());
     let albums = all_pages(http, &token, url, MAX_ALBUMS).await.map_err(|e| match e {
         Fail::Slow(_) => "Spotify bremst gerade. Bitte in ein paar Minuten noch einmal.".to_string(),
         Fail::Other(t) => t,
     })?;
-    let abo = Abo { id: id.into(), ..Abo::default() };
     Ok(wanted_from_albums(&albums, &abo).into_iter().enumerate().map(|(i, w)| (i as u32 + 1, w.title, w.uri.rsplit(':').next().unwrap_or_default().to_string())).collect())
 }
 
@@ -672,6 +686,14 @@ mod tests {
         assert!(wanted_from_albums(&albums, &without).iter().all(|w| w.uri != "spotify:album:A2"), "einzelne Alben ausgeschlossen");
         let all = Abo { from: 1, to: 0, ..abo };
         assert_eq!(wanted_from_albums(&albums, &all).len(), 3);
+    }
+
+    #[test]
+    fn abo_mit_singles() {
+        let eltern = Abo { id: "a".into(), ..Abo::default() };
+        assert_eq!(eltern.gruppen(), "album", "bestehende Abos zählen weiter wie bisher");
+        assert_eq!(Abo { singles: true, ..eltern.clone() }.gruppen(), ALLES);
+        assert_eq!(Abo { kid: Some(Kid { at: 1, pool: String::new(), own: false }), ..eltern }.gruppen(), ALLES);
     }
 
     fn manual(id: &str, uri: &str) -> MediaItem {

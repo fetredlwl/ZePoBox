@@ -163,6 +163,9 @@ pub struct PoolEntry {
     pub albums: Option<Vec<Album>>,
     #[serde(default)]
     pub albums_at: u64,
+    /// Die Liste ist mit Singles und EPs gelesen (ältere ohne: gleich noch einmal lesen)
+    #[serde(default)]
+    pub singles: bool,
     /// Playlist des eigenen Kontos
     #[serde(default)]
     pub own: bool,
@@ -677,7 +680,7 @@ impl Suche {
         if d.pool.len() >= MAX_POOL {
             return err("Es sind schon sehr viele Sachen freigegeben.");
         }
-        d.pool.push(PoolEntry { id: new_id("p_"), ding, added: now_secs(), albums: None, albums_at: 0, own: false });
+        d.pool.push(PoolEntry { id: new_id("p_"), ding, added: now_secs(), albums: None, albums_at: 0, singles: false, own: false });
         self.save(&d, &[File::Pool]);
         self.wake.notify_one();
         Ok(Put::Added)
@@ -914,11 +917,11 @@ impl Suche {
         if !valid_spotify_id(id) {
             return err("Unbekannter Künstler");
         }
-        let key = format!("a|{id}|{offset}");
+        let key = format!("alles|{id}|{offset}");
         let page = match self.page(&key) {
             Some(p) => p,
             None => {
-                let v = self.catalog(&format!("/artists/{id}/albums?include_groups=album&market=DE&limit={PAGE}&offset={offset}")).await?;
+                let v = self.catalog(&format!("/artists/{id}/albums?include_groups={}&market=DE&limit={PAGE}&offset={offset}", crate::spotify_sync::ALLES)).await?;
                 let items = v["items"].as_array().into_iter().flatten().filter_map(|x| ding(x, Art::Album)).collect();
                 let p = Page { at: now_secs(), items, more: v["next"].is_string(), explicit: false };
                 self.keep_page(key, p.clone());
@@ -1356,7 +1359,7 @@ impl Suche {
         {
             let mut d = self.data();
             d.lists.created.push(Created { id: id.clone(), name: name.clone(), at: now_secs(), gone: false });
-            d.pool.push(PoolEntry { id: pool_id.clone(), ding: ding.clone(), added: now_secs(), albums: None, albums_at: 0, own: true });
+            d.pool.push(PoolEntry { id: pool_id.clone(), ding: ding.clone(), added: now_secs(), albums: None, albums_at: 0, singles: false, own: true });
             if let Some(m) = &mut d.mine {
                 m.lists.push((id.clone(), true));
             }
@@ -1526,7 +1529,7 @@ impl Suche {
     /// Der nächste Künstler im Vorrat, dessen Alben fehlen oder älter als ein Tag sind
     fn next_artist(&self) -> Option<String> {
         let now = now_secs();
-        self.data().pool.iter().filter(|p| p.ding.art == Art::Artist && p.albums_at + DAY < now).min_by_key(|p| p.albums_at).map(|p| p.ding.key.clone())
+        self.data().pool.iter().filter(|p| p.ding.art == Art::Artist && (!p.singles || p.albums_at + DAY < now)).min_by_key(|p| (p.singles, p.albums_at)).map(|p| p.ding.key.clone())
     }
 
     fn keep_albums(&self, artist: &str, albums: Vec<Album>, complete: bool) {
@@ -1537,6 +1540,7 @@ impl Suche {
             p.albums = Some(albums);
         }
         if complete {
+            p.singles = true;
             p.albums_at = now_secs();
         }
         self.save(&d, &[File::Pool]);
@@ -1612,12 +1616,12 @@ impl Suche {
                     None => (self.next_artist().unwrap_or_default(), Vec::new()),
                 };
                 if !artist.is_empty() {
-                    match self.catalog(&format!("/artists/{artist}/albums?include_groups=album&market=DE&limit={PAGE}&offset={}", albums.len())).await {
+                    match self.catalog(&format!("/artists/{artist}/albums?include_groups={}&market=DE&limit={PAGE}&offset={}", crate::spotify_sync::ALLES, albums.len())).await {
                         Ok(v) => {
                             let page = v["items"].as_array().cloned().unwrap_or_default();
                             albums.extend(page.iter().filter_map(|a| {
                                 let x = ding(a, Art::Album)?;
-                                Some(Album { id: x.key, name: x.name, cover: x.cover, release: text(&a["release_date"], 10), ..Album::default() })
+                                Some(Album { id: x.key, name: x.name, cover: x.cover, release: text(&a["release_date"], 10), single: a["album_type"] == "single", tracks: a["total_tracks"].as_u64().unwrap_or(0) as u32 })
                             }));
                             let more = v["next"].is_string() && !page.is_empty() && albums.len() < MAX_ALBUMS;
                             self.keep_albums(&artist, albums.clone(), !more);

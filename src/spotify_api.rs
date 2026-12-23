@@ -224,7 +224,10 @@ mod erfunden {
                 limit.min(10),
             ),
             ("GET", ["artists", id]) => artist(id),
-            ("GET", ["artists", id, "albums"]) => page((1..=14).map(|n| album(id, n)).collect(), offset, limit),
+            ("GET", ["artists", id, "albums"]) => {
+                let gruppen = q.get("include_groups").map_or("album,single", String::as_str);
+                page((1..=14).map(|n| album(id, n)).filter(|a| gruppen.split(',').any(|g| a["album_type"] == g)).collect(), offset, limit)
+            }
             ("GET", ["albums", id]) => {
                 let (a, n) = id.split_once("Album").unwrap_or((id, "1"));
                 let mut v = album(a, n.parse().unwrap_or(1));
