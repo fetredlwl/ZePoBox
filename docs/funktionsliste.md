@@ -82,7 +82,8 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Einstellungen › Passwort & Anmeldung | ✅ | angemeldete Geräte einzeln oder alle abmelden; „Anmeldung verlangen“ abschaltbar (nach Bestätigung) |
 | Einstellungen › Backup (herunterladen, einspielen, zurücksetzen) | ✅ | Medienliste, eigene Cover, Einstellungen, Weiterhören, Spielzeit, Smart-Sync und Künstler-Abos (ohne Passwort, Schlüssel und Spotify-Zugang) |
 | Umzug von der MuPiBox und zurück | ✅ | neu: das Backup der einen Box lässt sich in der anderen einspielen (`src/mupibox.rs`); Unbekanntes bleibt für den Rückweg erhalten. Mit erfundenen Daten geprüft, mit einer echten MuPiBox noch nicht |
-| Einstellungen › Updates | ✅ | neben jeder Version ihr Datum; eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten; läuft die neue Version nicht, kommt die vorige von selbst zurück |
+| Folge vor dem Hinzufügen anhören | ✅ | Podcasts und ARD, spielt am Handy; Verlauf und Spielzeit der Box merken davon nichts |
+| Einstellungen › Updates | ✅ | drei Kanäle (Stabil, Entwicklung, Letzter Tag), abschaltbar beim Bau der SD-Karte ([Updates](updates.md)); neben jeder Version ihr Datum; eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten; läuft die neue Version nicht, kommt die vorige von selbst zurück |
 | Einstellungen › Neu starten & Ausschalten, Über die Box, Rechtliches | ✅ | Über die Box zeigt auch den Speicherplatz der SD-Karte |
 | Einstellungen › Protokolle | ✅ | je Dienst, Suche, Mitlaufen, Herunterladen, ausführlich |
 | Einstellungen › Display live | ✅ | nie, solange Code, QR-Code oder WLAN-Passwort zu sehen sind |

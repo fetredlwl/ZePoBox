@@ -23,6 +23,7 @@ Protokoll). `cargo run -- --screenshots bilder` zeichnet alle Seiten als PNG.
 [docs/sd-karte.md](docs/sd-karte.md). Am einfachsten mit dem fertigen Abbild `zepobox-sd-karte.img.xz` aus der
 [Vorabversion „dev“](https://github.com/fetredlwl/ZePoBox/releases/tag/dev): im Raspberry Pi Imager unter
 „Eigenes Image verwenden“ auf die Karte schreiben; die Box fragt beim ersten Start am Display nach dem WLAN.
+Woher sie ihre Updates holt (stabil, Entwicklung, benannte Stände), steht in [docs/updates.md](docs/updates.md).
 Oder auf Raspberry Pi OS Lite (Trixie, 64 Bit) installieren:
 
 ```

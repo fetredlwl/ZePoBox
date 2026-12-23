@@ -374,15 +374,16 @@ async fn outputs_select(State(ha): Ctx, headers: HeaderMap, bytes: Bytes) -> Ans
 async fn update(State(ha): Ctx, headers: HeaderMap) -> Answer {
     allowed(&ha, &headers, "read")?;
     let installed = crate::web::installed_version();
-    let Some(latest) = crate::web::latest_release(&ha.http).await else {
+    let Some(kanaele) = crate::kanal::auf_github(&ha.http).await else {
         return Err(ApiError::new(503, "temporarily_unavailable", "The versions could not be read (internet?)"));
     };
-    let available = latest.len() == 7 && latest != installed;
+    let eigener = crate::kanal::eigener();
+    let latest = kanaele.into_iter().find(|v| v.kanal == eigener);
     Ok(Json(json!({
-        "update_available": available,
-        "channel": "dev",
+        "update_available": latest.as_ref().is_some_and(|v| v.version != installed),
+        "channel": eigener.api_name(),
         "installed": installed,
-        "release": if latest.is_empty() { Value::Null } else { json!({ "version": latest }) },
+        "release": latest.map_or(Value::Null, |v| json!({ "version": v.version })),
     }))
     .into_response())
 }

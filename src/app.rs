@@ -79,7 +79,7 @@ enum Internal {
     AlbumsLoaded { item: String, result: Result<Vec<crate::suche::Album>, String> },
     CoverUrl { item: String, url: String },
     /// Einrichtung: gibt es eine neuere Version? (None: nicht herauszufinden)
-    Update(Option<bool>),
+    Update(Option<Option<crate::kanal::Version>>),
     /// Der Update-Dienst ist fertig, ohne dass die Box neu gestartet hat (true: mit Fehler)
     UpdateEnded(bool),
     /// Eine Ansage ist zu Ende gesprochen

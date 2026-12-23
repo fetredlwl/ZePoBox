@@ -30,7 +30,7 @@ nm() { timeout 10 nmcli "$@" 2>&1; }
 {
 	echo "ZePoBox-Bericht (geschwärzt: WLAN-Namen, Adressen, Seriennummern)"
 	echo "Erstellt: $(date '+%Y-%m-%d %H:%M'), läuft seit $(cut -d. -f1 /proc/uptime) Sekunden"
-	echo "Version: $(cat /opt/zepobox/VERSION 2>/dev/null || echo unbekannt)"
+	echo "Version: $(cat /opt/zepobox/VERSION 2>/dev/null || echo unbekannt), Kanal: $(cat /opt/zepobox/KANAL 2>/dev/null || echo dev)"
 	echo "Gerät: $(tr -d '\0' </proc/device-tree/model 2>/dev/null)"
 	echo "System: $(. /etc/os-release && echo "${PRETTY_NAME}"), Kernel $(uname -r)"
 
