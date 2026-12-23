@@ -982,6 +982,9 @@ struct ArtistBody {
     /// Für die Künstler-Kachel: alles, was sie am Display zeigt (auch Singles), mit Cover
     #[serde(default)]
     tile: bool,
+    /// Für das Abo: auch Singles und EPs
+    #[serde(default)]
+    singles: bool,
     /// Beim Suchen: die gemerkten Alben, sonst nur die Seite ab dieser Stelle (jede Seite ist eine Anfrage an Spotify)
     #[serde(default)]
     from: Option<usize>,
@@ -1007,7 +1010,7 @@ async fn spotify_artist(State(web): Ctx, headers: HeaderMap, Json(b): Json<Artis
             Err(e) => bad(&e.text()),
         };
     }
-    match crate::spotify_sync::artist_albums(&web.http, &keys, &b.id).await {
+    match crate::spotify_sync::artist_albums(&web.http, &keys, &b.id, b.singles).await {
         Ok(list) => Json(json!({ "albums": list })).into_response(),
         Err(e) => bad(&e),
     }

@@ -416,7 +416,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     const pool = abo && !know.pool.has(key) ? '' : poolButton(key)
     box.innerHTML = `<div class="btns"><button class="btn" id="s-back">${icon('back', 18)}Zurück zur Suche</button></div>
       <section class="card"><div class="ard-head">${img(a.cover)}<span class="lbl"><h2>${esc(a.title)}</h2><small>Künstler auf Spotify${abo ? ' · abonniert' : know.items.has(key) ? ' · als Kachel auf der Box' : ''}</small></span></div>
-        <p class="help tight">Abonnieren holt alle Folgen auf die Box und später auch neue. Einzelne Alben fügst du unten hinzu.</p>
+        <p class="help tight">Abonnieren holt alle Folgen auf die Box und später auch neue. Bei Musik sind Singles und EPs dabei. Einzelne Alben fügst du unten hinzu.</p>
         <div class="btns"><button class="btn primary" id="s-sub">${icon(abo ? 'check' : 'plus', 18)}${abo ? 'Abonniert' : 'Ganzen Künstler abonnieren'}</button>${pool}</div>${pool ? poolHelp(key) : ''}</section>
       <section class="card"><h2>Alben</h2>
         <div class="search">${icon('search')}<input class="input" id="s-aq" type="search" placeholder="In den Alben suchen" aria-label="In den Alben suchen" autocomplete="off" value="${esc(view.q)}"></div>
@@ -490,7 +490,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
         done: redraw,
       },
       async (category) => {
-        if (!(await saveAbo({ id: a.id, name: a.title, category, from: 1, to: 0, out: [] }))) return false
+        if (!(await saveAbo({ id: a.id, name: a.title, category, from: 1, to: 0, out: [], singles: category === 'music' }))) return false
         search.cat = category
         toast(`Abonniert: ${a.title}. Die Folgen kommen gleich auf die Box.`)
         return true
@@ -724,7 +724,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
   // Die Abos, deren Alben in dieser Gruppe liegen (der Abgleich legt sie unter dem Namen des Künstlers ab)
   const abosOf = (items, artist) => (items.some((i) => i.sync) ? [...know.abos.values()].filter((a) => a.name && a.name === artist) : [])
   const range = (a) => (a.from > 1 || a.to ? `Folgen ${a.from || 1}–${a.to || '…'}` : 'alle Folgen')
-  const aboSummary = (a) => `${range(a)} · ${catShort(a.category)}${a.out?.length ? ` · ${a.out.length} ausgeschlossen` : ''}`
+  const aboSummary = (a) => `${range(a)} · ${catShort(a.category)}${a.singles || a.kid ? ' · mit Singles und EPs' : ''}${a.out?.length ? ` · ${a.out.length} ausgeschlossen` : ''}`
 
   function groups() {
     const q = norm(lib.q.trim())
@@ -872,12 +872,14 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       <div class="rule-times"><div class="field"><label for="abo-from">Folge von</label><input class="input" id="abo-from" type="number" min="1" inputmode="numeric" value="${a.from > 1 ? a.from : ''}"></div>
         <div class="field"><label for="abo-to">Folge bis</label><input class="input" id="abo-to" type="number" min="1" inputmode="numeric" value="${a.to || ''}"></div></div>
       <div class="field"><label for="abo-cat">Kategorie</label>${catSelect('abo-cat', a.category)}</div>
+      ${a.kid ? '' : `<div class="row"><span class="lbl"><b>Auch Singles und EPs</b><small>Sie zählen bei „Folge von–bis“ mit.</small></span><label class="switch"><input type="checkbox" id="abo-singles" ${a.singles ? 'checked' : ''} aria-label="Auch Singles und EPs"><span></span></label></div>`}
       <div class="btns"><button class="btn primary" data-range>Übernehmen</button><button class="btn" data-albums>Alben ein-/ausschließen</button></div><div id="abo-albums"></div>`
   }
   function wireAbo(s, a, close) {
+    const singles = () => !!a.kid || $('#abo-singles', s).checked
     $('[data-range]', s).onclick = async () => {
       const num = (id) => Math.floor(Number($(id, s).value)) || 0
-      const next = { ...a, from: Math.max(1, num('#abo-from')), to: num('#abo-to'), category: $('#abo-cat', s).value }
+      const next = { ...a, from: Math.max(1, num('#abo-from')), to: num('#abo-to'), category: $('#abo-cat', s).value, singles: singles() }
       if (next.to && next.to < next.from) return toast('Bitte einen gültigen Bereich eintragen', 'info')
       if (!(await saveAbo(next))) return
       close()
@@ -887,7 +889,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     $('[data-albums]', s).onclick = async () => {
       const box = $('#abo-albums', s)
       box.innerHTML = '<p class="help tight">Lade die Alben von Spotify …</p>'
-      const r = await api('/api/spotify/artist', { method: 'POST', body: { id: a.id } })
+      const r = await api('/api/spotify/artist', { method: 'POST', body: { id: a.id, singles: singles() } })
       if (!box.isConnected) return
       if (!r.ok) return (box.innerHTML = note(esc(errText(r)), true))
       const inRange = (n) => n >= (a.from || 1) && (!a.to || n <= a.to)

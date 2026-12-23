@@ -66,6 +66,7 @@ Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf de
 
 | Datum | Neu in der ZePoBox |
 |---|---|
+| 23.12.2026 | Künstler mit Singles und EPs: für die Suche freigegebene, „Alles von …“ am Display und (Schalter, bei Musik an) Abos. Die MuPiBox holt nur Alben |
 | 23.12.2026 | Titel in der Liste antippen: springt im laufenden Album direkt dorthin, ohne das Album neu zu starten |
 | 23.12.2026 | Protokolle: „Ton“ (Meldungen von PipeWire, Zustand des Ausgangs); Geräte- und IP-Adressen geschwärzt |
 | 23.12.2026 | Stopp-Knopf in „Läuft gerade“ auf der Startseite hält wieder an (er öffnete den Player) |

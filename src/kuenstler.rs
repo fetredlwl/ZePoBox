@@ -126,7 +126,7 @@ struct Seite {
 
 async fn seite(http: &reqwest::Client, keys: &Keys, woher: &Woher, offset: usize) -> Result<Seite, ApiError> {
     let v = match woher {
-        Woher::Kuenstler(id) => spotify_search::catalog(http, keys, &format!("/artists/{id}/albums?include_groups=album,single,compilation&market=DE&limit={PAGE}&offset={offset}")).await?,
+        Woher::Kuenstler(id) => spotify_search::catalog(http, keys, &format!("/artists/{id}/albums?include_groups={}&market=DE&limit={PAGE}&offset={offset}", crate::spotify_sync::ALLES)).await?,
         Woher::Suche(wort) => {
             let query = crate::spotify_api::query(&[("q", wort), ("type", "album"), ("market", "DE"), ("limit", &PAGE.to_string()), ("offset", &offset.to_string())]);
             spotify_search::catalog(http, keys, &format!("/search?{query}")).await?["albums"].take()

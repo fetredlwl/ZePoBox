@@ -88,7 +88,7 @@ export const KAPITEL = [
       p('Playlists in deinem Spotify-Konto, deren Name mit „ZePoBox“ beginnt, landen von selbst auf der Box, jedes Album als eigene Kachel. Steht „Hörspiel“ im Namen, kommen sie zu den Hörspielen.') +
       li('<b>Konflikte</b>: Einträge, die du von Hand angelegt hast und die auch in einer Playlist stehen. Smart-Sync lässt sie in Ruhe, bis du „Vom Sync verwalten“ antippst.', 'Löschst du einen abgeglichenen Eintrag, kommt er nicht wieder. „Zurückholen“ macht das rückgängig.') +
       h('Künstler-Abo') +
-      p('Neue Alben einer Hörspielreihe kommen von selbst dazu: Künstler suchen, öffnen, „Ganzen Künstler abonnieren“.') +
+      p('Neue Alben einer Hörspielreihe kommen von selbst dazu: Künstler suchen, öffnen, „Ganzen Künstler abonnieren“. Bei Musik kommen auch Singles und EPs mit; umstellen lässt sich das im Abo unter „Auch Singles und EPs“.') +
       h('Anmeldung nach einem halben Jahr erneuern') +
       p('Spotify lässt die Verbindung für Smart-Sync 180 Tage gelten. Verlängern kann das nur ein Mensch, nicht die Box. Sie erinnert dich 14 Tage vorher auf der Startseite; dann einmal „Neu mit Spotify verbinden“ antippen.'),
   ],

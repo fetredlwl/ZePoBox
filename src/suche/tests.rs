@@ -108,6 +108,27 @@ async fn child_takes_from_the_pool_and_gives_back() {
     assert_eq!(what, ["added", "added", "removed"]);
 }
 
+/// Bei Musik sind die meisten Lieder Singles: freigegebene Künstler kommen mit ihnen
+#[tokio::test]
+async fn freigegebener_kuenstler_mit_singles() {
+    let b = box_with("singles", all_on());
+    let (mut alle, mut mehr) = (Vec::new(), true);
+    while mehr {
+        let (hits, more) = b.s.artist("Artist1", alle.len()).await.unwrap();
+        alle.extend(hits);
+        mehr = more;
+    }
+    assert!(alle.iter().any(|h| h.ding.key == "Artist1Album13"), "die Single fehlt");
+    assert_eq!(alle.len(), 14);
+
+    // Eine Liste aus einer älteren Version (nur Alben) liest die Box gleich neu, nicht erst morgen
+    b.s.pool_add(Ding::new(Art::Artist, "Artist1", "Erfundene Bande", "", "")).unwrap();
+    b.s.keep_albums("Artist1", Vec::new(), true);
+    assert_eq!(b.s.next_artist(), None);
+    b.s.data().pool[0].singles = false;
+    assert_eq!(b.s.next_artist().as_deref(), Some("Artist1"));
+}
+
 #[tokio::test]
 async fn child_never_removes_what_the_parents_put_there() {
     let b = box_with("parents", all_on());
