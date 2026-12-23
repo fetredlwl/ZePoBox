@@ -1834,6 +1834,10 @@ pub fn local_peer(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// Adressen unter /api, die ohne Anmeldung gehen: Anmelden selbst, der Stand der Anmeldung und das Zertifikat der Box
+/// (ein neues Gerät braucht es, bevor es sich anmelden kann). Home Assistant (/api/ha/v1) prüft sein eigenes Token.
+const OFFEN: &[&str] = &["/api/session", "/api/login/link", "/api/login/password", "/api/login/code", "/api/tls/ca.crt"];
+
 async fn protect(State(web): Ctx, req: Request, next: Next) -> Response {
     if let Some(ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<SocketAddr>>()
         && !local_peer(peer.ip())
@@ -1859,6 +1863,18 @@ async fn protect(State(web): Ctx, req: Request, next: Next) -> Response {
             Ok(v) => (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, v)]).into_response(),
             Err(_) => bad("Ungültige Adresse"),
         };
+    }
+    // Anmeldung und CSRF-Token schon hier, vor dem Lesen des Inhalts: So antwortet jede Adresse gleich (401/403),
+    // auch eine, deren Inhalt nicht passt. Die Prüfung in den Adressen selbst (guard) bleibt als zweite Sicherung.
+    if api && !OFFEN.contains(&path) && !path.starts_with("/api/ha/v1") {
+        let Some(token) = session_token(&web, req.headers()) else {
+            return fail(StatusCode::UNAUTHORIZED, "Bitte anmelden.");
+        };
+        let liest = matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
+        let gesendet = req.headers().get("x-csrf").and_then(|v| v.to_str().ok()).unwrap_or_default();
+        if !liest && !auth::same(gesendet, &auth::csrf_of(&token)) {
+            return fail(StatusCode::FORBIDDEN, "Bitte die Seite neu laden.");
+        }
     }
     // (über http prüft die Seite, ob dieses Gerät der Box schon über https vertraut)
     let link = web.https.settings().link_host;
@@ -2168,6 +2184,25 @@ mod tests {
         (status, headers, String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// Ersatz für den Kern: bestätigt Spielzeit-Befehle (das Einspielen wartet darauf), alles andere kommt weiter in
+    /// `b.remote` an (in derselben Reihenfolge)
+    fn kern_bestaetigt(b: &mut Box_) {
+        let (tx, neu) = tokio::sync::mpsc::unbounded_channel();
+        let mut alt = std::mem::replace(&mut b.remote, neu);
+        tokio::spawn(async move {
+            while let Some(r) = alt.recv().await {
+                match r {
+                    Remote::Playtime(_, reply) => {
+                        let _ = reply.send(Ok(()));
+                    }
+                    r => {
+                        let _ = tx.send(r);
+                    }
+                }
+            }
+        });
+    }
+
     /// Angemeldet: Sitzung und CSRF-Token
     fn log_in(b: &Box_) -> (String, String) {
         let session = b.auth.redeem(&b.auth.magic_link()).unwrap();
@@ -2186,7 +2221,8 @@ mod tests {
 
     #[tokio::test]
     async fn speech_covers_devices_and_reset() {
-        let b = test_box("mehr");
+        let mut b = test_box("mehr");
+        kern_bestaetigt(&mut b);
         let (session, csrf) = log_in(&b);
         let get = |path: &str| req("GET", path, Some(&session), None, None);
         let post = |path: &str, body: &str| req("POST", path, Some(&session), Some(&csrf), Some(body));
@@ -2255,6 +2291,60 @@ mod tests {
         assert_eq!(send(&b, post("/api/reset", r#"{"what":"settings"}"#)).await.0, StatusCode::OK);
         let v: Value = serde_json::from_str(&send(&b, get("/api/settings")).await.2).unwrap();
         assert_eq!((&v["volume_max"], &v["display"]["scrollbar"], &v["diagnose_gefragt"]), (&json!(70), &json!("standard"), &json!(true)));
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Alle Adressen aus `router()` mit ihren Methoden (aus dem Quelltext gelesen: eine neue Adresse ist so von selbst
+    /// im Schutz-Test dabei)
+    fn alle_adressen() -> Vec<(String, String)> {
+        let quelle = include_str!("web.rs");
+        let start = quelle.find("pub fn router(").expect("router()");
+        let ende = start + quelle[start..].find("\n}\n").expect("Ende von router()");
+        let mut alle = Vec::new();
+        for zeile in quelle[start..ende].lines() {
+            let Some(rest) = zeile.trim().strip_prefix(".route(\"") else { continue };
+            let Some((pfad, aufruf)) = rest.split_once('"') else { continue };
+            // ({id}, {name}, {*rest}: irgendein Wert)
+            let pfad: String = pfad.split('/').map(|t| if t.starts_with('{') { "x" } else { t }).collect::<Vec<_>>().join("/");
+            for (wort, methode) in [("get(", "GET"), ("post(", "POST"), ("put(", "PUT"), ("delete(", "DELETE"), ("any(", "POST")] {
+                let treffer = aufruf.match_indices(wort).any(|(i, _)| i == 0 || !aufruf.as_bytes()[i - 1].is_ascii_alphanumeric() && aufruf.as_bytes()[i - 1] != b'_');
+                if treffer {
+                    alle.push((methode.to_string(), pfad.clone()));
+                }
+            }
+        }
+        alle
+    }
+
+    /// Grundsatz 3 im Testkonzept: Jede Adresse unter /api sagt ohne Anmeldung 401, jede ändernde ohne CSRF-Token 403
+    /// und mit unlesbarem Inhalt 400 – außer den wenigen, die ausdrücklich offen sind (mit Grund)
+    #[tokio::test]
+    async fn jede_adresse_ist_geschuetzt() {
+        let b = test_box("adressen");
+        let alle = alle_adressen();
+        assert!(alle.len() > 90, "Adressen nicht gefunden: {}", alle.len());
+        let mut falsch = Vec::new();
+        // (lesen keinen Inhalt: ein unlesbarer stört sie nicht)
+        let ohne_inhalt = ["/api/logout", "/api/logout-others", "/api/setup/done", "/api/spotify/konto/end", "/api/wifi/restart", "/api/update", "/api/system-update", "/api/bilder-foto", "/api/ha/pairing", "/api/ha/clients/x"];
+        let geprueft = |p: &str| p.starts_with("/api/") && !OFFEN.contains(&p) && !p.starts_with("/api/ha/v1");
+        for (methode, pfad) in alle.iter().filter(|(_, p)| geprueft(p)) {
+            let ohne = send(&b, req(methode, pfad, None, None, None)).await.0;
+            if ohne != StatusCode::UNAUTHORIZED {
+                falsch.push(format!("{methode} {pfad} ohne Anmeldung: {ohne}"));
+            }
+            if methode != "GET" {
+                let (session, csrf) = log_in(&b);
+                let ohne_csrf = send(&b, req(methode, pfad, Some(&session), None, Some("{}"))).await.0;
+                if ohne_csrf != StatusCode::FORBIDDEN {
+                    falsch.push(format!("{methode} {pfad} ohne CSRF: {ohne_csrf}"));
+                }
+                let kaputt = send(&b, req(methode, pfad, Some(&session), Some(&csrf), Some("{kaputt"))).await.0;
+                if kaputt != StatusCode::BAD_REQUEST && !ohne_inhalt.contains(&pfad.as_str()) {
+                    falsch.push(format!("{methode} {pfad} unlesbar: {kaputt}"));
+                }
+            }
+        }
+        assert!(falsch.is_empty(), "{}", falsch.join("\n"));
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 
@@ -2658,6 +2748,7 @@ mod tests {
     #[tokio::test]
     async fn backup_from_and_for_a_mupibox() {
         let mut b = test_box("mupibox");
+        kern_bestaetigt(&mut b);
         let (session, csrf) = log_in(&b);
         let laden = async |b: &Box_| {
             let r = b.router.clone().oneshot(req("GET", "/api/backup/mupibox", Some(&session), None, None)).await.unwrap();

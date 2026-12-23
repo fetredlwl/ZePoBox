@@ -46,9 +46,16 @@ pub async fn einspielen(
     if let Err((e, _)) = geschrieben {
         return Err(internal(format!("Backup nur zum Teil eingespielt: {e}")));
     }
+    // (die Spielzeit-Regeln speichert der Kern: auf seine Antwort warten, sonst meldete das Einspielen Erfolg, auch
+    // wenn sie nicht gespeichert sind)
     if let Some(rules) = playtime {
-        let (tx, _rx) = tokio::sync::oneshot::channel();
-        let _ = web.remote.send(Remote::Playtime(PlaytimeCmd::Rules(Box::new(rules)), tx));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let gesendet = web.remote.send(Remote::Playtime(PlaytimeCmd::Rules(Box::new(rules)), tx)).is_ok();
+        match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
+            Ok(Ok(Ok(()))) if gesendet => {}
+            Ok(Ok(Err(e))) => return Err(internal(format!("Backup eingespielt, aber die Spielzeit-Regeln nicht: {e}"))),
+            _ => return Err(internal("Backup eingespielt, aber die Spielzeit-Regeln nicht (der Kern antwortet nicht)")),
+        }
     }
     Ok(())
 }
