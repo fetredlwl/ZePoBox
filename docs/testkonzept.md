@@ -17,6 +17,8 @@ einer echten Box prüfen lässt, steht in einer festen Liste (Ebene 7).
    Seite wird ohne Änderung am Test geöffnet und auf Fehler geprüft.
 5. **Ein Fehler wird zuerst ein Test.** Wird ein Fehler gefunden (auf der Box, im Diagnose-Bericht), kommt zuerst
    ein Test dazu, der ihn zeigt, dann die Korrektur.
+6. **Gegenprobe.** Ein Test für einen Fehler muss scheitern, wenn man die Korrektur zurücknimmt. Erst dann ist
+   sicher, dass er den Fehler wirklich bemerkt (siehe „Behobene Fehler und ihre Tests“).
 
 ## Ebenen
 
@@ -88,6 +90,10 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 5. Schutz: ohne CSRF 403, zu groß abgewiesen, ohne Anmeldung 401, fremder Host 421;
 6. Abmelden, danach gilt die Sitzung nicht mehr.
 
+`tests/e2e/befunde.mjs` prüft gegen eine zweite, frische Box die behobenen Fehler der Eltern-Seite (Lautstärkeregler,
+Minutenfeld, zwei Handys, „Zurück“, Hell/Dunkel, Link kopieren, Update-Seite, 320 px). `tests/e2e/lauf.sh` startet
+beide nacheinander; `NUR=befunde.mjs` nur eines.
+
 ### Ebene 7: Checkliste auf der echten Box
 
 Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als Beleg:
@@ -142,6 +148,50 @@ cd tests/e2e; npm install --no-save playwright@1.66.1; cd ../..
 cargo build
 $env:BROWSER = "msedge"; bash tests/e2e/lauf.sh ./target/debug/zepobox.exe
 ```
+
+## Behobene Fehler und ihre Tests
+
+Fehlerbericht und Nachtest vom 23.12.2026 (BUG-01 bis BUG-39). Jeder dieser Tests scheitert, wenn man die Korrektur
+zurücknimmt (Gegenprobe vom 23.12.2026). Alle laufen bei jedem Build.
+
+| Fehler | Test |
+|---|---|
+| 01, 02 Ausschalten (Taster, Schlaftimer, Update) | `src/app/befund.rs` b01_*, b02_* |
+| 03 Abriss gilt als gehört | `src/mpv.rs` abriss_verbindet_neu_an_der_stelle, abriss_oder_echtes_ende |
+| 04 Folgen nach Datum | befund.rs b10_feed_alte_zuerst, b10_langer_feed_behaelt_die_neueste |
+| 05, 06 Bonus, Ausblenden | befund.rs b05_*, b06_* |
+| 07 leeres Minutenfeld | befunde.mjs |
+| 08 Löschen-Nachfrage | `src/shots.rs` b19_nachfrage_trifft_das_gemeinte_netz |
+| 09 mpv-Absturz | mpv.rs absturz_wird_gemeldet, befund.rs b09_* |
+| 10 Abspielen vom Handy | befund.rs b13_abspielen_vom_handy_fuer_podcast |
+| 11 Zufall | titel_antippen_bei_zufall_bleibt_gemischt |
+| 12, 35 Lautstärkeregler | befunde.mjs (3 Prüfungen) |
+| 13 +15 min ohne Limit | befund.rs b13_bonus_ohne_tageslimit_abgelehnt, befunde.mjs |
+| 14 „Läuft auf der Box“ | befund.rs b14_*, befunde.mjs |
+| 15 zwei Handys | `src/web.rs` zwei_handys_ueberschreiben_sich_nicht, einstellungen_werden_eingearbeitet, befunde.mjs |
+| 16 späte Antwort der Suche | befund.rs b11_zurueck_waehrend_eine_aktion_laeuft |
+| 17 alter Hörstand | befund.rs b03_zurueck_merkt_die_stelle |
+| 18 Radio-Lied | befund.rs b21_radio_zeigt_was_laeuft |
+| 19 ARD-Links | Einheitentest ard_show_from |
+| 20 Hell/Dunkel | befunde.mjs |
+| 21 Update-Seite | befunde.mjs |
+| 22, 23 Bluetooth/WLAN-Meldungen | befund.rs b22_*, b23_* |
+| 24 „Verbinden“ verdeckt | shots.rs b24_verbinden_liegt_ueber_der_tastatur |
+| 26 „Zurück“ | befunde.mjs (2 Prüfungen) |
+| 27 Link kopieren | befunde.mjs |
+| 28 leerer Podcast | befund.rs b28_* |
+| 29 Passwort-Gründe | Einheitentest password_problem |
+| 30 halbes Backup | web.rs halbes_backup_laedt_trotzdem_neu |
+| 31 WLAN-Name im Protokoll | befund.rs b31_* (Wache über den ganzen Quelltext) |
+| 32 Uhrzeit „+1:+2“ | Einheitentest hhmm, befunde.mjs |
+| 33 fast fertige Folge | befund.rs b33_* |
+| 34 seitlich schieben | befunde.mjs (alle Seiten, 390 und 320 px) |
+| 36 Pause beim Neuverbinden | mpv.rs pause_waehrend_des_neuverbindens_bleibt |
+| 37 Radio gibt auf | mpv.rs radio_ueber_den_tag_mehrmals_abgerissen, kaputter_sender_gibt_nach_drei_versuchen_auf |
+| 38 Browser-Test | ist selbst ein Test (eltern.mjs) |
+| 39 Ausschalten nach Update | befund.rs b39_nachgeholtes_ausschalten_wartet_auf_die_pruefung |
+
+Nicht automatisch: **BUG-25** (Start wartet eventuell auf das WLAN) lässt sich nur auf der echten Box prüfen.
 
 ## Was die Automatik nicht kann (bewusst)
 
