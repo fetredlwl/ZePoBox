@@ -49,7 +49,8 @@ function Start-Zepobox([string[]]$Argumente) {
   Push-Location $projekt
   try {
     # (cargo schreibt Meldungen auf die Fehlerausgabe; nur das Ergebnis kommt zurück)
-    $aus = & cargo run --release --quiet -- @Argumente
+    Write-Host 'Ich baue das Programm. Das dauert beim ersten Mal einige Minuten, bitte das Fenster offen lassen ...' -ForegroundColor Cyan
+    $aus = & cargo run --profile werkzeug -- @Argumente
     if ($LASTEXITCODE -ne 0) { throw 'Das hat nicht geklappt (siehe Meldung darüber).' }
     return $aus
   } finally { Pop-Location }

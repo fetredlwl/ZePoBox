@@ -1,3 +1,4 @@
 # Öffentlicher Schlüssel des Entwicklers (Ed25519, 64 Zeichen 0-9a-f) für den Poweruser-Modus.
 # Solange hier keiner steht, lässt sich der Modus auf keiner Box einschalten.
 # Eintragen: tools\poweruser.ps1 -Einrichten (erzeugt das Paar; der private Schlüssel bleibt auf dem PC).
+a64780af5b7f52e50cde01c4734d5f1ea342193841929049774aa5060c4f8ab0

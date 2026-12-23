@@ -537,6 +537,17 @@ pub enum Ereignis {
         zeile: Option<u32>,
         ms: u64,
     },
+    /// Kam am digitalen Ausgang wirklich Ton? (src/poweruser/hoeren.rs; ob der Lautsprecher tönt, weiß die Box nicht)
+    TestTon {
+        schritt: TonSchritt,
+        ergebnis: TonErgebnis,
+        /// Lautester gemessener Pegel (dBFS)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pegel_db: Option<i8>,
+        /// Vom Tippen bis zum Ton
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bis_ton_ms: Option<u64>,
+    },
     /// Eine Runde ist fertig. `saat`: Mit ihr tippt „toben“ noch einmal genauso
     TestRunde { runde: u32, ok: u32, fehler: u32, wackelig: u32, uebersprungen: u32, saat: u32 },
 }
@@ -557,11 +568,21 @@ pub enum Test {
     KachelOeffnen,
     PlayerKnoepfe,
     Weiterhoeren,
+    /// Titel aus der Liste antippen: richtiger Titel, bald zu hören
+    TitelListe,
+    /// Die Titelliste bleibt in der Reihenfolge des Albums
+    TitelReihenfolge,
+    /// Etwas anderes antippen, während Spotify noch stumm vorspult
+    Vorspulen,
     SucheTippen,
     Einstellungen,
     ElternCode,
     Toben,
     // Wiedergabe, bedient von der Eltern-Seite
+    /// Lässt sich der Ton am Ausgang hier überhaupt messen?
+    TonMessbar,
+    /// Nach Pause und Stopp wieder zu hören, in jeder Reihenfolge der Quellen
+    Aufwachen,
     PodcastSpielt,
     ArdSpielt,
     RadioSpielt,
@@ -595,6 +616,43 @@ pub enum Test {
     // Box
     Speicher,
     Neustart,
+    /// Gleich nach dem Hochfahren der ganzen Box
+    NachHochfahren,
+}
+
+/// Wobei der Ton gemessen wurde
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TonSchritt {
+    Spielt,
+    /// Titel aus der Liste
+    Titel1,
+    Titel3,
+    TitelHinten,
+    Titel2,
+    TitelNochmal,
+    TitelAusPause,
+    /// Beim stummen Vorspulen etwas anderes gewählt
+    StattTitel,
+    StattWeiterhoeren,
+    NachPause,
+    NachStopp,
+    NachHochfahren,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TonErgebnis {
+    Hoerbar,
+    /// Es kommt nur Stille
+    Still,
+    AusgangStumm,
+    /// PipeWire hat kein echtes Tongerät und verschluckt alles
+    AusgangErsatz,
+    /// Das Tongerät läuft nicht oder bewegt sich nicht
+    GeraetSteht,
+    /// Das Messen selbst ging nicht
+    NichtGemessen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

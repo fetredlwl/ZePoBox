@@ -227,6 +227,8 @@ const LOGS: &[(&str, &[&str])] = &[
     ("update", &["-u", "zepobox-update"]),
     ("wlan", &["-u", "NetworkManager", "-u", "wpa_supplicant"]),
     ("bluetooth", &["-u", "bluetooth"]),
+    // (PipeWire läuft als Dienst des Benutzers zepobox)
+    ("ton", &["_SYSTEMD_USER_UNIT=pipewire.service", "+", "_SYSTEMD_USER_UNIT=wireplumber.service", "+", "_SYSTEMD_USER_UNIT=pipewire-pulse.service"]),
     ("system", &["-k"]),
 ];
 
@@ -248,11 +250,120 @@ pub async fn get_logs(State(web): Ctx, headers: HeaderMap, axum::extract::Query(
     let lines = if needle.is_empty() { "300" } else { "5000" };
     let out = tokio::process::Command::new("journalctl").args(args).args(["-n", lines, "--no-pager", "-o", "short-iso"]).output().await;
     let text = match out {
-        Ok(o) => filter_lines(&String::from_utf8_lossy(&o.stdout), &needle, 300),
+        // (erst schwärzen, dann suchen: sonst verriete die Suche, ob es eine Adresse gibt)
+        Ok(o) => filter_lines(&schwaerzen(&String::from_utf8_lossy(&o.stdout)), &needle, 300),
         Err(_) => "Kein Protokoll (journalctl fehlt).".into(),
     };
+    // (der Zustand steht unten: Dort öffnet die Seite das Protokoll)
+    let text = if q.dienst == "ton" && needle.is_empty() { format!("{text}\n\n{}", schwaerzen(&ton_zustand().await)) } else { text };
     let debug = if log::max_level() >= log::LevelFilter::Debug { "1" } else { "0" };
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::HeaderName::from_static("x-ausfuehrlich"), debug)], text).into_response()
+}
+
+/// Wohin der Ton gerade geht und ob das Tongerät läuft (hängt der Ausgang, melden PipeWire und Kernel oft nichts)
+async fn ton_zustand() -> String {
+    let wpctl = async |args: &[&str]| {
+        let mut befehl = tokio::process::Command::new("wpctl");
+        let lauf = befehl.args(args).stderr(std::process::Stdio::null()).kill_on_drop(true).output();
+        let out = tokio::time::timeout(std::time::Duration::from_secs(3), lauf).await.ok()?.ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let ausgang = wpctl(&["inspect", "@DEFAULT_AUDIO_SINK@"]).await.and_then(|t| ausgang_name(&t));
+    let lautstaerke = wpctl(&["get-volume", "@DEFAULT_AUDIO_SINK@"]).await;
+    let mut out = format!(
+        "== Zustand um {}\nAusgang: {}\nLautstärke: {}\n",
+        chrono::Local::now().format("%H:%M:%S"),
+        ausgang.as_deref().unwrap_or("unbekannt"),
+        lautstaerke.as_deref().map_or("unbekannt", str::trim),
+    );
+    let geraete = tongeraete(FsPath::new("/proc/asound"));
+    out.push_str(if geraete.is_empty() { "Tongerät: keines gefunden" } else { &geraete });
+    out
+}
+
+/// Technischer Name des Ausgangs aus `wpctl inspect` (nicht der Anzeigename: Kopfhörer heißen oft wie ihr Besitzer)
+fn ausgang_name(text: &str) -> Option<String> {
+    let zeile = text.lines().find(|l| l.contains("node.name = "))?;
+    zeile.split('"').nth(1).map(str::to_string)
+}
+
+/// Je Wiedergabe-Kanal: Zustand, Abtastrate und wie weit das Gerät gespielt hat (steht `hw_ptr` still, hängt es)
+fn tongeraete(asound: &FsPath) -> String {
+    let ordner = |p: &FsPath, passt: &dyn Fn(&str) -> bool| {
+        let mut v: Vec<_> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(passt)).collect();
+        v.sort();
+        v
+    };
+    let mut out = Vec::new();
+    for karte in ordner(asound, &|n| n.strip_prefix("card").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit()))) {
+        let id = std::fs::read_to_string(karte.join("id")).unwrap_or_default();
+        for sub in ordner(&karte, &|n| n.starts_with("pcm") && n.ends_with('p')).iter().flat_map(|pcm| ordner(pcm, &|n| n.starts_with("sub"))) {
+            let mut werte: Vec<String> = ["status", "hw_params"]
+                .iter()
+                .flat_map(|f| std::fs::read_to_string(sub.join(f)).unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>())
+                .filter(|l| l == "closed" || ["state", "hw_ptr", "rate", "format"].iter().any(|k| l.split(':').next().is_some_and(|n| n.trim() == *k)))
+                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+                .collect();
+            werte.dedup();
+            out.push(format!("Tongerät {}: {}", id.trim(), werte.join(", ")));
+        }
+    }
+    out.join("\n")
+}
+
+/// Geräte-Adressen (MAC, auch in Bluetooth-Namen wie `dev_AA_BB_…`) und IP-Adressen ersetzen. Aus der Adresse eines
+/// WLAN-Routers lässt sich sein Standort ablesen, und Protokolle werden zur Fehlersuche weitergegeben.
+fn schwaerzen(text: &str) -> String {
+    let b = text.as_bytes();
+    // Ab hier sechs Paare aus Hexziffern mit demselben Trennzeichen?
+    let mac = |i: usize| {
+        let Some(teil) = b.get(i..i + 17) else { return false };
+        matches!(teil[2], b':' | b'_' | b'-')
+            && teil.iter().enumerate().all(|(n, c)| if n % 3 == 2 { *c == teil[2] } else { c.is_ascii_hexdigit() })
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && !b.get(i + 17).is_some_and(u8::is_ascii_alphanumeric)
+    };
+    let mut ohne_mac = String::with_capacity(text.len());
+    let (mut i, mut ab) = (0, 0);
+    while i < b.len() {
+        if mac(i) {
+            ohne_mac.push_str(&text[ab..i]);
+            ohne_mac.push_str("xx:xx:xx:xx:xx:xx");
+            i += 17;
+            ab = i;
+        } else {
+            i += 1;
+        }
+    }
+    ohne_mac.push_str(&text[ab..]);
+
+    let mut out = String::with_capacity(ohne_mac.len());
+    let im_wort = |c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '.');
+    let mut rest = ohne_mac.as_str();
+    while let Some(c) = rest.chars().next() {
+        let ende = rest.find(|x: char| im_wort(x) != im_wort(c)).unwrap_or(rest.len());
+        let (wort, danach) = rest.split_at(ende);
+        out.push_str(&if im_wort(c) { ohne_ip(wort) } else { wort.into() });
+        rest = danach;
+    }
+    out
+}
+
+/// Ein Wort, das eine IP-Adresse ist (auch mit Port oder Satzzeichen dahinter). Die eigene Box (127.0.0.1) darf bleiben.
+fn ohne_ip(wort: &str) -> std::borrow::Cow<'_, str> {
+    use std::net::IpAddr;
+    let ip = |t: &str| t.parse::<IpAddr>().is_ok_and(|a| !a.is_loopback() && !a.is_unspecified());
+    let kurz = wort.trim_end_matches(['.', ':']);
+    if ip(wort) {
+        return "x.x.x.x".into();
+    }
+    if ip(kurz) {
+        return format!("x.x.x.x{}", &wort[kurz.len()..]).into();
+    }
+    match wort.split_once(':') {
+        Some((vorn, port)) if vorn.contains('.') && ip(vorn) => format!("x.x.x.x:{port}").into(),
+        _ => wort.into(),
+    }
 }
 
 /// Die letzten `max` Zeilen, in denen `needle` (klein geschrieben) vorkommt
@@ -316,6 +427,44 @@ mod tests {
         assert_eq!(filter_lines(text, "wlan", 300), "Zwei WLAN\nvier wlan");
         assert_eq!(filter_lines(text, "", 2), "drei\nvier wlan");
         assert_eq!(filter_lines("", "x", 2), "");
+    }
+
+    #[test]
+    fn protokoll_ohne_adressen() {
+        for (roh, soll) in [
+            ("wlan1: authenticate with 02:00:5e:10:20:30 (local address=02:00:5E:AA:BB:CC)", "wlan1: authenticate with xx:xx:xx:xx:xx:xx (local address=xx:xx:xx:xx:xx:xx)"),
+            ("/org/bluez/hci0/dev_02_00_5E_10_20_30/fd1", "/org/bluez/hci0/dev_xx:xx:xx:xx:xx:xx/fd1"),
+            ("bluez_output.02_00_5E_10_20_30.1", "bluez_output.xx:xx:xx:xx:xx:xx.1"),
+            ("dhcp: address=192.0.2.17, server 192.0.2.1:67.", "dhcp: address=x.x.x.x, server x.x.x.x:67."),
+            ("Netz 192.0.2.0/24 über [2001:db8::1:2]:443 und fe80::1.", "Netz x.x.x.x/24 über [x.x.x.x]:443 und x.x.x.x."),
+        ] {
+            assert_eq!(schwaerzen(roh), soll);
+        }
+        // Zeiten, Versionen, Programmteile und die Box selbst bleiben lesbar
+        for text in ["2026-12-23T17:19:06+01:00 zepobox zepobox[1108]: [WARN  zepobox::mpv::real] mpv: Größe 1.2.3", "usb 1-1.2: 6.18.65+rpt", "http://127.0.0.1:80/ und 0.0.0.0", "„Hörspiel“ läuft …", ""] {
+            assert_eq!(schwaerzen(text), text);
+        }
+    }
+
+    #[test]
+    fn ton_ausgang_und_geraet() {
+        let inspect = "id 52, type PipeWire:Interface:Node\n    node.description = \"Kopfhörer von Erfunden\"\n  * node.name = \"alsa_output.platform-soc_sound.stereo-fallback\"\n";
+        assert_eq!(ausgang_name(inspect).as_deref(), Some("alsa_output.platform-soc_sound.stereo-fallback"));
+        assert_eq!(ausgang_name("nichts"), None);
+        let dir = std::env::temp_dir().join(format!("zepobox-ton-test-{}", crate::auth::random_token()));
+        let sub = dir.join("card0/pcm0p/sub0");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(dir.join("cards")).unwrap();
+        std::fs::write(dir.join("card0/id"), "MAX98357A\n").unwrap();
+        for f in ["status", "hw_params"] {
+            std::fs::write(sub.join(f), "closed\n").unwrap();
+        }
+        assert_eq!(tongeraete(&dir), "Tongerät MAX98357A: closed");
+        std::fs::write(sub.join("status"), "state: RUNNING\nowner_pid   : 700\nhw_ptr      : 4096\nappl_ptr    : 5120\n").unwrap();
+        std::fs::write(sub.join("hw_params"), "access: MMAP_INTERLEAVED\nformat: S32_LE\nrate: 48000 (48000/1)\n").unwrap();
+        assert_eq!(tongeraete(&dir), "Tongerät MAX98357A: state: RUNNING, hw_ptr : 4096, format: S32_LE, rate: 48000 (48000/1)");
+        assert_eq!(tongeraete(&dir.join("fehlt")), "");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

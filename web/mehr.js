@@ -324,7 +324,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
 
   /* ---------- Protokolle ---------- */
 
-  const LOGS = [['box', 'ZePoBox'], ['update', 'Update'], ['wlan', 'WLAN'], ['bluetooth', 'Bluetooth'], ['system', 'System (Kernel)']]
+  const LOGS = [['box', 'ZePoBox'], ['update', 'Update'], ['wlan', 'WLAN'], ['bluetooth', 'Bluetooth'], ['ton', 'Ton'], ['system', 'System (Kernel)']]
   const logView = { dienst: 'box', suche: '', auto: false }
 
   async function pageLogs(main) {
@@ -333,6 +333,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       `<div class="rule-times"><div class="field"><label for="lg-sel">Dienst</label><select class="input" id="lg-sel">${LOGS.map(([v, l]) => `<option value="${v}" ${v === logView.dienst ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
         <div class="field"><label for="lg-grep">Suche</label><input class="input" id="lg-grep" type="search" maxlength="100" value="${esc(logView.suche)}" placeholder="z. B. Fehler" autocomplete="off"></div></div>
       <div class="btns"><button class="btn" id="lreload">${icon('sync', 18)}Neu laden</button><button class="btn" id="lg-auto">${logView.auto ? 'Anhalten' : 'Mitlaufen'}</button><button class="btn" id="lg-dl">${icon('download', 18)}Herunterladen</button></div>
+      <p class="help">Geräte- und IP-Adressen sind durch „x“ ersetzt. Namen (WLAN, Kopfhörer, Gehörtes) können noch darin stehen: vor dem Weitergeben ansehen.</p>
       <pre class="input mono log-box" id="lg-view">Lade …</pre>
       ${sw('lg-debug', 'Ausführliches Protokoll', 'Schreibt mehr mit, auch jede Meldung des Spotify-Players. Bis zum nächsten Neustart; nach der Fehlersuche wieder aus.', false)}`,
     )

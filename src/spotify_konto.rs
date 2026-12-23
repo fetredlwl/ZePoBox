@@ -17,7 +17,8 @@ use serde_json::Value;
 
 use crate::spotify_search::Keys;
 
-/// Nur lesen: eigene und gemeinsame Playlists, dazu Name und Abo-Art des Kontos
+/// Nur lesen: eigene und gemeinsame Playlists, dazu der Name des Kontos (ob es Premium hat, verrät Spotify seit
+/// Februar 2026 nicht mehr)
 pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-read-private";
 /// Playlists anlegen und Songs hineintun (nur mit „Kind darf Playlists anlegen“ bzw. „Einzelne Songs“)
 pub const SCOPE_WRITE: &str = "playlist-modify-private";
@@ -50,8 +51,6 @@ pub struct Konto {
     pub refresh_token: String,
     #[serde(default)]
     pub name: String,
-    #[serde(default)]
-    pub premium: bool,
     #[serde(default)]
     pub scopes: String,
     /// Sekunden seit 1970
@@ -222,7 +221,6 @@ pub async fn finish(http: &reqwest::Client, keys: &Keys, code: &str, state: &str
     Ok(Konto {
         refresh_token: refresh,
         name: me["display_name"].as_str().or(me["id"].as_str()).unwrap_or_default().chars().filter(|c| !c.is_control()).take(80).collect(),
-        premium: me["product"].as_str() == Some("premium"),
         scopes: answer.scope.unwrap_or_default(),
         verbunden: jetzt(),
         abgelehnt: false,

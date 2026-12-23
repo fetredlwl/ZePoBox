@@ -9,13 +9,14 @@ use serde_json::{Value, json};
 
 use super::eltern::Eltern;
 use super::finger::{Finger, Lage};
+use super::hoeren::hoeren;
 use crate::config::Config;
-use crate::diagnose::ereignis::Test;
+use crate::diagnose::ereignis::{Ereignis, Test, TonErgebnis, TonSchritt};
 use crate::remote::{Shared, Snapshot};
 use crate::ui::{Command, Screen};
 
 /// Reihenfolge einer Runde: erst das Schnelle, das Laute in der Mitte
-pub const ALLE: [Test; 37] = [
+pub const ALLE: [Test; 42] = [
     Test::OhneAnmeldung,
     Test::OhneSchutz,
     Test::FalscheEingaben,
@@ -34,6 +35,7 @@ pub const ALLE: [Test; 37] = [
     Test::Einstellungen,
     Test::ElternCode,
     Test::SucheTippen,
+    Test::TonMessbar,
     Test::PodcastSpielt,
     Test::ArdSpielt,
     Test::RadioSpielt,
@@ -41,6 +43,10 @@ pub const ALLE: [Test; 37] = [
     Test::PauseWeiter,
     Test::Lautstaerke,
     Test::TitelWechsel,
+    Test::TitelListe,
+    Test::TitelReihenfolge,
+    Test::Vorspulen,
+    Test::Aufwachen,
     Test::Stopp,
     Test::Schlaftimer,
     Test::RuheSofort,
@@ -85,6 +91,14 @@ const PODCAST: &str = "test-podcast";
 const ARD: &str = "test-ard";
 const RADIO: &str = "test-radio";
 const SPOTIFY: &str = "test-spotify";
+/// Ein anderes Album, für den Wechsel mitten im Vorspulen
+const SPOTIFY2: &str = "test-spotify-2";
+
+/// So bald nach dem Tippen in der Titelliste muss etwas zu hören sein. Vorläufig: Der Bericht nennt die gemessenen
+/// Zeiten, danach richtet sich der Wert
+const TITEL_BIS_TON: Duration = Duration::from_secs(5);
+/// Leise zu Beginn eines Tests (Prozent)
+const LEISE: i64 = 12;
 
 impl Pruefer {
     pub fn new(config: Config, shared: Shared, finger: Finger, eltern: Eltern, saat: u32) -> Pruefer {
@@ -108,6 +122,11 @@ impl Pruefer {
             Test::PauseWeiter => self.pause_weiter().await,
             Test::Lautstaerke => self.lautstaerke().await,
             Test::TitelWechsel => self.titel_wechsel().await,
+            Test::TitelListe => self.titel_liste().await,
+            Test::TitelReihenfolge => self.titel_reihenfolge().await,
+            Test::Vorspulen => self.vorspulen().await,
+            Test::TonMessbar => self.ton_messbar().await,
+            Test::Aufwachen => self.aufwachen().await,
             Test::Stopp => self.stopp().await,
             Test::SchnellerWechsel => self.schneller_wechsel().await,
             Test::BeideZugleich => self.beide_zugleich().await,
@@ -130,7 +149,7 @@ impl Pruefer {
             Test::SucheRadio => self.suche("radio").await,
             Test::SucheSpotify => self.suche("spotify").await,
             // (macht die Runde selbst, mod.rs)
-            Test::Speicher | Test::Neustart => Err(Aus::GehtNicht),
+            Test::Speicher | Test::Neustart | Test::NachHochfahren => Err(Aus::GehtNicht),
         }
     }
 
@@ -191,6 +210,8 @@ impl Pruefer {
         self.eltern.steuern("sleep", Some(0), None).await;
         self.eltern.steuern("stop", None, None).await;
         self.bis(5, |s| s.state.is_empty() || s.state == "idle").await;
+        // (ein Test davor kann ganz leise gedrückt haben: Dann wäre nichts zu messen)
+        self.eltern.steuern("volume", Some(LEISE), None).await;
         let _ = self.startseite().await;
         self.finger.vergessen();
     }
@@ -226,8 +247,30 @@ impl Pruefer {
         self.eltern.hole("/api/media").await.1["items"].as_array().is_some_and(|l| l.iter().any(|i| i["id"] == id))
     }
 
-    /// Es muss wirklich spielen: Zustand, die Stelle rückt vor, und (wo messbar) das Tongerät läuft
+    /// Es muss wirklich spielen: Zustand, die Stelle rückt vor, und am Ausgang kommt Ton an
     async fn laeuft_wirklich(&self, sekunden: u64) -> Erg {
+        self.laeuft_und_klingt(sekunden, TonSchritt::Spielt).await
+    }
+
+    /// Hören, ob Ton kommt, und den Wert melden. `getippt`: Wann das Kind getippt hat (misst die Zeit bis zum Ton)
+    async fn ton(&self, schritt: TonSchritt, getippt: Option<Instant>) -> (TonErgebnis, Option<Duration>) {
+        // (leise Stellen: lieber länger hinhören, als „still“ zu melden)
+        let k = hoeren(self.config.simulate, Duration::from_secs(if self.config.simulate { 10 } else { 20 }), getippt.is_some()).await;
+        let zeit = getippt.zip(k.ab).map(|(von, ab)| ab.saturating_duration_since(von));
+        let bis_ton_ms = zeit.map(|z| z.as_millis() as u64);
+        if k.ergebnis != TonErgebnis::Hoerbar {
+            log::warn!("Poweruser: {schritt:?} nicht zu hören: {:?}", k.ergebnis);
+        }
+        crate::diagnose::ereignis(Ereignis::TestTon { schritt, ergebnis: k.ergebnis, pegel_db: k.pegel_db, bis_ton_ms });
+        (k.ergebnis, zeit)
+    }
+
+    /// Konnte nicht gemessen werden, zählt es hier nicht als Fehler (das meldet der Test `TonMessbar`)
+    fn klingt(e: TonErgebnis) -> bool {
+        matches!(e, TonErgebnis::Hoerbar | TonErgebnis::NichtGemessen)
+    }
+
+    async fn laeuft_und_klingt(&self, sekunden: u64, schritt: TonSchritt) -> Erg {
         soll!(self.bis(sekunden, |s| s.state == "playing").await);
         let live = self.snap().live;
         let erst = self.snap().position_ms;
@@ -237,9 +280,10 @@ impl Pruefer {
         if !live {
             soll!(self.bis(8, |s| s.position_ms > erst + 2_000 || s.position_ms < erst).await);
         }
-        if !self.config.simulate {
-            soll!(crate::diagnose::zustand::messen().await.ton_laeuft != Some(false));
-        }
+        soll!(Self::klingt(self.ton(schritt, None).await.0));
+        // (das Hinhören darf nichts verdecken: Es spielt danach noch immer)
+        let s = self.snap();
+        soll!(s.state == "playing" || (!live && s.state == "loading"));
         Ok(())
     }
 
@@ -266,6 +310,7 @@ impl Pruefer {
             neu(PODCAST, "audiobook", &json!({ "title": "Beispiel-Podcast", "cover": "", "source": { "kind": "podcast", "feed": "fixtures/podcast-beispiel.xml" } }));
             neu(RADIO, "other", &json!({ "title": "Beispiel-Radio", "cover": "", "source": { "kind": "radio", "stream": "https://example.org/radio/stream.mp3" } }));
             neu(SPOTIFY, "music", &json!({ "title": "Beispiel-Album", "cover": "", "source": { "kind": "spotify", "uri": "spotify:album:beispiel000000000000001" } }));
+            neu(SPOTIFY2, "music", &json!({ "title": "Zweites Beispiel-Album", "cover": "", "source": { "kind": "spotify", "uri": "spotify:album:beispiel000000000000002" } }));
         } else {
             for (art, id, rubrik) in [("podcast", PODCAST, "audiobook"), ("ard", ARD, "audiobook"), ("radio", RADIO, "other")] {
                 let (_, v) = self.eltern.schicke("/api/media/search", &json!({ "kind": art, "q": suchwort(art) })).await;
@@ -276,9 +321,15 @@ impl Pruefer {
             }
             let (_, v) = self.eltern.schicke("/api/media/search", &json!({ "kind": "spotify", "q": suchwort("spotify"), "only": "album" })).await;
             if let Some(a) = v["albums"].as_array().filter(|a| !a.is_empty()) {
-                let a = &a[self.wuerfel(a.len().min(8) as u32) as usize];
-                if let Some(nr) = a["id"].as_str() {
-                    neu(SPOTIFY, "music", &json!({ "title": "Test-Album", "cover": a["cover"], "source": { "kind": "spotify", "uri": format!("spotify:album:{nr}") } }));
+                // (zwei verschiedene, möglichst mit genug Titeln für die Titelliste)
+                let lang: Vec<Value> = a.iter().filter(|a| a["tracks"].as_u64() >= Some(6)).cloned().collect();
+                let a = if lang.len() > 1 { &lang } else { a };
+                let zahl = a.len().min(8);
+                let erstes = self.wuerfel(zahl as u32) as usize;
+                for (id, n) in [(SPOTIFY, erstes), (SPOTIFY2, (erstes + 1) % zahl)] {
+                    if let Some(nr) = a[n]["id"].as_str().filter(|_| id == SPOTIFY || zahl > 1) {
+                        neu(id, "music", &json!({ "title": "Test-Album", "cover": a[n]["cover"], "source": { "kind": "spotify", "uri": format!("spotify:album:{nr}") } }));
+                    }
                 }
             }
         }
@@ -286,7 +337,7 @@ impl Pruefer {
         if !liste.is_empty() {
             // (findet die Suche einen Eintrag diesmal nicht, bleibt der vorige)
             for i in alt["items"].as_array().into_iter().flatten() {
-                if !liste.iter().any(|n| n["id"] == i["id"]) && [PODCAST, ARD, RADIO, SPOTIFY].iter().any(|id| i["id"] == *id) {
+                if !liste.iter().any(|n| n["id"] == i["id"]) && [PODCAST, ARD, RADIO, SPOTIFY, SPOTIFY2].iter().any(|id| i["id"] == *id) {
                     liste.push(i.clone());
                 }
             }
@@ -505,6 +556,7 @@ impl Pruefer {
         soll!(self.startseite().await);
         // der Kern lebt noch
         self.lautstaerke().await?;
+        self.eltern.steuern("volume", Some(LEISE), None).await;
         if let Ok(id) = self.irgendeiner().await {
             self.spielt(id).await?;
         }
@@ -527,7 +579,7 @@ impl Pruefer {
     }
 
     async fn voraussetzung(&self, id: &str) -> Erg {
-        if id == SPOTIFY && !self.config.simulate {
+        if [SPOTIFY, SPOTIFY2].contains(&id) && !self.config.simulate {
             // (ein Soloist, der gerade startet, bekommt eine Minute)
             if !self.bis(60, |s| s.spotify != "starting").await || self.snap().spotify == "broken" {
                 return Err(Aus::Fehler(line!()));
@@ -612,7 +664,221 @@ impl Pruefer {
         // … und es bleibt still
         soll!(self.snap().state != "playing" && self.snap().state != "loading");
         if !self.config.simulate {
+            // (PipeWire hält das Tongerät nach dem letzten Ton noch einige Sekunden offen)
+            Self::warte(6_000).await;
             soll!(crate::diagnose::zustand::messen().await.ton_laeuft != Some(true));
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------------------------ Titelliste und Ton
+
+    /// Ohne diesen Test sähe ein kaputtes Messwerkzeug aus wie „alles gut“
+    async fn ton_messbar(&self) -> Erg {
+        let id = self.irgendeiner().await?;
+        self.spielt(id).await?;
+        soll!(self.ton(TonSchritt::Spielt, None).await.0 != TonErgebnis::NichtGemessen);
+        Ok(())
+    }
+
+    /// Titelliste am Display frisch öffnen (dann steht der laufende Titel wieder in der Mitte)
+    async fn liste_oeffnen(&self) -> Result<Lage, Aus> {
+        let l = self.finger.lage().await.ok_or(Aus::Fehler(line!()))?;
+        soll!(l.seite == Screen::Player as i32);
+        if l.titelliste {
+            self.finger.tippe(116.0, 340.0).await;
+            soll!(self.zeigt(3, |l| !l.titelliste).await);
+            Self::warte(300).await;
+        }
+        soll!(self.zeigt(20, |l| l.titel_anzahl > 0).await);
+        self.finger.tippe(192.0, 444.0).await;
+        soll!(self.zeigt(3, |l| l.titelliste).await);
+        Self::warte(400).await;
+        self.finger.lage().await.ok_or(Aus::Fehler(line!()))
+    }
+
+    /// Titel `n` (ab 0) in der Liste antippen, notfalls vorher blättern. Ergebnis: wann getippt wurde
+    async fn titel_antippen(&self, n: usize) -> Result<Instant, Aus> {
+        self.titel_druecken(n, 90).await
+    }
+
+    /// `ms`: So lange bleibt der Finger liegen (kleine Kinder drücken lange, das muss genauso gelten)
+    async fn titel_druecken(&self, n: usize, ms: u64) -> Result<Instant, Aus> {
+        let l = self.liste_oeffnen().await?;
+        soll!(n < l.titel_anzahl);
+        let (griffe, zeile) = blaettern(l.titel.max(0) as usize, l.titel_anzahl, n);
+        for hoch in griffe {
+            self.finger.tippe(l.breite - 54.0, if hoch { 254.0 } else { 326.0 }).await;
+            Self::warte(300).await;
+        }
+        self.finger.vergessen();
+        self.finger.halte(216.0 + (l.breite - 308.0) / 2.0, 184.0 + 66.0 * zeile as f32, ms).await;
+        // (gewählt ist beim Loslassen)
+        let getippt = Instant::now();
+        soll!(self.finger.kam(|c| matches!(c, Command::Track(i) if *i == n)).await);
+        Ok(getippt)
+    }
+
+    /// … und er muss es dann auch sein, mit Nummer und Name, und zu hören
+    async fn titel_waehlen(&self, n: usize, schritt: TonSchritt) -> Erg {
+        let namen = self.finger.titelnamen().await;
+        let schon = self.finger.lage().await.is_some_and(|l| l.titel == n as i32);
+        let getippt = self.titel_druecken(n, if schritt == TonSchritt::Titel3 { 1_300 } else { 90 }).await?;
+        soll!(self.zeigt(30, |l| l.titel == n as i32).await);
+        // Bis eben kann noch der alte Titel zu hören sein; beim selben Titel noch einmal lässt sich die Zeit nicht messen
+        Self::warte(if schon { 1_500 } else { 300 }).await;
+        let (ergebnis, zeit) = self.ton(schritt, (!schon).then_some(getippt)).await;
+        soll!(Self::klingt(ergebnis));
+        soll!(self.bis(10, |s| s.state == "playing").await);
+        soll!(self.finger.lage().await.is_some_and(|l| l.titel == n as i32));
+        let gewaehlt = namen.get(n).map(|t| t.trim().to_lowercase());
+        soll!(self.bis(5, |s| Some(s.track.trim().to_lowercase()) == gewaehlt).await);
+        soll!(zeit.is_none_or(|z| z <= TITEL_BIS_TON));
+        // Es läuft weiter, auch nach dem ersten Augenblick
+        self.laeuft_und_klingt(10, schritt).await
+    }
+
+    /// Ein Album von vorn, Player offen. Ergebnis: wie viele Titel es hat
+    async fn album_von_vorn(&self, id: &str) -> Result<usize, Aus> {
+        self.voraussetzung(id).await?;
+        self.player(id).await?;
+        soll!(self.zeigt(20, |l| l.titel_anzahl > 0).await);
+        let l = self.finger.lage().await.ok_or(Aus::Fehler(line!()))?;
+        if l.titel != 0 {
+            // (die Box macht dort weiter, wo ein Test davor aufhörte)
+            self.titel_waehlen(0, TonSchritt::Titel1).await?;
+        }
+        Ok(l.titel_anzahl)
+    }
+
+    /// Titel aus der Liste: vorwärts, weit nach hinten, zurück, denselben noch einmal und aus der Pause heraus
+    async fn titel_liste(&self) -> Erg {
+        let zahl = self.album_von_vorn(SPOTIFY).await?;
+        if zahl < 3 {
+            return Err(Aus::GehtNicht);
+        }
+        self.titel_waehlen(2, TonSchritt::Titel3).await?;
+        self.titel_waehlen(zahl.min(6) - 1, TonSchritt::TitelHinten).await?;
+        self.titel_waehlen(1, TonSchritt::Titel2).await?;
+        self.titel_waehlen(1, TonSchritt::TitelNochmal).await?;
+        self.eltern.steuern("toggle", None, None).await;
+        soll!(self.bis(8, |s| s.state == "paused").await);
+        Self::warte(2_000).await;
+        self.titel_waehlen(2, TonSchritt::TitelAusPause).await
+    }
+
+    /// Nach jedem Sprung, auch zurück, steht in der Liste noch das Album in seiner Reihenfolge
+    async fn titel_reihenfolge(&self) -> Erg {
+        let zahl = self.album_von_vorn(SPOTIFY).await?;
+        if zahl < 3 {
+            return Err(Aus::GehtNicht);
+        }
+        // (Soloist liefert die Liste in Stücken)
+        Self::warte(3_000).await;
+        let album = self.finger.titelnamen().await;
+        for n in [album.len().clamp(1, 6) - 1, 1, 2] {
+            self.titel_antippen(n).await?;
+            soll!(self.zeigt(30, |l| l.titel == n as i32).await);
+            Self::warte(3_000).await;
+            soll!(self.finger.titelnamen().await == album);
+        }
+        Ok(())
+    }
+
+    /// Spotify spult stumm vor, und das Kind will schon etwas anderes: Das muss dann zu hören sein, so laut wie davor
+    async fn vorspulen(&self) -> Erg {
+        self.voraussetzung(SPOTIFY2).await?;
+        let zahl = self.album_von_vorn(SPOTIFY2).await?;
+        let zahl = zahl.min(self.album_von_vorn(SPOTIFY).await?);
+        if zahl < 3 {
+            return Err(Aus::GehtNicht);
+        }
+        let laut = self.snap().volume;
+        for warten in [300, 1_200] {
+            // mitten im Sprung zu einem Titel
+            self.player(SPOTIFY).await?;
+            self.titel_antippen(2).await?;
+            Self::warte(warten).await;
+            self.stattdessen(SPOTIFY2, TonSchritt::StattTitel, laut).await?;
+            // mitten im Weiterhören; erst muss das Album irgendwo in der Mitte stehen
+            self.player(SPOTIFY).await?;
+            self.titel_antippen(2).await?;
+            soll!(self.zeigt(30, |l| l.titel == 2).await);
+            self.laeuft_wirklich(30).await?;
+            self.stattdessen(SPOTIFY2, TonSchritt::StattWeiterhoeren, laut).await?;
+            self.starte(SPOTIFY).await?;
+            Self::warte(warten).await;
+            self.stattdessen(SPOTIFY2, TonSchritt::StattWeiterhoeren, laut).await?;
+        }
+        Ok(())
+    }
+
+    async fn stattdessen(&self, id: &str, schritt: TonSchritt, laut: u8) -> Erg {
+        self.starte(id).await?;
+        soll!(self.bis(30, |s| s.item == id).await);
+        self.laeuft_und_klingt(30, schritt).await?;
+        let s = self.snap();
+        soll!(s.item == id && s.volume == laut);
+        Ok(())
+    }
+
+    /// Nach einer Weile Stille schläft der Ausgang ein. Jede Quelle muss ihn wecken, egal, was davor lief
+    async fn aufwachen(&self) -> Erg {
+        let mut da = Vec::new();
+        for id in [RADIO, SPOTIFY, PODCAST] {
+            if self.voraussetzung(id).await.is_ok() {
+                da.push(id);
+            }
+        }
+        if da.is_empty() {
+            return Err(Aus::GehtNicht);
+        }
+        let anfang = self.wuerfel(da.len() as u32) as usize;
+        da.rotate_left(anfang);
+        self.starte(da[0]).await?;
+        self.laeuft_wirklich(45).await?;
+        let mut lief = da[0];
+        for id in jede_folge(&da) {
+            if id == lief {
+                // Pause und weiter
+                self.eltern.steuern("toggle", None, None).await;
+                soll!(self.bis(8, |s| s.state != "playing" && s.state != "loading").await);
+                self.stille().await;
+                self.eltern.steuern("toggle", None, None).await;
+                self.laeuft_und_klingt(45, TonSchritt::NachPause).await?;
+            }
+            self.eltern.steuern("stop", None, None).await;
+            soll!(self.bis(5, |s| s.state.is_empty() || s.state == "idle").await);
+            self.stille().await;
+            self.starte(id).await?;
+            self.laeuft_und_klingt(45, TonSchritt::NachStopp).await?;
+            soll!(self.snap().item == id);
+            lief = id;
+        }
+        Ok(())
+    }
+
+    async fn stille(&self) {
+        Self::warte(if self.config.simulate { 3_000 } else { 16_000 }).await;
+    }
+
+    /// Gleich nach dem Hochfahren: Der allererste Ton muss zu hören sein. `ohne_spotify`: Dessen Stelle prüft danach
+    /// noch der Neustart-Test
+    pub async fn nach_hochfahren(&self, ohne_spotify: bool) -> Erg {
+        let mut da = Vec::new();
+        for id in [RADIO, SPOTIFY, PODCAST] {
+            if !(ohne_spotify && id == SPOTIFY) && self.voraussetzung(id).await.is_ok() {
+                da.push(id);
+            }
+        }
+        if da.is_empty() {
+            return Err(Aus::GehtNicht);
+        }
+        let anfang = self.wuerfel(da.len() as u32) as usize;
+        da.rotate_left(anfang);
+        for id in da {
+            self.starte(id).await?;
+            self.laeuft_und_klingt(60, TonSchritt::NachHochfahren).await?;
         }
         Ok(())
     }
@@ -927,6 +1193,38 @@ fn reiter_x(l: &Lage, i: usize) -> f32 {
     (links + l.breite - 70.0) / 2.0 + (i as f32 - (l.reiter as f32 - 1.0) / 2.0) * 96.0
 }
 
+/// Titelliste: Sie zeigt fünf Zeilen, der laufende Titel ist die dritte; die Pfeile blättern um vier (ui/app.slint,
+/// rows). Ergebnis: die Griffe an die Pfeile (`true`: hoch) und in welcher Zeile `ziel` dann steht
+fn blaettern(laeuft: usize, zahl: usize, ziel: usize) -> (Vec<bool>, usize) {
+    let letzte = zahl.saturating_sub(5);
+    let mut oben = laeuft.saturating_sub(2).min(letzte);
+    let mut griffe = Vec::new();
+    while ziel < oben {
+        oben = oben.saturating_sub(4);
+        griffe.push(true);
+    }
+    while ziel >= oben + 5 && oben < letzte {
+        oben = (oben + 4).min(letzte);
+        griffe.push(false);
+    }
+    (griffe, ziel - oben)
+}
+
+/// Eine Reihenfolge ab dem ersten, in der jedes einmal nach jedem kommt, auch nach sich selbst
+fn jede_folge(da: &[&'static str]) -> Vec<&'static str> {
+    let mut offen: Vec<(&str, &'static str)> = da.iter().flat_map(|a| da.iter().map(move |b| (*a, *b))).collect();
+    let mut out = Vec::new();
+    let mut bei = da[0];
+    // (zuerst nach sich selbst, dann reihum, zum ersten zurück erst zuletzt: So bleibt nichts übrig)
+    while !offen.is_empty() {
+        let rang = |b: &str| if b == bei { 0 } else if b == da[0] { 2 } else { 1 };
+        let Some(n) = (0..offen.len()).filter(|n| offen[*n].0 == bei).min_by_key(|n| rang(offen[*n].1)) else { break };
+        bei = offen.remove(n).1;
+        out.push(bei);
+    }
+    out
+}
+
 /// Wonach die Box sucht: allgemeine Wörter, zu denen es immer etwas für Kinder gibt
 fn suchwort(art: &str) -> &'static str {
     match art {
@@ -949,5 +1247,35 @@ mod tests {
         assert_eq!(namen.len(), ALLE.len());
         // (Neustart kommt danach von selbst: mod.rs)
         assert!(!ALLE.contains(&Test::Neustart));
+    }
+
+    #[test]
+    fn titelliste_blaettern() {
+        assert_eq!(blaettern(0, 8, 2), (vec![], 2));
+        assert_eq!(blaettern(2, 8, 5), (vec![false], 2));
+        assert_eq!(blaettern(5, 8, 1), (vec![true], 1));
+        assert_eq!(blaettern(20, 30, 0), (vec![true; 5], 0));
+        assert_eq!(blaettern(0, 3, 2), (vec![], 2));
+        for zahl in 1..40 {
+            for laeuft in 0..zahl {
+                for ziel in 0..zahl {
+                    assert!(blaettern(laeuft, zahl, ziel).1 < 5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn jede_quelle_nach_jeder() {
+        for da in [&["a"][..], &["a", "b"], &["a", "b", "c"]] {
+            let folge = jede_folge(da);
+            let mut paare = std::collections::HashSet::new();
+            let mut bei = da[0];
+            for n in &folge {
+                paare.insert((bei, *n));
+                bei = n;
+            }
+            assert_eq!((folge.len(), paare.len()), (da.len() * da.len(), da.len() * da.len()), "{folge:?}");
+        }
     }
 }

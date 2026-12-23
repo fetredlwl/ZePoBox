@@ -76,6 +76,15 @@ lto = true
 codegen-units = 1
 strip = true
 
+# Für die Werkzeuge am PC (tools/poweruser.ps1): schnell gebaut. Die Pakete bleiben optimiert, sonst fiele der
+# Passwortschutz des Schlüssels schwächer aus (age misst, wie viel der Rechner in einer Sekunde schafft)
+[profile.werkzeug]
+inherits = "dev"
+debug = false
+
+[profile.werkzeug.package."*"]
+opt-level = 3
+
 [dev-dependencies]
 # (Uhr im Test anhalten: Neuverbinden nach 2 s und 60 s stabiler Lauf ohne echtes Warten)
 tokio = { version = "1.55.0", features = ["test-util"] }

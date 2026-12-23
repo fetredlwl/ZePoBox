@@ -8,8 +8,9 @@
 //! sie noch einmal selbst und nimmt auf einer Karte „nur stabil“ nie etwas anderes.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -159,19 +160,69 @@ fn neueste(alle: &Value, nur_stabil: bool) -> Vec<Version> {
     liste.into_iter().flatten().filter(|v| !nur_stabil || v.kanal == Kanal::Stabil).cloned().collect()
 }
 
-/// Was es auf GitHub gibt; None: nicht erreichbar
-pub async fn auf_github(http: &reqwest::Client) -> Option<Vec<Version>> {
-    let url = format!("https://api.github.com/repos/{}/releases?per_page=100", crate::web::REPO);
-    let res = http.get(&url).header("Accept", "application/vnd.github+json").send().await.ok()?;
-    let status = res.status();
-    if status == StatusCode::NOT_FOUND {
-        return Some(Vec::new());
-    }
-    if !status.is_success() {
-        crate::diagnose::dienst_fehler(crate::diagnose::ereignis::Dienst::Github, crate::diagnose::ereignis::DienstFehlerArt::Status, Some(status.as_u16()));
+/// Warum es keine Liste gibt
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fehler {
+    Offline,
+    /// GitHub nimmt ohne Anmeldung nur 60 Anfragen je Stunde und Internetanschluss an: wieder ab (Sekunden seit 1970)
+    Gebremst(u64),
+}
+
+/// So alt darf die Liste sein: für die Eltern, die gerade nachsehen, und für Home Assistant, das von selbst oft fragt
+pub const FRISCH: Duration = Duration::from_secs(60);
+pub const STUNDE: Duration = Duration::from_secs(3600);
+
+struct Gemerkt {
+    liste: Option<(Instant, Vec<Version>)>,
+    gebremst_bis: u64,
+}
+
+/// (gesperrt, solange eine Anfrage läuft: Wer gleichzeitig fragt, bekommt dieselbe Antwort)
+static GEMERKT: tokio::sync::Mutex<Gemerkt> = tokio::sync::Mutex::const_new(Gemerkt { liste: None, gebremst_bis: 0 });
+
+/// Bremst GitHub mit dieser Antwort? Dann: bis wann (höchstens eine Stunde, falls die Uhr der Box falsch geht)
+fn gebremst(status: StatusCode, kopf: &HeaderMap, jetzt: u64) -> Option<u64> {
+    if !matches!(status, StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS) {
         return None;
     }
-    Some(neueste(&res.json().await.ok()?, nur_stabil()))
+    let zahl = |name: &str| kopf.get(name)?.to_str().ok()?.parse::<u64>().ok();
+    let bis = match (zahl("retry-after"), zahl("x-ratelimit-remaining")) {
+        (Some(sekunden), _) => jetzt.saturating_add(sekunden),
+        (None, Some(0)) => zahl("x-ratelimit-reset")?,
+        _ if status == StatusCode::TOO_MANY_REQUESTS => jetzt + 60,
+        _ => return None,
+    };
+    Some(bis.clamp(jetzt + 1, jetzt + 3600))
+}
+
+/// Was es auf GitHub gibt, höchstens `alter` alt. Bremst GitHub, gilt die letzte Liste weiter.
+pub async fn auf_github(http: &reqwest::Client, alter: Duration) -> Result<Vec<Version>, Fehler> {
+    let mut g = GEMERKT.lock().await;
+    let jetzt = crate::state::now_secs();
+    if let Some((seit, liste)) = &g.liste
+        && (seit.elapsed() < alter || jetzt < g.gebremst_bis)
+    {
+        return Ok(liste.clone());
+    }
+    if jetzt < g.gebremst_bis {
+        return Err(Fehler::Gebremst(g.gebremst_bis));
+    }
+    let url = format!("https://api.github.com/repos/{}/releases?per_page=100", crate::web::REPO);
+    let res = http.get(&url).header("Accept", "application/vnd.github+json").send().await.map_err(|_| Fehler::Offline)?;
+    let status = res.status();
+    let liste = if status == StatusCode::NOT_FOUND {
+        Vec::new()
+    } else if status.is_success() {
+        neueste(&res.json().await.map_err(|_| Fehler::Offline)?, nur_stabil())
+    } else {
+        crate::diagnose::dienst_fehler(crate::diagnose::ereignis::Dienst::Github, crate::diagnose::ereignis::DienstFehlerArt::Status, Some(status.as_u16()));
+        let Some(bis) = gebremst(status, res.headers(), jetzt) else { return Err(Fehler::Offline) };
+        log::warn!("GitHub bremst für {} s", bis - jetzt);
+        g.gebremst_bis = bis;
+        return g.liste.as_ref().map(|(_, liste)| liste.clone()).ok_or(Fehler::Gebremst(bis));
+    };
+    g.liste = Some((Instant::now(), liste.clone()));
+    Ok(liste)
 }
 
 /// Der Kanal, aus dem diese Box ihre Updates bekommt
@@ -180,10 +231,10 @@ pub fn eigener() -> Kanal {
 }
 
 /// Die neueste Version im Kanal dieser Box, wenn sie eine andere ist als die installierte.
-/// Äußeres None: GitHub nicht erreichbar.
+/// Äußeres None: GitHub nicht erreichbar oder gebremst.
 pub async fn neuer(http: &reqwest::Client) -> Option<Option<Version>> {
     let eigener = eigener();
-    let alle = auf_github(http).await?;
+    let alle = auf_github(http, FRISCH).await.ok()?;
     Some(alle.into_iter().find(|v| v.kanal == eigener && v.version != crate::web::installed_version()))
 }
 
@@ -254,6 +305,19 @@ mod tests {
         assert_eq!(v[0].kanal, Kanal::Stabil);
         assert!(neueste(&json!([r("dev", true, &text("ddddddd", "23"))]), true).is_empty());
         assert!(neueste(&json!({ "message": "?" }), false).is_empty());
+    }
+
+    #[test]
+    fn bremse_von_github() {
+        let kopf = |paare: &[(&'static str, &str)]| paare.iter().map(|(k, v)| (axum::http::HeaderName::from_static(k), v.parse().unwrap())).collect::<HeaderMap>();
+        let leer = kopf(&[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "10700")]);
+        assert_eq!(gebremst(StatusCode::FORBIDDEN, &leer, 10_000), Some(10_700));
+        // (die Uhr der Box geht falsch: nie länger als eine Stunde)
+        assert_eq!(gebremst(StatusCode::FORBIDDEN, &leer, 1_000), Some(4_600));
+        assert_eq!(gebremst(StatusCode::TOO_MANY_REQUESTS, &kopf(&[("retry-after", "30")]), 10_000), Some(10_030));
+        // Andere Fehler sind keine Bremse
+        assert_eq!(gebremst(StatusCode::FORBIDDEN, &kopf(&[("x-ratelimit-remaining", "12")]), 10_000), None);
+        assert_eq!(gebremst(StatusCode::BAD_GATEWAY, &leer, 10_000), None);
     }
 
     #[test]

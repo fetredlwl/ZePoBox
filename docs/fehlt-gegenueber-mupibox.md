@@ -66,6 +66,8 @@ Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf de
 
 | Datum | Neu in der ZePoBox |
 |---|---|
+| 23.12.2026 | Titel in der Liste antippen: springt im laufenden Album direkt dorthin, ohne das Album neu zu starten |
+| 23.12.2026 | Protokolle: „Ton“ (Meldungen von PipeWire, Zustand des Ausgangs); Geräte- und IP-Adressen geschwärzt |
 | 23.12.2026 | Stopp-Knopf in „Läuft gerade“ auf der Startseite hält wieder an (er öffnete den Player) |
 | 23.12.2026 | **Update-Kanäle**: Stabil, Entwicklung und „Letzter Tag“ mit je einem Knopf, auch zurück zu einer älteren Version; SD-Karte wahlweise nur mit stabilen Versionen ([Anleitung](updates.md)). „Beta“ gibt es hier nicht |
 | 23.12.2026 | **Folge vor dem Hinzufügen anhören**: bei Podcasts und ARD-Sendungen, am Handy; die Box bleibt still. Bei Spotify-Podcasts geht das nur in der Spotify-App |
@@ -75,6 +77,7 @@ Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf de
 | 23.12.2026 | Spotify-Podcast als Ordner mit seinen Folgen; „Spotify-Suche“ als Kachel |
 | 23.12.2026 | Podcast-Folgen auf der Box speichern (die neuesten von selbst oder einzelne), Folgenliste auf der Eltern-Seite |
 | 23.12.2026 | Lampe im Ein-/Ausschalter: Anschluss (GPIO), Helligkeit bei hellem und dunklem Display, blinkt beim Hoch- und Herunterfahren |
+| 23.12.2026 | Titel in der Titelliste antippen: Während Musik lief, ging ein Tippen manchmal verloren; behoben |
 | 23.12.2026 | Hinweis auf der Startseite, wenn es eine neue Version gibt; Erinnerung 14 und 3 Tage vor Ablauf der Spotify-Anmeldung und sobald Spotify sie ablehnt (verlängern lässt Spotify nur einen Menschen) |
 | 23.12.2026 | Smart-Sync: Konflikte zeigen und dem Abgleich übergeben |
 | 23.12.2026 | WLAN: verstecktes Netz, Passwort eines gespeicherten Netzes ändern, WLAN neu starten |

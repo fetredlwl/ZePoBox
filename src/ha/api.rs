@@ -374,7 +374,7 @@ async fn outputs_select(State(ha): Ctx, headers: HeaderMap, bytes: Bytes) -> Ans
 async fn update(State(ha): Ctx, headers: HeaderMap) -> Answer {
     allowed(&ha, &headers, "read")?;
     let installed = crate::web::installed_version();
-    let Some(kanaele) = crate::kanal::auf_github(&ha.http).await else {
+    let Ok(kanaele) = crate::kanal::auf_github(&ha.http, crate::kanal::STUNDE).await else {
         return Err(ApiError::new(503, "temporarily_unavailable", "The versions could not be read (internet?)"));
     };
     let eigener = crate::kanal::eigener();
