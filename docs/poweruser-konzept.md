@@ -11,7 +11,7 @@ Auswertung macht daraus Verbesserungen, und die Box holt sich die verbesserte Ve
 ```
  04:10 / 12:10   Box holt das neueste Testpaket (und nach jedem Einschalten)
       │
- rund um die Uhr alle 4 Stunden eine Runde: 42 Tests, danach Neustart mitten im Hören (jedes zweite Mal
+ rund um die Uhr alle 4 Stunden eine Runde: 43 Tests, danach Neustart mitten im Hören (jedes zweite Mal
       │          fährt die ganze Box neu hoch)
       │          (die erste 10 Minuten nach dem Einschalten; Töne leise, höchstens 20 %)
  nach 0 Uhr      Bericht des Tages geht verschlüsselt an die Empfangsstelle, wie bei jeder Box
@@ -117,7 +117,7 @@ das nur im Heimnetz und nur mit der Anmeldung an der Eltern-Seite. Von außen gi
 1. **Einmal:** `tools\poweruser.ps1 -Einrichten` (Passwort ausdenken). Danach hochladen, damit der öffentliche Teil des
    Schlüssels ins Programm kommt. Den Ordner `.zepobox-entwickler` auf einen USB-Stick sichern.
 2. Die Box normal aktualisieren.
-3. **Einmal je Box:** `tools\poweruser.ps1 -Anmelden -Box zepobox` (Code am Display: WLAN-Zeichen halten, Eltern-WebApp).
+3. **Einmal je Box:** `tools\poweruser.ps1 -Anmelden -Box zepobox` (Code am Display: WLAN-Zeichen halten, Eltern-Seite).
 4. `tools\poweruser.ps1 -Ein -Tage 14`
 5. Zurück: normales Update auf der Eltern-Seite.
 

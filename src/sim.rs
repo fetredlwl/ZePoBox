@@ -20,8 +20,8 @@ pub fn hoerbar() -> bool {
 }
 
 /// Eingebaute Fehler, wie sie auf einer echten Box vorkamen: Der Selbsttest muss sie finden (tests/e2e/gegenprobe.sh).
-/// Umgebung ZEPOBOX_SIM_FEHLER: vorspulen, langsam, falscher_titel, reihenfolge, schlaf
-fn fehler(wort: &str) -> bool {
+/// Umgebung ZEPOBOX_SIM_FEHLER: vorspulen, langsam, falscher_titel, reihenfolge, schlaf, ohne_singles
+pub fn fehler(wort: &str) -> bool {
     static F: OnceLock<String> = OnceLock::new();
     F.get_or_init(|| std::env::var("ZEPOBOX_SIM_FEHLER").unwrap_or_default()) == wort
 }

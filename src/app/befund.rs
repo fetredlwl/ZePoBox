@@ -336,3 +336,306 @@ async fn b33_fast_fertige_folge_beginnt_von_vorn() {
     p.app.mark_episode("p1", "2", 400_000, 1_000_000, false);
     assert_eq!(p.app.episode_start("p1", "2"), 397_000);
 }
+
+// ---------- Bedienschritte am Display: was die Box nach dem Tippen tut ----------
+// (dass der Knopf den Befehl schickt, prüft `knoepfe_am_display` in shots.rs)
+
+/// Antworten der Einstellungen (WLAN, Bluetooth) annehmen, bis es so weit ist
+async fn bis(p: &mut crate::app::suche::tests::Play, was: &str, fertig: impl Fn(&App) -> bool) {
+    let ende = Instant::now() + Duration::from_secs(20);
+    while !fertig(&p.app) {
+        assert!(Instant::now() < ende, "kommt nicht: {was}");
+        if let Ok(Some(Internal::Settings(m))) = tokio::time::timeout(Duration::from_millis(100), p.inbox.internal.recv()).await {
+            p.app.on_settings(m).await;
+        }
+    }
+}
+
+/// Statt der Abspieler hört der Test mit
+fn abhoeren(app: &mut App) -> (UnboundedReceiver<SpotifyCmd>, UnboundedReceiver<MpvCmd>) {
+    let ((s, spotify), (m, mpv)) = (unbounded_channel(), unbounded_channel());
+    app.spotify = SpotifyHandle::from_sender(s);
+    app.mpv = MpvHandle::from_sender(m);
+    (spotify, mpv)
+}
+
+fn alles<T: std::fmt::Debug>(rx: &mut UnboundedReceiver<T>) -> Vec<String> {
+    std::iter::from_fn(|| rx.try_recv().ok()).map(|c| format!("{c:?}")).collect()
+}
+
+#[tokio::test]
+async fn spulen_und_zurueck_bei_spotify() {
+    let mut p = play("spulen", SearchConfig::default());
+    let (mut spotify, mut mpv) = abhoeren(&mut p.app);
+    p.app.play_item("a1", false, Screen::Home);
+    spielt(&mut p.app, 60_000, 200_000);
+    alles(&mut spotify);
+    alles(&mut mpv);
+    for (befehl, soll) in [
+        (Command::Prev, "Prev"),
+        (Command::SeekBy(30), "Seek(90000)"),
+        (Command::SeekBy(-30), "Seek(30000)"),
+        (Command::SeekTo(0.5), "Seek(100000)"),
+        (Command::SeekTo(7.0), "Seek(200000)"),
+    ] {
+        p.app.on_command(befehl).await;
+        assert_eq!(alles(&mut spotify), [soll]);
+    }
+    // am Rand: nicht vor den Anfang, nicht über das Ende hinaus
+    p.app.now.position_ms = 10_000;
+    p.app.on_command(Command::SeekBy(-30)).await;
+    p.app.now.position_ms = 190_000;
+    p.app.on_command(Command::SeekBy(30)).await;
+    assert_eq!(alles(&mut spotify), ["Seek(0)", "Seek(199000)"]);
+    assert!(alles(&mut mpv).is_empty(), "der andere Abspieler bleibt in Ruhe");
+}
+
+#[tokio::test]
+async fn spulen_bei_folge_und_radio() {
+    let mut p = play("spulenf", SearchConfig::default());
+    podcast(&mut p.app);
+    let (mut spotify, mut mpv) = abhoeren(&mut p.app);
+    p.app.play_episode("p1", folge("1"), "Forscherfunk".into(), Screen::List);
+    spielt(&mut p.app, 60_000, 1_000_000);
+    alles(&mut mpv);
+    for (befehl, soll) in [(Command::SeekBy(30), "SeekBy(30000)"), (Command::SeekBy(-30), "SeekBy(-30000)"), (Command::SeekTo(0.25), "SeekTo(250000)")] {
+        p.app.on_command(befehl).await;
+        assert_eq!(alles(&mut mpv), [soll]);
+    }
+    // eine Folge hat keinen vorigen Titel, und Radio lässt sich nicht spulen
+    p.app.on_command(Command::Prev).await;
+    p.app.play_item("r1", false, Screen::Home);
+    spielt(&mut p.app, 60_000, 1_000_000);
+    alles(&mut mpv);
+    alles(&mut spotify);
+    for befehl in [Command::SeekBy(30), Command::SeekTo(0.5), Command::Prev] {
+        p.app.on_command(befehl).await;
+    }
+    assert!(alles(&mut mpv).is_empty() && alles(&mut spotify).is_empty(), "Radio spult nicht");
+}
+
+#[tokio::test]
+async fn zufall_am_display() {
+    let mut p = play("zufall", SearchConfig::default());
+    let (mut spotify, _mpv) = abhoeren(&mut p.app);
+    p.app.play_item("a1", false, Screen::Home);
+    alles(&mut spotify);
+    for an in [true, false] {
+        p.app.on_command(Command::Shuffle).await;
+        assert_eq!(alles(&mut spotify), [format!("Shuffle({an})")]);
+        assert_eq!(p.app.media.item("a1").unwrap().options.shuffle, an, "für das nächste Mal gemerkt");
+    }
+    // Radio kennt keinen Zufall
+    p.app.play_item("r1", false, Screen::Home);
+    alles(&mut spotify);
+    p.app.on_command(Command::Shuffle).await;
+    assert!(alles(&mut spotify).is_empty() && !p.app.shuffle);
+}
+
+#[tokio::test]
+async fn weiterhoeren_antippen() {
+    let mut p = play("weiter", SearchConfig::default());
+    podcast(&mut p.app);
+    let (mut spotify, mut mpv) = abhoeren(&mut p.app);
+    p.app.state.resume.insert("a2".into(), Resume { track: 3, position_ms: 42_000, updated: 20, ..Resume::default() });
+    p.app.state.resume.insert(
+        "p1".into(),
+        Resume { episode: Some("1".into()), episode_title: "Folge 1".into(), episode_url: "https://feed.example/1.mp3".into(), position_ms: 77_000, duration_ms: 1_000_000, updated: 10, ..Resume::default() },
+    );
+    p.app.mark_episode("p1", "1", 77_000, 1_000_000, false);
+    p.app.on_command(Command::ResumePage).await;
+    assert_eq!(p.app.resume_page, ["a2", "p1"], "zuletzt gehört steht vorn");
+    alles(&mut spotify);
+    p.app.on_command(Command::OpenResume(0)).await;
+    let gespielt = alles(&mut spotify).join(" ");
+    assert!(gespielt.contains("spotify:album:Eltern2") && gespielt.contains("track: 3") && gespielt.contains("position_ms: 42000"), "{gespielt}");
+    assert!(p.app.screen == Screen::Player && p.app.player_back == Screen::Resume, "„Zurück“ führt wieder zu „Weiterhören“");
+    // Folge: von der gemerkten Stelle (3 s vorher), auch ohne den Feed
+    p.app.shows.clear();
+    p.app.resume_page = vec!["p1".into()];
+    alles(&mut mpv);
+    p.app.on_command(Command::OpenResume(0)).await;
+    let gespielt = alles(&mut mpv).join(" ");
+    assert!(gespielt.contains("https://feed.example/1.mp3") && gespielt.contains("start_ms: 74000"), "{gespielt}");
+    // daneben getippt: nichts passiert
+    alles(&mut spotify);
+    p.app.on_command(Command::OpenResume(9)).await;
+    assert!(alles(&mut mpv).is_empty() && alles(&mut spotify).is_empty());
+}
+
+#[tokio::test]
+async fn namen_vorlesen_nur_wenn_erlaubt() {
+    let mut p = play("vorlesen", SearchConfig::default());
+    p.app.config.speech.on = false;
+    p.app.on_command(Command::Say("Lumi".into())).await;
+    assert!(p.app.speaking_until.is_none(), "Sprache ist aus");
+    p.app.config.speech.on = true;
+    p.app.on_command(Command::Say("Lumi".into())).await;
+    assert!(p.app.speaking_until.is_some());
+    // bei gesperrter Box bleibt es still
+    p.app.speaking_until = None;
+    p.app.playtime_cmd(PlaytimeCmd::Quiet(10)).await.unwrap();
+    p.app.on_command(Command::Say("Lumi".into())).await;
+    assert!(p.app.speaking_until.is_none(), "Ruhe gilt auch fürs Vorlesen");
+}
+
+#[tokio::test]
+async fn sortieren_beenden_und_hinweis_zu() {
+    let mut p = play("sortende", SearchConfig { sort_start: true, ..SearchConfig::default() });
+    p.app.on_command(Command::SortStart).await;
+    assert!(p.app.search.sorting);
+    p.app.on_command(Command::SortDone).await;
+    assert!(!p.app.search.sorting);
+    // „OK“ schließt den Hinweis, sonst passiert nichts
+    p.app.popup("Erfundener Hinweis");
+    p.app.on_command(Command::PopupOk).await;
+    assert!(p.app.popups.lock().unwrap().is_empty(), "der Hinweis bleibt stehen");
+    assert!(p.app.screen == Screen::Home && p.app.current.is_none());
+}
+
+#[tokio::test]
+async fn kacheln_der_einstellungen() {
+    let mut p = play("kacheln", SearchConfig::default());
+    p.app.on_command(Command::SettingsTile(0)).await;
+    assert!(p.app.screen == Screen::Wifi);
+    bis(&mut p, "Netze", |a| !a.settings.loading && a.settings.networks.len() == 3).await;
+    p.app.on_command(Command::SettingsTile(1)).await;
+    assert!(p.app.screen == Screen::Bluetooth);
+    bis(&mut p, "Bluetooth-Stand", |a| a.settings.bt.paired.len() == 1).await;
+    // Eltern-Seite: Der Code gilt, solange er zu sehen ist
+    p.app.settings.net.ip = "192.0.2.7".into();
+    p.app.on_command(Command::SettingsTile(3)).await;
+    assert_eq!(p.app.auth.magic_code().len(), 6);
+    p.app.on_command(Command::ParentsClose).await;
+    assert!(p.app.auth.magic_code().is_empty(), "geschlossen, aber der Code gilt noch");
+    // ohne WLAN gibt es keinen, dafür einen Hinweis
+    p.app.settings.net.ip.clear();
+    p.app.on_command(Command::SettingsTile(3)).await;
+    assert!(p.app.auth.magic_code().is_empty() && letzter_hinweis(&p.app).contains("nicht mit dem WLAN verbunden"));
+}
+
+#[tokio::test]
+async fn wlan_hinzufuegen_und_passwort_aendern() {
+    let mut p = play("wlanform", SearchConfig::default());
+    p.app.on_command(Command::SettingsTile(0)).await;
+    bis(&mut p, "Netze", |a| !a.settings.loading && a.settings.networks.len() == 3).await;
+    p.app.on_command(Command::WifiAdd).await;
+    let form = p.app.settings.form.clone().expect("Formular offen");
+    assert!(p.app.screen == Screen::WifiForm && form.ssid.is_none() && form.saved.is_none(), "leeres Formular");
+    p.app.on_command(Command::Back).await;
+    assert!(p.app.screen == Screen::Wifi && p.app.settings.form.is_none());
+    let platz = |a: &App, name: &str| a.settings.networks.iter().position(|n| n.ssid == name).unwrap();
+    // ein Passwort ändern geht nur bei einem gespeicherten Netz
+    let fremd = platz(&p.app, "Nachbar-WLAN");
+    p.app.on_command(Command::WifiChange(fremd)).await;
+    assert!(p.app.settings.form.is_none());
+    let eigen = platz(&p.app, "Beispiel-WLAN");
+    p.app.on_command(Command::WifiChange(eigen)).await;
+    let form = p.app.settings.form.clone().expect("Formular offen");
+    assert_eq!((form.ssid.as_deref(), form.saved.as_deref()), (Some("Beispiel-WLAN"), Some("Beispiel-WLAN")));
+}
+
+#[tokio::test]
+async fn wps_verbinden_und_abbrechen() {
+    let mut p = play("wps", SearchConfig::default());
+    p.app.on_command(Command::WifiWps).await;
+    assert!(p.app.settings.wps.is_some());
+    p.app.on_command(Command::WpsCancel).await;
+    assert!(p.app.settings.wps.is_none());
+    // Abgebrochen heißt: keine Meldung, und auch später verbindet sich nichts mehr
+    let ende = Instant::now() + Duration::from_millis(4500);
+    while Instant::now() < ende {
+        if let Ok(Some(Internal::Settings(m))) = tokio::time::timeout(Duration::from_millis(100), p.inbox.internal.recv()).await {
+            assert!(!matches!(m, settings::SettingsMsg::WpsGot(_)), "verbindet trotz Abbrechen");
+            p.app.on_settings(m).await;
+        }
+    }
+    assert!(p.app.popups.lock().unwrap().is_empty());
+    p.app.on_command(Command::WifiWps).await;
+    bis(&mut p, "WPS verbindet", |a| a.settings.wps.is_none() && a.settings.net.ssid == "WPS-Beispiel").await;
+}
+
+#[tokio::test]
+async fn bluetooth_koppeln_und_umschalten() {
+    let mut p = play("btweg", SearchConfig::default());
+    p.app.on_command(Command::BtPower(false)).await;
+    bis(&mut p, "Bluetooth aus", |a| !a.settings.bt.powered).await;
+    p.app.on_command(Command::OutputToggle).await;
+    assert!(!p.app.settings.switching, "ohne Bluetooth gibt es nichts umzuschalten");
+    p.app.on_command(Command::BtPower(true)).await;
+    bis(&mut p, "Bluetooth an", |a| a.settings.bt.powered && a.settings.bt.paired.len() == 1).await;
+    // suchen, dann das Gefundene koppeln
+    p.app.on_command(Command::BtScan).await;
+    assert!(p.app.settings.scanning);
+    bis(&mut p, "Suche", |a| !a.settings.scanning).await;
+    assert_eq!(p.app.settings.found.len(), 1);
+    let neu = p.app.settings.found[0].mac.clone();
+    p.app.on_command(Command::BtPair(5)).await;
+    assert!(p.app.settings.pairing.is_none(), "daneben getippt");
+    p.app.on_command(Command::BtPair(0)).await;
+    assert_eq!(p.app.settings.pairing.as_ref(), Some(&neu));
+    let verbunden = |a: &App| a.settings.bt.paired.iter().find(|d| d.connected).map(|d| d.mac.clone());
+    bis(&mut p, "gekoppelt", |a| a.settings.pairing.is_none() && verbunden(a).as_ref() == Some(&neu)).await;
+    assert!(p.app.settings.found.is_empty(), "gekoppelt steht nicht mehr unter „gefunden“");
+    // „Hören mit“: Kopfhörer → Lautsprecher → Kopfhörer
+    p.app.on_command(Command::OutputToggle).await;
+    bis(&mut p, "Lautsprecher", |a| !a.settings.switching && verbunden(a).is_none()).await;
+    p.app.on_command(Command::OutputToggle).await;
+    bis(&mut p, "Kopfhörer", |a| !a.settings.switching && verbunden(a).as_ref() == Some(&neu)).await;
+}
+
+#[tokio::test]
+async fn koppeln_mit_home_assistant_abbrechen() {
+    let mut p = play("haab", SearchConfig::default());
+    p.app.ha.open_window().unwrap();
+    assert!(matches!(p.app.ha.view(), crate::ha::View::Waiting { .. }));
+    p.app.on_command(Command::HaCancel).await;
+    assert!(matches!(p.app.ha.view(), crate::ha::View::Hidden), "abgebrochen, aber koppeln ginge noch");
+}
+
+#[tokio::test]
+async fn einrichtung_schritt_fuer_schritt() {
+    use crate::app::wizard::UpdateState;
+    use crate::setup::{Setup, Step};
+    let mut p = play("einrichten", SearchConfig::default());
+    p.app.wizard.setup = Setup::default();
+    p.app.wizard_start();
+    assert!(p.app.setup_active() && p.app.wizard.setup.step == Step::Welcome);
+    p.app.on_command(Command::SetupNext).await;
+    assert!(p.app.wizard.setup.step == Step::Wifi);
+    // ohne WLAN geht es nicht weiter, sondern zur Auswahl (auch mit dem eigenen Knopf dafür)
+    for befehl in [Command::SetupNext, Command::SetupWifi] {
+        p.app.settings.net.ip.clear();
+        p.app.on_command(befehl).await;
+        assert!(p.app.screen == Screen::Wifi && p.app.wizard.setup.step == Step::Wifi);
+        p.app.on_command(Command::Back).await;
+        assert!(p.app.screen == Screen::Setup);
+    }
+    p.app.settings.net.ip = "192.0.2.7".into();
+    p.app.on_command(Command::SetupNext).await;
+    assert!(p.app.wizard.setup.step == Step::Name);
+    p.app.on_command(Command::SetupNext).await;
+    assert!(p.app.wizard.setup.step == Step::Name, "ohne Namen geht es nicht weiter");
+    p.app.on_command(Command::SetupName("Mondbox".into())).await;
+    assert!(p.app.wizard.setup.step == Step::Update);
+    p.app.wizard.update = UpdateState::Running;
+    p.app.on_command(Command::SetupNext).await;
+    assert!(p.app.wizard.setup.step == Step::Update, "während des Updates geht es nicht weiter");
+    p.app.wizard.update = UpdateState::Current;
+    p.app.on_command(Command::SetupNext).await;
+    assert!(p.app.wizard.setup.step == Step::Phone);
+    // neuer QR-Code: nur er gilt noch, und die Seite wartet wieder auf ein Handy
+    let alt = p.app.auth.magic_link();
+    p.app.wizard.phone = true;
+    p.app.on_command(Command::SetupQr).await;
+    assert!(!p.app.wizard.phone && p.app.auth.magic_code().len() == 6);
+    assert!(p.app.auth.redeem(&alt).is_none(), "der alte Code gilt noch");
+    p.app.on_command(Command::SetupQr).await;
+    p.app.on_command(Command::SetupNext).await;
+    assert!(p.app.wizard.setup.step == Step::Done && !p.app.setup_active());
+    assert!(p.app.auth.magic_code().is_empty(), "fertig, aber der Code gilt noch");
+    p.app.on_command(Command::SetupNext).await;
+    assert!(p.app.screen == Screen::Home);
+    // (nach einem Neustart beginnt sie nicht von vorn)
+    assert!(Setup::load(&p.app.config).done);
+}

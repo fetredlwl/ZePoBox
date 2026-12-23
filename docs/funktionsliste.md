@@ -7,6 +7,11 @@ leichter zu bedienen oder stabiler ist.
 
 Was noch fehlt, steht gesammelt in [fehlt-gegenueber-mupibox.md](fehlt-gegenueber-mupibox.md).
 
+**Geprüft durch** nennt zu jeder fertigen Funktion, was bei jedem Bau von selbst prüft: `Test` (Programmtest), `Selbsttest`
+(die Box bedient sich selbst, [poweruser-konzept.md](poweruser-konzept.md)), `Browser` (Ablauf auf der Eltern-Seite), `Seite` (öffnet sich
+ohne Fehler), `Bild` (Display-Bild), `Datei` (Skript). `von Hand` sagt, was nur ein Mensch prüfen kann. Neue Funktion: Zeile
+mit Test eintragen, sonst schlägt der Bau fehl (`node tests/uebersicht.mjs`, Regeln in [testkonzept.md](testkonzept.md)).
+
 Zeichen: ✅ fertig · 🧩 aufwendig, eigene Stufe (noch offen) · ➖ entfällt (Entscheidung 20.12.2026)
 
 Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus dem Handbuch des Forks, Eltern-Seite im Browser
@@ -14,105 +19,105 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 
 ## Display
 
-| Funktion (Fork) | ZePoBox | Bemerkung |
-|---|---|---|
-| Startseite: Reiter Hörspiele/Musik/Sonstiges, Bühne, Name vorlesen, Leiste | ✅ | Bilder wie Handbuch |
-| „Weiterhören“ (Verlauf-Knopf) | ✅ | |
-| Albumliste eines Künstlers, Folgen eines Podcasts mit Fortschritt | ✅ | auch für einen ganzen Spotify-Künstler als eine Kachel: seine Alben von A bis Z, gemerkt auf der Karte, höchstens alle 6 Stunden aufgefrischt (braucht die Spotify-Suche; ohne sie spielt die Kachel gleich los) |
-| Cover | ✅ | bis zu 2000 auf der SD-Karte wie im Fork, bleiben über Neustart und Update; Laden, Verkleinern und Auspacken laufen neben der Bedienung, zuerst die sichtbaren |
-| Player: Cover, Zeit, leiser/Pause/lauter, Titel zurück/vor, spulen | ✅ | spulen ±30 s |
-| Zufall-Knopf im Player, Zurück im Player (weiterspielen oder beenden) | ✅ | wie im Fork |
-| Podcast-Folgen auf der Box speichern | ✅ | die neuesten von selbst oder einzelne; ohne Netz zeigt der Ordner nur sie. Nur Podcasts und ARD-Folgen, die das Speichern erlauben |
-| Titelliste („3 / 8“) | ✅ | Namen aus Soloists Warteschlange, auf der Box zu prüfen |
-| „Läuft gerade“ mit Stopp | ✅ | |
-| Einstellungen (lange auf WLAN drücken): Netzwerk, Bluetooth, Neustart/Ausschalten, Eltern-WebApp | ✅ | Kacheln pixelgleich zum Handbuch-Bild |
-| WLAN: Netze in Reichweite, verbinden mit Passwort (Bildschirmtastatur), gespeicherte löschen, Adresse der Box | ✅ | über NetworkManager (`nmcli`); feste IP/zwei Adapter/LAN entfallen (die neue Box hat nur WLAN) |
-| WLAN per WPS-Taste am Router | ✅ | neu: Knopf „WPS“ auf der WLAN-Seite und im Einrichtungsassistenten, 2 Minuten warten; nur Push-Button (keine PIN); geht nicht mit reinem WPA3; auf der Box noch zu prüfen |
-| Bluetooth: an/aus, gekoppelte Geräte, suchen, koppeln, entfernen | ✅ | über BlueZ (`bluetoothctl`) |
-| „Hören mit“: Lautsprecher oder Kopfhörer | ✅ | Feld im Player wie im Fork, abschaltbar; mit Akkustand, wenn der Kopfhörer ihn meldet; mit Kopfhörer gilt der Hörschutz (Maximum, auf Wunsch ein eigenes) alle 3 s |
-| Eltern-WebApp: Adresse und QR-Code am Display | ✅ | QR-Code öffnet die Eltern-Seite mit Einmal-Anmeldung (besser als Abtippen); für Handys ohne QR-Scanner Adresse und 6-stelliger Code (gilt einmal, 3 Minuten, Bremse wie beim Passwort) |
-| Popups nur bei echtem Problem (R1), ein Zurück (R4) | ✅ | |
-| Name der Box: einmal vergeben, überall genutzt (Spotify, Display bei Update/Neustart/Ausschalten, Eltern-Seite, Home Assistant) | ✅ | wie im Fork; änderbar unter Einstellungen › Über die Box; steht auch in den Startbildern |
-| Start- und Wartungsbilder | ✅ | 24 eigene Szenen im Stil der MuPiBox (gezeichnet von `tools/startbilder.py`), ab Werk jedes Mal eine andere; dazu Update, Neustart und Ausschalten; eigenes Foto möglich. Das Bild fürs nächste Hochfahren malt die Box vorher; auf der Box noch zu prüfen |
-| „Startet mit“: Reiter nach dem Einschalten | ✅ | wie im Fork |
-| Spotify hängt: die Box startet es neu und spielt an derselben Stelle weiter | ✅ | höchstens alle 5 Minuten; auf der Box noch zu prüfen |
-| WLAN-Wächter, Betriebssystem aktualisieren | ✅ | wie im Fork; auf der Box noch zu prüfen |
-| Einrichtungsassistent einer neuen Box: Willkommen, WLAN, Name, Update, Handy (QR-Code), Fertig | ✅ | neu (gibt es im Fork nicht): keine Installationsdatei, kein SSH; Stand bleibt über Neustarts erhalten |
-| Sortieren durch langes Drücken (R18) | ✅ | wie im Fork ein Schalter, ab Werk aus; Ziehen mit dem Finger oder Pfeile links/rechts |
-| Spielzeit: Sperrbildschirm, Restzeit-Chip | ✅ | wie im Fork (km-Theme): schlafendes Maskottchen, Sanduhr bzw. „Zzz“, Uhrzeit links oben (mit „Uhrzeit nicht abgeglichen“), WLAN-Zeichen hält zu den Einstellungen; Restzeit oben rechts ab 10 min farbig |
-| Suche am Display (Spotify, Podcasts, ARD, Radio, Wünsche, Playlists) | ✅ | wie im Fork: ab Werk aus, die Eltern schalten jeden Teil einzeln ein; Wünsche aus Spotify erst nach Freigabe, „Vorrat“ sofort; eigene Playlists und einzelne Songs |
-| Themes | ✅ | 19 Themes: Sonnenhof (ab Werk), die 17 Farb-Themes der MuPiBox im km-Aufbau (Blau, Schokolade, Kino, Signalgelb, Dunkel, Dunkelrot, Tiefblau, Grün, Hell, Mint, Orange, Rosa, Lila, Rot, Vintage, Holz, Weihnachten; ohne Hintergrundbild, mit Leiste oben und Fläche hinter den Player-Knöpfen wie im Fork) und die Weltkugel mit eigenem Hintergrundbild (das Foto im Fork darf nicht weitergegeben werden). Bild-Themes mit Figuren (Dinoland, Weltraum …) und Themes mit geschützten Figuren (Spider-Man, Pikachu …) bewusst nicht |
-| Display aus, Ausschalten ohne Wiedergabe, Schlaftimer | ✅ | Schlaftimer wie im Fork aus Eltern-Seite/HA |
-| Ansicht: Bühne oder drei gleich große Cover, Scrollleiste, Kopfband, Fläche im Player | ✅ | Band und Fläche nur bei Farb-Themes; „Vollbild per Wischgeste“ und „Namen anzeigen“ gehören im Fork zum Theme „coverflow“, das es hier nicht gibt |
-| Eigene Texte (Limit erreicht, Ruhezeit, QR-Code für Eltern) | ✅ | |
-| Podcasts: an der letzten Stelle weiter, neue Folgen markieren, Hörstand | ✅ | Fristen wie im Fork |
-| Ansagen: Restzeit, Ruhezeit, Ende des Schlaftimers; Musik dabei leiser, angehalten oder unverändert | ✅ | Stimme von Google; jede Ansage wird einmal geholt und bleibt auf der Box |
-| Akku-Anzeige | ➖ | neue Box hat keinen Akku |
+| Funktion (Fork) | ZePoBox | Bemerkung | Geprüft durch |
+|---|---|---|---|
+| Startseite: Reiter Hörspiele/Musik/Sonstiges, Bühne, Name vorlesen, Leiste | ✅ | Bilder wie Handbuch | Selbsttest: reiter, kachel_oeffnen · Test: namen_vorlesen_nur_wenn_erlaubt · Bild: start, start-vorlesen, start-breite-leiste |
+| „Weiterhören“ (Verlauf-Knopf) | ✅ | | Selbsttest: weiterhoeren · Test: weiterhoeren_antippen, b03_zurueck_merkt_die_stelle |
+| Albumliste eines Künstlers, Folgen eines Podcasts mit Fortschritt | ✅ | auch für einen ganzen Spotify-Künstler als eine Kachel: seine Alben von A bis Z, gemerkt auf der Karte, höchstens alle 6 Stunden aufgefrischt (braucht die Spotify-Suche; ohne sie spielt die Kachel gleich los) | Test: artist_opens_albums_and_songs, episodes_marks_and_choice · Selbsttest: folgen · Bild: albumliste, folgen |
+| Cover | ✅ | bis zu 2000 auf der SD-Karte wie im Fork, bleiben über Neustart und Update; Laden, Verkleinern und Auspacken laufen neben der Bedienung, zuerst die sichtbaren | Test: big_covers_get_small, pictures_survive_a_restart, visible_pictures_first, old_pictures_go_first, usable_while_pictures_load |
+| Player: Cover, Zeit, leiser/Pause/lauter, Titel zurück/vor, spulen | ✅ | spulen ±30 s | Selbsttest: player_knoepfe, titel_wechsel, vorspulen · Test: spulen_und_zurueck_bei_spotify, spulen_bei_folge_und_radio, knoepfe_am_display · Bild: player |
+| Zufall-Knopf im Player, Zurück im Player (weiterspielen oder beenden) | ✅ | wie im Fork | Test: zufall_am_display, titel_antippen_bei_zufall_bleibt_gemischt · Selbsttest: player_knoepfe |
+| Podcast-Folgen auf der Box speichern | ✅ | die neuesten von selbst oder einzelne; ohne Netz zeigt der Ordner nur sie. Nur Podcasts und ARD-Folgen, die das Speichern erlauben | Test: newest_come_and_old_ones_go, only_what_may_be_kept, kaputte_liste_ueberlebt_neustart |
+| Titelliste („3 / 8“) | ✅ | zum Durchwischen; Namen aus Soloists Warteschlange, auf der Box zu prüfen | Selbsttest: titel_liste, titel_reihenfolge · Test: titelliste_wischen, titelzeilen_bleiben_stehen, titelliste_bleibt_in_der_reihenfolge_des_albums · Bild: titelliste |
+| „Läuft gerade“ mit Stopp | ✅ | | Selbsttest: kachel_oeffnen, stopp · Bild: start-laeuft |
+| Einstellungen (lange auf WLAN drücken): Netzwerk, Bluetooth, Neustart/Ausschalten, Eltern-WebApp | ✅ | Kacheln pixelgleich zum Handbuch-Bild | Selbsttest: einstellungen · Test: kacheln_der_einstellungen, knoepfe_am_display · Bild: einstellungen, ausschalten |
+| WLAN: Netze in Reichweite, verbinden mit Passwort (Bildschirmtastatur), gespeicherte löschen, Adresse der Box | ✅ | über NetworkManager (`nmcli`); feste IP/zwei Adapter/LAN entfallen (die neue Box hat nur WLAN) | Test: wlan_hinzufuegen_und_passwort_aendern, wlan_vergessen_und_eingebautes_aus, scan_list, connections_and_device, checks_names_and_passwords, connect_errors, b19_nachfrage_trifft_das_gemeinte_netz, b24_verbinden_liegt_ueber_der_tastatur · Bild: wlan, wlan-passwort, wlan-loeschen |
+| WLAN per WPS-Taste am Router | ✅ | neu: Knopf „WPS“ auf der WLAN-Seite und im Einrichtungsassistenten, 2 Minuten warten; nur Push-Button (keine PIN); geht nicht mit reinem WPA3; auf der Box noch zu prüfen | Test: wps_verbinden_und_abbrechen, reads_credentials, never_prints_the_key · Bild: einrichtung-wps · von Hand: Router mit WPS-Taste |
+| Bluetooth: an/aus, gekoppelte Geräte, suchen, koppeln, entfernen | ✅ | über BlueZ (`bluetoothctl`) | Test: bluetooth_koppeln_und_umschalten, fields, b22_gekoppelt_aber_nicht_verbunden, b23_fehler_bei_bluetooth_und_wlan_kommen_ans_display · Bild: bluetooth, bluetooth-suche · von Hand: echter Kopfhörer |
+| „Hören mit“: Lautsprecher oder Kopfhörer | ✅ | Feld im Player wie im Fork, abschaltbar; mit Akkustand, wenn der Kopfhörer ihn meldet; mit Kopfhörer gilt der Hörschutz (Maximum, auf Wunsch ein eigenes) alle 3 s | Test: bluetooth_koppeln_und_umschalten, devices_from_output, headphones_connect_by_themselves · Bild: hoeren-mit-kopfhoerer · von Hand: Ton im Kopfhörer |
+| Eltern-WebApp: Adresse und QR-Code am Display | ✅ | QR-Code öffnet die Eltern-Seite mit Einmal-Anmeldung (besser als Abtippen); für Handys ohne QR-Scanner Adresse und 6-stelliger Code (gilt einmal, 3 Minuten, Bremse wie beim Passwort) | Selbsttest: eltern_code · Test: kacheln_der_einstellungen, magic_link_once, code_once_and_braked · Bild: eltern-qr |
+| Popups nur bei echtem Problem (R1), ein Zurück (R4) | ✅ | | Selbsttest: toben · Test: sortieren_beenden_und_hinweis_zu, b11_zurueck_waehrend_eine_aktion_laeuft, b28_leerer_podcast_ist_kein_wlan_problem · Bild: hinweis |
+| Name der Box: einmal vergeben, überall genutzt (Spotify, Display bei Update/Neustart/Ausschalten, Eltern-Seite, Home Assistant) | ✅ | wie im Fork; änderbar unter Einstellungen › Über die Box; steht auch in den Startbildern | Test: name_der_box_aendern, names, long_and_odd_names_fit · Bild: einrichtung-name |
+| Start- und Wartungsbilder | ✅ | 24 eigene Szenen im Stil der MuPiBox (gezeichnet von `tools/startbilder.py`), ab Werk jedes Mal eine andere; dazu Update, Neustart und Ausschalten; eigenes Foto möglich. Das Bild fürs nächste Hochfahren malt die Box vorher; auf der Box noch zu prüfen | Test: every_scene_reads_in_every_version, random_until_all_were_shown · Browser: Startbilder: eigenes Foto · von Hand: Bild beim Hochfahren |
+| „Startet mit“: Reiter nach dem Einschalten | ✅ | wie im Fork | Test: starts_with_the_chosen_category · Browser: Startet mit: gespeichert |
+| Spotify hängt: die Box startet es neu und spielt an derselben Stelle weiter | ✅ | höchstens alle 5 Minuten; auf der Box noch zu prüfen | Test: schweigt_soloist_startet_er_neu_und_spielt_weiter, ohne_antwort_erst_wiederholen_dann_neu_starten |
+| WLAN-Wächter, Betriebssystem aktualisieren | ✅ | wie im Fork; auf der Box noch zu prüfen | Test: waechter_wartet_immer_laenger, reads_the_service_state · Browser: Betriebssystem: fertig, neu starten angeboten |
+| Einrichtungsassistent einer neuen Box: Willkommen, WLAN, Name, Update, Handy (QR-Code), Fertig | ✅ | neu (gibt es im Fork nicht): keine Installationsdatei, kein SSH; Stand bleibt über Neustarts erhalten | Test: einrichtung_schritt_fuer_schritt, steps_for_display_and_web, new_or_used · Bild: einrichtung-willkommen, einrichtung-handy, einrichtung-fertig |
+| Sortieren durch langes Drücken (R18) | ✅ | wie im Fork ein Schalter, ab Werk aus; Ziehen mit dem Finger oder Pfeile links/rechts | Test: sortieren_beenden_und_hinweis_zu, child_sorts_the_start_page, sort_by_dragging · Bild: sortieren |
+| Spielzeit: Sperrbildschirm, Restzeit-Chip | ✅ | wie im Fork (km-Theme): schlafendes Maskottchen, Sanduhr bzw. „Zzz“, Uhrzeit links oben (mit „Uhrzeit nicht abgeglichen“), WLAN-Zeichen hält zu den Einstellungen; Restzeit oben rechts ab 10 min farbig | Test: counts_only_while_playing_and_blocks_radio_at_once, zero_minutes_locks_the_day · Selbsttest: ruhe_sofort · Bild: spielzeit-rest |
+| Suche am Display (Spotify, Podcasts, ARD, Radio, Wünsche, Playlists) | ✅ | wie im Fork: ab Werk aus, die Eltern schalten jeden Teil einzeln ein; Wünsche aus Spotify erst nach Freigabe, „Vorrat“ sofort; eigene Playlists und einzelne Songs | Selbsttest: suche_tippen, kuenstler_alben · Test: freigegebener_kuenstler_mit_singles, child_wishes_an_album_and_steps_back, podcasts_without_approval, new_playlist_and_a_song · Bild: suche, suche-treffer |
+| Themes | ✅ | 19 Themes: Sonnenhof (ab Werk), die 17 Farb-Themes der MuPiBox im km-Aufbau (Blau, Schokolade, Kino, Signalgelb, Dunkel, Dunkelrot, Tiefblau, Grün, Hell, Mint, Orange, Rosa, Lila, Rot, Vintage, Holz, Weihnachten; ohne Hintergrundbild, mit Leiste oben und Fläche hinter den Player-Knöpfen wie im Fork) und die Weltkugel mit eigenem Hintergrundbild (das Foto im Fork darf nicht weitergegeben werden). Bild-Themes mit Figuren (Dinoland, Weltraum …) und Themes mit geschützten Figuren (Spider-Man, Pikachu …) bewusst nicht | Test: table_is_sound · Bild: design-dark-titelliste |
+| Display aus, Ausschalten ohne Wiedergabe, Schlaftimer | ✅ | Schlaftimer wie im Fork aus Eltern-Seite/HA | Test: display_brightness_and_evening, b01_taster_bei_dunklem_display_schaltet_aus · Selbsttest: schlaftimer |
+| Ansicht: Bühne oder drei gleich große Cover, Scrollleiste, Kopfband, Fläche im Player | ✅ | Band und Fläche nur bei Farb-Themes; „Vollbild per Wischgeste“ und „Namen anzeigen“ gehören im Fork zum Theme „coverflow“, das es hier nicht gibt | Browser: Ansicht: Bühne aus, breite Leiste · Bild: start-drei-cover, start-ohne-leiste |
+| Eigene Texte (Limit erreicht, Ruhezeit, QR-Code für Eltern) | ✅ | | Browser: Texte: gespeichert, Ansicht unverändert |
+| Podcasts: an der letzten Stelle weiter, neue Folgen markieren, Hörstand | ✅ | Fristen wie im Fork | Selbsttest: podcast_spielt, ard_spielt · Test: b33_fast_fertige_folge_beginnt_von_vorn, episodes_marks_and_choice |
+| Ansagen: Restzeit, Ruhezeit, Ende des Schlaftimers; Musik dabei leiser, angehalten oder unverändert | ✅ | Stimme von Google; jede Ansage wird einmal geholt und bleibt auf der Box | Test: music_waits_for_announcements, spoken_once_needs_no_internet_again · Selbsttest: durchsage |
+| Akku-Anzeige | ➖ | neue Box hat keinen Akku | – |
 
 ## Eltern-App (Aussehen wie die MuPiBox-App)
 
-| Seite (Fork) | ZePoBox | Bemerkung |
-|---|---|---|
-| Einstellungen › Aussehen (Theme wählen) | ✅ | Kacheln mit Vorschau; ein Tipp stellt das Display sofort um |
-| Anmeldung mit Passwort | ✅ | einfacher: QR-Code vom Display meldet an (kein Standard-Passwort); Passwort freiwillig für den PC |
-| Start (Läuft gerade, Sofort-Aktionen) | ✅ | Pause, Stopp, Titel, Lautstärke, Schlaftimer, Status-Kacheln |
-| Hören › Hör-Verlauf | ✅ | wie im Fork: Heute, letzte 7 Tage, meistgehört, Top-Titel; zählt nur echte Wiedergabe, 30 Tage, bleibt auf der Box |
-| Bibliothek: Inhalte verwalten (Liste, ändern, löschen, abspielen) | ✅ | wie im Fork: eine Zeile je Künstler, Suche, Filter nach Kategorie und Quelle, Abo-Bereich direkt beim Künstler, „Alle entfernen“ |
-| Bibliothek: Link einfügen (Spotify-Album/-Playlist, Podcast-Feed, ARD-Sendung, Radio) | ✅ | erkennt die Art am Link, holt Name und Cover |
-| Bibliothek: Podcasts suchen, ARD-Sendungen suchen, Radiosender suchen | ✅ | eigene Seiten unter „Hinzufügen“, mit Vorschlägen für Kinder; Podcasts und ARD in einer Suche; Quellen wie im Fork: Apple-Verzeichnis (DE), ARD-Audiothek-Suche, radio-browser.info nur mit geprüften Sendern, die die Box spielt |
-| Bibliothek: Auf Spotify suchen | ✅ | wie im Fork: Alle, Künstler, Alben, Titel, Playlists; ein Künstler öffnet seine Alben (je 10, filtern, sortieren) oder wird ganz abonniert; „Meine Playlists“; Playlist als eigene Kachel oder in einem Ordner; zeigt, was schon da ist; Spotify-Podcasts wie im Fork nur über den Link; eigene „App“ bei Spotify mit Schritt-für-Schritt-Einrichtung und Kopier-Knöpfen |
-| Bibliothek: Eintrag bearbeiten | ✅ | Cover suchen (iTunes, Deezer, Spotify) oder eigenes vom Handy, Bild des Künstlers, Reihenfolge, Zufall (Spotify), welche Folgen bzw. Alben das Display zeigt; bei einem ganzen Künstler die Liste seiner Alben |
-| Wünsche des Kindes, Vorrat | ✅ | freigeben, ablehnen, widerrufen |
-| Spotify: Konto verbinden, Smart-Sync | ✅ | wie im Fork: Playlists mit Präfix (ab Werk „ZePoBox“) landen als Kacheln auf der Box, je Album bzw. Podcast; Rubrik aus dem Namen der Playlist oder `[zepobox:category=…]`; Abstand 5 min–4 h, „Jetzt abgleichen“; von den Eltern gelöschte Einträge kommen nicht wieder (zurückholbar). Rücksprung von Spotify wie im Fork direkt zur Box über https; ohne installiertes Zertifikat warnt der Browser dabei einmal |
-| Spotify: Künstler-Abos („Verwaltete Inhalte“) | ✅ | wie im Fork: alle Alben eines Künstlers, wahlweise mit Singles und EPs, Folge von–bis, einzelne Alben ausschließen, neue kommen von selbst; geht ohne verbundenes Konto |
-| Spotify einrichten (Assistent, Bauplan 3.1a) | ✅ | Schlüssel einfügen, Soloist startet neu, Seite wird grün, sobald gekoppelt |
-| Einrichtung fortsetzen (nach dem QR-Code einer neuen Box) | ✅ | neu: Liste Spotify, Inhalte, Passwort; „Einrichtung abschließen“ schaltet das Display auf die Startseite |
-| Bibliothek › Ideen: Inhalte auf die Box bringen | ✅ | neu: Anleitung je Quelle (Spotify, ARD Audiothek, Podcast, Radio) mit Sprung zur passenden Suche; Kacheln einer MuPiBox übernehmen (`data.json` hochladen) |
-| Spielzeit: Schlaftimer, Sofort-Aktionen | ✅ | |
-| Spielzeit: Tageslimits, Ruhezeiten | ✅ | wie im Fork: Minuten je Wochentag (0 = gesperrt), Tageswechsel-Stunde, Nachlauf (sofort / Titel / Album, höchstens 5 min–3 h; Podcasts dürfen die Folge beenden, Radio stoppt sofort), Ausblenden über 20 s; Zeitfenster mit Bezeichnung, auch über Mitternacht; „Ruhe sofort“, „Sperren aufheben“, „+ Bonus-Zeit“; Zähler übersteht einen Neustart |
-| Einstellungen › Lautstärke (Start, Höchst) | ✅ | Hörschutz, eigenes Maximum für Kopfhörer; beim Start fester Wert oder wie zuletzt; Lautstärke angleichen für Podcasts und Radio |
-| Einstellungen › Ein- und Ausschalten | ✅ | von selbst aus, Display aus, Haltezeit des Tasters, Lampe im Taster (GPIO, zwei Helligkeiten); die Lampe auf der Box noch zu prüfen |
-| Einstellungen › Display & Bedienung | ✅ | Helligkeit (ab Werk 100 %), „Abends dunkler“ (von–bis, eigene Helligkeit), Rubriken am Display ausblenden, Haltezeiten, Anzahl „Weiterhören“, Podcasts, hängenden Titel neu laden; Drehung und Auflösung entfallen (ein Display-Modell) |
-| Start: Sofort-Aktionen (+15 min, Ruhe sofort, Durchsage) | ✅ | wie im Fork; Durchsage spricht die Box laut, mit Vorlagen |
-| Einstellungen › Bluetooth, WLAN | ✅ | dieselben Funktionen wie am Display; Bluetooth verbindet auf Wunsch von selbst; WLAN: verstecktes Netz, Passwort ändern, neu starten |
-| Handbuch | ✅ | eigenes, `web/handbuch.js`; mit Suche, auch ohne Anmeldung |
-| Einstellungen › Sprachausgabe | ✅ | Probe, Ansagen mit eigenem Text, Durchsagen, vorgelesene Namen |
-| Einstellungen › Suche | ✅ | findet die Seite zu einem Stichwort |
-| Einstellungen › Home Assistant (Kopplung) | ✅ | wie im Fork: Schalter, Schlüssel kopieren, „Koppeln erlauben (60 s)“, Gekoppelt-Liste mit „Entfernen“ |
-| Einstellungen › Passwort & Anmeldung | ✅ | angemeldete Geräte einzeln oder alle abmelden; „Anmeldung verlangen“ abschaltbar (nach Bestätigung) |
-| Einstellungen › Backup (herunterladen, einspielen, zurücksetzen) | ✅ | Medienliste, eigene Cover, Einstellungen, Weiterhören, Spielzeit, Smart-Sync und Künstler-Abos (ohne Passwort, Schlüssel und Spotify-Zugang) |
-| Umzug von der MuPiBox und zurück | ✅ | neu: das Backup der einen Box lässt sich in der anderen einspielen (`src/mupibox.rs`); Unbekanntes bleibt für den Rückweg erhalten. Mit erfundenen Daten geprüft, mit einer echten MuPiBox noch nicht |
-| Folge vor dem Hinzufügen anhören | ✅ | Podcasts und ARD, spielt am Handy; Verlauf und Spielzeit der Box merken davon nichts |
-| Einstellungen › Updates | ✅ | drei Kanäle (Stabil, Entwicklung, Letzter Tag), abschaltbar beim Bau der SD-Karte ([Updates](updates.md)); neben jeder Version ihr Datum; eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten; läuft die neue Version nicht, kommt die vorige von selbst zurück |
-| Einstellungen › Neu starten & Ausschalten, Über die Box, Rechtliches | ✅ | Über die Box zeigt auch den Speicherplatz der SD-Karte |
-| Einstellungen › Protokolle | ✅ | je Dienst, Suche, Mitlaufen, Herunterladen, ausführlich; „Ton“ zeigt die Meldungen von PipeWire und den Zustand des Ausgangs; Geräte- und IP-Adressen sind geschwärzt |
-| Einstellungen › Display live | ✅ | nie, solange Code, QR-Code oder WLAN-Passwort zu sehen sind |
-| Einstellungen › Zustand & Fehlerberichte (Diagnose) | ✅ | neu (nicht im Fork): Ampel je Bereich, Befunde der letzten 7 Tage mit Tipp, Diagnose-Datei herunterladen; anonyme, verschlüsselte Fehlerberichte (Vorgabe an, bei der Einrichtung einmal gefragt, abschaltbar); „Problem jetzt melden“ sendet einmal sofort, auch wenn das automatische Senden aus ist. Konzept: `docs/diagnose-konzept.md` |
-| Einstellungen › Theme, Ansicht, Displaytexte | ✅ | |
-| Einstellungen › Start- und Wartungsbilder | ✅ | 24 Szenen oder eigenes Foto, zufällig oder fest, mit Vorschau; auf der Box noch zu prüfen |
-| Einstellungen › Verschlüsselung (HTTPS) | ✅ | wie im Fork: Zertifikat der Box (gilt nur im Heimnetz) mit Anleitung je Gerät, eigenes Zertifikat hochladen, „http auf https umleiten“, Adresse für Links |
-| Soundkarte, Drehregler, MuPiHAT, Lüfter, LAN, Freigaben, Chromium, Experten, Sprache | ➖ | gibt es auf der neuen Box nicht oder nicht nötig |
-| Telegram, MQTT, WLED, TIDAL, NAS, Upload eigener Dateien | ➖ | entschieden 20.12.2026 |
+| Seite (Fork) | ZePoBox | Bemerkung | Geprüft durch |
+|---|---|---|---|
+| Einstellungen › Aussehen (Theme wählen) | ✅ | Kacheln mit Vorschau; ein Tipp stellt das Display sofort um | Seite: aussehen · Test: table_is_sound |
+| Anmeldung mit Passwort | ✅ | einfacher: QR-Code vom Display meldet an (kein Standard-Passwort); Passwort freiwillig für den PC | Browser: ohne Anmeldung: Anmeldeseite · Test: password_and_brake, login_then_change_with_csrf_only |
+| Start (Läuft gerade, Sofort-Aktionen) | ✅ | Pause, Stopp, Titel, Lautstärke, Schlaftimer, Status-Kacheln | Browser: Startseite mit Sofort-Aktionen · Selbsttest: pause_weiter, stopp, lautstaerke |
+| Hören › Hör-Verlauf | ✅ | wie im Fork: Heute, letzte 7 Tage, meistgehört, Top-Titel; zählt nur echte Wiedergabe, 30 Tage, bleibt auf der Box | Seite: verlauf · Test: counts_and_reports, keeps_thirty_days |
+| Bibliothek: Inhalte verwalten (Liste, ändern, löschen, abspielen) | ✅ | wie im Fork: eine Zeile je Künstler, Suche, Filter nach Kategorie und Quelle, Abo-Bereich direkt beim Künstler, „Alle entfernen“ | Browser: Bibliothek: Eintrag umbenannt und gespeichert · Selbsttest: bibliothek_aendern, bibliothek_konflikt |
+| Bibliothek: Link einfügen (Spotify-Album/-Playlist, Podcast-Feed, ARD-Sendung, Radio) | ✅ | erkennt die Art am Link, holt Name und Cover | Seite: link · Test: links, probe_before_adding |
+| Bibliothek: Podcasts suchen, ARD-Sendungen suchen, Radiosender suchen | ✅ | eigene Seiten unter „Hinzufügen“, mit Vorschlägen für Kinder; Podcasts und ARD in einer Suche; Quellen wie im Fork: Apple-Verzeichnis (DE), ARD-Audiothek-Suche, radio-browser.info nur mit geprüften Sendern, die die Box spielt | Selbsttest: suche_podcast, suche_ard, suche_radio · Test: vorschlaege_fuer_kinder, podcasts_from_apple, shows_from_ard, stations_from_radio_browser |
+| Bibliothek: Auf Spotify suchen | ✅ | wie im Fork: Alle, Künstler, Alben, Titel, Playlists; ein Künstler öffnet seine Alben (je 10, filtern, sortieren) oder wird ganz abonniert; „Meine Playlists“; Playlist als eigene Kachel oder in einem Ordner; zeigt, was schon da ist; Spotify-Podcasts wie im Fork nur über den Link; eigene „App“ bei Spotify mit Schritt-für-Schritt-Einrichtung und Kopier-Knöpfen | Browser: Spotify-Suche: Künstler, Alben, Titel und Playlists getrennt · Selbsttest: suche_spotify · Test: lists_from_search |
+| Bibliothek: Eintrag bearbeiten | ✅ | Cover suchen (iTunes, Deezer, Spotify) oder eigenes vom Handy, Bild des Künstlers, Reihenfolge, Zufall (Spotify), welche Folgen bzw. Alben das Display zeigt; bei einem ganzen Künstler die Liste seiner Alben | Browser: Eintrag: eigenes Cover, Reihenfolge und Auswahl gespeichert · Test: order_and_choice_of_the_parents |
+| Wünsche des Kindes, Vorrat | ✅ | freigeben, ablehnen, widerrufen | Browser: Wunsch freigegeben: steht auf der Startseite, Freigabe widerrufen: wieder von der Startseite · Selbsttest: kuenstler_alben · Test: wishes_need_approval |
+| Spotify: Konto verbinden, Smart-Sync | ✅ | wie im Fork: Playlists mit Präfix (ab Werk „ZePoBox“) landen als Kacheln auf der Box, je Album bzw. Podcast; Rubrik aus dem Namen der Playlist oder `[zepobox:category=…]`; Abstand 5 min–4 h, „Jetzt abgleichen“; von den Eltern gelöschte Einträge kommen nicht wieder (zurückholbar). Rücksprung von Spotify wie im Fork direkt zur Box über https; ohne installiertes Zertifikat warnt der Browser dabei einmal | Test: spotify_konto_sync_and_abos, playlist_items_become_albums_and_shows, apply_adds_removes_and_remembers_deletions · von Hand: Anmeldung beim echten Spotify |
+| Spotify: Künstler-Abos („Verwaltete Inhalte“) | ✅ | wie im Fork: alle Alben eines Künstlers, wahlweise mit Singles und EPs, Folge von–bis, einzelne Alben ausschließen, neue kommen von selbst; geht ohne verbundenes Konto | Browser: Abo für Musik: die Single ist dabei, Abo: nur Folge 1 bis 5 (Folge 2 ist von Hand) · Test: abo_mit_singles, artist_range_oldest_first |
+| Spotify einrichten (Assistent, Bauplan 3.1a) | ✅ | Schlüssel einfügen, Soloist startet neu, Seite wird grün, sobald gekoppelt | Browser: Spotify: Einrichtung sichtbar · Test: keys_look_right, not_logged_in_reports_not_paired · von Hand: Kopplung mit echtem Schlüssel |
+| Einrichtung fortsetzen (nach dem QR-Code einer neuen Box) | ✅ | neu: Liste Spotify, Inhalte, Passwort; „Einrichtung abschließen“ schaltet das Display auf die Startseite | Browser: neue Box: Einrichtung nach dem Anmelden · Test: steps_for_display_and_web |
+| Bibliothek › Ideen: Inhalte auf die Box bringen | ✅ | neu: Anleitung je Quelle (Spotify, ARD Audiothek, Podcast, Radio) mit Sprung zur passenden Suche; Kacheln einer MuPiBox übernehmen (`data.json` hochladen) | Seite: inhalte · Test: kacheln_einer_mupibox_uebernehmen, converts_invented_mupibox_entries |
+| Spielzeit: Schlaftimer, Sofort-Aktionen | ✅ | | Selbsttest: schlaftimer · Test: b02_schlaftimer_wartet_auf_update |
+| Spielzeit: Tageslimits, Ruhezeiten | ✅ | wie im Fork: Minuten je Wochentag (0 = gesperrt), Tageswechsel-Stunde, Nachlauf (sofort / Titel / Album, höchstens 5 min–3 h; Podcasts dürfen die Folge beenden, Radio stoppt sofort), Ausblenden über 20 s; Zeitfenster mit Bezeichnung, auch über Mitternacht; „Ruhe sofort“, „Sperren aufheben“, „+ Bonus-Zeit“; Zähler übersteht einen Neustart | Browser: Tageslimit eingeschaltet · Test: windows_over_midnight, a_song_may_finish_but_not_forever, rules_are_checked, playtime_rules_and_actions |
+| Einstellungen › Lautstärke (Start, Höchst) | ✅ | Hörschutz, eigenes Maximum für Kopfhörer; beim Start fester Wert oder wie zuletzt; Lautstärke angleichen für Podcasts und Radio | Browser: Lautstärke wie zuletzt, Bluetooth von selbst · Selbsttest: lautstaerke · Test: parent_settings_are_clamped |
+| Einstellungen › Ein- und Ausschalten | ✅ | von selbst aus, Display aus, Haltezeit des Tasters, Lampe im Taster (GPIO, zwei Helligkeiten); die Lampe auf der Box noch zu prüfen | Browser: Lampe im Schalter: gespeichert · Test: b01_gegenprobe_taster_bei_hellem_display, dims_softly · von Hand: Lampe und Taster |
+| Einstellungen › Display & Bedienung | ✅ | Helligkeit (ab Werk 100 %), „Abends dunkler“ (von–bis, eigene Helligkeit), Rubriken am Display ausblenden, Haltezeiten, Anzahl „Weiterhören“, Podcasts, hängenden Titel neu laden; Drehung und Auflösung entfallen (ein Display-Modell) | Browser: Display: Helligkeit 50 % gespeichert, Podcasts: Hörstand aus, Stelle unbegrenzt · Selbsttest: einstellungen_speichern |
+| Start: Sofort-Aktionen (+15 min, Ruhe sofort, Durchsage) | ✅ | wie im Fork; Durchsage spricht die Box laut, mit Vorlagen | Browser: Start: +15 min, Start: Durchsage · Selbsttest: ruhe_sofort, durchsage |
+| Einstellungen › Bluetooth, WLAN | ✅ | dieselben Funktionen wie am Display; Bluetooth verbindet auf Wunsch von selbst; WLAN: verstecktes Netz, Passwort ändern, neu starten | Browser: WLAN: mit verstecktem Netz verbunden, WLAN neu starten · Test: conflicts_hidden_wifi_and_restart · Seite: bluetooth |
+| Handbuch | ✅ | eigenes, `web/handbuch.js`; mit Suche, auch ohne Anmeldung | Browser: Handbuch ohne Anmeldung, Handbuch: Suche führt zum Kapitel |
+| Einstellungen › Sprachausgabe | ✅ | Probe, Ansagen mit eigenem Text, Durchsagen, vorgelesene Namen | Browser: Sprachausgabe: Probe, Sprachausgabe: Restzeit und Vorlage gespeichert · Test: long_texts_are_cut_between_words |
+| Einstellungen › Suche | ✅ | findet die Seite zu einem Stichwort | Browser: Einstellungen: Suche führt zur Seite |
+| Einstellungen › Home Assistant (Kopplung) | ✅ | wie im Fork: Schalter, Schlüssel kopieren, „Koppeln erlauben (60 s)“, Gekoppelt-Liste mit „Entfernen“ | Browser: Home Assistant: eingeschaltet, Schlüssel zum Koppeln da, Home Assistant: wieder aus · Test: koppeln_mit_home_assistant_abbrechen, pairing_needs_the_window_and_the_code |
+| Einstellungen › Passwort & Anmeldung | ✅ | angemeldete Geräte einzeln oder alle abmelden; „Anmeldung verlangen“ abschaltbar (nach Bestätigung) | Browser: Anmeldung: Geräteliste, Anmeldung ausschalten: erst nach „Verstanden“ · Test: devices_and_open_door, passwort_aendern_und_wegnehmen |
+| Einstellungen › Backup (herunterladen, einspielen, zurücksetzen) | ✅ | Medienliste, eigene Cover, Einstellungen, Weiterhören, Spielzeit, Smart-Sync und Künstler-Abos (ohne Passwort, Schlüssel und Spotify-Zugang) | Selbsttest: backup · Test: halbes_backup_laedt_trotzdem_neu, covers_in_backup, speech_covers_devices_and_reset |
+| Umzug von der MuPiBox und zurück | ✅ | neu: das Backup der einen Box lässt sich in der anderen einspielen (`src/mupibox.rs`); Unbekanntes bleibt für den Rückweg erhalten. Mit erfundenen Daten geprüft, mit einer echten MuPiBox noch nicht | Browser: Backup der MuPiBox: Einträge wieder da · Test: there_and_back_again, takes_over_a_mupibox · von Hand: mit einer echten MuPiBox |
+| Folge vor dem Hinzufügen anhören | ✅ | Podcasts und ARD, spielt am Handy; Verlauf und Spielzeit der Box merken davon nichts | Browser: Reinhören: die Folge spielt am Handy |
+| Einstellungen › Updates | ✅ | drei Kanäle (Stabil, Entwicklung, Letzter Tag), abschaltbar beim Bau der SD-Karte ([Updates](updates.md)); neben jeder Version ihr Datum; eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten; läuft die neue Version nicht, kommt die vorige von selbst zurück | Browser: Updates: gewählter Kanal geht an die Box, Box aktualisiert: die offene Seite lädt sich einmal neu · Test: neueste_je_kanal, update_channels · Datei: tests/kanal.sh |
+| Einstellungen › Neu starten & Ausschalten, Über die Box, Rechtliches | ✅ | Über die Box zeigt auch den Speicherplatz der SD-Karte | Browser: Über die Box: Speicherplatz · Seite: neustart, rechtliches |
+| Einstellungen › Protokolle | ✅ | je Dienst, Suche, Mitlaufen, Herunterladen, ausführlich; „Ton“ zeigt die Meldungen von PipeWire und den Zustand des Ausgangs; Geräte- und IP-Adressen sind geschwärzt | Browser: Protokolle: Ton mit Zustand des Ausgangs · Test: log_lines, protokoll_ohne_adressen |
+| Einstellungen › Display live | ✅ | nie, solange Code, QR-Code oder WLAN-Passwort zu sehen sind | Selbsttest: display_bild · Seite: displaylive |
+| Einstellungen › Zustand & Fehlerberichte (Diagnose) | ✅ | neu (nicht im Fork): Ampel je Bereich, Befunde der letzten 7 Tage mit Tipp, Diagnose-Datei herunterladen; anonyme, verschlüsselte Fehlerberichte (Vorgabe an, bei der Einrichtung einmal gefragt, abschaltbar); „Problem jetzt melden“ sendet einmal sofort, auch wenn das automatische Senden aus ist. Konzept: `docs/diagnose-konzept.md` | Browser: Diagnose-Datei: Fehler der Seite mit Datei und Zeile, Diagnose-Datei: kein Text aus der Meldung · Test: namen_und_adressen_verschwinden, lockvoegel_kommen_nie_in_die_datei, befunde_werden_zusammengefasst |
+| Einstellungen › Theme, Ansicht, Displaytexte | ✅ | | Browser: Ansicht: Bühne aus, breite Leiste, Texte: Vorschau · Selbsttest: einstellungen_speichern |
+| Einstellungen › Start- und Wartungsbilder | ✅ | 24 Szenen oder eigenes Foto, zufällig oder fest, mit Vorschau; auf der Box noch zu prüfen | Browser: Startbilder: viele zur Auswahl, Startbilder: gespeichert |
+| Einstellungen › Verschlüsselung (HTTPS) | ✅ | wie im Fork: Zertifikat der Box (gilt nur im Heimnetz) mit Anleitung je Gerät, eigenes Zertifikat hochladen, „http auf https umleiten“, Adresse für Links | Browser: HTTPS: die Seite antwortet verschlüsselt, HTTPS: unbrauchbares Zertifikat abgewiesen · Test: own_certificate_is_checked_and_used |
+| Soundkarte, Drehregler, MuPiHAT, Lüfter, LAN, Freigaben, Chromium, Experten, Sprache | ➖ | gibt es auf der neuen Box nicht oder nicht nötig | – |
+| Telegram, MQTT, WLED, TIDAL, NAS, Upload eigener Dateien | ➖ | entschieden 20.12.2026 | – |
 
 ## Home Assistant (`/api/ha/v1`, Integration „MuPiBox“ über HACS)
 
 Dieselbe Schnittstelle wie im Fork (Vertrag 1.1.1), damit die Integration unverändert passt: HTTPS auf Port 8443,
 Bekanntgabe im Heimnetz als `_mupibox._tcp`, Kopplung mit Schlüssel und Code am Display.
 
-| Funktion (Fork) | ZePoBox | Bemerkung |
-|---|---|---|
-| Kopplung: Schlüssel (SPKI-Fingerabdruck), CA der Box, Code am Display, Rechte wählen | ✅ | Display-Fenster wie im Fork, auf Deutsch; Token nur als Hash gespeichert |
-| Zustand: Wiedergabe, Lautstärke, Gerät (WLAN, Adresse, Laufzeit), CPU/Temperatur/RAM/Speicher | ✅ | Cover auch von Podcasts, Radio und eigenen Bildern (`/media/cover/current`) |
-| Steuern: Play, Pause, Stopp, Titel vor/zurück, Lautstärke, stumm, Spulen | ✅ | Hörschutz gilt auch für Home Assistant; geht etwas nicht, sagt die Box warum |
-| Medien durchsuchen und abspielen (Kategorien › Künstler › Alben) | ✅ | Podcasts und ARD: angefangene Folge, sonst die neueste |
-| Hören mit (Lautsprecher/Kopfhörer) | ✅ | |
-| Schlaftimer (0–720 min) | ✅ | |
-| Nachricht am Display, Ansage | ✅ | nur mit Recht „Nachrichten“; Ansagen nacheinander |
-| Neu starten, Ausschalten | ✅ | nur mit Recht „Ausschalten“ |
-| Bild vom Display (Kamera) | ✅ | nie, solange Code, Eltern-QR-Code oder WLAN-Passwort zu sehen sind |
-| Update verfügbar? | ✅ | installiert wird nur auf der Eltern-Seite |
-| Was das Kind sucht, holt und sich wünscht | ✅ | |
-| Favoriten, Spielzeit/Profile, Wartung | ➖ | bietet auch der Fork nicht an |
+| Funktion (Fork) | ZePoBox | Bemerkung | Geprüft durch |
+|---|---|---|---|
+| Kopplung: Schlüssel (SPKI-Fingerabdruck), CA der Box, Code am Display, Rechte wählen | ✅ | Display-Fenster wie im Fork, auf Deutsch; Token nur als Hash gespeichert | Test: pairing_over_real_tls, pairing_needs_the_window_and_the_code, five_wrong_codes_end_the_pairing, extra_rights_only_after_allow_all · Bild: ha-warten |
+| Zustand: Wiedergabe, Lautstärke, Gerät (WLAN, Adresse, Laufzeit), CPU/Temperatur/RAM/Speicher | ✅ | Cover auch von Podcasts, Radio und eigenen Bildern (`/media/cover/current`) | Test: answers_for_the_integration |
+| Steuern: Play, Pause, Stopp, Titel vor/zurück, Lautstärke, stumm, Spulen | ✅ | Hörschutz gilt auch für Home Assistant; geht etwas nicht, sagt die Box warum | Test: read_and_control_only_what_was_granted |
+| Medien durchsuchen und abspielen (Kategorien › Künstler › Alben) | ✅ | Podcasts und ARD: angefangene Folge, sonst die neueste | Test: media_ids_are_stable_and_opaque, answers_for_the_integration |
+| Hören mit (Lautsprecher/Kopfhörer) | ✅ | | Test: switches_between_speaker_and_headphones · von Hand: Ton im Kopfhörer |
+| Schlaftimer (0–720 min) | ✅ | | Test: read_and_control_only_what_was_granted |
+| Nachricht am Display, Ansage | ✅ | nur mit Recht „Nachrichten“; Ansagen nacheinander | Test: notify_and_power_after_allow_all · Bild: ha-nachricht |
+| Neu starten, Ausschalten | ✅ | nur mit Recht „Ausschalten“ | Test: notify_and_power_after_allow_all |
+| Bild vom Display (Kamera) | ✅ | nie, solange Code, Eltern-QR-Code oder WLAN-Passwort zu sehen sind | Test: answers_for_the_integration |
+| Update verfügbar? | ✅ | installiert wird nur auf der Eltern-Seite | Test: answers_for_the_integration |
+| Was das Kind sucht, holt und sich wünscht | ✅ | | Test: events_of_the_display_search |
+| Favoriten, Spielzeit/Profile, Wartung | ➖ | bietet auch der Fork nicht an | – |
 
 Geprüft am PC: Kopplung über echtes TLS (Rust-Test und Python mit strenger Zertifikatsprüfung wie in Home Assistant),
 alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `media_contract`, `pairing_contract`,

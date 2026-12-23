@@ -6,6 +6,8 @@
 // Umgebung: BASE (z. B. http://localhost:8099), LOGIN (der Teil „#login=…“ aus dem Protokoll der Box),
 // BROWSER (leer: Chromium von Playwright; „msedge“ oder „chrome“: der installierte Browser).
 //
+// NUR=neuladen: nach dem Anmelden nur diese eine Prüfung (geht schnell); NUR=diagnose: dazu Diagnose und Home Assistant.
+//
 // Prüft: Anmeldung, jede Seite lädt ohne Fehler, die wichtigsten Abläufe, Schutz der Schnittstellen.
 
 import { readFileSync } from 'node:fs'
@@ -14,6 +16,7 @@ import { chromium } from 'playwright'
 const BASE = process.env.BASE || 'http://localhost:8099'
 const LOGIN = process.env.LOGIN || ''
 const fehler = []
+const FERTIG = new Error('fertig')
 const ok = []
 
 function pruefe(bedingung, text) {
@@ -70,6 +73,78 @@ try {
   await warte(1200)
   pruefe((await text()).includes('Sofort-Aktionen'), 'Startseite mit Sofort-Aktionen')
   pruefe(!page.url().includes('login='), 'der Einmal-Link ist aus der Adresse genommen')
+
+  // Die Box hat nach einem Update eine andere Seite: Eine offene alte lädt sich neu, aber nicht mitten in einer Eingabe
+  let geladen = 0
+  const zaehlen = () => geladen++
+  page.on('load', zaehlen)
+  // (nur die nächste Antwort: Nach dem Neuladen passen Seite und Box wieder zusammen)
+  const andereSeite = () =>
+    page.route('**/api/state', async (r) => {
+      const a = await r.fetch()
+      await r.fulfill({ response: a, headers: { ...a.headers(), 'x-seite': 'neu' } })
+    }, { times: 1 })
+  await warte(5000)
+  pruefe(geladen === 0, `Seite unverändert: lädt nicht neu (${geladen})`)
+  await andereSeite()
+  await page.waitForEvent('load', { timeout: 9000 }).catch(() => {})
+  await warte(5000)
+  // (eine neue Box führt beim Laden wieder in die Einrichtung)
+  pruefe(geladen === 1 && (await text()).includes('Spotify verbinden'), `Box aktualisiert: die offene Seite lädt sich einmal neu (${geladen})`)
+  await page.evaluate(() => (location.hash = '#/start'))
+  await warte(1200)
+  geladen = 0
+  await page.evaluate(() => document.body.dispatchEvent(new Event('input', { bubbles: true })))
+  await andereSeite()
+  await warte(6000)
+  pruefe(geladen === 0, 'Box aktualisiert: nicht mitten in einer Eingabe neu laden')
+  await page.evaluate(() => (location.hash = '#/rechtliches'))
+  await warte(2500)
+  pruefe(geladen === 1 && page.url().endsWith('#/rechtliches') && (await text()).length > 100, `… sondern beim nächsten Seitenwechsel (${geladen})`)
+  page.off('load', zaehlen)
+  // Genau der Fehler von damals: eine alte Seite schickt eine Anfrage, die die Box nicht mehr versteht
+  const alt = await page.evaluate(async () => {
+    const csrf = (await (await fetch('/api/session')).json()).csrf
+    const r = await fetch('/api/update', { method: 'POST', headers: { 'X-CSRF': csrf } })
+    return { status: r.status, json: (r.headers.get('content-type') || '').includes('json') }
+  })
+  pruefe(alt.status === 415 && !alt.json, `Update aus einer alten Seite: abgelehnt, die Seite rät zum Neuladen (${alt.status})`)
+  if (process.env.NUR === 'neuladen') throw FERTIG
+
+  // Programmfehler der Seite: In der Diagnose-Datei stehen nur Datei und Zeile, nie ein Text (NUR=diagnose: bis hier)
+  await page.evaluate(() => dispatchEvent(new ErrorEvent('error', { error: { stack: 'Error: Geheimer Titel\n    at x (http://box/app.js?v=1:4711:5)' } })))
+  await page.evaluate(async () => {
+    const csrf = (await (await fetch('/api/session')).json()).csrf
+    await fetch('/api/diagnose/seite', { method: 'POST', headers: { 'content-type': 'application/json', 'X-CSRF': csrf }, body: JSON.stringify({ datei: 'Geheimer Titel', zeile: 4712 }) })
+  })
+  let diagnose = ''
+  for (let i = 0; i < 10 && !diagnose.includes('4712'); i++) {
+    await warte(300)
+    diagnose = await page.evaluate(async () => (await fetch('/api/diagnose/datei')).text())
+  }
+  const seitenfehler = diagnose.split('\n').filter((z) => z.includes('SEITE_FEHLER'))
+  pruefe(seitenfehler.some((z) => z.includes('"app"') && z.includes('4711')) && seitenfehler.some((z) => z.includes('"sonstige"') && z.includes('4712')), 'Diagnose-Datei: Fehler der Seite mit Datei und Zeile')
+  pruefe(diagnose !== '' && !diagnose.includes('Geheimer'), 'Diagnose-Datei: kein Text aus der Meldung')
+  await page.evaluate(() => (location.hash = '#/zustand'))
+  await page.waitForSelector('a[href="/api/diagnose/datei"]', { timeout: 5000 })
+  const [diagnoseDatei] = await Promise.all([page.waitForEvent('download'), page.click('a[href="/api/diagnose/datei"]')])
+  pruefe(diagnoseDatei.suggestedFilename() === 'zepobox-diagnose.jsonl', 'Diagnose-Datei: lässt sich herunterladen')
+
+  // Home Assistant ein- und wieder ausschalten: Erst dann horcht die Box, danach nicht mehr
+  const ha = () => page.evaluate(async () => (await (await fetch('/api/ha')).json()))
+  await page.evaluate(() => (location.hash = '#/homeassistant'))
+  await page.waitForSelector('#ha-on', { state: 'attached', timeout: 5000 })
+  const haAus = await ha()
+  pruefe(!haAus.enabled && !haAus.listening && !(await page.locator('#ha-key').count()), 'Home Assistant: ab Werk aus')
+  const [haAntwort] = await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/ha/enabled')), page.check('#ha-on', { force: true })])
+  await page.waitForSelector('#ha-key', { timeout: 15000 }).catch(() => {})
+  const haAn = await ha()
+  pruefe(haAntwort.ok() && haAn.enabled && haAn.listening && (await page.locator('#ha-key').count()) === 1, 'Home Assistant: eingeschaltet, Schlüssel zum Koppeln da')
+  await page.uncheck('#ha-on', { force: true })
+  await page.waitForSelector('#ha-key', { state: 'detached', timeout: 8000 }).catch(() => {})
+  const haWieder = await ha()
+  pruefe(!haWieder.enabled && !haWieder.listening, 'Home Assistant: wieder aus')
+  if (process.env.NUR === 'diagnose') throw FERTIG
 
   // --- 3. Jede Seite lädt, zeigt etwas und meldet keinen Fehler
   for (const id of seiten) {
@@ -651,7 +726,7 @@ try {
   const danach = await page.evaluate(async () => (await fetch('/api/state')).status)
   pruefe(danach === 401, 'nach dem Abmelden gilt die Sitzung nicht mehr')
 } catch (e) {
-  fehler.push(`Abbruch: ${e.message}`)
+  if (e !== FERTIG) fehler.push(`Abbruch: ${e.message}`)
 } finally {
   await browser.close()
 }

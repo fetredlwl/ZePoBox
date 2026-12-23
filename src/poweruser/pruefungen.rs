@@ -16,7 +16,7 @@ use crate::remote::{Shared, Snapshot};
 use crate::ui::{Command, Screen};
 
 /// Reihenfolge einer Runde: erst das Schnelle, das Laute in der Mitte
-pub const ALLE: [Test; 42] = [
+pub const ALLE: [Test; 43] = [
     Test::OhneAnmeldung,
     Test::OhneSchutz,
     Test::FalscheEingaben,
@@ -28,6 +28,7 @@ pub const ALLE: [Test; 42] = [
     Test::SucheArd,
     Test::SucheRadio,
     Test::SucheSpotify,
+    Test::KuenstlerAlben,
     Test::Folgen,
     Test::Backup,
     Test::DisplayBild,
@@ -148,6 +149,7 @@ impl Pruefer {
             Test::SucheArd => self.suche("ard").await,
             Test::SucheRadio => self.suche("radio").await,
             Test::SucheSpotify => self.suche("spotify").await,
+            Test::KuenstlerAlben => self.kuenstler_alben().await,
             // (macht die Runde selbst, mod.rs)
             Test::Speicher | Test::Neustart | Test::NachHochfahren => Err(Aus::GehtNicht),
         }
@@ -697,7 +699,7 @@ impl Pruefer {
         self.finger.lage().await.ok_or(Aus::Fehler(line!()))
     }
 
-    /// Titel `n` (ab 0) in der Liste antippen, notfalls vorher blättern. Ergebnis: wann getippt wurde
+    /// Titel `n` (ab 0) in der Liste antippen, notfalls vorher hinwischen. Ergebnis: wann getippt wurde
     async fn titel_antippen(&self, n: usize) -> Result<Instant, Aus> {
         self.titel_druecken(n, 90).await
     }
@@ -706,13 +708,19 @@ impl Pruefer {
     async fn titel_druecken(&self, n: usize, ms: u64) -> Result<Instant, Aus> {
         let l = self.liste_oeffnen().await?;
         soll!(n < l.titel_anzahl);
-        let (griffe, zeile) = blaettern(l.titel.max(0) as usize, l.titel_anzahl, n);
-        for hoch in griffe {
-            self.finger.tippe(l.breite - 54.0, if hoch { 254.0 } else { 326.0 }).await;
-            Self::warte(300).await;
+        let x = 216.0 + (l.breite - 252.0) / 2.0;
+        let mut y = zeile_y(n, l.titel_gezogen);
+        for _ in 0..60 {
+            let Some(weg) = wischweg(y) else { break };
+            let start = if weg < 0.0 { 400.0 } else { 180.0 };
+            self.finger.wische((x, start), (x, start + weg)).await;
+            // (die Liste rollt aus)
+            Self::warte(900).await;
+            y = zeile_y(n, self.finger.lage().await.ok_or(Aus::Fehler(line!()))?.titel_gezogen);
         }
+        soll!(wischweg(y).is_none());
         self.finger.vergessen();
-        self.finger.halte(216.0 + (l.breite - 308.0) / 2.0, 184.0 + 66.0 * zeile as f32, ms).await;
+        self.finger.halte(x, y, ms).await;
         // (gewählt ist beim Loslassen)
         let getippt = Instant::now();
         soll!(self.finger.kam(|c| matches!(c, Command::Track(i) if *i == n)).await);
@@ -1184,6 +1192,128 @@ impl Pruefer {
         soll!(treffer.as_array().is_some_and(|l| !l.is_empty()));
         Ok(())
     }
+
+    /// Eltern geben einen Künstler für die Suche frei, das Kind tippt seinen Namen: Es sieht alles von ihm, auch
+    /// Singles und EPs
+    async fn kuenstler_alben(&self) -> Erg {
+        if !self.config.spotify.search_file.exists() || !(self.config.simulate || self.internet().await) {
+            return Err(Aus::GehtNicht);
+        }
+        let (status, vorher) = self.eltern.hole("/api/suche").await;
+        soll!(status == 200);
+        soll!(self.eltern.schicke("/api/suche/settings", &json!({ "display": true, "pool": true })).await.0 == 200);
+        let r = self.kuenstler_am_display().await;
+        // aufräumen, auch wenn etwas nicht stimmt
+        let _ = self.startseite().await;
+        for p in self.eltern.hole("/api/suche").await.1["pool"].as_array().into_iter().flatten() {
+            if !vorher["pool"].as_array().is_some_and(|l| l.iter().any(|v| v["id"] == p["id"])) {
+                self.eltern.schicke("/api/suche/vorrat", &json!({ "action": "remove", "id": p["id"] })).await;
+            }
+        }
+        let alt = json!({ "display": vorher["settings"]["display"], "pool": vorher["settings"]["pool"] });
+        soll!(self.eltern.schicke("/api/suche/settings", &alt).await.0 == 200);
+        r
+    }
+
+    /// Ein Künstler, der auch Singles hat: Nummer, Name, wie viele nur Alben sind, wie viel es insgesamt ist.
+    /// Er hat mehr als eine Seite (10), aber nicht so viel, dass Spotify bremst
+    async fn kuenstler_mit_singles(&self) -> Result<(String, String, usize, usize), Aus> {
+        let (status, v) = self.eltern.schicke("/api/media/search", &json!({ "kind": "spotify", "q": suchwort("spotify"), "only": "artist" })).await;
+        soll!(status == 200);
+        let alle = v["artists"].as_array().filter(|l| !l.is_empty()).ok_or(Aus::Fehler(line!()))?;
+        let ab = self.wuerfel(alle.len() as u32) as usize;
+        let mut angesehen = 0;
+        for k in alle.iter().cycle().skip(ab).take(alle.len()) {
+            let (Some(id), Some(name)) = (k["id"].as_str(), k["name"].as_str()) else { continue };
+            if angesehen == 3 || tippbar(name).chars().count() < 3 {
+                continue;
+            }
+            let (status, v) = self.eltern.schicke("/api/spotify/artist", &json!({ "id": id, "from": 0 })).await;
+            soll!(status == 200);
+            let gesamt = v["total"].as_u64().unwrap_or(0) as usize;
+            if !(12..=60).contains(&gesamt) {
+                continue;
+            }
+            angesehen += 1;
+            let (status, v) = self.eltern.schicke("/api/spotify/artist", &json!({ "id": id })).await;
+            soll!(status == 200);
+            let alben = v["albums"].as_array().map_or(0, Vec::len);
+            if alben < gesamt {
+                return Ok((id.into(), name.into(), alben, gesamt));
+            }
+        }
+        // (Drei Kinderlieder-Künstler ganz ohne Single gibt es kaum: Dann fragt die Box nicht danach)
+        Err(if angesehen > 0 { Aus::Fehler(line!()) } else { Aus::GehtNicht })
+    }
+
+    async fn kuenstler_am_display(&self) -> Erg {
+        let (id, name, nur_alben, gesamt) = self.kuenstler_mit_singles().await?;
+        let frei = json!({ "action": "add", "title": name, "source": { "kind": "spotify", "uri": format!("spotify:artist:{id}") } });
+        soll!(self.eltern.schicke("/api/suche/vorrat", &frei).await.0 == 200);
+        // Die Box liest seine Alben nebenher, je Seite eine Anfrage (und beginnt erst eine Weile nach dem Start)
+        let ende = Instant::now() + Duration::from_secs(240);
+        let zahl = loop {
+            let (_, v) = self.eltern.hole("/api/suche").await;
+            let da = v["pool"].as_array().into_iter().flatten().find(|p| p["ident"].as_str().is_some_and(|i| i.ends_with(&format!(":{id}"))));
+            let zahl = da.and_then(|p| p["albums"].as_u64()).unwrap_or(0) as usize;
+            // (Spotify zählt manches doppelt: vier von fünf genügen)
+            if zahl > nur_alben && zahl * 5 >= gesamt * 4 {
+                break zahl;
+            }
+            soll!(Instant::now() < ende);
+            Self::warte(2_000).await;
+        };
+        // Jetzt das Kind: Lupe, Feld, die ersten Buchstaben, sein Bild
+        soll!(self.startseite().await);
+        soll!(self.zeigt(5, |l| l.suche_an).await);
+        Self::warte(500).await;
+        self.finger.tippe(122.0, 36.0).await;
+        soll!(self.auf(Screen::Search).await);
+        Self::warte(400).await;
+        let l = self.finger.lage().await.ok_or(Aus::Fehler(line!()))?;
+        if !l.tasten {
+            self.finger.tippe(l.breite / 2.0, 36.0).await;
+            soll!(self.zeigt(3, |l| l.tasten).await);
+            Self::warte(400).await;
+        }
+        let text = tippbar(&name);
+        for (n, c) in text.chars().enumerate() {
+            let (x, y) = taste(&l, c).ok_or(Aus::Fehler(line!()))?;
+            self.finger.tippe(x, y).await;
+            soll!(self.zeigt(3, |l| l.suchtext == n + 1).await);
+        }
+        Self::warte(500).await;
+        let stelle = self.finger.treffernamen().await.iter().position(|n| *n == name);
+        soll!(stelle.is_some());
+        // (die Reihe über der Tastatur: ui/app.slint, search-keys)
+        let x = 70.0 + 126.0 * stelle.unwrap_or(0) as f32;
+        let zu_sehen = x < l.breite - 30.0;
+        soll!(zu_sehen);
+        self.finger.vergessen();
+        self.finger.tippe(x, 138.0).await;
+        soll!(self.finger.kam(|c| matches!(c, Command::SearchTap(_))).await);
+        soll!(self.zeigt(5, |l| !l.tasten && l.treffer == zahl).await);
+        Ok(())
+    }
+}
+
+/// Buchstaben der Suche am Display (src/ui.rs, search_keyboard)
+const TASTEN: [&str; 3] = ["QWERTZUIOPÜ", "ASDFGHJKLÖÄ", "YXCVBNMß"];
+
+/// Der Anfang eines Namens, soweit die Tastatur ihn kann (höchstens fünf Buchstaben)
+fn tippbar(name: &str) -> String {
+    name.chars().map(|c| if c == 'ß' { c } else { c.to_uppercase().next().unwrap_or(c) }).take_while(|c| TASTEN.iter().any(|r| r.contains(*c))).take(5).collect()
+}
+
+/// Mitte einer Taste. Die dritte Reihe hat links und rechts je eine Taste, die anderthalbmal so breit ist
+fn taste(l: &Lage, c: char) -> Option<(f32, f32)> {
+    let (reihe, n) = TASTEN.iter().enumerate().find_map(|(i, r)| r.chars().position(|t| t == c).map(|n| (i, n)))?;
+    let zahl = TASTEN[reihe].chars().count() as f32;
+    let (tasten, anteile) = if reihe == 2 { (zahl + 2.0, zahl + 3.0) } else { (zahl, zahl) };
+    // (ui/app.slint, Keyboard: Rand 6, Abstand 5, jede Taste mindestens 10, der Rest nach Anteilen)
+    let rest = (l.breite - 12.0 - 5.0 * (tasten - 1.0) - 10.0 * tasten) / anteile;
+    let vorn = if reihe == 2 { 15.0 + 1.5 * rest } else { 0.0 };
+    Some((6.0 + vorn + n as f32 * (15.0 + rest) + (10.0 + rest) / 2.0, l.hoehe - 199.0 + 56.0 * reihe as f32))
 }
 
 /// Mitte eines Reiters auf der Startseite, wenn nichts läuft: Sie stehen mittig im Platz zwischen den Knöpfen links
@@ -1193,21 +1323,18 @@ fn reiter_x(l: &Lage, i: usize) -> f32 {
     (links + l.breite - 70.0) / 2.0 + (i as f32 - (l.reiter as f32 - 1.0) / 2.0) * 96.0
 }
 
-/// Titelliste: Sie zeigt fünf Zeilen, der laufende Titel ist die dritte; die Pfeile blättern um vier (ui/app.slint,
-/// rows). Ergebnis: die Griffe an die Pfeile (`true`: hoch) und in welcher Zeile `ziel` dann steht
-fn blaettern(laeuft: usize, zahl: usize, ziel: usize) -> (Vec<bool>, usize) {
-    let letzte = zahl.saturating_sub(5);
-    let mut oben = laeuft.saturating_sub(2).min(letzte);
-    let mut griffe = Vec::new();
-    while ziel < oben {
-        oben = oben.saturating_sub(4);
-        griffe.push(true);
+/// Mitte der Zeile des Titels `n` in der Titelliste, wenn sie so weit gezogen ist (ui/app.slint, rows)
+fn zeile_y(n: usize, gezogen: f32) -> f32 {
+    184.0 + 66.0 * n as f32 - gezogen
+}
+
+/// So weit muss der Finger ziehen, damit eine Zeile bei `y` gut zu treffen ist (None: ist sie schon)
+fn wischweg(y: f32) -> Option<f32> {
+    match y {
+        y if y < 180.0 => Some((250.0 - y).clamp(30.0, 200.0)),
+        y if y > 425.0 => Some((350.0 - y).clamp(-200.0, -30.0)),
+        _ => None,
     }
-    while ziel >= oben + 5 && oben < letzte {
-        oben = (oben + 4).min(letzte);
-        griffe.push(false);
-    }
-    (griffe, ziel - oben)
 }
 
 /// Eine Reihenfolge ab dem ersten, in der jedes einmal nach jedem kommt, auch nach sich selbst
@@ -1250,17 +1377,34 @@ mod tests {
     }
 
     #[test]
-    fn titelliste_blaettern() {
-        assert_eq!(blaettern(0, 8, 2), (vec![], 2));
-        assert_eq!(blaettern(2, 8, 5), (vec![false], 2));
-        assert_eq!(blaettern(5, 8, 1), (vec![true], 1));
-        assert_eq!(blaettern(20, 30, 0), (vec![true; 5], 0));
-        assert_eq!(blaettern(0, 3, 2), (vec![], 2));
-        for zahl in 1..40 {
-            for laeuft in 0..zahl {
-                for ziel in 0..zahl {
-                    assert!(blaettern(laeuft, zahl, ziel).1 < 5);
-                }
+    fn name_auf_der_tastatur() {
+        assert_eq!(tippbar("Die Probesinger"), "DIE");
+        assert_eq!(tippbar("Grüße"), "GRÜßE");
+        assert_eq!(tippbar("Hoppelhase"), "HOPPE");
+        assert_eq!(tippbar("3 Freunde"), "");
+        let l = Lage { breite: 800.0, hoehe: 480.0, ..Lage::default() };
+        let (q, p) = (taste(&l, 'Q').unwrap(), taste(&l, 'Ü').unwrap());
+        assert_eq!(q.1, 281.0);
+        assert!((q.0 + p.0 - 800.0).abs() < 0.1, "{q:?} {p:?}");
+        let (y, s) = (taste(&l, 'Y').unwrap(), taste(&l, 'ß').unwrap());
+        assert!((y.0 + s.0 - 800.0).abs() < 0.1 && y.0 > 100.0, "{y:?} {s:?}");
+        assert_eq!(taste(&l, '3'), None);
+    }
+
+    #[test]
+    fn titelliste_wischen() {
+        // Titel 3 von 8 läuft: die ersten Zeilen sind zu sehen
+        assert_eq!((zeile_y(2, 0.0), wischweg(zeile_y(2, 0.0))), (316.0, None));
+        // weiter hinten: nach oben ziehen, bis sie da ist; zurück: nach unten
+        assert!(wischweg(zeile_y(7, 0.0)).is_some_and(|w| w < 0.0));
+        assert!(wischweg(zeile_y(0, 200.0)).is_some_and(|w| w > 0.0));
+        // Es endet immer, auch von ganz unten nach ganz oben
+        for (n, mut gezogen) in [(0, 3_000.0), (49, 0.0)] {
+            let mut zuege = 0;
+            while let Some(w) = wischweg(zeile_y(n, gezogen)) {
+                gezogen -= w;
+                zuege += 1;
+                assert!(zuege < 60);
             }
         }
     }

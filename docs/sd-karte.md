@@ -160,7 +160,7 @@ Am Display geht es mit **„Später“** auch ohne Handy weiter. Die Startseite 
 was noch fehlt (Spotify einrichten, noch keine Hörspiele auf der Box).
 
 **Später** öffnet sich die Eltern-Seite am Display so: **3 Sekunden lang auf das WLAN-Zeichen** oben rechts drücken ›
-**Eltern-WebApp** › QR-Code scannen (oder Adresse und Code abtippen). Den Namen der Box ändert man auf der
+**Eltern-Seite** › QR-Code scannen (oder Adresse und Code abtippen). Den Namen der Box ändert man auf der
 Eltern-Seite unter **Einstellungen › Über die Box** (die Box startet dafür kurz neu).
 
 ## 6. Was du testen kannst
@@ -184,7 +184,7 @@ Eltern-Seite unter **Einstellungen › Über die Box** (die Box startet dafür k
 | WLAN | Display: Einstellungen › Netzwerk (Bildschirmtastatur) oder Eltern-Seite › WLAN |
 | WPS | Display: Einstellungen › Netzwerk › „WPS“, dann innerhalb von 2 Minuten die WPS-Taste am Router drücken; die Box verbindet sich und merkt sich das Netz. „Abbrechen“ beendet das Warten |
 | Inhalte hinzufügen | Eltern-Seite › Bibliothek › Hinzufügen › Auf Spotify suchen, Podcasts suchen, Radiosender suchen oder Link einfügen (Spotify-App: „Teilen › Link kopieren“) |
-| Anmelden ohne QR-Scanner | Display: WLAN-Zeichen 3 s › Eltern-WebApp; am PC die angezeigte Adresse öffnen und den Code eingeben. Ein falscher Code wird abgewiesen, nach mehreren falschen Versuchen muss man kurz warten |
+| Anmelden ohne QR-Scanner | Display: WLAN-Zeichen 3 s › Eltern-Seite; am PC die angezeigte Adresse öffnen und den Code eingeben. Ein falscher Code wird abgewiesen, nach mehreren falschen Versuchen muss man kurz warten |
 | Name der Box | Eltern-Seite › Einstellungen › Über die Box › Name; die Box startet kurz neu („Bis gleich! … startet neu“) und heißt danach in der Spotify-App, am Display und auf der Eltern-Seite so |
 | Backup | Eltern-Seite › Einstellungen › Backup |
 | Update | Eltern-Seite › Einstellungen › Updates; ist eine neue Version da: „Jetzt aktualisieren“, das Display zeigt „… bekommt ein Update – bitte nicht ausschalten“, danach startet die Box neu |
@@ -237,7 +237,7 @@ Einstellungen › Updates.
 | Kein Ton | `wpctl status` zeigt die Ausgänge; mit MupiHAT muss beim Installieren `--mupihat` dabei gewesen sein |
 | Bluetooth-Kopfhörer koppeln, aber kein Ton | Kopfhörer aus- und wieder einschalten; im Player oben rechts auf das Kopfhörer-Feld tippen |
 | Eltern-Seite geht nicht auf | Handy im selben WLAN (kein Gast-WLAN)? Adresse steht in den Display-Einstellungen oben in der Titelzeile |
-| Code wird nicht angenommen | Er gilt 3 Minuten und nur einmal; am Display steht immer der aktuelle (Eltern-WebApp neu öffnen). Nach mehreren falschen Versuchen kurz warten |
+| Code wird nicht angenommen | Er gilt 3 Minuten und nur einmal; am Display steht immer der aktuelle (Eltern-Seite neu öffnen). Nach mehreren falschen Versuchen kurz warten |
 | WPS: „Kein Router hat sich gemeldet“ | WPS am Router einschalten (Fritz!Box: WLAN › Sicherheit › WPS-Schnellverbindung); reine WPA3-Netze gehen mit WPS nicht – dann „WLAN wählen“ |
 | Kein Einrichtungsassistent nach der Installation | Er erscheint nur auf einer neuen Box. Lief die Karte schon einmal (Anmeldung, Spotify-Schlüssel oder Weiterhören vorhanden), geht es direkt zur Startseite – alles Weitere dann über die Eltern-Seite |
 | Update-Bild verschwindet mit „Update hat nicht geklappt“ | Die Box läuft mit der bisherigen Version weiter; Internet prüfen und später unter Einstellungen › Updates noch einmal versuchen. Protokoll: `journalctl -u zepobox-update -n 50` |

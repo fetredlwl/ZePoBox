@@ -773,4 +773,101 @@ mod tests {
         assert!(!texte["Nachbar-WLAN"].contains("ohne Internet"), "{texte:?}");
         assert!(texte.values().all(|t| t.contains("löschen?") && !t.contains("vergessen")));
     }
+
+    /// Die Seite `bild` überall antippen: welche Befehle kommen, und wo
+    fn abtippen(bild: &str) -> Vec<(crate::ui::Command, i32, i32)> {
+        let (window, ui, mut rx) = fenster();
+        let seite = scenes().into_iter().find(|(name, _)| name == bild).unwrap_or_else(|| panic!("Bild „{bild}“ gibt es nicht")).1;
+        let zeigen = || {
+            for m in base().into_iter().chain(seite.clone()) {
+                apply_now(&ui, m);
+            }
+        };
+        zeigen();
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 400);
+        let mut alle = Vec::new();
+        for y in (6..480).step_by(14) {
+            for x in (6..800).step_by(14) {
+                tipp(&window, x, y);
+                let vorher = alle.len();
+                while let Ok(c) = rx.try_recv() {
+                    alle.push((c, x, y));
+                }
+                if alle.len() > vorher {
+                    zeigen();
+                }
+                ui.set_confirm_kind(0);
+            }
+        }
+        alle
+    }
+
+    /// Jeder Knopf schickt beim Antippen seinen Befehl (was die Box dann tut: app/befund.rs)
+    #[test]
+    fn knoepfe_am_display() {
+        use crate::ui::Command;
+        type Passt = fn(&Command) -> bool;
+        let soll: Vec<(&str, Vec<(&str, Passt)>)> = vec![
+            ("weiterhoeren", vec![("Cover", |c| matches!(c, Command::OpenResume(_))), ("Name", |c| matches!(c, Command::Say(t) if !t.is_empty()))]),
+            (
+                "player",
+                vec![
+                    ("voriger Titel", |c| matches!(c, Command::Prev)),
+                    ("zurückspulen", |c| matches!(c, Command::SeekBy(-30))),
+                    ("vorspulen", |c| matches!(c, Command::SeekBy(30))),
+                    ("Balken vorn", |c| matches!(c, Command::SeekTo(f) if *f < 0.2)),
+                    ("Balken hinten", |c| matches!(c, Command::SeekTo(f) if *f > 0.8)),
+                ],
+            ),
+            ("player-zufall", vec![("Zufall", |c| matches!(c, Command::Shuffle))]),
+            ("hoeren-mit-kopfhoerer", vec![("Hören mit", |c| matches!(c, Command::OutputToggle))]),
+            ("hinweis", vec![("OK", |c| matches!(c, Command::PopupOk))]),
+            (
+                "einstellungen",
+                vec![
+                    ("Netzwerk", |c| matches!(c, Command::SettingsTile(0))),
+                    ("Bluetooth", |c| matches!(c, Command::SettingsTile(1))),
+                    ("Eltern-Seite", |c| matches!(c, Command::SettingsTile(3))),
+                ],
+            ),
+            ("eltern-qr", vec![("schließen", |c| matches!(c, Command::ParentsClose))]),
+            ("ha-warten", vec![("Abbrechen", |c| matches!(c, Command::HaCancel))]),
+            (
+                "wlan",
+                vec![
+                    ("Netz hinzufügen", |c| matches!(c, Command::WifiAdd)),
+                    ("WPS", |c| matches!(c, Command::WifiWps)),
+                    ("Passwort ändern", |c| matches!(c, Command::WifiChange(_))),
+                ],
+            ),
+            ("bluetooth", vec![("ausschalten", |c| matches!(c, Command::BtPower(false))), ("Suchen", |c| matches!(c, Command::BtScan))]),
+            ("bluetooth-aus", vec![("einschalten", |c| matches!(c, Command::BtPower(true)))]),
+            ("bluetooth-suche", vec![("Koppeln", |c| matches!(c, Command::BtPair(0)))]),
+            ("einrichtung-willkommen", vec![("Los geht's", |c| matches!(c, Command::SetupNext))]),
+            ("einrichtung-wlan", vec![("WLAN wählen", |c| matches!(c, Command::SetupWifi)), ("WPS", |c| matches!(c, Command::WifiWps))]),
+            ("einrichtung-wps", vec![("Abbrechen", |c| matches!(c, Command::WpsCancel))]),
+            ("einrichtung-handy", vec![("weiter", |c| matches!(c, Command::SetupNext))]),
+            ("einrichtung-handy-verbunden", vec![("neuer QR-Code", |c| matches!(c, Command::SetupQr))]),
+            ("einrichtung-fertig", vec![("fertig", |c| matches!(c, Command::SetupNext))]),
+            ("sortieren", vec![("Fertig", |c| matches!(c, Command::SortDone))]),
+        ];
+        // (jede Seite in ihrem eigenen Faden, höchstens vier zugleich)
+        let mut fehlt = Vec::new();
+        for teil in soll.chunks(4) {
+            let laeufe: Vec<_> = teil.iter().map(|(bild, _)| { let bild = bild.to_string(); std::thread::spawn(move || abtippen(&bild)) }).collect();
+            for ((bild, knoepfe), lauf) in teil.iter().zip(laeufe) {
+                let alle = lauf.join().unwrap_or_else(|_| panic!("Seite „{bild}“ abgebrochen"));
+                for (name, passt) in knoepfe {
+                    if !alle.iter().any(|(c, ..)| passt(c)) {
+                        let mut gesehen: Vec<_> = alle.iter().map(|(c, ..)| format!("{c:?}")).collect();
+                        gesehen.sort();
+                        gesehen.dedup();
+                        fehlt.push(format!("{bild}: „{name}“ schickt nichts (gesehen: {})", gesehen.join(", ")));
+                    }
+                }
+            }
+        }
+        assert!(fehlt.is_empty(), "{}", fehlt.join("\n"));
+    }
 }

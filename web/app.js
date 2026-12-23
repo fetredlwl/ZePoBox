@@ -63,6 +63,7 @@ async function api(path, opts = {}) {
   } catch {
     return { ok: false, status: 0, body: { error: 'Die Box ist gerade nicht erreichbar.' } }
   }
+  seiteVergleichen(res.headers.get('x-seite'))
   const type = res.headers.get('content-type') || ''
   const body = type.includes('json') ? await res.json().catch(() => null) : await res.text()
   if (res.status === 401 && !path.startsWith('/api/login') && path !== '/api/session') {
@@ -71,6 +72,24 @@ async function api(path, opts = {}) {
   }
   return { ok: res.ok, status: res.status, body }
 }
+/* Nach einem Update der Box ist diese Seite veraltet: neu laden. Nie mitten in einer Eingabe, dann beim nächsten
+   Seitenwechsel */
+const seite = { kennung: '', veraltet: false, eingabe: false }
+function seiteVergleichen(kennung) {
+  if (!kennung) return
+  seite.kennung ||= kennung
+  if (kennung === seite.kennung || seite.veraltet) return
+  seite.veraltet = true
+  // (kurz warten: eine Meldung zur letzten Aktion soll noch zu lesen sein)
+  setTimeout(() => {
+    if (!seite.eingabe && $('#sheet').hidden) location.reload()
+  }, 1500)
+}
+addEventListener('input', () => (seite.eingabe = true))
+addEventListener('hashchange', () => {
+  seite.eingabe = false
+  if (seite.veraltet) location.reload()
+})
 /* Programmfehler dieser Seite: Die Box vermerkt nur Datei und Zeile für die Diagnose, nie die Meldung selbst */
 function reportError(e) {
   const at = /(app|suche|mehr|https|icons|bibliothek)\.js[^:\s]*:(\d+)/.exec(e?.stack || '')
@@ -78,7 +97,8 @@ function reportError(e) {
 }
 addEventListener('error', (e) => reportError(e.error))
 addEventListener('unhandledrejection', (e) => reportError(e.reason))
-const errText = (r) => r.body?.error || 'Das hat nicht geklappt.'
+// (Text statt JSON: Die Box versteht die Anfrage nicht, diese Seite ist älter oder neuer als die Box)
+const errText = (r) => r.body?.error || ([400, 404, 405, 415, 422].includes(r.status) && typeof r.body === 'string' ? 'Diese Seite passt nicht mehr zur Box. Bitte neu laden.' : 'Das hat nicht geklappt.')
 const suche = suchePages({ connectSpotify: (...a) => connectSpotify(...a), $, $$, esc, api, errText, toast, card: (...a) => card(...a), note: (...a) => note(...a), confirmSheet, go })
 
 const mehr = mehrPages({

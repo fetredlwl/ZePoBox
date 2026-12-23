@@ -9,7 +9,7 @@
 //! ARD nur aus der Rubrik „Für Kinder“ oder mit einem passenden Namen. Dazu Vorschläge für Kinder, ohne Suchbegriff.
 
 use crate::diagnose::{dienst, ereignis::Dienst};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -418,13 +418,19 @@ async fn radio_suggestions(http: &reqwest::Client) -> anyhow::Result<Vec<Hit>> {
     parse_radio(&serde_json::to_vec(&all)?, true)
 }
 
+/// Die Vorschläge, sechs Stunden lang gemerkt
+static VORSCHLAEGE: std::sync::Mutex<Vec<(Kind, Instant, Vec<Hit>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Für Tests: Vorschläge, als wären sie gerade geholt (kein Test hängt am Internet)
+#[cfg(test)]
+pub fn vorschlaege_merken(kind: Kind, hits: Vec<Hit>) {
+    VORSCHLAEGE.lock().expect("cache").push((kind, Instant::now(), hits));
+}
+
 /// Vorschläge für Kinder (Podcasts und ARD zusammen, oder Radio), sechs Stunden zwischengespeichert
 pub async fn suggestions(http: &reqwest::Client, kind: Kind) -> Result<Vec<Hit>, String> {
-    use std::sync::Mutex;
-    use std::time::Instant;
-    static CACHE: Mutex<Vec<(Kind, Instant, Vec<Hit>)>> = Mutex::new(Vec::new());
     let kind = if kind == Kind::Ard { Kind::Podcast } else { kind };
-    if let Some((_, _, hits)) = CACHE.lock().expect("cache").iter().find(|(k, at, _)| *k == kind && at.elapsed() < Duration::from_secs(6 * 3600)) {
+    if let Some((_, _, hits)) = VORSCHLAEGE.lock().expect("cache").iter().find(|(k, at, _)| *k == kind && at.elapsed() < Duration::from_secs(6 * 3600)) {
         return Ok(hits.clone());
     }
     let found = match kind {
@@ -434,7 +440,7 @@ pub async fn suggestions(http: &reqwest::Client, kind: Kind) -> Result<Vec<Hit>,
     };
     match found {
         Ok(hits) => {
-            let mut cache = CACHE.lock().expect("cache");
+            let mut cache = VORSCHLAEGE.lock().expect("cache");
             cache.retain(|(k, _, _)| *k != kind);
             cache.push((kind, Instant::now(), hits.clone()));
             Ok(hits)

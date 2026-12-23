@@ -108,6 +108,8 @@ pub struct Lage {
     pub titel: i32,
     pub titel_anzahl: usize,
     pub titelliste: bool,
+    /// So weit ist sie nach oben gezogen (Pixel)
+    pub titel_gezogen: f32,
 }
 
 #[derive(Clone)]
@@ -153,6 +155,7 @@ impl Finger {
                 titel: w.get_track_index(),
                 titel_anzahl: w.get_tracks().row_count(),
                 titelliste: w.get_track_list_open(),
+                titel_gezogen: -w.get_track_list_y(),
             }
         })
         .await
@@ -161,6 +164,11 @@ impl Finger {
     /// Die Titelliste, wie sie dasteht. Nur zum Vergleichen in der Box: nie melden, nie ins Protokoll
     pub async fn titelnamen(&self) -> Vec<String> {
         self.im_fenster(|w| w.get_tracks().iter().map(|t| t.name.to_string()).collect()).await.unwrap_or_default()
+    }
+
+    /// Die Namen unter den Covern der Suche. Nur zum Vergleichen in der Box, wie `titelnamen`
+    pub async fn treffernamen(&self) -> Vec<String> {
+        self.im_fenster(|w| w.get_search_items().iter().map(|t| t.name.to_string()).collect()).await.unwrap_or_default()
     }
 
     async fn ereignis(&self, e: WindowEvent) -> bool {

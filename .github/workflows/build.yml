@@ -138,9 +138,12 @@ jobs:
         with:
           node-version: 26
 
+      - name: "Übersicht: Hat jede Funktion einen Test oder einen Grund? (docs/funktionsliste.md)"
+        run: node tests/uebersicht.mjs
+
       - name: Skripte prüfen (Eltern-Seite, Browser-Test, Shell)
         run: |
-          for f in web/*.js tests/e2e/*.mjs; do node --check "$f"; done
+          for f in web/*.js tests/*.mjs tests/e2e/*.mjs; do node --check "$f"; done
           for f in packaging/*.sh tests/*.sh; do bash -n "$f"; done
 
       - name: "Poweruser-Modus: an, zurück, Stromausfall an jeder Stelle (Box in einem Ordner)"
@@ -218,8 +221,9 @@ jobs:
 
   veroeffentlichen:
     name: Veröffentlichen
-    # Eigener kleiner Job mit Schreibrecht: nur das fertige, geprüfte Paket, keine fremden Build-Schritte
-    needs: box
+    # Eigener kleiner Job mit Schreibrecht: nur das fertige, geprüfte Paket, keine fremden Build-Schritte.
+    # Erst wenn auch die Runde des Selbsttests bestanden ist (Job „poweruser“): Vorher bekommt keine Box das Update.
+    needs: [box, poweruser]
     if: needs.box.outputs.art != 'nichts'
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -337,8 +341,8 @@ jobs:
     # Dasselbe Programm mit eingebautem Selbsttest (docs/poweruser-konzept.md). Es liegt in einer eigenen
     # Vorabversion „poweruser“: Die Kanäle des normalen Updates (src/kanal.rs) kennen sie nicht. Ohne die Freigabe des
     # Entwicklers testet es auch dann nichts, wenn es jemand von Hand aufspielt.
-    needs: box
-    if: needs.box.outputs.art == 'dev' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'schedule'
+    # Läuft bei jedem Bau und gleichzeitig mit „box“ (so wartet das Update kaum länger): Ohne bestandene Runde wird
+    # nichts veröffentlicht, in keinem Kanal.
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
@@ -399,8 +403,8 @@ jobs:
 
   poweruser-veroeffentlichen:
     name: Testpaket veröffentlichen
-    needs: poweruser
-    if: needs.poweruser.outputs.schluessel == 'ja'
+    needs: [box, poweruser]
+    if: needs.poweruser.outputs.schluessel == 'ja' && needs.box.outputs.art == 'dev' && github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: write
