@@ -241,7 +241,8 @@ liest eine oder mehrere Diagnose-Dateien und schreibt einen Bericht:
 - **Zusammenhänge**: Befund vs. WLAN-Signal, Unterspannung, freier Speicher, Temperatur, Alter des Soloist-Builds,
 - **Selbstheilung**: Erfolgsquote je Maßnahme,
 - **Lücken**: Anteil `UNKLAR`, neue Abdrücke von Soloist/mpv,
-- **Vergleich vorher/nachher** nach einem Update.
+- **Vergleich vorher/nachher** nach einem Update: Zu jeder Version stehen Datum und Abstand zum aktuellen Stand (aus Git
+  am PC). Was in neueren Versionen nicht mehr vorkam, steht extra unter „Vielleicht schon behoben“.
 
 **Jeden Tag von selbst:** `tools/diagnose-abholen.ps1 -Automatisch` holt neue Berichte ab, wertet sie ohne Nachfrage aus
 und schreibt den Bericht nach `dev-data/diagnose-berichte/` (nicht im Repository). Vorher einmal `-Einrichten`: Der

@@ -133,7 +133,7 @@ pub fn auswerten(args: &[String]) -> anyhow::Result<()> {
         }
         berichte.push(Bericht { name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), zeilen, verworfen });
     }
-    let text = bericht(&berichte, unlesbar);
+    let text = bericht(&berichte, unlesbar, &alter_aus_git(&berichte));
     let ziel = ausgabe.unwrap_or_else(|| if ordner.is_dir() { ordner.join("bericht.md") } else { PathBuf::from("bericht.md") });
     std::fs::write(&ziel, &text)?;
     let befunde: usize = berichte.iter().map(|b| b.zeilen.iter().filter(|z| matches!(z.inhalt, Inhalt::Befund(_))).count()).sum();
@@ -202,6 +202,43 @@ type Gemeldet<'a> = (&'a str, u32, u64, super::ereignis::Bereich, Vec<(u64, Erei
 
 /// Was um einen Fehlschlag herum passierte: Bericht, Lauf, Beginn, Ereignisse
 type Ablauf = (String, u32, u64, Vec<(u64, Ereignis)>);
+
+/// Je Version (7 Zeichen der Commit-Kennung): Datum und wie viele Änderungen am Programm seitdem dazukamen
+type Alter = HashMap<String, (String, usize)>;
+
+/// Fragt Git im aktuellen Ordner. Unbekannte Versionen fehlen im Ergebnis.
+fn alter_aus_git(berichte: &[Bericht]) -> Alter {
+    let git = |args: &[&str]| -> Option<String> {
+        let a = std::process::Command::new("git").args(args).output().ok().filter(|a| a.status.success())?;
+        Some(String::from_utf8_lossy(&a.stdout).trim().to_string()).filter(|t| !t.is_empty())
+    };
+    let mut alter = Alter::new();
+    for z in berichte.iter().flat_map(|b| &b.zeilen) {
+        let Inhalt::Kopf(k) = &z.inhalt else { continue };
+        // (kommt aus dem Internet: nur eine echte Commit-Kennung geht an Git)
+        if k.version.len() != 7 || !k.version.chars().all(|c| c.is_ascii_hexdigit()) || alter.contains_key(&k.version) {
+            continue;
+        }
+        let Some(datum) = git(&["show", "-s", "--format=%cs", &format!("{}^{{commit}}", k.version)]) else { continue };
+        let bereich = format!("{}..origin/main", k.version);
+        let Some(n) = git(&["rev-list", "--count", &bereich, "--", "src", "ui", "web", "packaging"]).and_then(|n| n.parse().ok()) else { continue };
+        alter.insert(k.version.clone(), (datum, n));
+    }
+    alter
+}
+
+/// Wie viele Änderungen ist die Version zurück? (auch „c392d72 (Poweruser)“)
+fn zurueck(alter: &Alter, version: &str) -> Option<usize> {
+    alter.get(version.split(' ').next().unwrap_or_default()).map(|(_, n)| *n)
+}
+
+fn alter_text(alter: &Alter, version: &str) -> String {
+    match alter.get(version.split(' ').next().unwrap_or_default()) {
+        Some((datum, 0)) => format!("{datum}, aktuell"),
+        Some((datum, n)) => format!("{datum}, {n} Änderungen zurück"),
+        None => "unbekannt".into(),
+    }
+}
 
 /// Version, wie sie im Bericht steht: Die Test-Box des Entwicklers ist von den anderen zu unterscheiden
 fn version_text(k: &Kopf) -> String {
@@ -319,7 +356,7 @@ fn poweruser(berichte: &[Bericht]) -> String {
     o
 }
 
-fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
+fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     let mut o = String::new();
     let zeilen: usize = berichte.iter().map(|b| b.zeilen.len()).sum();
     let verworfen: usize = berichte.iter().map(|b| b.verworfen).sum();
@@ -444,8 +481,8 @@ fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
     let unklar: usize = faelle.values().flatten().filter(|f| f.ursache == Ursache::Unklar).count();
     let _ = writeln!(o, "## Befunde\n");
     let _ = writeln!(o, "{gesamt} Befunde, davon **{} ohne erkannte Ursache** (Ziel: unter 10 %).\n", prozent(unklar, gesamt));
-    let _ = writeln!(o, "| Befund | Anzahl | Ursachen | sicher |");
-    let _ = writeln!(o, "|---|---:|---|---|");
+    let _ = writeln!(o, "| Befund | Anzahl | Ursachen | sicher | Versionen (neueste zuerst) |");
+    let _ = writeln!(o, "|---|---:|---|---|---|");
     let mut sortiert: Vec<_> = faelle.iter().collect();
     sortiert.sort_by_key(|(_, f)| std::cmp::Reverse(f.len()));
     for (b, f) in &sortiert {
@@ -453,23 +490,44 @@ fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
         for x in f.iter() {
             *u.entry(name(&x.ursache)).or_default() += 1;
         }
+        let mut v: BTreeMap<&str, usize> = BTreeMap::new();
+        for x in f.iter() {
+            *v.entry(&x.version).or_default() += 1;
+        }
+        let mut v: Vec<_> = v.into_iter().collect();
+        v.sort_by_key(|(v, _)| zurueck(alter, v).unwrap_or(usize::MAX));
         let hoch = f.iter().filter(|x| x.sicher == Sicher::Hoch).count();
         let _ = writeln!(
             o,
-            "| {} | {} | {} | {} hoch |",
+            "| {} | {} | {} | {} hoch | {} |",
             name(*b),
             f.len(),
             u.iter().map(|(k, n)| format!("{k} {}", prozent(*n, f.len()))).collect::<Vec<_>>().join(", "),
-            prozent(hoch, f.len())
+            prozent(hoch, f.len()),
+            v.iter().map(|(k, n)| format!("{k} ({n})")).collect::<Vec<_>>().join(", ")
         );
+    }
+    // Lief danach eine neuere Version ohne diesen Befund? (Unbekannte Versionen: nichts behaupten)
+    let mut behoben = Vec::new();
+    for (b, f) in &sortiert {
+        let Some(stand) = f.iter().map(|x| zurueck(alter, &x.version)).collect::<Option<Vec<_>>>().and_then(|v| v.into_iter().min()) else { continue };
+        let ohne: usize = versionen.iter().filter(|(v, _)| zurueck(alter, v).is_some_and(|n| n < stand)).map(|(_, n)| *n).sum();
+        if ohne > 0
+            && let Some(x) = f.iter().find(|x| zurueck(alter, &x.version) == Some(stand))
+        {
+            behoben.push(format!("- {}: zuletzt in {} ({}), seither {ohne} Starts/Tage ohne", name(*b), x.version, alter_text(alter, &x.version)));
+        }
+    }
+    if !behoben.is_empty() {
+        let _ = writeln!(o, "\n### Vielleicht schon behoben (in neueren Versionen nicht mehr vorgekommen)\n\n{}", behoben.join("\n"));
     }
 
     let _ = writeln!(o, "\n## Je Version\n");
-    let _ = writeln!(o, "| Version | Starts/Tage | Befunde | je Start |");
-    let _ = writeln!(o, "|---|---:|---:|---:|");
+    let _ = writeln!(o, "| Version | Stand | Starts/Tage | Befunde | je Start |");
+    let _ = writeln!(o, "|---|---|---:|---:|---:|");
     for (v, n) in &versionen {
         let bf = befunde_je_version.get(v).copied().unwrap_or(0);
-        let _ = writeln!(o, "| {v} | {n} | {bf} | {:.1} |", bf as f64 / (*n).max(1) as f64);
+        let _ = writeln!(o, "| {v} | {} | {n} | {bf} | {:.1} |", alter_text(alter, v), bf as f64 / (*n).max(1) as f64);
     }
 
     if !geraete.is_empty() {
@@ -597,10 +655,39 @@ mod tests {
             r#"{"lauf":1,"t":50020,"art":"befund","b":"SPOTIFY_ABSTURZ","ursache":"SPEICHER","sicher":"hoch","vorher_ab_t":0,"zustand":{"netz":{"wlan":true},"system":{},"ton":{"ausgang":"lautsprecher"},"spotify":{"zustand":"bereit"}}}"#,
         ];
         let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
-        let o = bericht(&[Bericht { name: "a.age".into(), zeilen, verworfen: 0 }], 0);
+        let o = bericht(&[Bericht { name: "a.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new());
         assert!(o.contains("| SPOTIFY_ABSTURZ | 1 | SPEICHER 100 %"));
         assert!(o.contains("OOM_KILL anzahl=1"));
         assert!(o.contains("Code – / Signal 9: 1"));
+    }
+
+    #[test]
+    fn alte_befunde_sind_als_alt_zu_erkennen() {
+        let kopf = |lauf: u32, version: &str| format!(r#"{{"lauf":{lauf},"t":0,"art":"kopf","v":2,"version":"{version}","board":"pi3","display":"ws-43","mupihat":true}}"#);
+        let befund = |lauf: u32, b: &str| {
+            format!(r#"{{"lauf":{lauf},"t":9000,"art":"befund","b":"{b}","ursache":"UNKLAR","sicher":"unklar","vorher_ab_t":0,"zustand":{{"netz":{{"wlan":true}},"system":{{}},"ton":{{"ausgang":"lautsprecher"}},"spotify":{{"zustand":"bereit"}}}}}}"#)
+        };
+        let text = [
+            kopf(1, "aaaaaa1"),
+            befund(1, "UI_HAENGT"),
+            befund(1, "MPV_ABSTURZ"),
+            kopf(2, "bbbbbb2"),
+            befund(2, "MPV_ABSTURZ"),
+            kopf(3, "bbbbbb2"),
+            // (Version, die Git nicht kennt: darüber lässt sich nichts sagen)
+            kopf(4, "ccccccc"),
+            befund(4, "TON_STUMM"),
+        ];
+        let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
+        let alter = Alter::from([("aaaaaa1".into(), ("2026-01-02".into(), 40)), ("bbbbbb2".into(), ("2026-01-09".into(), 3))]);
+        let o = bericht(&[Bericht { name: "v.age".into(), zeilen, verworfen: 0 }], 0, &alter);
+        assert!(o.contains("| MPV_ABSTURZ | 2 | UNKLAR 100 % | 0 % hoch | bbbbbb2 (1), aaaaaa1 (1) |"), "{o}");
+        assert!(o.contains("| aaaaaa1 | 2026-01-02, 40 Änderungen zurück | 1 | 2 | 2.0 |"), "{o}");
+        assert!(o.contains("| ccccccc | unbekannt | 1 | 1 | 1.0 |"), "{o}");
+        // nur der Hänger ist in der neueren Version nicht mehr vorgekommen
+        let alt = o.split("### Vielleicht schon behoben").nth(1).and_then(|t| t.split("\n## ").next()).expect("Abschnitt fehlt");
+        assert!(alt.contains("- UI_HAENGT: zuletzt in aaaaaa1 (2026-01-02, 40 Änderungen zurück), seither 2 Starts/Tage ohne"), "{alt}");
+        assert!(!alt.contains("MPV_ABSTURZ") && !alt.contains("TON_STUMM"));
     }
 
     #[test]
@@ -613,7 +700,7 @@ mod tests {
             r#"{"lauf":1,"t":42000,"art":"ereignis","e":"SEITE_FEHLER","stelle":"app","zeile":120}"#,
         ];
         let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
-        let o = bericht(&[Bericht { name: "c.age".into(), zeilen, verworfen: 0 }], 0);
+        let o = bericht(&[Bericht { name: "c.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new());
         assert!(o.contains("- 1 × `{\"breite\":800,\"hoehe\":480,\"hz\":60"));
         assert!(o.contains("DIENST_FEHLER") && o.contains("dienst=google_stimme") && o.contains("status=403"));
         assert!(o.contains("- 1 × WLAN_VERBINDEN passwort"));
@@ -639,7 +726,7 @@ mod tests {
             r#"{"lauf":5,"t":600,"art":"ereignis","e":"TEST","test":"toben","ergebnis":"abgebrochen","ms":0}"#,
         ];
         let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
-        let o = bericht(&[Bericht { name: "p.age".into(), zeilen, verworfen: 0 }], 0);
+        let o = bericht(&[Bericht { name: "p.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new());
         assert!(o.contains("**2 mit Fehlern, 0 wackelig**"), "{o}");
         assert!(o.contains("| radio_spielt | 0 | 1 | 0 | 0 | 0 | c392d72:210 (1) |"));
         assert!(o.contains("+1.0 s  MPV_ENDE code=2"));
@@ -652,7 +739,7 @@ mod tests {
         // kein freier Text, auch hier nicht
         assert!(pruefen(r#"{"lauf":4,"t":1,"art":"ereignis","e":"TEST_START","test":"Leas Test"}"#).is_none());
         // Berichte der anderen Boxen haben diesen Teil nicht
-        assert!(!bericht(&[], 0).contains("Poweruser"));
+        assert!(!bericht(&[], 0, &Alter::new()).contains("Poweruser"));
     }
 
     #[test]
@@ -677,7 +764,7 @@ mod tests {
             r#"{"lauf":2,"t":90000,"art":"ereignis","e":"PROBLEM_GEMELDET","bereich":"spotify"}"#,
         ];
         let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
-        let o = bericht(&[Bericht { name: "b.age".into(), zeilen, verworfen: 0 }], 0);
+        let o = bericht(&[Bericht { name: "b.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new());
         assert!(o.contains("## Von Eltern gemeldet"));
         assert!(o.contains("spotify (1)"));
         assert!(o.contains("-29.0 s  MEHRFACH_GETIPPT quelle=spotify_album"));
