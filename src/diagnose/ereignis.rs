@@ -613,6 +613,8 @@ pub enum Test {
     SucheArd,
     SucheRadio,
     SucheSpotify,
+    /// Freigegebener Künstler: Am Display stehen alle seine Alben, auch Singles und EPs
+    KuenstlerAlben,
     // Box
     Speicher,
     Neustart,

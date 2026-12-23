@@ -129,9 +129,22 @@ Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als B
 
 ### Ebene 8: Die Box testet sich selbst (Poweruser-Modus)
 
-Auf der Box des Entwicklers, mit echtem Display, Ton, WLAN und Spotify: 42 Tests je Runde, Ergebnisse in der Diagnose.
+Auf der Box des Entwicklers, mit echtem Display, Ton, WLAN und Spotify: 43 Tests je Runde, Ergebnisse in der Diagnose.
 Siehe [poweruser-konzept.md](poweruser-konzept.md). Bei jedem Build laufen dazu `tests/poweruser.sh` (Umschalten, exakt
 zurück, Stromausfall an jeder Stelle) und `tests/e2e/runde.sh` (eine Runde mit Ersatz-Abspielern).
+
+### Neue Funktion: Wer merkt, dass ein Test fehlt?
+
+`node tests/uebersicht.mjs` läuft bei jedem Bau und lässt ihn scheitern, wenn
+
+1. eine fertige Funktion in [funktionsliste.md](funktionsliste.md) keinen Test nennt (oder einen, den es nicht gibt),
+2. eine Zeile unter „Erledigt“ in [fehlt-gegenueber-mupibox.md](fehlt-gegenueber-mupibox.md) ab dem 23.12.2026 keinen nennt,
+3. eine Adresse der Box (`.route`) oder ein Befehl des Displays (`Command`) in keinem Test vorkommt. Bekannte Lücken stehen
+   mit Namen im Skript; die Liste darf nur kürzer werden,
+4. ein Test des Selbsttests in keiner Zeile der Funktionsliste steht.
+
+Das Update erscheint erst, wenn alle Prüfungen **und** die Runde des Selbsttests (`tests/e2e/runde.sh`) bestanden sind. Ob ein
+Test das Richtige prüft, entscheidet weiter ein Mensch: Darum wird aus jedem Fehler, den jemand findet, ein Test.
 
 ## Am PC ausführen
 

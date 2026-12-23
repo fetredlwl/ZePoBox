@@ -695,6 +695,12 @@ impl App {
         self.ui.send(UiMsg::Popup(Some(text.to_string())));
     }
 
+    fn popup_close(&self) {
+        #[cfg(test)]
+        self.popups.lock().expect("popups").clear();
+        self.ui.send(UiMsg::Popup(None));
+    }
+
     // ---------- Befehle der Oberfläche ----------
 
     async fn on_command(&mut self, cmd: Command) {
@@ -883,7 +889,7 @@ impl App {
                 }
             }
             Command::Settings => self.open_settings(),
-            Command::PopupOk => self.ui.send(UiMsg::Popup(None)),
+            Command::PopupOk => self.popup_close(),
             Command::PowerButton => self.shutdown("Taster", false).await,
             Command::SettingsTile(i) => self.settings_tile(i),
             Command::Power(reboot) => self.shutdown(if reboot { "Neustart am Display" } else { "Ausschalten am Display" }, reboot).await,

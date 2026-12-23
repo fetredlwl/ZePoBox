@@ -1699,6 +1699,8 @@ export component AppWindow inherits Window {
     in property <[TrackRow]> tracks;
     in property <int> track-index;
     in-out property <bool> track-list-open;
+    // (wie weit sie gezogen ist: 0 oder weniger)
+    in-out property <length> track-list-y;
     in property <int> volume;
     in property <bool> wifi: true;
 
@@ -2795,59 +2797,40 @@ export component AppWindow inherits Window {
                     font-weight: 600;
                     color: T.legacy ? T.on-bg : T.on-band-2;
                 }
-                // die Zeilen: mit Pfeilen blättern (keine Scrollseite)
-                rows := Rectangle {
-                    in-out property <int> first: Math.max(0, Math.min(root.track-index - 2, root.tracks.length - 5));
+                // die Zeilen: mit dem Finger ziehen, wie in der MuPiBox. Beim Öffnen steht der laufende Titel in der Mitte
+                // und bleibt dort, bis das Kind selbst wischt
+                rows := Flickable {
                     property <length> step: 66px;
+                    property <bool> swiped;
+                    property <length> goal: Math.min(0px, Math.max(self.height - self.content-height, -(root.track-index - 2) * self.step));
                     x: 200px;
                     y: 42px;
-                    width: parent.width - 200px - 76px;
+                    width: parent.width - 200px - 20px;
                     height: parent.height - 42px;
-                    clip: true;
+                    content-width: self.width;
+                    content-height: Math.max(self.height, root.tracks.length * self.step + 6px);
+                    content-y <=> root.track-list-y;
+                    init => {
+                        self.content-y = self.goal;
+                    }
+                    changed goal => {
+                        if !self.swiped {
+                            self.content-y = self.goal;
+                        }
+                    }
+                    flicked => {
+                        self.swiped = true;
+                    }
                     for t[i] in root.tracks: TrackLine {
-                        y: (i - rows.first) * rows.step;
+                        y: i * rows.step;
                         width: rows.width;
-                        visible: self.y > -rows.step && self.y < rows.height;
+                        visible: self.y + rows.content-y > -rows.step && self.y + rows.content-y < rows.height;
                         number: i + 1;
                         name: t.name;
                         current: t.current;
                         clicked => {
                             root.track-chosen(i);
                         }
-                    }
-                }
-                PressButton {
-                    x: parent.width - 66px;
-                    y: 112px;
-                    width: 56px;
-                    height: 56px;
-                    fill: T.btn;
-                    clicked => {
-                        rows.first = Math.max(0, rows.first - 4);
-                    }
-                    Glyph {
-                        d: Icons.up;
-                        ink: T.on-btn;
-                        size: 26px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                    }
-                }
-                PressButton {
-                    x: parent.width - 66px;
-                    y: 184px;
-                    width: 56px;
-                    height: 56px;
-                    fill: T.btn;
-                    clicked => {
-                        rows.first = Math.min(Math.max(0, root.tracks.length - 5), rows.first + 4);
-                    }
-                    Glyph {
-                        d: Icons.down;
-                        ink: T.on-btn;
-                        size: 26px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
                     }
                 }
             }

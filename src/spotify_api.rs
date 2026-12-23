@@ -226,6 +226,8 @@ mod erfunden {
             ("GET", ["artists", id]) => artist(id),
             ("GET", ["artists", id, "albums"]) => {
                 let gruppen = q.get("include_groups").map_or("album,single", String::as_str);
+                // (eingebauter Fehler für die Gegenprobe des Selbsttests: als hätte die Box nur nach Alben gefragt)
+                let gruppen = if crate::sim::fehler("ohne_singles") { "album" } else { gruppen };
                 page((1..=14).map(|n| album(id, n)).filter(|a| gruppen.split(',').any(|g| a["album_type"] == g)).collect(), offset, limit)
             }
             ("GET", ["albums", id]) => {

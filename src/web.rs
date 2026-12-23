@@ -1761,6 +1761,27 @@ asset!(font_fredoka_ext, "fonts/fredoka-latin-ext-wght-normal.woff2", "font/woff
 asset!(font_nunito, "fonts/nunito-sans-latin-wght-normal.woff2", "font/woff2");
 asset!(font_nunito_ext, "fonts/nunito-sans-latin-ext-wght-normal.woff2", "font/woff2");
 
+/// Kennung der Eltern-Seite in diesem Programm (Kopfzeile `x-seite`). Ändert sie sich nach einem Update, lädt sich
+/// eine noch offene ältere Seite selbst neu, statt der Box Anfragen zu schicken, die sie nicht mehr versteht.
+fn seiten_kennung() -> &'static HeaderValue {
+    static KENNUNG: std::sync::OnceLock<HeaderValue> = std::sync::OnceLock::new();
+    KENNUNG.get_or_init(|| {
+        let alles = concat!(
+            include_str!("../web/index.html"),
+            include_str!("../web/app.js"),
+            include_str!("../web/icons.js"),
+            include_str!("../web/suche.js"),
+            include_str!("../web/mehr.js"),
+            include_str!("../web/bibliothek.js"),
+            include_str!("../web/handbuch.js"),
+            include_str!("../web/https.js"),
+            include_str!("../web/app.css"),
+            include_str!("../web/tokens.css"),
+        );
+        HeaderValue::from_str(&format!("{:016x}", crate::episodes::fnv1a(alles))).expect("Kennung")
+    })
+}
+
 // ---------- Home Assistant (Einstellungen › Home Assistant) ----------
 
 async fn get_ha(State(web): Ctx, headers: HeaderMap) -> Response {
@@ -1938,6 +1959,7 @@ async fn protect(State(web): Ctx, req: Request, next: Next) -> Response {
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     if api {
+        h.insert(header::HeaderName::from_static("x-seite"), seiten_kennung().clone());
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     res
@@ -2573,6 +2595,9 @@ mod tests {
         assert!(body.contains("app.js"));
         assert!(headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-ancestors 'none'"));
         assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        // Jede Antwort nennt die Kennung der Seite (daran merkt eine offene ältere, dass sie neu laden muss)
+        let (_, headers, _) = send(&b, req("GET", "/api/session", None, None, None)).await;
+        assert_eq!(headers["x-seite"].len(), 16);
         // Alles andere nur angemeldet
         for (method, path) in [("GET", "/api/state"), ("GET", "/api/media"), ("GET", "/api/backup"), ("GET", "/api/logs"), ("GET", "/api/wifi"), ("GET", "/api/info"), ("GET", "/api/bilder"), ("GET", "/api/bilder/burg.svg"), ("GET", "/api/bilder-vorschau?bild=burg&anlass=aus"), ("DELETE", "/api/bilder-foto"), ("GET", "/api/system-update"), ("GET", "/api/suche"), ("GET", "/api/suche/playlists"), ("GET", "/api/speech"), ("GET", "/api/display/bild"), ("GET", "/api/sessions"), ("GET", "/api/cover/0123456789abcdef.jpg")] {
             assert_eq!(send(&b, req(method, path, None, None, None)).await.0, StatusCode::UNAUTHORIZED, "{path}");
@@ -3043,6 +3068,126 @@ mod tests {
         assert_eq!(send(&b, post("/api/wifi/connect", r#"{"ssid":"Unsichtbar","password":"erfunden1","secured":true}"#)).await.0, StatusCode::OK);
         assert_eq!(send(&b, req("POST", "/api/wifi/restart", Some(&session), None, None)).await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(&b, post("/api/wifi/restart", "{}")).await.0, StatusCode::OK);
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    #[tokio::test]
+    async fn passwort_aendern_und_wegnehmen() {
+        let b = test_box("passwort");
+        let (session, csrf) = log_in(&b);
+        let (anderes, _) = log_in(&b);
+        let setzen = async |p: &str| send(&b, req("POST", "/api/password", Some(&session), Some(&csrf), Some(&json!({ "password": p }).to_string()))).await.0;
+        let anmelden = async |p: &str| send(&b, req("POST", "/api/login/password", None, None, Some(&json!({ "password": p }).to_string()))).await.0;
+        let drin = async |s: &str| send(&b, req("GET", "/api/state", Some(s), None, None)).await.0;
+        assert_eq!(drin(&anderes).await, StatusCode::OK);
+        // zu kurz: abgelehnt, und niemand fliegt raus
+        assert_eq!(setzen("kurz").await, StatusCode::BAD_REQUEST);
+        assert_eq!(drin(&anderes).await, StatusCode::OK);
+        assert_eq!(setzen("Erfunden-Eins").await, StatusCode::OK);
+        // dieses Gerät bleibt angemeldet, alle anderen nicht
+        assert_eq!((drin(&session).await, drin(&anderes).await), (StatusCode::OK, StatusCode::UNAUTHORIZED));
+        assert_eq!(anmelden("Erfunden-Eins").await, StatusCode::OK);
+        // geändert: nur das neue gilt
+        assert_eq!(setzen("Erfunden-Zwei").await, StatusCode::OK);
+        assert_eq!((anmelden("Erfunden-Eins").await, anmelden("Erfunden-Zwei").await), (StatusCode::UNAUTHORIZED, StatusCode::OK));
+        // leer: kein Passwort mehr, auch nicht das leere
+        assert_eq!(setzen("").await, StatusCode::OK);
+        assert_ne!(anmelden("Erfunden-Zwei").await, StatusCode::OK);
+        assert_ne!(anmelden("").await, StatusCode::OK);
+        assert!(!std::fs::read_to_string(b.dir.join("auth.json")).unwrap().contains("Erfunden"), "nie im Klartext");
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    #[tokio::test]
+    async fn name_der_box_aendern() {
+        let mut b = test_box("name");
+        let (session, csrf) = log_in(&b);
+        for schlecht in ["", "   ", "<b>Box</b>", "Zitat \" darin", "Pfad\\darin", &"x".repeat(31)] {
+            let body = json!({ "name": schlecht }).to_string();
+            assert_eq!(send(&b, req("POST", "/api/name", Some(&session), Some(&csrf), Some(&body))).await.0, StatusCode::BAD_REQUEST, "{schlecht}");
+        }
+        assert!(b.remote.try_recv().is_err(), "ein schlechter Name kommt nicht an");
+        assert_eq!(send(&b, req("POST", "/api/name", Some(&session), Some(&csrf), Some(r#"{"name":"  Lumis   Höhle "}"#))).await.0, StatusCode::OK);
+        assert!(matches!(b.remote.try_recv(), Ok(Remote::Rename(n)) if n == "Lumis Höhle"));
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    #[tokio::test]
+    async fn wlan_vergessen_und_eingebautes_aus() {
+        let b = test_box("wlan-weg");
+        let (session, csrf) = log_in(&b);
+        let post = |path: &str, body: &str| req("POST", path, Some(&session), Some(&csrf), Some(body));
+        let wlan = async || serde_json::from_str::<Value>(&send(&b, req("GET", "/api/wifi", Some(&session), None, None)).await.2).unwrap();
+        let gespeichert = |v: &Value| v["networks"].as_array().unwrap().iter().any(|n| n["ssid"] == "Beispiel-WLAN" && n["saved"] != Value::Null && n["saved"] != false && n["saved"] != "");
+        let vorher = wlan().await;
+        assert!(gespeichert(&vorher) && vorher["ssid"] == "Beispiel-WLAN", "{vorher}");
+        assert_eq!(send(&b, post("/api/wifi/forget", r#"{"name":""}"#)).await.0, StatusCode::BAD_REQUEST);
+        // ein anderes Netz vergessen lässt dieses in Ruhe
+        assert_eq!(send(&b, post("/api/wifi/forget", r#"{"name":"Nachbar-WLAN"}"#)).await.0, StatusCode::OK);
+        assert!(gespeichert(&wlan().await));
+        assert_eq!(send(&b, post("/api/wifi/forget", r#"{"name":"Beispiel-WLAN"}"#)).await.0, StatusCode::OK);
+        let danach = wlan().await;
+        assert!(!gespeichert(&danach) && danach["ssid"] == "", "{danach}");
+        // eingebautes WLAN: aus und an, auch zweimal hintereinander; die Datei trägt es über den Neustart
+        for off in [true, true, false, false] {
+            assert_eq!(send(&b, post("/api/wifi/onboard", &json!({ "off": off }).to_string())).await.0, StatusCode::OK);
+            assert_eq!((wlan().await["onboardOff"].as_bool(), b.web.config.onboard_wifi_off_file().exists()), (Some(off), off));
+        }
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    #[tokio::test]
+    async fn kacheln_einer_mupibox_uebernehmen() {
+        let mut b = test_box("kacheln");
+        let (session, csrf) = log_in(&b);
+        let liste = b.dir.join("media.json");
+        std::fs::write(&liste, r#"{"items":[{"id":"a1","artist":"Bande","title":"Mein Name","category":"music","cover":"","source":{"kind":"spotify","uri":"spotify:album:beispielalbum1"}}]}"#).unwrap();
+        let senden = async |data: &str| {
+            let (status, _, text) = send(&b, req("POST", "/api/media/import-mupibox", Some(&session), Some(&csrf), Some(&json!({ "data": data }).to_string()))).await;
+            (status, serde_json::from_str::<Value>(&text).unwrap_or_default())
+        };
+        let stand = std::fs::read_to_string(&liste).unwrap();
+        assert_eq!(senden("keine Liste").await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(std::fs::read_to_string(&liste).unwrap(), stand);
+        let data = r#"[{"type":"spotify","category":"audiobook","artist":"Erfundene Reihe","id":"beispielalbum1"},
+            {"type":"spotify","category":"music","artist":"Erfundene Band","title":"Lieder","playlistid":"beispielliste1"},
+            {"type":"radio","category":"other","artist":"Beispiel-Radio","id":"http://example.org/stream.mp3"},
+            {"type":"library","category":"audiobook","artist":"Lokal","title":"X"}]"#;
+        let (status, v) = senden(data).await;
+        assert_eq!((status, v["added"].as_u64(), v["known"].as_u64()), (StatusCode::OK, Some(2), Some(1)), "{v}");
+        assert_eq!(v["skipped"].as_array().unwrap().iter().filter_map(|s| s["count"].as_u64()).sum::<u64>(), 1, "{v}");
+        // was schon da war, bleibt, wie die Eltern es benannt haben
+        let l = MediaList::load(&liste).unwrap();
+        assert_eq!((l.items.len(), l.items[0].title.as_str(), l.items[0].category.as_str()), (3, "Mein Name", "music"));
+        // noch einmal: nichts doppelt
+        let (_, v) = senden(data).await;
+        assert_eq!((v["added"].as_u64(), v["known"].as_u64()), (Some(0), Some(3)), "{v}");
+        assert_eq!(MediaList::load(&liste).unwrap().items.len(), 3);
+        // die Box lädt genau einmal neu: nur, als etwas dazukam
+        assert!(matches!(b.remote.try_recv(), Ok(Remote::Reload)));
+        assert!(b.remote.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    #[tokio::test]
+    async fn vorschlaege_fuer_kinder() {
+        use crate::search::{Hit, Kind};
+        let b = test_box("vorschlaege");
+        let (session, csrf) = log_in(&b);
+        let frage = async |kind: &str| {
+            let (status, _, text) = send(&b, req("POST", "/api/media/suggest", Some(&session), Some(&csrf), Some(&json!({ "kind": kind }).to_string()))).await;
+            (status, serde_json::from_str::<Value>(&text).unwrap_or_default())
+        };
+        let hit = |title: &str| Hit { title: title.into(), sub: "Testfunk".into(), cover: String::new(), category: String::new(), source: json!({ "kind": "radio", "stream": "https://example.org/x.mp3" }) };
+        crate::search::vorschlaege_merken(Kind::Podcast, vec![hit("Erfundener Podcast")]);
+        crate::search::vorschlaege_merken(Kind::Radio, vec![hit("Erfundenes Radio")]);
+        // Podcasts und ARD haben dieselben Vorschläge
+        for (kind, title) in [("podcast", "Erfundener Podcast"), ("ard", "Erfundener Podcast"), ("radio", "Erfundenes Radio")] {
+            let (status, v) = frage(kind).await;
+            assert_eq!((status, v["hits"][0]["title"].as_str()), (StatusCode::OK, Some(title)), "{kind}: {v}");
+        }
+        assert_eq!(frage("spotify").await.0, StatusCode::BAD_REQUEST);
+        assert!(frage("unsinn").await.0.is_client_error());
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 }

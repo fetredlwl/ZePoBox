@@ -1038,6 +1038,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ha.dir);
     }
 
+    /// „Hören mit“ aus Home Assistant: zum Kopfhörer, zurück zur Box; was es nicht gibt, sagt die Box
+    #[tokio::test]
+    async fn switches_between_speaker_and_headphones() {
+        const KOPFHOERER: &str = "00:11:22:33:44:55";
+        let (ha, mut rx) = test_ha("api-ausgang");
+        let token = paired(&ha, &["read", "control"], false).await;
+        while rx.try_recv().is_ok() {}
+        let waehle = async |ziel: Value| call(&ha, "POST", "/api/ha/v1/outputs/select", Some(&token), Some(json!({ "target_id": ziel }))).await;
+        let aktiv = async || {
+            let (_, v) = call(&ha, "GET", "/api/ha/v1/outputs", Some(&token), None).await;
+            v["targets"].as_array().unwrap().iter().filter(|t| t["active"] == true).map(|t| t["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(aktiv().await, ["box"]);
+        assert_eq!(waehle(json!("")).await.0, 400);
+        let (s, v) = waehle(json!("66:77:88:99:AA:BB")).await;
+        assert_eq!((s, v["error"].as_str()), (400, Some("invalid_value")), "nicht gekoppelt");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(waehle(json!(KOPFHOERER)).await, (200, json!({ "success": true })));
+        assert_eq!(aktiv().await, [KOPFHOERER]);
+        assert!(matches!(rx.try_recv(), Ok(Remote::OutputChanged)), "das Display erfährt es");
+        assert_eq!(waehle(json!("box")).await.0, 200);
+        assert_eq!(aktiv().await, ["box"]);
+        // Bluetooth aus: kein Kopfhörer zu haben, der Lautsprecher bleibt
+        ha.bt.set_power(false).await.unwrap();
+        assert!(waehle(json!(KOPFHOERER)).await.0 >= 400);
+        assert_eq!(aktiv().await, ["box"]);
+        // ohne das Recht „Steuern“ geht nichts
+        let (nur_sehen, _rx) = test_ha("api-ausgang-lesen");
+        let token = paired(&nur_sehen, &["read"], false).await;
+        let (s, v) = call(&nur_sehen, "POST", "/api/ha/v1/outputs/select", Some(&token), Some(json!({ "target_id": "box" }))).await;
+        assert_eq!((s, v["error"].as_str()), (403, Some("insufficient_scope")));
+        for h in [&ha, &nur_sehen] {
+            let _ = std::fs::remove_dir_all(&h.dir);
+        }
+    }
+
     #[tokio::test]
     async fn notify_and_power_after_allow_all() {
         let (ha, mut rx) = test_ha("api-power");

@@ -64,37 +64,40 @@ Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf de
 
 ## Erledigt
 
-| Datum | Neu in der ZePoBox |
-|---|---|
-| 23.12.2026 | Künstler mit Singles und EPs: für die Suche freigegebene, „Alles von …“ am Display und (Schalter, bei Musik an) Abos. Die MuPiBox holt nur Alben |
-| 23.12.2026 | Titel in der Liste antippen: springt im laufenden Album direkt dorthin, ohne das Album neu zu starten |
-| 23.12.2026 | Protokolle: „Ton“ (Meldungen von PipeWire, Zustand des Ausgangs); Geräte- und IP-Adressen geschwärzt |
-| 23.12.2026 | Stopp-Knopf in „Läuft gerade“ auf der Startseite hält wieder an (er öffnete den Player) |
-| 23.12.2026 | **Update-Kanäle**: Stabil, Entwicklung und „Letzter Tag“ mit je einem Knopf, auch zurück zu einer älteren Version; SD-Karte wahlweise nur mit stabilen Versionen ([Anleitung](updates.md)). „Beta“ gibt es hier nicht |
-| 23.12.2026 | **Folge vor dem Hinzufügen anhören**: bei Podcasts und ARD-Sendungen, am Handy; die Box bleibt still. Bei Spotify-Podcasts geht das nur in der Spotify-App |
-| 23.12.2026 | **Umzug in beide Richtungen**: das Backup einer MuPiBox hier einspielen (Bibliothek, Einstellungen, Spielzeit, Wünsche, Vorrat, Smart-Sync, eigene Bilder, Spotify-Zugang) und ein Backup für eine MuPiBox herunterladen. Was es hier nicht gibt (TIDAL, NAS, MQTT, Telegram …), hebt die Box auf und schreibt es wieder hinein |
-| 23.12.2026 | Eigenes Maximum für Kopfhörer; Lautstärke angleichen (sanft, kräftig) für Podcasts und Radio; Akkustand der Kopfhörer; „Hören mit“ am Display abschaltbar |
-| 23.12.2026 | Zufall-Knopf im Player; Zurück im Player: Musik läuft weiter oder hört auf |
-| 23.12.2026 | Spotify-Podcast als Ordner mit seinen Folgen; „Spotify-Suche“ als Kachel |
-| 23.12.2026 | Podcast-Folgen auf der Box speichern (die neuesten von selbst oder einzelne), Folgenliste auf der Eltern-Seite |
-| 23.12.2026 | Lampe im Ein-/Ausschalter: Anschluss (GPIO), Helligkeit bei hellem und dunklem Display, blinkt beim Hoch- und Herunterfahren |
-| 23.12.2026 | Titel in der Titelliste antippen: Während Musik lief, ging ein Tippen manchmal verloren; behoben |
-| 23.12.2026 | Hinweis auf der Startseite, wenn es eine neue Version gibt; Erinnerung 14 und 3 Tage vor Ablauf der Spotify-Anmeldung und sobald Spotify sie ablehnt (verlängern lässt Spotify nur einen Menschen) |
-| 23.12.2026 | Smart-Sync: Konflikte zeigen und dem Abgleich übergeben |
-| 23.12.2026 | WLAN: verstecktes Netz, Passwort eines gespeicherten Netzes ändern, WLAN neu starten |
-| 23.12.2026 | Handbuch in der Eltern-Seite, mit Suche, auch ohne Anmeldung |
-| 22.12.2026 | Hinzufügen wie auf der MuPiBox: eigene Seiten „Auf Spotify suchen“ (Künstler, Alben, Titel, Playlists; Künstler öffnen, Alben aussuchen oder abonnieren; „Meine Playlists“; Ordner auf der Startseite), „Podcasts suchen“, „Radiosender suchen“, „Link einfügen“ |
-| 22.12.2026 | Bibliothek nach Künstlern mit Suche und Filtern (Kategorie, Quelle), Abo direkt beim Künstler ändern, „Verwaltete Inhalte“ |
-| 22.12.2026 | Künstler-Kachel von Spotify öffnet sich: alle Alben (auch Singles), im Album die Titelliste; Reihenfolge und Auswahl der Alben, Albumliste auf der Eltern-Seite |
-| 22.12.2026 | Cover bleiben auf der SD-Karte (bis zu 2000, auch über Neustart und Update); die Box bleibt bedienbar, während Bilder laden |
-| 22.12.2026 | Datum neben den Versionen (Updates und „Über die Box“) |
-| 22.12.2026 | Start- und Wartungsbilder: 24 eigene Szenen mit dem Namen der Box, zufällig (bis alle dran waren) oder fest, eigenes Foto, Vorschau; auch bei Update, Neustart und Ausschalten |
-| 22.12.2026 | „Startet mit“: welcher Reiter nach dem Einschalten offen ist |
-| 22.12.2026 | Betriebssystem aktualisieren (Seite Updates) |
-| 22.12.2026 | WLAN-Wächter: verbindet neu, wenn das WLAN hängt |
-| 22.12.2026 | Spotify repariert sich, wenn es hängt, und spielt an derselben Stelle weiter; „Spotify neu starten“ und „Display und Player neu starten“ von Hand |
-| 22.12.2026 | Sortieren durch Ziehen am Display (die Pfeile gibt es weiter) |
-| 22.12.2026 | Speicherplatz der SD-Karte unter „Über die Box“, mit Hinweis, wenn die Box nicht die ganze Karte nutzt |
-| 22.12.2026 | Verschlüsselung (HTTPS) samt Zertifikat der Box und eigenem Zertifikat; Spotify-Anmeldung direkt über die Box; Stimme von Google; Probe und Durchsage melden, wenn Google nicht erreichbar ist |
-| 22.12.2026 | Cover suchen, eigene Cover, Ansicht, Texte auf dem Display, Podcast-Hörstand, Protokolle, Display live, Geräteliste |
-| 21.12.2026 | Spotify-Konto, Smart-Sync, Künstler-Abos, Suche und Wünsche am Display |
+| Datum | Neu in der ZePoBox | Geprüft durch |
+|---|---|---|
+| 23.12.2026 | Bauablauf: Das Update erscheint erst, wenn auch der Selbsttest bestanden ist; jede Funktion nennt ihren Test | Datei: tests/uebersicht.mjs |
+| 23.12.2026 | Titelliste mit dem Finger durchwischen; die Pfeile sind weg | Selbsttest: titel_liste · Test: titelliste_wischen |
+| 23.12.2026 | Eltern-Seite lädt sich nach einem Update der Box selbst neu (eine noch offene alte Seite meldete beim Aktualisieren nur „Das hat nicht geklappt“) | Browser: Box aktualisiert: die offene Seite lädt sich einmal neu |
+| 23.12.2026 | Künstler mit Singles und EPs: für die Suche freigegebene, „Alles von …“ am Display und (Schalter, bei Musik an) Abos. Die MuPiBox holt nur Alben | Selbsttest: kuenstler_alben · Test: freigegebener_kuenstler_mit_singles, abo_mit_singles |
+| 23.12.2026 | Titel in der Liste antippen: springt im laufenden Album direkt dorthin, ohne das Album neu zu starten | Selbsttest: titel_liste · Test: titel_im_laufenden_album_ohne_neustart |
+| 23.12.2026 | Protokolle: „Ton“ (Meldungen von PipeWire, Zustand des Ausgangs); Geräte- und IP-Adressen geschwärzt | Browser: Protokolle: Ton mit Zustand des Ausgangs · Test: protokoll_ohne_adressen |
+| 23.12.2026 | Stopp-Knopf in „Läuft gerade“ auf der Startseite hält wieder an (er öffnete den Player) | Selbsttest: kachel_oeffnen |
+| 23.12.2026 | **Update-Kanäle**: Stabil, Entwicklung und „Letzter Tag“ mit je einem Knopf, auch zurück zu einer älteren Version; SD-Karte wahlweise nur mit stabilen Versionen ([Anleitung](updates.md)). „Beta“ gibt es hier nicht | Datei: tests/kanal.sh · Test: neueste_je_kanal |
+| 23.12.2026 | **Folge vor dem Hinzufügen anhören**: bei Podcasts und ARD-Sendungen, am Handy; die Box bleibt still. Bei Spotify-Podcasts geht das nur in der Spotify-App | Browser: Reinhören: die Folge spielt am Handy |
+| 23.12.2026 | **Umzug in beide Richtungen**: das Backup einer MuPiBox hier einspielen (Bibliothek, Einstellungen, Spielzeit, Wünsche, Vorrat, Smart-Sync, eigene Bilder, Spotify-Zugang) und ein Backup für eine MuPiBox herunterladen. Was es hier nicht gibt (TIDAL, NAS, MQTT, Telegram …), hebt die Box auf und schreibt es wieder hinein | Test: there_and_back_again |
+| 23.12.2026 | Eigenes Maximum für Kopfhörer; Lautstärke angleichen (sanft, kräftig) für Podcasts und Radio; Akkustand der Kopfhörer; „Hören mit“ am Display abschaltbar | Test: volume_from_wpctl · von Hand: Akkustand und Ton am echten Kopfhörer |
+| 23.12.2026 | Zufall-Knopf im Player; Zurück im Player: Musik läuft weiter oder hört auf | Selbsttest: player_knoepfe · Test: titel_antippen_bei_zufall_bleibt_gemischt |
+| 23.12.2026 | Spotify-Podcast als Ordner mit seinen Folgen; „Spotify-Suche“ als Kachel | Test: spotify_podcast_opens_episodes, search_word_opens_albums |
+| 23.12.2026 | Podcast-Folgen auf der Box speichern (die neuesten von selbst oder einzelne), Folgenliste auf der Eltern-Seite | Test: newest_come_and_old_ones_go, folgen_ansehen_spielen_behalten |
+| 23.12.2026 | Lampe im Ein-/Ausschalter: Anschluss (GPIO), Helligkeit bei hellem und dunklem Display, blinkt beim Hoch- und Herunterfahren | Browser: Lampe im Schalter: gespeichert · Test: dims_softly |
+| 23.12.2026 | Titel in der Titelliste antippen: Während Musik lief, ging ein Tippen manchmal verloren; behoben | Test: titelzeilen_bleiben_stehen · Selbsttest: titel_liste |
+| 23.12.2026 | Hinweis auf der Startseite, wenn es eine neue Version gibt; Erinnerung 14 und 3 Tage vor Ablauf der Spotify-Anmeldung und sobald Spotify sie ablehnt (verlängern lässt Spotify nur einen Menschen) | Browser: Start: Hinweis auf eine neue Version · Test: reminds_before_the_login_ends |
+| 23.12.2026 | Smart-Sync: Konflikte zeigen und dem Abgleich übergeben | Test: conflicts_hidden_wifi_and_restart, parents_hand_an_item_to_the_sync |
+| 23.12.2026 | WLAN: verstecktes Netz, Passwort eines gespeicherten Netzes ändern, WLAN neu starten | Browser: WLAN: mit verstecktem Netz verbunden |
+| 23.12.2026 | Handbuch in der Eltern-Seite, mit Suche, auch ohne Anmeldung | Browser: Handbuch: Suche führt zum Kapitel |
+| 22.12.2026 | Hinzufügen wie auf der MuPiBox: eigene Seiten „Auf Spotify suchen“ (Künstler, Alben, Titel, Playlists; Künstler öffnen, Alben aussuchen oder abonnieren; „Meine Playlists“; Ordner auf der Startseite), „Podcasts suchen“, „Radiosender suchen“, „Link einfügen“ | – |
+| 22.12.2026 | Bibliothek nach Künstlern mit Suche und Filtern (Kategorie, Quelle), Abo direkt beim Künstler ändern, „Verwaltete Inhalte“ | – |
+| 22.12.2026 | Künstler-Kachel von Spotify öffnet sich: alle Alben (auch Singles), im Album die Titelliste; Reihenfolge und Auswahl der Alben, Albumliste auf der Eltern-Seite | – |
+| 22.12.2026 | Cover bleiben auf der SD-Karte (bis zu 2000, auch über Neustart und Update); die Box bleibt bedienbar, während Bilder laden | – |
+| 22.12.2026 | Datum neben den Versionen (Updates und „Über die Box“) | – |
+| 22.12.2026 | Start- und Wartungsbilder: 24 eigene Szenen mit dem Namen der Box, zufällig (bis alle dran waren) oder fest, eigenes Foto, Vorschau; auch bei Update, Neustart und Ausschalten | – |
+| 22.12.2026 | „Startet mit“: welcher Reiter nach dem Einschalten offen ist | – |
+| 22.12.2026 | Betriebssystem aktualisieren (Seite Updates) | – |
+| 22.12.2026 | WLAN-Wächter: verbindet neu, wenn das WLAN hängt | – |
+| 22.12.2026 | Spotify repariert sich, wenn es hängt, und spielt an derselben Stelle weiter; „Spotify neu starten“ und „Display und Player neu starten“ von Hand | – |
+| 22.12.2026 | Sortieren durch Ziehen am Display (die Pfeile gibt es weiter) | – |
+| 22.12.2026 | Speicherplatz der SD-Karte unter „Über die Box“, mit Hinweis, wenn die Box nicht die ganze Karte nutzt | – |
+| 22.12.2026 | Verschlüsselung (HTTPS) samt Zertifikat der Box und eigenem Zertifikat; Spotify-Anmeldung direkt über die Box; Stimme von Google; Probe und Durchsage melden, wenn Google nicht erreichbar ist | – |
+| 22.12.2026 | Cover suchen, eigene Cover, Ansicht, Texte auf dem Display, Podcast-Hörstand, Protokolle, Display live, Geräteliste | – |
+| 21.12.2026 | Spotify-Konto, Smart-Sync, Künstler-Abos, Suche und Wünsche am Display | – |
