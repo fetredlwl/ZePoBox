@@ -220,29 +220,36 @@ impl Offline {
         })
     }
 
+    /// index.json ließ sich beim Start nicht lesen: jetzt noch einmal versuchen und einarbeiten (vor jedem Schreiben
+    /// und vor „Ältere Folgen löschen“, damit weder die Liste überschrieben noch gemerkte Folgen gelöscht werden)
+    fn nachlesen(&self, s: &mut Stand) {
+        if !s.nachlesen {
+            return;
+        }
+        match std::fs::read(self.dir.join("index.json")).map(|t| serde_json::from_slice::<BTreeMap<String, Datei>>(&t)) {
+            // wieder lesbar: was darin steht und noch daliegt, gehört wieder dazu (samt „gemerkt“)
+            Ok(Ok(alt)) => {
+                for (k, d) in alt {
+                    if name_ok(&d.name) && self.dir.join(&d.name).is_file() {
+                        s.dateien.entry(k).or_insert(d);
+                    }
+                }
+                s.nachlesen = false;
+                log::info!("Liste der gespeicherten Folgen wieder lesbar, eingearbeitet");
+            }
+            Ok(Err(_)) => {
+                let _ = std::fs::rename(self.dir.join("index.json"), self.dir.join("index-unlesbar.json"));
+                s.nachlesen = false;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => s.nachlesen = false,
+            // (weiter nicht lesbar: dann hilft auch Warten nicht; die Dateien bleiben geschützt)
+            Err(_) => s.nachlesen = false,
+        }
+    }
+
     fn speichern(&self, s: &mut Stand) {
         let _ = std::fs::create_dir_all(&self.dir);
-        if s.nachlesen {
-            match std::fs::read(self.dir.join("index.json")).map(|t| serde_json::from_slice::<BTreeMap<String, Datei>>(&t)) {
-                // wieder lesbar: was darin steht und noch daliegt, gehört wieder dazu (samt „gemerkt“)
-                Ok(Ok(alt)) => {
-                    for (k, d) in alt {
-                        if name_ok(&d.name) && self.dir.join(&d.name).is_file() {
-                            s.dateien.entry(k).or_insert(d);
-                        }
-                    }
-                    s.nachlesen = false;
-                    log::info!("Liste der gespeicherten Folgen wieder lesbar, eingearbeitet");
-                }
-                Ok(Err(_)) => {
-                    let _ = std::fs::rename(self.dir.join("index.json"), self.dir.join("index-unlesbar.json"));
-                    s.nachlesen = false;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => s.nachlesen = false,
-                // (weiter nicht lesbar: dann hilft auch Warten nicht; die Dateien bleiben geschützt)
-                Err(_) => s.nachlesen = false,
-            }
-        }
+        self.nachlesen(s);
         if !s.kaputt && entschuetzen(s) {
             schutz_merken(&self.dir, s);
         }
@@ -293,6 +300,10 @@ impl Offline {
     /// Die geschützten Dateien löschen (die Eltern haben es so entschieden): Sie gehören zu keiner Sendung mehr
     pub fn geschuetzte_loeschen(&self) -> std::io::Result<usize> {
         let mut s = self.stand();
+        self.nachlesen(&mut s);
+        if !s.kaputt {
+            entschuetzen(&mut s);
+        }
         let namen = std::mem::take(&mut s.geschuetzt);
         // (was in der Liste steht, gehört zu einer Sendung: bleibt, auch wenn es noch als geschützt galt)
         let in_liste = |n: &String| s.dateien.values().any(|d| &d.name == n);
@@ -717,6 +728,27 @@ mod tests {
         assert_eq!((o.status(None)["files"].as_u64(), o.status(None)["protected"].as_u64()), (Some(2), Some(0)));
         let o = Offline::new(&config, reqwest::Client::new());
         assert_eq!(o.status(None)["files"].as_u64(), Some(2));
+        let _ = std::fs::remove_dir_all(&config.data_dir);
+    }
+
+    /// Lesefehler beim Start, die Liste ist danach wieder lesbar: „Ältere Folgen löschen“ liest sie vorher nach und
+    /// lässt die gemerkte Folge liegen
+    #[tokio::test]
+    async fn loeschen_liest_die_liste_nach() {
+        let host = server().await;
+        let (o, config) = neu("nachlesen-loeschen");
+        o.behalten("x", &folge(1, &host), true).unwrap();
+        alles_laden(&o).await;
+        let ordner = config.data_dir.join("podcasts");
+        let liste = ordner.join("index.json");
+        std::fs::rename(&liste, ordner.join("beiseite")).unwrap();
+        std::fs::create_dir_all(&liste).unwrap();
+        let o = Offline::new(&config, reqwest::Client::new());
+        std::fs::remove_dir(&liste).unwrap();
+        std::fs::rename(ordner.join("beiseite"), &liste).unwrap();
+        assert_eq!(o.geschuetzte_loeschen().unwrap(), 0);
+        assert!(ordner.join(dateiname(&folge(1, &host).url)).exists());
+        assert_eq!(o.status(None)["files"].as_u64(), Some(1));
         let _ = std::fs::remove_dir_all(&config.data_dir);
     }
 
