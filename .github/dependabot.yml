@@ -1,0 +1,21 @@
+# Meldet neue Versionen als Pull Request (einmal in der Woche, zusammengefasst je Bereich). Nichts davon kommt von
+# selbst auf die Boxen: Erst ein Merge nach main baut ein neues Paket.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      kleine:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /tests/e2e
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
