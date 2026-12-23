@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use tokio::sync::oneshot;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant as OwnedValue, Variant as Value};
 
 /// So lange wartet die Box auf den Router (wie der Router selbst: 2 Minuten)
 pub const WAIT: Duration = Duration::from_secs(120);
@@ -172,7 +172,7 @@ fn credentials(dict: &HashMap<String, OwnedValue>) -> Option<Credentials> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zbus::zvariant::Array;
+    use zbus::Array;
 
     fn ay(b: &[u8]) -> OwnedValue {
         OwnedValue::try_from(Value::from(Array::from(b.to_vec()))).unwrap()
