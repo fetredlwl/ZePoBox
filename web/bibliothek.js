@@ -146,6 +146,62 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     return () => (box.hidden ? '' : input.value.trim() || null)
   }
 
+  /* ---------- Folge vor dem Hinzufügen anhören (nur am Handy, die Box bleibt still) ---------- */
+
+  const canProbe = (source) => source.kind === 'podcast' || source.kind === 'ard'
+  const PROBE = `<div class="field probe" data-probe><button type="button" class="btn" data-probe-open>${icon('phones', 18)}Folgen ansehen und reinhören</button></div>`
+  function wireProbe(root, source) {
+    const box = $('[data-probe]', root)
+    if (!box) return
+    $('[data-probe-open]', box).onclick = async () => {
+      box.innerHTML = '<p class="help tight">Lade die Folgen …</p>'
+      const r = await api('/api/episodes/probe', { method: 'POST', body: { source } })
+      if (!box.isConnected) return
+      if (!r.ok) return (box.innerHTML = note(esc(errText(r)), true))
+      const list = r.body.episodes
+      if (!list.length) return (box.innerHTML = '<p class="help tight">Keine Folgen gefunden.</p>')
+      let shown = 5
+      let on = -1
+      box.innerHTML = `<label>Reinhören <small>(am Handy, nicht auf der Box)</small></label><audio controls preload="none" hidden></audio><div class="rows"></div>
+        <p class="help tight">${list.length === r.body.total ? `${list.length} ${list.length === 1 ? 'Folge' : 'Folgen'}` : `Die neuesten ${list.length} von ${r.body.total} Folgen`}</p>`
+      const audio = $('audio', box)
+      const rows = $('.rows', box)
+      const draw = () => {
+        rows.innerHTML =
+          list
+            .slice(0, shown)
+            .map((e, i) => {
+              const sub = [e.date, e.duration ? `${Math.max(1, Math.round(e.duration / 60))} min` : ''].filter(Boolean).join(' · ')
+              const playing = i === on && !audio.paused
+              return `<button type="button" class="entry lib-row" data-ep="${i}" aria-pressed="${playing}" ${e.url ? '' : 'disabled'}><span class="lib-thumb">${icon(playing ? 'pause' : 'play', 18)}</span><span class="lbl"><b>${esc(e.title)}</b><small>${esc(sub)}</small></span></button>`
+            })
+            .join('') + (shown < list.length ? '<div class="btns"><button type="button" class="btn sm" data-more>Weitere Folgen</button></div>' : '')
+        for (const b of $$('[data-ep]', rows))
+          b.onclick = () => {
+            const i = Number(b.dataset.ep)
+            if (i === on && !audio.paused) return audio.pause()
+            if (i !== on) {
+              on = i
+              audio.src = list[i].url
+              audio.hidden = false
+            }
+            // (wer schnell weitertippt, bricht das Laden ab: das ist kein Fehler)
+            audio.play().catch((e) => e.name === 'NotAllowedError' && toast('Bitte noch einmal tippen.', 'info'))
+          }
+        const more = $('[data-more]', rows)
+        if (more) more.onclick = () => ((shown += 10), draw())
+      }
+      for (const what of ['play', 'pause', 'ended']) audio.addEventListener(what, draw)
+      audio.addEventListener('error', () => {
+        on = -1
+        audio.hidden = true
+        draw()
+        toast('Diese Folge lässt sich hier nicht abspielen.', 'info')
+      })
+      draw()
+    }
+  }
+
   // h: { title, sub, artist, cover, source }; have: Text, wenn es schon da ist; place: „Auf der Startseite“ (Playlists);
   // extra: weitere Felder; pool: auch „Nur in der Suche“ anbieten. onAdd(Kategorie, Ordner, Blatt) → wahr, wenn fertig
   function addSheet(h, { have = '', cat, text = '', ok = 'Hinzufügen', place = false, extra = '', pool = true, done = null }, onAdd) {
@@ -156,13 +212,14 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       ${
         have
           ? `<p class="help tight">${esc(have)}</p><div class="btns"><button class="btn" data-close>Schließen</button></div>`
-          : `<div class="field"><label for="add-cat">Hinzufügen als</label>${catSelect('add-cat', cat)}</div>${place ? placeField() : ''}${extra}
+          : `${canProbe(h.source) ? PROBE : ''}<div class="field"><label for="add-cat">Hinzufügen als</label>${catSelect('add-cat', cat)}</div>${place ? placeField() : ''}${extra}
         <div class="btns"><button class="btn" data-close>Abbrechen</button>${pool ? poolButton(key) : ''}<button class="btn primary" data-add>${icon('plus', 18)}${esc(ok)}</button></div>${pool ? poolHelp(key) : ''}`
       }`,
       (s, close) => {
         wireImages(s)
         $('[data-close]', s).onclick = close
         if (have) return
+        wireProbe(s, h.source)
         const folder = place ? wirePlace(s) : () => ''
         const run = (b, what) => async () => {
           b.disabled = true
@@ -622,8 +679,9 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       const item = { id: newId(), artist: '', title: h.title || '', category: h.category || search.cat, cover: h.cover || '', source: h.source }
       const key = keyOf(h.source)
       const pool = query || h.source.kind === 'radio' ? '' : poolButton(key)
-      box.innerHTML = card(query ? `Gefunden: ${h.count} ${h.count === 1 ? 'Album' : 'Alben'}` : 'Gefunden', `${query ? '<p class="help tight">Bitte noch einen Namen für die Kachel eingeben.</p>' : ''}${itemForm(item)}<div class="btns">${pool}<button class="btn primary" id="l-add">${icon('plus', 18)}Hinzufügen</button></div>${pool ? poolHelp(key) : ''}`)
+      box.innerHTML = card(query ? `Gefunden: ${h.count} ${h.count === 1 ? 'Album' : 'Alben'}` : 'Gefunden', `${query ? '<p class="help tight">Bitte noch einen Namen für die Kachel eingeben.</p>' : ''}${canProbe(h.source) ? PROBE : ''}${itemForm(item)}<div class="btns">${pool}<button class="btn primary" id="l-add">${icon('plus', 18)}Hinzufügen</button></div>${pool ? poolHelp(key) : ''}`)
       wireSeg(box)
+      wireProbe(box, h.source)
       const p = $('[data-pool]', box)
       if (p)
         p.onclick = async () => {

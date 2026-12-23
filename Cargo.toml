@@ -6,6 +6,10 @@ description = "Kinder-Hörbox für Spotify, Podcasts, ARD Sounds und Radio – s
 license = "MIT"
 publish = false
 
+[features]
+# Testprogramm, das die Box selbst bedient (docs/poweruser-konzept.md). Steckt nie im normalen Paket.
+poweruser = []
+
 [dependencies]
 age = { version = "0.13.0", default-features = false }
 anyhow = "1.0.105"
@@ -26,6 +30,8 @@ qrcodegen = "1.8"
 # Start- und Wartungsbilder malen (Slint bringt es ohnehin mit)
 resvg = { version = "0.51", default-features = false, features = ["text", "fontdb", "raster-images"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["ring", "pem", "crypto"] }
+# Freigabe für den Poweruser-Modus (Ed25519; steckt über rustls ohnehin im Programm)
+ring = "0.17"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "native-tls"] }
 rpassword = "7.5.5"
 rss = "2.1.2"

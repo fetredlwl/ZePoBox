@@ -82,7 +82,8 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Einstellungen › Passwort & Anmeldung | ✅ | angemeldete Geräte einzeln oder alle abmelden; „Anmeldung verlangen“ abschaltbar (nach Bestätigung) |
 | Einstellungen › Backup (herunterladen, einspielen, zurücksetzen) | ✅ | Medienliste, eigene Cover, Einstellungen, Weiterhören, Spielzeit, Smart-Sync und Künstler-Abos (ohne Passwort, Schlüssel und Spotify-Zugang) |
 | Umzug von der MuPiBox und zurück | ✅ | neu: das Backup der einen Box lässt sich in der anderen einspielen (`src/mupibox.rs`); Unbekanntes bleibt für den Rückweg erhalten. Mit erfundenen Daten geprüft, mit einer echten MuPiBox noch nicht |
-| Einstellungen › Updates | ✅ | neben jeder Version ihr Datum; eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten; läuft die neue Version nicht, kommt die vorige von selbst zurück |
+| Folge vor dem Hinzufügen anhören | ✅ | Podcasts und ARD, spielt am Handy; Verlauf und Spielzeit der Box merken davon nichts |
+| Einstellungen › Updates | ✅ | drei Kanäle (Stabil, Entwicklung, Letzter Tag), abschaltbar beim Bau der SD-Karte ([Updates](updates.md)); neben jeder Version ihr Datum; eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten; läuft die neue Version nicht, kommt die vorige von selbst zurück |
 | Einstellungen › Neu starten & Ausschalten, Über die Box, Rechtliches | ✅ | Über die Box zeigt auch den Speicherplatz der SD-Karte |
 | Einstellungen › Protokolle | ✅ | je Dienst, Suche, Mitlaufen, Herunterladen, ausführlich |
 | Einstellungen › Display live | ✅ | nie, solange Code, QR-Code oder WLAN-Passwort zu sehen sind |
@@ -141,6 +142,7 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 | Fremde Inhalte | Antworten fremder Server (Feeds, Cover, Suche) nur bis zu einer festen Größe; Bilder mit riesigen Abmessungen werden nicht ausgepackt; Folgen nur mit http(s)-Adresse |
 | Gleichzeitiges Speichern | Medienliste mit Stand: Speichern auf altem Stand wird abgewiesen (der Spotify-Abgleich überschreibt nichts) |
 | Tests | siehe [testkonzept.md](testkonzept.md): `cargo test` (u. a. die ganze Eltern-Seite von außen), Browser-Test jeder Seite bei jedem Build, RustSec-Prüfung der Bibliotheken |
+| Selbsttest (Poweruser-Modus) | nur mit einer Freigabe, die der Entwickler unterschreibt, nur für eine Box und höchstens 30 Tage; das normale Paket enthält das Testprogramm nicht ([poweruser-konzept.md](poweruser-konzept.md)) |
 | Bekannt | WLAN-Passwort und Soloist-Schlüssel stehen beim Start von `nmcli`/Soloist kurz in der Prozessliste (nur für Benutzer der Box sichtbar) |
 
 ## Noch offen

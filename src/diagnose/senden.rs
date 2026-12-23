@@ -57,7 +57,7 @@ fn kuerzen(text: &str) -> String {
     if text.len() <= MAX_BERICHT {
         return text.to_string();
     }
-    let wichtig = |l: &str| l.contains("\"art\":\"befund\"") || l.contains("\"art\":\"kopf\"") || l.contains("\"art\":\"zaehler\"");
+    let wichtig = |l: &str| l.contains("\"art\":\"befund\"") || l.contains("\"art\":\"kopf\"") || l.contains("\"art\":\"zaehler\"") || l.contains("\"e\":\"TEST");
     let mut laenge = text.len();
     let mut out = String::with_capacity(MAX_BERICHT);
     for zeile in text.lines() {
@@ -162,7 +162,7 @@ pub fn testbericht() -> anyhow::Result<()> {
 /// Der erfundene Testbericht (nur feste Beispielwerte)
 fn testbericht_text() -> String {
     use super::ereignis::*;
-    let kopf = Kopf { v: FORMAT, version: kopf_version(""), board: Board::Pc, display: Display::Keins, mupihat: false, soloist_alter_tage: None };
+    let kopf = Kopf { v: FORMAT, version: kopf_version(""), board: Board::Pc, display: Display::Keins, mupihat: false, soloist_alter_tage: None, poweruser: false };
     let zeilen = [
         Zeile { lauf: 1, t: 0, inhalt: Inhalt::Kopf(kopf) },
         Zeile { lauf: 1, t: 5, inhalt: Inhalt::Ereignis(Ereignis::AppStart { vorher: Vorher::Erst }) },

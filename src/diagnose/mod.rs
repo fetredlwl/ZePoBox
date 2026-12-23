@@ -92,6 +92,7 @@ pub fn init(config: &Config) {
         display,
         mupihat,
         soloist_alter_tage: zustand::alter_tage(&config.spotify.soloist_path),
+        poweruser: crate::entwickler::testet(config),
     };
     let d = Diagnose {
         start: Instant::now(),
@@ -333,30 +334,57 @@ impl Diagnose {
     }
 }
 
-/// Puffer in die Datei von heute schreiben (beim Tageswechsel vorher weiterschalten)
+/// Nur einer schreibt. Eine eigene Sperre: Die Karte braucht manchmal Sekunden, und so lange soll niemand stillstehen,
+/// der gerade ein Ereignis meldet (`Inner` ist nur für Augenblicke gesperrt)
+static SCHREIBT: Mutex<()> = Mutex::new(());
+
+/// Puffer in die Datei von heute schreiben (beim Tageswechsel vorher weiterschalten) und warten, bis er auf der Karte ist
 pub fn schreiben() {
+    let _nur_einer = SCHREIBT.lock().unwrap_or_else(|e| e.into_inner());
+    puffer_schreiben();
+}
+
+/// (nur mit der Sperre `SCHREIBT`)
+fn puffer_schreiben() {
     let Some(d) = D.get() else { return };
     let heute = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let mut i = d.inner.lock().unwrap_or_else(|e| e.into_inner());
-    let t = d.t();
-    if d.ablage.neuer_tag(&heute) {
-        // Der alte Tag ist zu: Zähler dazu, dann (falls erlaubt) zum Senden
-        let z = std::mem::take(&mut i.zaehler);
-        let _ = d.ablage.anhaengen_an(1, &[d.zeile(t, Inhalt::Zaehler(z))]);
-        senden::einreihen(&d.ablage, 1);
-        let kopf = i.kopf.clone();
-        i.puffer.insert(0, d.zeile(t, Inhalt::Kopf(kopf)));
-        // (jeder Tag soll für sich lesbar sein)
-        if let Some((g, _)) = i.geraet.clone() {
-            i.puffer.insert(1, d.zeile(t, Inhalt::Geraet(g)));
+    let neuer_tag = d.ablage.neuer_tag(&heute);
+    let (zeilen, zaehler) = {
+        let mut i = d.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let t = d.t();
+        let mut zaehler = None;
+        if neuer_tag {
+            // Der alte Tag ist zu: Zähler dazu, dann (falls erlaubt) zum Senden
+            zaehler = Some(d.zeile(t, Inhalt::Zaehler(std::mem::take(&mut i.zaehler))));
+            let kopf = i.kopf.clone();
+            i.puffer.insert(0, d.zeile(t, Inhalt::Kopf(kopf)));
+            // (jeder Tag soll für sich lesbar sein)
+            if let Some((g, _)) = i.geraet.clone() {
+                i.puffer.insert(1, d.zeile(t, Inhalt::Geraet(g)));
+            }
         }
+        i.sofort = false;
+        (std::mem::take(&mut i.puffer), zaehler)
+    };
+    if let Some(z) = zaehler {
+        let _ = d.ablage.anhaengen_an(1, &[z]);
+        senden::einreihen(&d.ablage, 1);
     }
-    let zeilen = std::mem::take(&mut i.puffer);
-    i.sofort = false;
+    if zeilen.is_empty() {
+        return;
+    }
     match d.ablage.anhaengen(&zeilen) {
-        Ok(v) => i.zaehler.verworfen += v,
+        Ok(0) => {}
+        Ok(v) => {
+            d.mit(|i, _| i.zaehler.verworfen += v);
+        }
         Err(e) => log::debug!("Diagnose schreiben: {e}"),
     }
+}
+
+/// Was noch nicht auf der Karte steht, als Zeilen (zum Ansehen)
+fn puffer_text(d: &Diagnose) -> String {
+    d.mit(|i, _| i.puffer.iter().filter_map(|z| serde_json::to_string(z).ok()).map(|z| z + "\n").collect()).unwrap_or_default()
 }
 
 /// Ein Ereignis aufzeichnen
@@ -513,7 +541,14 @@ fn panik(file: &str, line: u32) {
             d.aufnehmen(&mut i, t, e);
             i.sofort = true;
             drop(i);
-            schreiben();
+            // (schreibt gerade jemand, vielleicht dieser Thread selbst: nicht warten, der Puffer geht dann direkt hinaus)
+            match SCHREIBT.try_lock() {
+                Ok(_nur_einer) => puffer_schreiben(),
+                Err(_) => {
+                    let zeilen = d.mit(|i, _| std::mem::take(&mut i.puffer)).unwrap_or_default();
+                    let _ = d.ablage.anhaengen(&zeilen);
+                }
+            }
         }
         Err(_) => {
             let _ = d.ablage.anhaengen(&[d.zeile(d.t(), Inhalt::Ereignis(e))]);
@@ -524,17 +559,17 @@ fn panik(file: &str, line: u32) {
 /// Für die Eltern-Seite
 pub fn uebersicht(config: &Config) -> serde_json::Value {
     let Some(d) = D.get() else { return anzeige::uebersicht(None, &[], config, None) };
-    schreiben();
     let zustand = d.mit(|i, _| i.zustand.clone()).unwrap_or_default();
-    let tage: Vec<String> = (0..datei::TAGE).map(|n| d.ablage.lesen(n)).collect();
+    // (nur lesen: Die Seite soll nicht auf die Karte warten)
+    let mut tage: Vec<String> = (0..datei::TAGE).map(|n| d.ablage.lesen(n)).collect();
+    tage[0].push_str(&puffer_text(d));
     anzeige::uebersicht(Some(&zustand), &tage, config, senden::zuletzt(&d.ablage.dir))
 }
 
 /// Alle Tage als eine Datei (Herunterladen auf der Eltern-Seite)
 pub fn datei_text() -> String {
     let Some(d) = D.get() else { return String::new() };
-    schreiben();
-    d.ablage.alles()
+    d.ablage.alles() + &puffer_text(d)
 }
 
 /// Mindestabstand zwischen zwei Meldungen „Problem jetzt senden“ (gegen doppeltes Tippen)

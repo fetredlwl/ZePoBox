@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use age::secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 
-use super::ereignis::{Befund, Ereignis, Inhalt, Kopf, Sicher, SignalStufe, Ursache, Zeile, Zustand, kopf_version, panik_datei};
+use super::ereignis::{Befund, Ereignis, Inhalt, Kopf, Sicher, SignalStufe, Test, TestErgebnis, Ursache, Zeile, Zustand, kopf_version, panik_datei};
 use super::muster;
 
 /// Neues Schlüsselpaar: privater Schlüssel mit Passwort in `pfad`, öffentlicher auf den Bildschirm
@@ -200,6 +200,100 @@ fn merkmale(z: &Zustand) -> Vec<&'static str> {
 /// Von Eltern gemeldet: Bericht, Lauf, Zeit, Bereich, Ereignisse der 5 Minuten davor
 type Gemeldet<'a> = (&'a str, u32, u64, super::ereignis::Bereich, Vec<(u64, Ereignis)>);
 
+/// Was um einen Fehlschlag herum passierte: Bericht, Lauf, Beginn, Ereignisse
+type Ablauf = (String, u32, u64, Vec<(u64, Ereignis)>);
+
+/// Version, wie sie im Bericht steht: Die Test-Box des Entwicklers ist von den anderen zu unterscheiden
+fn version_text(k: &Kopf) -> String {
+    if k.poweruser { format!("{} (Poweruser)", k.version) } else { k.version.clone() }
+}
+
+/// Die Box hat sich selbst getestet: Was ging nicht, und was passierte dabei?
+fn poweruser(berichte: &[Bericht]) -> String {
+    #[derive(Default)]
+    struct Zahl {
+        ok: usize,
+        fehler: usize,
+        wackelig: usize,
+        abgebrochen: usize,
+        uebersprungen: usize,
+        stellen: BTreeMap<(String, u32), usize>,
+        /// Der jüngste Fehlschlag
+        ablauf: Option<Ablauf>,
+    }
+    let mut tests: BTreeMap<Test, Zahl> = BTreeMap::new();
+    let mut runden = 0;
+    for b in berichte {
+        let mut versionen: HashMap<u32, String> = HashMap::new();
+        let mut beginn: HashMap<u32, usize> = HashMap::new();
+        for (n, z) in b.zeilen.iter().enumerate() {
+            match &z.inhalt {
+                Inhalt::Kopf(k) => {
+                    versionen.insert(z.lauf, k.version.clone());
+                }
+                Inhalt::Ereignis(Ereignis::TestRunde { .. }) => runden += 1,
+                Inhalt::Ereignis(Ereignis::TestStart { .. }) => {
+                    beginn.insert(z.lauf, n);
+                }
+                Inhalt::Ereignis(Ereignis::Test { test, ergebnis, zeile, .. }) => {
+                    let t = tests.entry(*test).or_default();
+                    match ergebnis {
+                        TestErgebnis::Ok => t.ok += 1,
+                        TestErgebnis::Fehler => t.fehler += 1,
+                        TestErgebnis::Wackelig => t.wackelig += 1,
+                        TestErgebnis::Abgebrochen => t.abgebrochen += 1,
+                        TestErgebnis::Uebersprungen => t.uebersprungen += 1,
+                    }
+                    if let Some(zeile) = zeile {
+                        *t.stellen.entry((versionen.get(&z.lauf).cloned().unwrap_or_else(|| "?".into()), *zeile)).or_default() += 1;
+                    }
+                    // (abgebrochen meldet erst der nächste Start: Der Ablauf steht im Lauf davor)
+                    let (lauf, ende) = if *ergebnis == TestErgebnis::Abgebrochen { (z.lauf.wrapping_sub(1), u64::MAX) } else { (z.lauf, z.t) };
+                    if !matches!(ergebnis, TestErgebnis::Ok | TestErgebnis::Uebersprungen)
+                        && let Some(von) = beginn.get(&lauf)
+                    {
+                        let dazu = b.zeilen[*von..n]
+                            .iter()
+                            .filter(|x| x.lauf == lauf && x.t <= ende)
+                            .filter_map(|x| if let Inhalt::Ereignis(e) = &x.inhalt { Some((x.t, e.clone())) } else { None })
+                            .collect();
+                        t.ablauf = Some((b.name.clone(), lauf, b.zeilen[*von].t, dazu));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if tests.is_empty() {
+        return String::new();
+    }
+    let mut o = String::new();
+    let schlecht = |z: &Zahl| z.fehler + z.abgebrochen + z.wackelig;
+    let rot = tests.values().filter(|z| z.fehler + z.abgebrochen > 0).count();
+    let gelb = tests.values().filter(|z| z.fehler + z.abgebrochen == 0 && z.wackelig > 0).count();
+    let _ = writeln!(o, "## Poweruser-Tests (die Box testet sich selbst)\n");
+    let _ = writeln!(o, "{runden} ganze Runden, {} verschiedene Tests: **{rot} mit Fehlern, {gelb} wackelig**. Die Zeile meint src/poweruser/pruefungen.rs in dieser Version.\n", tests.len());
+    let _ = writeln!(o, "| Test | ok | Fehler | wackelig | abgebrochen | übersprungen | Stellen |");
+    let _ = writeln!(o, "|---|---:|---:|---:|---:|---:|---|");
+    let mut liste: Vec<_> = tests.iter().collect();
+    liste.sort_by_key(|(_, z)| std::cmp::Reverse((z.fehler + z.abgebrochen, z.wackelig)));
+    for (t, z) in &liste {
+        let stellen = z.stellen.iter().map(|((v, zeile), n)| format!("{v}:{zeile} ({n})")).collect::<Vec<_>>().join(", ");
+        let _ = writeln!(o, "| {} | {} | {} | {} | {} | {} | {stellen} |", name(*t), z.ok, z.fehler, z.wackelig, z.abgebrochen, z.uebersprungen);
+    }
+    let _ = writeln!(o);
+    for (t, z) in liste.iter().filter(|(_, z)| schlecht(z) > 0).take(12) {
+        let Some((bericht, lauf, von, ereignisse)) = &z.ablauf else { continue };
+        let _ = writeln!(o, "### {} – zuletzt: {bericht} · Lauf {lauf}\n\n```", name(*t));
+        let anfang = ereignisse.len().saturating_sub(40);
+        for (te, e) in &ereignisse[anfang..] {
+            let _ = writeln!(o, "{:>+9.1} s  {}", (*te as f64 - *von as f64) / 1000.0, kurz(e));
+        }
+        let _ = writeln!(o, "```\n");
+    }
+    o
+}
+
 fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
     let mut o = String::new();
     let zeilen: usize = berichte.iter().map(|b| b.zeilen.len()).sum();
@@ -214,9 +308,9 @@ fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
     let mut laeufe = 0;
     for b in berichte {
         for z in &b.zeilen {
-            if let Inhalt::Kopf(Kopf { version, board, .. }) = &z.inhalt {
-                *versionen.entry(version.clone()).or_default() += 1;
-                *boards.entry(name(board)).or_default() += 1;
+            if let Inhalt::Kopf(k) = &z.inhalt {
+                *versionen.entry(version_text(k)).or_default() += 1;
+                *boards.entry(name(&k.board)).or_default() += 1;
                 laeufe += 1;
             }
         }
@@ -224,6 +318,8 @@ fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
     let _ = writeln!(o, "- Programmstarts/Tage (Köpfe): {laeufe}");
     let _ = writeln!(o, "- Versionen: {}", versionen.iter().map(|(v, n)| format!("{v} ({n})")).collect::<Vec<_>>().join(", "));
     let _ = writeln!(o, "- Boards: {}\n", boards.iter().map(|(v, n)| format!("{v} ({n})")).collect::<Vec<_>>().join(", "));
+
+    o.push_str(&poweruser(berichte));
 
     // Befunde mit Ablauf davor
     struct Fall<'a> {
@@ -255,7 +351,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize) -> String {
         for z in &b.zeilen {
             match &z.inhalt {
                 Inhalt::Kopf(k) => {
-                    version = k.version.clone();
+                    version = version_text(k);
                     version_je_lauf.insert(z.lauf, version.clone());
                 }
                 Inhalt::Ereignis(e) => {
@@ -499,6 +595,33 @@ mod tests {
         // Texte, wo keine sein dürfen
         assert!(pruefen(r#"{"lauf":1,"t":1,"art":"geraet","overlay":"Leas Display"}"#).is_none());
         assert!(pruefen(r#"{"lauf":1,"t":1,"art":"ereignis","e":"DIENST_FEHLER","dienst":"google_stimme","was":"status","text":"Gute Nacht"}"#).is_none());
+    }
+
+    #[test]
+    fn poweruser_tests_im_bericht() {
+        let text = [
+            r#"{"lauf":4,"t":0,"art":"kopf","v":3,"version":"c392d72","board":"pi3","display":"ws-43","mupihat":true,"poweruser":true}"#,
+            r#"{"lauf":4,"t":1000,"art":"ereignis","e":"TEST_START","test":"radio_spielt"}"#,
+            r#"{"lauf":4,"t":2000,"art":"ereignis","e":"MPV_ENDE","code":2}"#,
+            r#"{"lauf":4,"t":31000,"art":"ereignis","e":"TEST","test":"radio_spielt","ergebnis":"fehler","zeile":210,"ms":30000}"#,
+            r#"{"lauf":4,"t":32000,"art":"ereignis","e":"TEST","test":"reiter","ergebnis":"ok","ms":900}"#,
+            r#"{"lauf":4,"t":33000,"art":"ereignis","e":"TEST_START","test":"toben"}"#,
+            r#"{"lauf":4,"t":34000,"art":"ereignis","e":"PANIK","datei":"src/app.rs","zeile":7}"#,
+            r#"{"lauf":5,"t":0,"art":"kopf","v":3,"version":"c392d72","board":"pi3","display":"ws-43","mupihat":true,"poweruser":true}"#,
+            r#"{"lauf":5,"t":600,"art":"ereignis","e":"TEST","test":"toben","ergebnis":"abgebrochen","ms":0}"#,
+        ];
+        let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
+        let o = bericht(&[Bericht { name: "p.age".into(), zeilen, verworfen: 0 }], 0);
+        assert!(o.contains("**2 mit Fehlern, 0 wackelig**"), "{o}");
+        assert!(o.contains("| radio_spielt | 0 | 1 | 0 | 0 | 0 | c392d72:210 (1) |"));
+        assert!(o.contains("+1.0 s  MPV_ENDE code=2"));
+        // der Absturz steht im Lauf davor
+        assert!(o.contains("### toben – zuletzt: p.age · Lauf 4") && o.contains("PANIK datei=src/app.rs"));
+        assert!(o.contains("c392d72 (Poweruser)"));
+        // kein freier Text, auch hier nicht
+        assert!(pruefen(r#"{"lauf":4,"t":1,"art":"ereignis","e":"TEST_START","test":"Leas Test"}"#).is_none());
+        // Berichte der anderen Boxen haben diesen Teil nicht
+        assert!(!bericht(&[], 0).contains("Poweruser"));
     }
 
     #[test]

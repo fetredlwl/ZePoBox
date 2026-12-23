@@ -1,0 +1,15 @@
+# Nur im Poweruser-Modus eingeschaltet (poweruser.sh): neuestes Testpaket holen und nachsehen, ob die Freigabe noch
+# gilt. Gilt sie nicht mehr, geht die Box von selbst zurück. Hängt nicht am Programm der Box: Auch wenn ein Testpaket
+# gar nicht startet, kommt das nächste.
+
+[Unit]
+Description=ZePoBox: Poweruser-Modus nachsehen
+
+[Timer]
+OnBootSec=3min
+OnCalendar=*-*-* 04:10:00
+OnCalendar=*-*-* 12:10:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

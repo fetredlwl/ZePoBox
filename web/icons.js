@@ -4,6 +4,8 @@
 export const ICONS = {
   pin: "M9 3h6M10 3v6l-3 4h10l-3-4V3M12 13v8",
   home: "M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z",
+  play: "M8 5l11 7-11 7z",
+  pause: "M8 5v14M16 5v14",
   phones: "M4 15v-3a8 8 0 0 1 16 0v3M4 15h3v6H5a1 1 0 0 1-1-1zM20 15h-3v6h2a1 1 0 0 0 1-1z",
   time: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z",
   lib: "M4 4h4v16H4zM10 4h4v16h-4zM16 5l4 1-3 14-4-1z",

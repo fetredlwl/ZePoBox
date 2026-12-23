@@ -299,13 +299,13 @@ impl App {
         }
     }
 
-    pub(super) fn setup_update_result(&mut self, newer: Option<bool>) {
+    pub(super) fn setup_update_result(&mut self, newer: Option<Option<crate::kanal::Version>>) {
         if self.wizard.setup.step != Step::Update || self.wizard.update != UpdateState::Checking {
             return;
         }
         match newer {
-            Some(true) => self.start_update(),
-            Some(false) => self.wizard.update = UpdateState::Current,
+            Some(Some(version)) => self.start_update(version.wahl()),
+            Some(None) => self.wizard.update = UpdateState::Current,
             None => self.wizard.update = UpdateState::Failed,
         }
         self.push_setup();
@@ -343,27 +343,26 @@ impl App {
         tokio::spawn(async move {
             let newer = if simulate {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                Some(false)
+                Some(None)
             } else {
-                let installed = crate::web::installed_version();
-                // (noch keine Version veröffentlicht: nichts zu holen; GitHub nicht erreichbar: None)
-                crate::web::latest_release(&http).await.map(|latest| latest.len() == 7 && latest != installed)
+                // (im Kanal dieser Box; noch nichts veröffentlicht: nichts zu holen; GitHub nicht erreichbar: None)
+                crate::kanal::neuer(&http).await
             };
             let _ = tx.send(Internal::Update(newer));
         });
     }
 
-    fn start_update(&mut self) {
+    fn start_update(&mut self, wahl: crate::kanal::Wahl) {
         // Nach dem Neustart geht es mit dem Handy weiter
         self.wizard.setup.step = Step::Phone;
         self.wizard.setup.save(&self.config);
         self.wizard.update = UpdateState::Running;
         self.wizard.update_since = Some(Instant::now());
         log::info!("Einrichtung: neue Version wird geladen");
-        tokio::spawn(async {
-            match tokio::process::Command::new("systemctl").args(["start", "--no-block", "zepobox-update.service"]).status().await {
-                Ok(s) if s.success() => {}
-                other => log::warn!("Update starten: {other:?}"),
+        let wunsch = self.config.update_wish_file();
+        tokio::spawn(async move {
+            if let Err(e) = crate::kanal::starten(&wunsch, &wahl).await {
+                log::warn!("Update starten: {e:#}");
             }
         });
         // (der Schritt bleibt am Display „Update“, bis die Box neu startet)

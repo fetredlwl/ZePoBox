@@ -12,18 +12,23 @@ pub struct FolgenQuery {
 async fn sendung(web: &Web, id: &str) -> Result<(MediaItem, Show), String> {
     let media = MediaList::load(&web.config.media_file()).map_err(|_| "Die Bibliothek ist gerade nicht lesbar.".to_string())?;
     let item = media.item(id).cloned().ok_or("Diesen Eintrag gibt es nicht mehr.")?;
+    let show = laden(web, &item.source).await?;
+    Ok((item, show))
+}
+
+async fn laden(web: &Web, source: &Source) -> Result<Show, String> {
     let (http, cache) = (&web.http, &web.config.cache_dir);
-    let show = match &item.source {
+    let show = match source {
         Source::Podcast { feed } => episodes::load_podcast(http, feed, cache).await,
         Source::Ard { show } => episodes::load_ard(http, show, cache).await,
         Source::Spotify { .. } => {
-            let show = item.source.show_id().ok_or("Dieser Eintrag hat keine Folgen.")?;
+            let show = source.show_id().ok_or("Dieser Eintrag hat keine Folgen.")?;
             let keys = crate::spotify_search::load(&web.config.spotify.search_file).ok_or("Die Spotify-Suche ist noch nicht eingerichtet (Einstellungen › Spotify).")?;
             episodes::load_spotify(http, &keys, show, cache).await
         }
         Source::Radio { .. } => return Err("Dieser Eintrag hat keine Folgen.".into()),
     };
-    show.map(|s| (item, s)).map_err(|e| {
+    show.map_err(|e| {
         log::info!("Folgen für die Eltern-Seite: {e:#}");
         "Die Folgen ließen sich nicht laden. Ist die Box mit dem Internet verbunden?".into()
     })
@@ -51,6 +56,34 @@ pub async fn liste(State(web): Ctx, headers: HeaderMap, axum::extract::Query(q):
         })
         .collect();
     Json(json!({ "episodes": folgen, "offline": offline.status(Some(&item.source.ident())) })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct ProbeBody {
+    source: Source,
+}
+
+/// So viele der neuesten Folgen gibt es zum Reinhören
+const PROBE: usize = 50;
+
+/// Reinhören, bevor eine Sendung auf die Box kommt: ihre neuesten Folgen mit Adresse. Abgespielt wird am Handy;
+/// Box, Verlauf und Spielzeit merken davon nichts.
+pub async fn probe(State(web): Ctx, headers: HeaderMap, Json(b): Json<ProbeBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    if !b.source.has_episodes() || !check_source(&b.source, web.config.simulate) {
+        return bad("Hier gibt es keine Folgen zum Reinhören.");
+    }
+    let show = match laden(&web, &b.source).await {
+        Ok(x) => x,
+        Err(e) => return bad(&e),
+    };
+    let folgen: Vec<Value> = show.episodes.iter().take(PROBE).map(|e| {
+        let url = if is_web_url(&e.url) { e.url.as_str() } else { "" };
+        json!({ "title": e.title, "date": e.date, "duration": e.duration, "url": url })
+    }).collect();
+    Json(json!({ "episodes": folgen, "total": show.episodes.len() })).into_response()
 }
 
 #[derive(Deserialize)]

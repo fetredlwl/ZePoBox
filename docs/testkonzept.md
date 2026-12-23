@@ -109,6 +109,8 @@ Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als B
 | Verschlüsselung | Zertifikat auf dem Handy installieren, Seite über https ohne Warnung, Umleitung an und wieder aus |
 | Sprachausgabe | Probe anhören, dieselbe Ansage ohne Internet noch einmal, Durchsage bei laufender Musik (leiser bzw. Pause und weiter), Restzeit-Ansage |
 | Eigene Cover | Foto vom Handy hochladen, erscheint am Display |
+| Update-Kanäle | Von Entwicklung zu einem benannten Stand und zurück; zu einer stabilen Version; danach kommt der Hinweis nur für den gewählten Kanal. Karte „nur stabil“: Seite zeigt nur Stabil |
+| Reinhören | Podcast und ARD-Sendung suchen, „Folgen ansehen und reinhören“: spielt am Handy (auch über https), Box bleibt still |
 | Update | Update auf der Eltern-Seite (Wartungsbild bleibt bis zum Neustart stehen), Betriebssystem aktualisieren, danach läuft die neue Version, Box startet bei geänderten Boot-Einstellungen selbst neu |
 | Selbsthilfe | Router kurz aus: WLAN kommt von selbst wieder; „Spotify neu starten“ während ein Album läuft |
 | Lampe im Taster | blinkt beim Hochfahren, leuchtet bei hellem Display, wird mit ihm dunkler, blinkt beim Ausschalten dreimal; Anschluss ändern und neu starten |
@@ -118,6 +120,12 @@ Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als B
 | Strom | Tschüss-Bild; Ausschalten am MupiHAT-Taster, automatisch aus ohne Wiedergabe |
 | Home Assistant | koppeln, steuern, Ansage, Kamera zeigt nie Codes |
 | Diagnose | Zustand-Seite grün, „Problem jetzt melden“ kommt an (nur auf der echten Box) |
+
+### Ebene 8: Die Box testet sich selbst (Poweruser-Modus)
+
+Auf der Box des Entwicklers, mit echtem Display, Ton, WLAN und Spotify: 37 Tests je Runde, Ergebnisse in der Diagnose.
+Siehe [poweruser-konzept.md](poweruser-konzept.md). Bei jedem Build laufen dazu `tests/poweruser.sh` (Umschalten, exakt
+zurück, Stromausfall an jeder Stelle) und `tests/e2e/runde.sh` (eine Runde mit Ersatz-Abspielern).
 
 ## Am PC ausführen
 

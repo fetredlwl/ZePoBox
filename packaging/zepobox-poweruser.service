@@ -1,0 +1,14 @@
+# Poweruser-Modus (Testmodus, nur für den Entwickler; docs/poweruser-konzept.md). Läuft einmal und endet.
+# Der Benutzer zepobox darf diesen Dienst starten; ohne eine vom Entwickler unterschriebene Freigabe tut er nichts.
+
+[Unit]
+Description=ZePoBox: Poweruser-Modus
+Wants=network-online.target
+After=network-online.target
+# (nie gleichzeitig mit einem Update)
+After=zepobox-update.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/zepobox/poweruser.sh
+TimeoutStartSec=40min

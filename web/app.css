@@ -683,3 +683,11 @@ details.more > * + * { margin-top: 12px; }
 .hb h3 { margin: 18px 0 6px; font-size: 1.05rem; }
 .hb-list { margin: 0; padding-left: 20px; display: grid; gap: 8px; }
 .hb .help { color: var(--mp-text); }
+
+/* Update-Kanäle und Reinhören */
+.kanal { flex-direction: column; align-items: flex-start; padding: 14px 0; }
+.kanal .lbl { display: flex; flex-direction: column; gap: 6px; }
+.kanal .lbl > span { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.kanal .lbl b { overflow-wrap: anywhere; }
+.kanal small b { font-size: inherit; }
+.probe audio { width: 100%; margin-top: 8px; }

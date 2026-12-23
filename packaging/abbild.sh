@@ -2,7 +2,10 @@
 # Baut das fertige SD-Karten-Abbild: Raspberry Pi OS Lite (64 Bit) mit der ZePoBox schon darauf.
 # Läuft auf GitHub (ARM-Rechner, als root); die Box-Software kommt aus dem frisch gebauten Paket.
 #
-#   sudo bash packaging/abbild.sh zepobox-aarch64.tar.gz zepobox-sd-karte.img
+#   sudo bash packaging/abbild.sh zepobox-aarch64.tar.gz zepobox-sd-karte.img [nur-stabil]
+#
+# Mit „nur-stabil“ holt sich die Box später ausschließlich stabile Versionen; Entwicklung und benannte Stände bietet
+# sie dann gar nicht an (KANAELE=stabil in /etc/zepobox/install.conf). Ohne Angabe stehen alle Kanäle zur Wahl.
 #
 # Das Abbild enthält kein WLAN, keinen Benutzer zum Anmelden und kein SSH: Die Box startet gleich mit dem
 # Einrichtungsassistenten am Display (WLAN aus der Liste oder per WPS-Taste). Schlüssel und Kennungen
@@ -14,6 +17,11 @@ set -euo pipefail
 
 PAKET=$(realpath "${1:?Paket fehlt}")
 ZIEL=${2:?Ziel fehlt}
+case "${3:-}" in
+	"") KANAELE=--alle-kanaele ;;
+	nur-stabil) KANAELE=--nur-stabil ;;
+	*) echo "Unbekannt: $3 (möglich: nur-stabil)" >&2; exit 2 ;;
+esac
 QUELLE="https://downloads.raspberrypi.com/raspios_lite_arm64_latest"
 MEHR_PLATZ=1536M # für die Pakete der Box; beim ersten Start wächst das System ohnehin auf die ganze Karte
 
@@ -88,7 +96,7 @@ cp "${PAKET}" "${WURZEL}/tmp/zepobox-aarch64.tar.gz"
 mkdir "${ARBEIT}/paket"
 tar -xzf "${PAKET}" -C "${ARBEIT}/paket"
 cp "${ARBEIT}/paket/install.sh" "${WURZEL}/tmp/install.sh"
-chroot "${WURZEL}" bash /tmp/install.sh --abbild --display ws-43 --mupihat --paket /tmp/zepobox-aarch64.tar.gz
+chroot "${WURZEL}" bash /tmp/install.sh --abbild --display ws-43 --mupihat "${KANAELE}" --paket /tmp/zepobox-aarch64.tar.gz
 rm -f "${WURZEL}/tmp/install.sh" "${WURZEL}/tmp/zepobox-aarch64.tar.gz"
 
 # ------------------------------------------------------------------------------------------------
@@ -133,7 +141,7 @@ if find "${WURZEL}/var/lib/zepobox" -type f ! -name media.json ! -name '80-zepob
 fi
 
 hinweis "Eingeschaltet: $(ls "${WURZEL}/etc/systemd/system/multi-user.target.wants" | tr '\n' ' ')"
-hinweis "ZePoBox-Version: $(cat "${WURZEL}/opt/zepobox/VERSION"), Größe: $(du -sh --apparent-size "${ZIEL}" | cut -f1)"
+hinweis "ZePoBox-Version: $(cat "${WURZEL}/opt/zepobox/VERSION"), Kanal: $(cat "${WURZEL}/opt/zepobox/KANAL" 2>/dev/null || echo dev), $(grep '^KANAELE=' "${WURZEL}/etc/zepobox/install.conf"), Größe: $(du -sh --apparent-size "${ZIEL}" | cut -f1)"
 grep -A20 '^# >>> ZePoBox' "${WURZEL}/boot/firmware/config.txt"
 
 for m in boot/firmware dev/pts dev proc sys run; do umount "${WURZEL}/${m}"; done
