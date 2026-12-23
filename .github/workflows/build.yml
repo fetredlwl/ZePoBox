@@ -46,7 +46,8 @@ permissions:
 concurrency:
   # (eine Änderung auf main bricht nie den Bau einer stabilen Version ab)
   group: bauen-${{ github.ref }}-${{ inputs.veroeffentlichen || 'dev' }}
-  cancel-in-progress: true
+  # (ein laufender Bau wird nie abgebrochen: Der nächste wartet, bis er fertig ist)
+  cancel-in-progress: false
 
 jobs:
   box:
