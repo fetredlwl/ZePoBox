@@ -593,4 +593,34 @@ mod tests {
         }
         assert_eq!(befehl.expect("Löschen kommt an"), "Nachbar-WLAN", "gelöscht würde ein anderes Netz");
     }
+
+    /// BUG-24: „Netz hinzufügen“ bei offener Tastatur: „Verbinden“ liegt über der Tastatur und lässt sich antippen
+    #[test]
+    fn b24_verbinden_liegt_ueber_der_tastatur() {
+        let (window, ui, mut rx) = fenster();
+        let form = UiMsg::WifiForm { title: "Netz hinzufügen".into(), ssid: String::new(), ask_ssid: true, secured: true };
+        for m in base().into_iter().chain([form, UiMsg::Screen(Screen::WifiForm)]) {
+            apply_now(&ui, m);
+        }
+        ui.set_form_ssid("Erfundenes-WLAN".into());
+        ui.set_form_password("geheim123".into());
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 60);
+        // (die Tastatur ist 228 px hoch: getippt wird nur darüber, unter der Kopfzeile)
+        let mut gesendet = None;
+        'suche: for y in (64..480 - 228).step_by(6) {
+            for x in (8..800).step_by(10) {
+                tipp(&window, x, y);
+                while let Ok(c) = rx.try_recv() {
+                    if let crate::ui::Command::WifiSubmit { ssid, .. } = c {
+                        gesendet = Some(ssid);
+                        break 'suche;
+                    }
+                }
+                // (ein Tipp ins Feld nimmt nur den Fokus; die Eingaben bleiben)
+                assert_eq!(ui.get_screen(), Screen::WifiForm as i32, "Tipp bei {x},{y} verlässt das Formular");
+            }
+        }
+        assert_eq!(gesendet.as_deref(), Some("Erfundenes-WLAN"), "„Verbinden“ über der Tastatur nicht erreichbar");
+    }
 }

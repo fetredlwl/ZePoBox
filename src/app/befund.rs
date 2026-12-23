@@ -181,6 +181,52 @@ async fn b39_nachgeholtes_ausschalten_wartet_auf_die_pruefung() {
     assert!(p.app.shutdown_later.is_none() && !p.app.aus_nach_update_datei().exists(), "nach der Prüfung nicht ausgeschaltet");
 }
 
+/// BUG-13: Ohne Tageslimit lehnt die Box „+15 min“ ab, statt Erfolg zu melden und nichts zu ändern
+#[tokio::test]
+async fn b13_bonus_ohne_tageslimit_abgelehnt() {
+    let mut p = play("b13b", SearchConfig::default());
+    p.app.playtime.rules.limit.enabled = false;
+    assert!(p.app.playtime_cmd(PlaytimeCmd::Bonus(15)).await.is_err(), "Bonus ohne Tageslimit gilt als Erfolg");
+    assert_eq!(p.app.playtime.saved.bonus_minutes, 0);
+    p.app.playtime.rules.limit.enabled = true;
+    assert!(p.app.playtime_cmd(PlaytimeCmd::Bonus(15)).await.is_ok());
+    assert_eq!(p.app.playtime.saved.bonus_minutes, 15);
+}
+
+/// BUG-31: Protokolle lassen sich herunterladen und weitergeben. Kein Aufruf von log:: darf den Namen eines WLANs
+/// oder ein Passwort einsetzen (Wache über den ganzen Quelltext)
+#[test]
+fn b31_kein_wlan_name_und_kein_passwort_im_protokoll() {
+    fn dateien(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                dateien(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let mut alle = vec![];
+    dateien(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut alle);
+    assert!(alle.len() > 20);
+    let mut funde = vec![];
+    for datei in alle {
+        let text = std::fs::read_to_string(&datei).unwrap();
+        let mut rest = text.as_str();
+        while let Some(i) = rest.find("log::") {
+            rest = &rest[i..];
+            let ende = rest.find(");").unwrap_or(rest.len());
+            let aufruf = rest[..ende].to_lowercase();
+            if ["ssid", "psk", "password", "passwort_text"].iter().any(|w| aufruf.contains(w)) {
+                funde.push(format!("{}: {}", datei.display(), &rest[..ende.min(120)]));
+            }
+            rest = &rest[5..];
+        }
+    }
+    assert!(funde.is_empty(), "WLAN-Name oder Passwort im Protokoll: {funde:#?}");
+}
+
 #[test]
 fn b10_langer_feed_behaelt_die_neueste() {
     let item = |n: u32| format!("<item><title>F{n}</title><guid>{n}</guid><pubDate>{}</pubDate><enclosure url=\"https://f.example/{n}.mp3\" type=\"audio/mpeg\" length=\"1\"/></item>",

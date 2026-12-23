@@ -1,0 +1,342 @@
+// Browser-Test: behobene Fehler der Eltern-Seite (Fehlerbericht und Nachtest, BUG-xx). Jeder Fehler soll nur
+// einmal vorkommen: Jede Prüfung beschreibt das richtige Verhalten und scheitert, wenn der Fehler wiederkommt.
+//
+// Läuft wie eltern.mjs gegen eine frische Box ohne Display mit erfundenen Daten (tests/e2e/lauf.sh), in GitHub
+// Actions bei jedem Build. Umgebung: BASE, LOGIN, BROWSER (siehe eltern.mjs).
+
+import { readFileSync } from 'node:fs'
+import { chromium } from 'playwright'
+
+const BASE = process.env.BASE || 'http://localhost:8099'
+const LOGIN = process.env.LOGIN || ''
+const fehler = []
+let bestanden = 0
+
+const appJs = readFileSync(process.env.APP_JS || new URL('../../web/app.js', import.meta.url), 'utf8')
+const block = appJs.slice(appJs.indexOf('const PAGES = {'), appJs.indexOf('\n}\n', appJs.indexOf('const PAGES = {')))
+const seiten = [...block.matchAll(/^ {2}([a-z]+): \{/gm)].map((m) => m[1]).filter((s) => s !== 'einrichten')
+
+const browser = await chromium.launch(process.env.BROWSER ? { channel: process.env.BROWSER } : {})
+const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'de-DE' })
+const page = await ctx.newPage()
+// (Bilder fremder Server gibt es hier nicht: der Test hängt nicht am Internet)
+const PUNKT = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+const HIER = new URL(BASE).hostname
+await ctx.route((u) => u.protocol.startsWith('http') && u.hostname !== HIER, (r) => (r.request().resourceType() === 'image' ? r.fulfill({ contentType: 'image/png', body: PUNKT }) : r.abort()))
+page.on('pageerror', (e) => fehler.push(`JavaScript-Fehler: ${e.message}`))
+
+const warte = (ms) => page.waitForTimeout(ms)
+const text = async (s = '#content') => (await page.locator(s).innerText({ timeout: 3000 }).catch(() => '')) || ''
+const toasts = async () => {
+  for (let i = 0; i < 30; i++) {
+    const t = (await page.locator('.toast').allInnerTexts()).join(' | ')
+    if (t) return t
+    await warte(100)
+  }
+  return ''
+}
+const geh = async (id, ms = 900) => {
+  await page.evaluate((s) => (location.hash = `#/${s}`), id)
+  await warte(ms)
+}
+const api = (pfad, o) =>
+  page.evaluate(
+    async ([pfad, o]) => {
+      const csrf = (await (await fetch('/api/session')).json()).csrf || ''
+      const r = await fetch(pfad, { method: o?.method || 'GET', headers: { 'content-type': 'application/json', 'X-CSRF': csrf }, body: o?.body ? JSON.stringify(o.body) : undefined })
+      const t = await r.text()
+      try {
+        return { s: r.status, b: JSON.parse(t) }
+      } catch {
+        return { s: r.status, b: t.slice(0, 200) }
+      }
+    },
+    [pfad, o],
+  )
+// Wie oft die Startseite in `ms` nach dem Stand fragt (friert sie ein, fragt sie nicht mehr)
+const abfragen = async (ms) => {
+  let n = 0
+  const zaehle = (r) => {
+    if (/\/api\/state/.test(r.url())) n++
+  }
+  page.on('request', zaehle)
+  await warte(ms)
+  page.off('request', zaehle)
+  return n
+}
+const radioSpielen = async () => {
+  const items = (await api('/api/media')).b.items
+  await api('/api/control', { method: 'POST', body: { action: 'play', id: items.find((i) => i.source.kind === 'radio').id } })
+}
+const tageslimit = async (an) => (await api('/api/playtime', { method: 'PUT', body: { limit: { enabled: an } } })).s
+
+async function fall(name, f) {
+  try {
+    const [gut, info] = await f()
+    if (gut) bestanden++
+    else fehler.push(`${name}: ${info ?? ''}`)
+  } catch (e) {
+    fehler.push(`${name}: Abbruch ${e.message.split('\n')[0]}`)
+  }
+  await page.keyboard.press('Escape').catch(() => {})
+  await warte(200)
+}
+
+try {
+  await page.goto(`${BASE}/${LOGIN}`)
+  await page.waitForSelector('#tabbar .tab', { timeout: 10000 })
+  await warte(900)
+  await api('/api/setup/done', { method: 'POST' })
+  await geh('start', 1200)
+
+  await fall('BUG-13 +15 min ohne Tageslimit: kein Knopf, die Box lehnt ab', async () => {
+    await tageslimit(false)
+    await geh('bibliothek', 300)
+    await geh('start', 1500)
+    const da = await page.locator('#q-bonus').count()
+    const r = await api('/api/playtime/action', { method: 'POST', body: { action: 'bonus', minutes: 15 } })
+    return [da === 0 && r.s >= 400, `Knopf da: ${da}, Antwort ${r.s}`]
+  })
+
+  await fall('BUG-12 Startseite fragt nach dem Lautstärkeregler weiter nach', async () => {
+    await radioSpielen()
+    await geh('bibliothek', 300)
+    await geh('start', 3000)
+    if (!(await page.locator('#vol').count())) return [false, 'kein Regler sichtbar']
+    await page.locator('#vol').click()
+    await warte(600)
+    const n = await abfragen(7000)
+    return [n > 0, `Abfragen danach: ${n}`]
+  })
+
+  await fall('BUG-35 Regler nur antippen: Startseite fragt weiter nach', async () => {
+    await geh('bibliothek', 300)
+    await geh('start', 2500)
+    const b = await page.locator('#vol').evaluate((e) => {
+      e.scrollIntoView({ block: 'center' })
+      const r = e.getBoundingClientRect()
+      return { x: r.x, y: r.y + r.height / 2, w: r.width, v: Number(e.value), m: Number(e.max) || 100 }
+    })
+    // (genau auf den Knopf des Reglers: der Wert ändert sich nicht)
+    const x = b.x + 10 + (b.w - 20) * (b.v / b.m)
+    await page.mouse.move(x, b.y)
+    await page.mouse.down()
+    await warte(150)
+    await page.mouse.up()
+    await warte(500)
+    const n = await abfragen(9000)
+    return [n > 0, `Abfragen danach: ${n}`]
+  })
+
+  await fall('BUG-35 Berührung abgebrochen (Wischen): Startseite fragt weiter nach', async () => {
+    await geh('bibliothek', 300)
+    await geh('start', 2500)
+    await page.evaluate(() => {
+      const v = document.querySelector('#vol')
+      v.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      v.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true }))
+    })
+    const n = await abfragen(7500)
+    return [n > 0, `Abfragen danach: ${n}`]
+  })
+
+  await fall('BUG-14 „Abspielen“ während „Ruhe sofort“ meldet nicht „Läuft auf der Box“', async () => {
+    await api('/api/playtime/action', { method: 'POST', body: { action: 'quiet', minutes: 5 } })
+    await geh('bibliothek')
+    await page.locator('#lib-list [data-group], #lib-list [data-entry]', { hasText: 'Ivo' }).first().click()
+    await warte(500)
+    const knopf = page.locator('#sheet button', { hasText: 'Abspielen' })
+    if (!(await knopf.count())) return [false, 'kein Abspielen-Knopf']
+    await knopf.first().click()
+    await warte(900)
+    const t = await toasts()
+    await api('/api/playtime/action', { method: 'POST', body: { action: 'clear' } })
+    return [t && !/Läuft/.test(t), `Meldung „${t}“`]
+  })
+
+  await fall('BUG-07 Leeres Minutenfeld sperrt nicht den ganzen Tag', async () => {
+    await tageslimit(true)
+    await geh('start', 300)
+    await geh('spielzeit', 1200)
+    const vorher = (await api('/api/playtime')).b.rules.limit.minutes[2]
+    await page.locator('[data-day="2"]').click()
+    await page.fill('#day-min', '')
+    await page.click('#sheet [data-ok]')
+    await warte(1500)
+    const nachher = (await api('/api/playtime')).b.rules.limit.minutes[2]
+    return [nachher !== 0 && nachher === vorher, `vorher ${vorher}, nachher ${nachher}`]
+  })
+
+  await fall('BUG-07 Negative Minuten werden nicht still zu 0', async () => {
+    await geh('start', 300)
+    await geh('spielzeit', 1200)
+    await page.locator('[data-day="3"]').click()
+    await page.fill('#day-min', '-30')
+    await page.click('#sheet [data-ok]')
+    await warte(1200)
+    const r = (await api('/api/playtime')).b.rules.limit.minutes[3]
+    return [r !== 0, `-30 → ${r}`]
+  })
+
+  await fall('BUG-15 Zwei Handys: Einstellungen überschreiben sich nicht', async () => {
+    const a = (await api('/api/settings')).b
+    const p2 = await ctx.newPage()
+    await p2.goto(`${BASE}/#/lautstaerke`)
+    await p2.waitForSelector('#vol-fixed', { state: 'attached', timeout: 8000 })
+    await api('/api/settings', { method: 'PUT', body: { idle_off_minutes: 45, display: { auto_read: !a.display.auto_read } } })
+    await p2.evaluate(() => document.querySelector('#vol-fixed').click())
+    await warte(1200)
+    await p2.close()
+    const r = (await api('/api/settings')).b
+    return [r.idle_off_minutes === 45 && r.display.auto_read !== a.display.auto_read && r.volume_fixed_start !== a.volume_fixed_start, `Abschaltzeit ${r.idle_off_minutes}, Vorlesen ${r.display.auto_read}, fester Start ${r.volume_fixed_start}`]
+  })
+
+  await fall('BUG-15 Zwei Handys: verschiedene Tage der Spielzeit', async () => {
+    const p2 = await ctx.newPage()
+    await p2.goto(`${BASE}/#/spielzeit`)
+    await p2.waitForSelector('[data-day="4"]', { timeout: 8000 })
+    await api('/api/playtime', { method: 'PUT', body: { limit: { minutes: { 1: 33 } } } })
+    await p2.locator('[data-day="4"]').click()
+    await p2.fill('#day-min', '44')
+    await p2.click('#sheet [data-ok]')
+    await warte(1500)
+    await p2.close()
+    const r = (await api('/api/playtime')).b.rules.limit.minutes
+    return [r[1] === 33 && r[4] === 44, `Di=33 und Fr=44 erwartet: ${JSON.stringify(r)}`]
+  })
+
+  await fall('BUG-15 Zwei Handys: Such-Einstellungen bleiben beide', async () => {
+    await api('/api/suche/settings', { method: 'POST', body: { playlists_per_day: 3 } })
+    const r = await api('/api/suche/settings', { method: 'POST', body: { background_seconds: 45 } })
+    const x = r.b.settings || {}
+    return [x.playlists_per_day === 3 && x.background_seconds === 45, `${r.s}: ${x.playlists_per_day}, ${x.background_seconds}`]
+  })
+
+  await fall('BUG-15 Kaputte Einstellungen werden abgelehnt, nichts ändert sich', async () => {
+    const vorher = JSON.stringify((await api('/api/settings')).b)
+    const antworten = []
+    for (const b of [{ volume_max: 'laut' }, [], { display: 5 }, { volume_max: null }]) antworten.push((await api('/api/settings', { method: 'PUT', body: b })).s)
+    const nachher = JSON.stringify((await api('/api/settings')).b)
+    return [antworten.every((s) => s >= 400) && vorher === nachher, `Antworten ${antworten}, unverändert ${vorher === nachher}`]
+  })
+
+  await fall('BUG-32 Uhrzeit „+1:+2“ wird abgelehnt', async () => {
+    const r = await api('/api/playtime', { method: 'PUT', body: { quiet: { schedule: { 0: [{ from: '+1:+2', to: '07:00', label: 'x' }] } } } })
+    return [r.s >= 400, `Antwort ${r.s}`]
+  })
+
+  await fall('BUG-27 „Link kopieren“ bei Spotify geht auch über http', async () => {
+    await geh('spotify', 1500)
+    if (await page.locator('#newkey').count()) await page.click('#newkey')
+    await warte(400)
+    if (!(await page.locator('#copy').count())) return [false, 'kein Knopf „Link kopieren“']
+    // (über http gibt es navigator.clipboard nicht)
+    const kopiert = await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+      window.__kopiert = ''
+      document.addEventListener('copy', () => (window.__kopiert = String(document.activeElement?.value || getSelection())))
+      document.querySelector('#copy').click()
+      return new Promise((r) => setTimeout(() => r(window.__kopiert), 400))
+    })
+    return [/developer\.spotify/.test(kopiert), `kopiert „${kopiert}“, Meldung „${await toasts()}“`]
+  })
+
+  await fall('BUG-26 „Zurück“ auf einer direkt geöffneten Seite bleibt in der Eltern-Seite', async () => {
+    const p2 = await ctx.newPage()
+    await p2.goto('about:blank')
+    await p2.goto(`${BASE}/#/wlan`)
+    await p2.waitForTimeout(1500)
+    await p2.locator('#back').click()
+    await p2.waitForTimeout(900)
+    const u = p2.url()
+    await p2.close()
+    return [u.startsWith(BASE), `Adresse danach: ${u}`]
+  })
+
+  await fall('BUG-26 „Zurück“ nach einem Schritt und Neuladen führt einen Schritt zurück', async () => {
+    const p2 = await ctx.newPage()
+    await p2.goto('about:blank')
+    await p2.goto(`${BASE}/#/einstellungen`)
+    await p2.waitForTimeout(1500)
+    await p2.evaluate(() => [...document.querySelectorAll('#content a,#content button,#content [data-go]')].find((e) => /WLAN/.test(e.innerText)).click())
+    await p2.waitForTimeout(1200)
+    await p2.reload()
+    await p2.waitForTimeout(1800)
+    await p2.locator('#back').click()
+    await p2.waitForTimeout(900)
+    const u = p2.url()
+    await p2.close()
+    return [u.endsWith('#/einstellungen'), `Adresse danach: ${u.replace(BASE, '')}`]
+  })
+
+  await fall('BUG-20 Hell/Dunkel verwirft keine Eingaben', async () => {
+    await geh('texte', 1200)
+    const feld = page.locator('#content input[data-dt], #content textarea').first()
+    await feld.fill('Mein Text')
+    const vorher = await feld.inputValue()
+    const thema = await page.evaluate(() => document.documentElement.dataset.theme)
+    await page.click('#theme-btn')
+    await warte(700)
+    const nachher = await page.locator('#content input[data-dt], #content textarea').first().inputValue()
+    const neu = await page.evaluate(() => document.documentElement.dataset.theme)
+    await page.click('#theme-btn')
+    return [vorher === nachher && thema !== neu, `vorher „${vorher}“, nachher „${nachher}“, Thema ${thema}→${neu}`]
+  })
+
+  await fall('BUG-21 Update-Seite lädt erst neu, wenn eine andere Version läuft', async () => {
+    // (GitHub und das Update selbst sind hier nachgestellt)
+    const stand = { installed: 'aaaaaaa', result: '', result_time: 0 }
+    const info = { installed: 'aaaaaaa', installed_date: '2026-12-20T10:00:00Z', installed_from: { kanal: 'dev', name: '' }, channel: 'dev', only_stable: false, latest: 'bbbbbbb', latest_name: '', published: '2026-12-23T10:00:00Z', available: true, testmodus: false, reachable: true, broken: false, broken_version: '', channels: [{ kanal: 'dev', version: 'bbbbbbb', name: '', datum: '2026-12-23T10:00:00Z' }], result: '', result_time: 0 }
+    await page.route('**/api/update**', (r) => {
+      if (r.request().method() === 'POST') return r.fulfill({ json: { ok: true } })
+      return r.fulfill({ json: new URL(r.request().url()).searchParams.has('stand') ? stand : info })
+    })
+    try {
+      await geh('updates', 1500)
+      await page.locator('[data-kanal="dev"]').click()
+      await page.click('#c-yes')
+      await page.evaluate(() => (window.__nochDa = true))
+      // die alte Version antwortet noch: nicht neu laden
+      await warte(16000)
+      const zuFrueh = !(await page.evaluate(() => window.__nochDa === true))
+      // die neue läuft: jetzt neu laden
+      stand.installed = 'bbbbbbb'
+      await warte(7000)
+      const neuGeladen = !(await page.evaluate(() => window.__nochDa === true))
+      return [!zuFrueh && neuGeladen, `zu früh neu geladen: ${zuFrueh}, danach neu geladen: ${neuGeladen}`]
+    } finally {
+      await page.unroute('**/api/update**')
+    }
+  })
+
+  await fall('BUG-34 Keine Seite lässt sich seitlich schieben (390 und 320 px)', async () => {
+    const breit = []
+    for (const b of [390, 320]) {
+      await page.setViewportSize({ width: b, height: 700 })
+      for (const id of seiten) {
+        await geh(id, 300)
+        await page.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => {})
+        await warte(300)
+        const ueber = await page.evaluate(() => {
+          const e = document.scrollingElement
+          const c = document.querySelector('#content')
+          return Math.max(e.scrollWidth - e.clientWidth, c ? c.scrollWidth - c.clientWidth : 0)
+        })
+        if (ueber > 1) breit.push(`${id}@${b}px +${ueber}`)
+      }
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    return [breit.length === 0, breit.join(', ')]
+  })
+} catch (e) {
+  fehler.push(`Abbruch: ${e.message}`)
+} finally {
+  await browser.close()
+}
+
+console.log(`Behobene Fehler: ${bestanden} Prüfungen bestanden, ${fehler.length} Fehler`)
+for (const f of fehler) console.log(`  FEHLER  ${f}`)
+if (fehler.length) {
+  if (process.env.GITHUB_ACTIONS) console.log(`::error title=Behobene Fehler::${fehler.join(' / ').slice(0, 900)}`)
+  process.exit(1)
+}

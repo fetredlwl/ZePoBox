@@ -2240,6 +2240,28 @@ mod tests {
         });
     }
 
+    /// BUG-30: Backup nur zum Teil eingespielt (die Bibliothek ist schon ersetzt, die Einstellungen nicht): Die Box
+    /// lädt trotzdem neu und die Seite erfährt es
+    #[tokio::test]
+    async fn halbes_backup_laedt_trotzdem_neu() {
+        let mut b = test_box("halbes-backup");
+        let (session, csrf) = log_in(&b);
+        let (_, _, backup) = send(&b, req("GET", "/api/backup", Some(&session), None, None)).await;
+        assert!(backup.contains("zepobox-backup-1"));
+        // (die Einstellungen lassen sich nicht schreiben: ein Ordner an ihrer Stelle)
+        let einstellungen = b.web.config.parent_settings_file();
+        let _ = std::fs::remove_file(&einstellungen);
+        std::fs::create_dir_all(&einstellungen).unwrap();
+        while b.remote.try_recv().is_ok() {}
+        let (status, _, text) = send(&b, req("POST", "/api/restore", Some(&session), Some(&csrf), Some(&backup))).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        let mut neu_geladen = false;
+        while let Ok(r) = b.remote.try_recv() {
+            neu_geladen |= matches!(r, Remote::Reload);
+        }
+        assert!(neu_geladen, "Bibliothek ersetzt, aber die Box lädt nicht neu");
+    }
+
     /// Angemeldet: Sitzung und CSRF-Token
     fn log_in(b: &Box_) -> (String, String) {
         let session = b.auth.redeem(&b.auth.magic_link()).unwrap();
