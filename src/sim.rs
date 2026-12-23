@@ -1,12 +1,50 @@
 //! Ersatz-Abspieler zum Entwickeln am PC: tut so, als ob er spielt (kein Ton, keine Daten von Spotify).
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::mpv::MpvHandle;
 use crate::player::{EngineEvent, EngineKind, Events, MpvCmd, NowPlaying, SpotifyCmd, SpotifyState, Status};
 use crate::soloist::SpotifyHandle;
+
+/// Wäre der Ersatz-Abspieler gerade zu hören? (fragt der Selbsttest, src/poweruser/hoeren.rs)
+static LAUT_SPOTIFY: AtomicBool = AtomicBool::new(false);
+static LAUT_MPV: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "poweruser")]
+pub fn hoerbar() -> bool {
+    LAUT_SPOTIFY.load(Ordering::Relaxed) || LAUT_MPV.load(Ordering::Relaxed)
+}
+
+/// Eingebaute Fehler, wie sie auf einer echten Box vorkamen: Der Selbsttest muss sie finden (tests/e2e/gegenprobe.sh).
+/// Umgebung ZEPOBOX_SIM_FEHLER: vorspulen, langsam, falscher_titel, reihenfolge, schlaf
+fn fehler(wort: &str) -> bool {
+    static F: OnceLock<String> = OnceLock::new();
+    F.get_or_init(|| std::env::var("ZEPOBOX_SIM_FEHLER").unwrap_or_default()) == wort
+}
+
+/// Fehler „schlaf“: Nach kurzer Stille bleibt der Ausgang stumm, bis ein Podcast ihn weckt
+static STILL_SEIT: Mutex<Option<Instant>> = Mutex::new(None);
+static EINGESCHLAFEN: AtomicBool = AtomicBool::new(false);
+
+fn ausgang_stumm(spielt: bool, podcast: bool) -> bool {
+    if !fehler("schlaf") {
+        return false;
+    }
+    let mut seit = STILL_SEIT.lock().unwrap_or_else(|e| e.into_inner());
+    if !spielt {
+        seit.get_or_insert_with(Instant::now);
+    } else if seit.take().is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
+        EINGESCHLAFEN.store(true, Ordering::Relaxed);
+    }
+    if spielt && podcast {
+        EINGESCHLAFEN.store(false, Ordering::Relaxed);
+    }
+    EINGESCHLAFEN.load(Ordering::Relaxed)
+}
 
 /// So lange dauert ein erfundener Spotify-Titel, so viele hat ein erfundenes Album
 const SIM_TRACK_MS: u64 = 3 * 60_000;
@@ -17,6 +55,9 @@ pub fn spawn_spotify(events: Events) -> SpotifyHandle {
     tokio::spawn(async move {
         let _ = events.send(EngineEvent::Spotify(SpotifyState::Ready));
         let mut now = NowPlaying::default();
+        // (nur für die eingebauten Fehler: spult bis dann stumm vor; danach blieb der Ton aus)
+        let mut spult: Option<Instant> = None;
+        let mut stumm = false;
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             let before = now.clone();
@@ -24,6 +65,10 @@ pub fn spawn_spotify(events: Events) -> SpotifyHandle {
                 cmd = rx.recv() => match cmd {
                     None => return,
                     Some(SpotifyCmd::Play { uri: _, track, position_ms, shuffle: _ }) => {
+                        if fehler("vorspulen") {
+                            stumm = track == 0 && spult.is_some_and(|b| Instant::now() < b);
+                            spult = (track > 0).then(|| Instant::now() + Duration::from_secs(2));
+                        }
                         let track = track.min(SIM_TRACKS - 1);
                         now = NowPlaying {
                             status: Status::Playing,
@@ -43,9 +88,16 @@ pub fn spawn_spotify(events: Events) -> SpotifyHandle {
                     Some(SpotifyCmd::Seek(ms)) => now.position_ms = ms.min(now.duration_ms),
                     Some(SpotifyCmd::Shuffle(on)) => log::info!("Zufall: {on} (Ersatz)"),
                     Some(SpotifyCmd::Track(n)) => {
-                        now.track_index = Some(n.min(SIM_TRACKS - 1));
+                        let zurueck = now.track_index.is_some_and(|bei| n < bei);
+                        now.track_index = Some(if fehler("falscher_titel") { n + 1 } else { n }.min(SIM_TRACKS - 1));
                         step(&mut now, 0);
                         now.status = Status::Playing;
+                        if fehler("vorspulen") || fehler("langsam") {
+                            spult = Some(Instant::now() + Duration::from_secs(if fehler("langsam") { 7 } else { 2 }));
+                        }
+                        if fehler("reihenfolge") && !zurueck {
+                            now.tracks[..n as usize].reverse();
+                        }
                     }
                     Some(_) => {}
                 },
@@ -62,6 +114,14 @@ pub fn spawn_spotify(events: Events) -> SpotifyHandle {
                         }
                     }
                 }
+            }
+            if spult.is_some_and(|b| Instant::now() >= b) {
+                spult = None;
+            }
+            let spielt = now.status == Status::Playing;
+            LAUT_SPOTIFY.store(spielt && spult.is_none() && !stumm && !ausgang_stumm(true, false), Ordering::Relaxed);
+            if !spielt && !LAUT_MPV.load(Ordering::Relaxed) {
+                ausgang_stumm(false, false);
             }
             if now != before {
                 let _ = events.send(EngineEvent::Now(EngineKind::Spotify, now.clone()));
@@ -120,6 +180,8 @@ pub fn spawn_mpv(events: Events) -> MpvHandle {
                     }
                 }
             }
+            let spielt = now.status == Status::Playing;
+            LAUT_MPV.store(spielt && !ausgang_stumm(true, now.duration_ms > 0), Ordering::Relaxed);
             if now != before {
                 let _ = events.send(EngineEvent::Now(EngineKind::Mpv, now.clone()));
             }

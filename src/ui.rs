@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{AppWindow, BtRow, Key, KeyRow, NetRow, Opt, StageItem, T, TrackRow};
@@ -729,6 +729,20 @@ fn gleiche_liste(liste: Liste, alt: &ModelRc<StageItem>, neu: &[StageData]) -> b
     true
 }
 
+/// Titelliste auffrischen, ohne die Zeilen neu anzulegen: Beim Spielen kommt das jede Sekunde, und liegt gerade ein
+/// Finger auf einer Zeile, ginge sein Tippen sonst verloren. Zurück kommt sie nur, wenn es eine andere Liste ist.
+fn zeilen_angleichen(alt: &ModelRc<TrackRow>, neu: Vec<TrackRow>) -> Option<Vec<TrackRow>> {
+    if alt.row_count() != neu.len() {
+        return Some(neu);
+    }
+    for (i, z) in neu.into_iter().enumerate() {
+        if alt.row_data(i).as_ref() != Some(&z) {
+            alt.set_row_data(i, z);
+        }
+    }
+    None
+}
+
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(items)))
 }
@@ -884,13 +898,10 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
                 Some(true) => 2,
             });
             let current = n.track_index;
-            w.set_tracks(model(
-                n.tracks
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, name)| TrackRow { name: name.into(), current: i == current })
-                    .collect(),
-            ));
+            let zeilen: Vec<TrackRow> = n.tracks.into_iter().enumerate().map(|(i, name)| TrackRow { name: name.into(), current: i == current }).collect();
+            if let Some(neu) = zeilen_angleichen(&w.get_tracks(), zeilen) {
+                w.set_tracks(model(neu));
+            }
             w.set_track_index(current as i32);
             if neu {
                 bilder_nachladen(w);
@@ -1269,5 +1280,23 @@ mod keyboard_tests {
         assert_eq!(next_shift_mode(1), 3);
         assert_eq!(next_shift_mode(3), 0);
         assert_eq!(next_shift_mode(2), 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titelzeilen_bleiben_stehen() {
+        let zeilen = |namen: &[&str], laeuft: usize| namen.iter().enumerate().map(|(i, n)| TrackRow { name: (*n).into(), current: i == laeuft }).collect::<Vec<_>>();
+        let da = model(zeilen(&["Eins", "Zwei", "Drei"], 0));
+        // der nächste Titel läuft: dieselbe Liste, nur zwei Zeilen anders
+        assert!(zeilen_angleichen(&da, zeilen(&["Eins", "Zwei", "Drei"], 1)).is_none());
+        assert_eq!(da.iter().map(|z| z.current).collect::<Vec<_>>(), [false, true, false]);
+        // anderes Album
+        assert!(zeilen_angleichen(&da, zeilen(&["A", "B", "C"], 0)).is_none());
+        assert_eq!(da.row_data(2).unwrap().name, "C");
+        assert_eq!(zeilen_angleichen(&da, zeilen(&["A"], 0)).unwrap().len(), 1);
     }
 }

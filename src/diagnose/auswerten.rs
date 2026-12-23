@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use age::secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 
-use super::ereignis::{Befund, Ereignis, Inhalt, Kopf, Sicher, SignalStufe, Test, TestErgebnis, Ursache, Zeile, Zustand, kopf_version, panik_datei};
+use super::ereignis::{Befund, Ereignis, Inhalt, Kopf, Sicher, SignalStufe, Test, TestErgebnis, TonErgebnis, TonSchritt, Ursache, Zeile, Zustand, kopf_version, panik_datei};
 use super::muster;
 
 /// Neues Schlüsselpaar: privater Schlüssel mit Passwort in `pfad`, öffentlicher auf den Bildschirm
@@ -223,6 +223,9 @@ fn poweruser(berichte: &[Bericht]) -> String {
     }
     let mut tests: BTreeMap<Test, Zahl> = BTreeMap::new();
     let mut runden = 0;
+    // je Schritt: was kam heraus, wie laut, wie lange bis zum Ton
+    type Ton = (BTreeMap<TonErgebnis, usize>, Vec<i8>, Vec<u64>);
+    let mut ton: BTreeMap<TonSchritt, Ton> = BTreeMap::new();
     for b in berichte {
         let mut versionen: HashMap<u32, String> = HashMap::new();
         let mut beginn: HashMap<u32, usize> = HashMap::new();
@@ -232,6 +235,13 @@ fn poweruser(berichte: &[Bericht]) -> String {
                     versionen.insert(z.lauf, k.version.clone());
                 }
                 Inhalt::Ereignis(Ereignis::TestRunde { .. }) => runden += 1,
+                Inhalt::Ereignis(Ereignis::TestTon { schritt, ergebnis, pegel_db, bis_ton_ms }) => {
+                    let t = ton.entry(*schritt).or_default();
+                    *t.0.entry(*ergebnis).or_default() += 1;
+                    // (der Pegel zählt nur, wo es zu hören war: Er zeigt, wie nah die Grenze ist)
+                    t.1.extend(pegel_db.filter(|_| *ergebnis == TonErgebnis::Hoerbar));
+                    t.2.extend(*bis_ton_ms);
+                }
                 Inhalt::Ereignis(Ereignis::TestStart { .. }) => {
                     beginn.insert(z.lauf, n);
                 }
@@ -280,6 +290,21 @@ fn poweruser(berichte: &[Bericht]) -> String {
     for (t, z) in &liste {
         let stellen = z.stellen.iter().map(|((v, zeile), n)| format!("{v}:{zeile} ({n})")).collect::<Vec<_>>().join(", ");
         let _ = writeln!(o, "| {} | {} | {} | {} | {} | {} | {stellen} |", name(*t), z.ok, z.fehler, z.wackelig, z.abgebrochen, z.uebersprungen);
+    }
+    if !ton.is_empty() {
+        let _ = writeln!(o, "\n### Kam Ton?\n\nGemessen am **digitalen Ausgang** der Box. Ob Verstärker und Lautsprecher tönen, kann sie nicht hören.\n");
+        let _ = writeln!(o, "| Schritt | Ergebnis | leisester Pegel | bis zum Ton: kürzeste / mittlere / längste Zeit |\n|---|---|---:|---|");
+        for (schritt, (ergebnisse, pegel, zeiten)) in &mut ton {
+            let ergebnisse = ergebnisse.iter().map(|(e, n)| format!("{n}× {}", name(e))).collect::<Vec<_>>().join(", ");
+            let pegel = pegel.iter().min().map_or_else(|| "–".into(), |p| format!("{p} dB"));
+            zeiten.sort_unstable();
+            let s = |ms: u64| format!("{:.1}", ms as f64 / 1000.0);
+            let zeit = match zeiten.as_slice() {
+                [] => "–".into(),
+                z => format!("{} / {} / {} s ({}-mal)", s(z[0]), s(z[z.len() / 2]), s(z[z.len() - 1]), z.len()),
+            };
+            let _ = writeln!(o, "| {} | {ergebnisse} | {pegel} | {zeit} |", name(schritt));
+        }
     }
     let _ = writeln!(o);
     for (t, z) in liste.iter().filter(|(_, z)| schlecht(z) > 0).take(12) {
@@ -603,6 +628,9 @@ mod tests {
             r#"{"lauf":4,"t":0,"art":"kopf","v":3,"version":"c392d72","board":"pi3","display":"ws-43","mupihat":true,"poweruser":true}"#,
             r#"{"lauf":4,"t":1000,"art":"ereignis","e":"TEST_START","test":"radio_spielt"}"#,
             r#"{"lauf":4,"t":2000,"art":"ereignis","e":"MPV_ENDE","code":2}"#,
+            r#"{"lauf":4,"t":30000,"art":"ereignis","e":"TEST_TON","schritt":"spielt","ergebnis":"still","pegel_db":-91}"#,
+            r#"{"lauf":4,"t":30100,"art":"ereignis","e":"TEST_TON","schritt":"titel3","ergebnis":"hoerbar","pegel_db":-20,"bis_ton_ms":900}"#,
+            r#"{"lauf":4,"t":30200,"art":"ereignis","e":"TEST_TON","schritt":"titel3","ergebnis":"hoerbar","pegel_db":-31,"bis_ton_ms":16200}"#,
             r#"{"lauf":4,"t":31000,"art":"ereignis","e":"TEST","test":"radio_spielt","ergebnis":"fehler","zeile":210,"ms":30000}"#,
             r#"{"lauf":4,"t":32000,"art":"ereignis","e":"TEST","test":"reiter","ergebnis":"ok","ms":900}"#,
             r#"{"lauf":4,"t":33000,"art":"ereignis","e":"TEST_START","test":"toben"}"#,
@@ -615,6 +643,9 @@ mod tests {
         assert!(o.contains("**2 mit Fehlern, 0 wackelig**"), "{o}");
         assert!(o.contains("| radio_spielt | 0 | 1 | 0 | 0 | 0 | c392d72:210 (1) |"));
         assert!(o.contains("+1.0 s  MPV_ENDE code=2"));
+        assert!(o.contains("| spielt | 1× still | – | – |"), "{o}");
+        assert!(o.contains("| titel3 | 2× hoerbar | -31 dB | 0.9 / 16.2 / 16.2 s (2-mal) |"), "{o}");
+        assert!(o.contains("**digitalen Ausgang**") && o.contains("TEST_TON ergebnis=still"));
         // der Absturz steht im Lauf davor
         assert!(o.contains("### toben – zuletzt: p.age · Lauf 4") && o.contains("PANIK datei=src/app.rs"));
         assert!(o.contains("c392d72 (Poweruser)"));
