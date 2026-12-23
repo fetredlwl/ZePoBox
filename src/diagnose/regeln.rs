@@ -21,6 +21,10 @@ const MERKEN: usize = 200;
 /// So oft muss ein Dienst in dieser Zeit versagen, damit es ein Befund ist (einmal kann immer etwas haken)
 const DIENST_ANZAHL: usize = 3;
 const DIENST_ZEIT_MS: u64 = 30 * 60_000;
+/// So lange nach dem Vermerk „beendet“ gehört das Ende von mpv und Soloist zum Ausschalten
+const AUSSCHALTEN_MS: u64 = 60_000;
+/// Damit beendet das System Programme beim Ausschalten (ein Absturz hat ein anderes Signal)
+const SIGTERM: i32 = 15;
 /// Gleicher Befund innerhalb dieser Zeit: nur zählen
 pub const WIEDERHOLT_MS: u64 = 60_000;
 
@@ -62,6 +66,8 @@ pub struct Beobachter {
     soloist_adresse: bool,
     neustart_gewollt: Option<u64>,
     war_angemeldet: bool,
+    /// Die Box schaltet aus oder startet neu (seit)
+    beendet: Option<u64>,
     spotify: SpotifyZ,
     /// Selbstheilung, deren Erfolg noch offen ist
     heilung: Option<(u64, Befund, Massnahme)>,
@@ -110,15 +116,20 @@ impl Beobachter {
             Ereignis::SoloistWsAdresse { .. } => self.soloist_adresse = true,
             Ereignis::SoloistKeineWsAdresse => self.melde(&mut r, Befund::SpotifyStartetNicht, None, t, z),
             Ereignis::SoloistNeustart { .. } => self.neustart_gewollt = Some(t),
+            Ereignis::AppEnde { .. } => {
+                self.beendet = Some(t);
+                self.ws_kandidat = None;
+            }
+            Ereignis::SoloistWsGetrennt { .. } if self.schaltet_aus(t) => {}
             Ereignis::SoloistWsGetrennt { .. } => self.ws_kandidat = Some(t),
-            Ereignis::SoloistEnde { code, .. } => {
+            Ereignis::SoloistEnde { code, signal, .. } => {
                 self.ws_kandidat = None;
                 let gewollt = self.neustart_gewollt.take().is_some_and(|g| t.saturating_sub(g) < 10_000);
                 let adresse = std::mem::take(&mut self.soloist_adresse);
                 if *code == Some(crate::soloist::EXIT_EXPIRED) {
                     self.melde(&mut r, Befund::SpotifyAbgelaufen, None, t, z);
-                } else if gewollt || *code == Some(0) {
-                    // (Neustart von uns gewollt oder sauber beendet)
+                } else if gewollt || *code == Some(0) || *signal == Some(SIGTERM) || self.schaltet_aus(t) {
+                    // (Neustart von uns gewollt, sauber beendet oder die Box schaltet aus)
                 } else if !adresse {
                     self.melde(&mut r, Befund::SpotifyStartetNicht, None, t, z);
                 } else {
@@ -156,6 +167,8 @@ impl Beobachter {
             Ereignis::SoloistLaden { ergebnis } if *ergebnis != super::ereignis::Laden::Ok => {
                 self.melde(&mut r, Befund::SpotifyErneuernFehler, None, t, z)
             }
+            // (beim Ausschalten beendet das System alle Programme: kein Absturz)
+            Ereignis::MpvEnde { signal, .. } if *signal == Some(SIGTERM) || self.schaltet_aus(t) => {}
             Ereignis::MpvEnde { .. } => {
                 let q = self.laeuft.map(|(_, q)| q).filter(|q| !q.spotify());
                 self.melde(&mut r, Befund::MpvAbsturz, q, t, z);
@@ -280,6 +293,10 @@ impl Beobachter {
             self.heilung_ergebnis(&mut r, t, false);
         }
         r
+    }
+
+    fn schaltet_aus(&self, t: u64) -> bool {
+        self.beendet.is_some_and(|t0| t.saturating_sub(t0) < AUSSCHALTEN_MS)
     }
 
     /// Gab es kurz vor `t` einen bekannten Grund für einen Stopp?
@@ -505,6 +522,29 @@ mod tests {
         b.ereignis(100, &Ereignis::SoloistWsAdresse { ms: 100 }, &z);
         b.ereignis(5_000, &Ereignis::SoloistNeustart { grund: crate::diagnose::ereignis::Neustart::NeuerSchluessel }, &z);
         assert!(b.ereignis(5_100, &Ereignis::SoloistEnde { code: None, signal: Some(9), laufzeit_s: 5 }, &z).befunde.is_empty());
+    }
+
+    #[test]
+    fn ausschalten_ist_kein_absturz() {
+        use crate::diagnose::ereignis::WsEnde;
+        // Beim Ausschalten beendet das System alle Programme: mpv und Soloist sind dann nicht abgestürzt
+        let z = z();
+        let mut b = Beobachter::default();
+        b.ereignis(0, &Ereignis::SoloistStart, &z);
+        b.ereignis(100, &Ereignis::SoloistWsAdresse { ms: 100 }, &z);
+        b.ereignis(5_000, &Ereignis::AppEnde { grund: Grund::Ausschalten }, &z);
+        b.ereignis(7_200, &Ereignis::SoloistWsGetrennt { wie: WsEnde::Fehler }, &z);
+        assert!(b.ereignis(7_300, &Ereignis::MpvEnde { code: None, signal: Some(15) }, &z).befunde.is_empty());
+        let r = b.ereignis(7_300, &Ereignis::SoloistEnde { code: None, signal: Some(9), laufzeit_s: 7 }, &z);
+        assert!(r.befunde.is_empty() && r.ereignisse.is_empty());
+        // Das System war schneller als unser eigener Vermerk: SIGTERM ist nie ein Absturz
+        let mut b = Beobachter::default();
+        assert!(b.ereignis(0, &Ereignis::MpvEnde { code: None, signal: Some(15) }, &z).befunde.is_empty());
+        // Ein echter Absturz bleibt einer, auch wenn das Ausschalten nicht geklappt hat und die Box weiterläuft
+        assert_eq!(befunde(&b.ereignis(0, &Ereignis::MpvEnde { code: None, signal: Some(11) }, &z)), [Befund::MpvAbsturz]);
+        let mut b = Beobachter::default();
+        b.ereignis(0, &Ereignis::AppEnde { grund: Grund::Ausschalten }, &z);
+        assert_eq!(befunde(&b.ereignis(120_000, &Ereignis::MpvEnde { code: Some(1), signal: None }, &z)), [Befund::MpvAbsturz]);
     }
 
     #[test]

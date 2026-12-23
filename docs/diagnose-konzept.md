@@ -160,7 +160,7 @@ Speichermangel). Im Protokoll steht dann nur „Code None“. Die Diagnose speic
 | Befund | Erkennung | Mögliche Ursachen (automatisch geprüft) | Selbstheilung |
 |---|---|---|---|
 | `SPOTIFY_STARTET_NICHT` | Soloist endet, bevor die WebSocket-Adresse da ist, oder 20 s keine Adresse | Exit-Code 10 → abgelaufen · Meldungs-Muster „Schlüssel“ → Schlüssel · kein Internet · Datei fehlt/kaputt | neu laden (abgelaufen/kaputt), sonst Neustart mit Wartezeit |
-| `SPOTIFY_ABSTURZ` | Soloist endet, während die Box läuft | Signal 9 + `oom_kill` gestiegen → **Speicher** · Signal 11 → Absturz in Soloist · Exit-Code ≠ 0 + Muster | Neustart; bei Speicher: Cover-Cache leeren, Befund „Speicher“ |
+| `SPOTIFY_ABSTURZ` | Soloist endet, während die Box läuft (nicht beim Ausschalten: `APP_ENDE` davor oder Signal 15; ebenso `MPV_ABSTURZ`) | Signal 9 + `oom_kill` gestiegen → **Speicher** · Signal 11 → Absturz in Soloist · Exit-Code ≠ 0 + Muster | Neustart; bei Speicher: Cover-Cache leeren, Befund „Speicher“ |
 | `SPOTIFY_WS_ABBRUCH` | WebSocket weg, Prozess lebt | Last/Speicher hoch · Soloist hängt (keine Antwort auf Ping) | neu verbinden (gibt es), nach 3 Fehlschlägen Soloist neu starten |
 | `SPOTIFY_NICHT_ANGEMELDET` | `auth_state logged_in=false` oder Meldung „authentic…“ | Kopplung verloren · Schlüssel widerrufen | Eltern-Hinweis „neu koppeln“ |
 | `SPOTIFY_BEFEHL_OHNE_ANTWORT` | `play` gesendet, nach 10 s kein `playback_state`/`track_changed` | Netz (DNS/Internet-Test) · Soloist hängt | Befehl einmal wiederholen, dann Soloist neu starten |
