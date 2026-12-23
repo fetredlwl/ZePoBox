@@ -101,13 +101,27 @@ if (-not $NurAuswerten) {
   }
 
   $basisUrl = "ftp://$Server/"
-  $liste = @(Invoke-Ftp @('--list-only', $basisUrl) | Where-Object { $_ -match '^[0-9]{8}-[0-9a-f]{24}\.age$' })
+  $unter = ''
+  $alle = @(Invoke-Ftp @('--list-only', $basisUrl) | Where-Object { $_ -and $_ -notin '.', '..' })
+  # (Sieht der Zugang den Ordner darüber, liegen die Berichte eine Ebene tiefer)
+  if ('eingang' -in $alle) {
+    Write-Host 'Der FTP-Zugang sieht mehr als den Ordner „eingang“: Berichte werden aus „eingang“ geholt.'
+    $unter = 'eingang/'
+    $basisUrl += $unter
+    $alle = @(Invoke-Ftp @('--list-only', $basisUrl) | Where-Object { $_ -and $_ -notin '.', '..' })
+  }
+  $liste = @($alle | Where-Object { $_ -match '^[0-9]{8}-[0-9a-f]{24}\.age$' })
+  # (nur die Anzahl, keine Namen: So fällt auf, wenn der Zugang in einem anderen Ordner landet)
+  $rest = @($alle | Where-Object { $_ -notin $liste -and $_ -notin '.htaccess', '.grenzen' })
+  if ($rest.Count) {
+    Write-Host "Übergangen: $($rest.Count) Einträge, die keine Berichte sind"
+  }
   Write-Host "$($liste.Count) neue Berichte"
   foreach ($datei in $liste) {
     $ziel = Join-Path $ablage $datei
     Invoke-Ftp @('--output', $ziel, "$basisUrl$datei")
     if ((Get-Item $ziel).Length -gt 0) {
-      Invoke-Ftp @('--quote', "DELE $datei", $basisUrl) | Out-Null
+      Invoke-Ftp @('--quote', "DELE $unter$datei", "ftp://$Server/") | Out-Null
     }
   }
 }
