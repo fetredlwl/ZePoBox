@@ -2,7 +2,7 @@
 //! Konzept: docs/poweruser-konzept.md
 //!
 //! - `finger.rs`      tippt am Display wie ein Kind: echte Berührungen an echten Stellen, kein Abkürzen
-//! - `eltern.rs`      bedient gleichzeitig die Eltern-Seite über dieselben Adressen wie ein Handy
+//! - `eltern.rs`      bedient gleichzeitig die Eltern-App über dieselben Adressen wie ein Handy
 //! - `pruefungen.rs`  die Tests
 //! - hier             wann getestet wird, Wiederholen, Ergebnis in die Diagnose
 //!
@@ -211,7 +211,7 @@ pub async fn laufen(config: Config, fenster: slint::Weak<AppWindow>, auth: Auth,
         let _ = getrandom::fill(&mut saat);
         let p = s.pruefer(&auth, u32::from_le_bytes(saat));
         if !p.eltern.anmelden().await {
-            log::warn!("Poweruser: Die Eltern-Seite antwortet nicht");
+            log::warn!("Poweruser: Die Eltern-App antwortet nicht");
             fehlschlaege += 1;
             if fehlschlaege == 1 {
                 s.melden(Test::SeitenLesen, TestErgebnis::Fehler, Some(line!()), 0);

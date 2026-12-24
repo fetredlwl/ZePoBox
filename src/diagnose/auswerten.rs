@@ -607,7 +607,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
         }
     }
     if !stoerungen.is_empty() {
-        let _ = writeln!(o, "\n## Dienste, Eltern-Seite, WLAN, Updates\n");
+        let _ = writeln!(o, "\n## Dienste, Eltern-App, WLAN, Updates\n");
         let mut s: Vec<_> = stoerungen.iter().collect();
         s.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
         for (k, n) in s.iter().take(40) {

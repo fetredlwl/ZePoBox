@@ -125,7 +125,7 @@ impl App {
         self.ui.send(UiMsg::SettingsTitle(title));
     }
 
-    /// Adresse der Eltern-Seite (ohne Anmeldung)
+    /// Adresse der Eltern-App (ohne Anmeldung)
     pub(super) fn parents_base(&self) -> Option<String> {
         let ip = &self.settings.net.ip;
         if ip.is_empty() {

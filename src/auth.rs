@@ -1,4 +1,4 @@
-//! Anmeldung an der Eltern-Seite.
+//! Anmeldung an der Eltern-App.
 //!
 //! - **Einmal-Link vom Display** (wie der „Eltern-WebApp“-QR-Code der MuPiBox): gilt 60 Sekunden und nur einmal.
 //!   Wer ihn öffnet, ist angemeldet. Dafür muss man an der Box stehen; ein Standard-Passwort gibt es nicht.
@@ -48,7 +48,7 @@ struct StoredSession {
     device: String,
 }
 
-/// Ein angemeldetes Gerät für die Eltern-Seite
+/// Ein angemeldetes Gerät für die Eltern-App
 #[derive(Debug, Serialize)]
 pub struct DeviceInfo {
     /// Anfang des Hashs (zum Abmelden; mit ihm kann sich niemand anmelden)
@@ -234,7 +234,7 @@ impl Auth {
             let step = (inner.failures - FREE_TRIES).min(5);
             let wait = Duration::from_secs((30u64 << step).min(900));
             inner.blocked_until = Some(Instant::now() + wait);
-            log::warn!("Eltern-Seite: {} falsche Versuche ({what}), Pause {} s", inner.failures, wait.as_secs());
+            log::warn!("Eltern-App: {} falsche Versuche ({what}), Pause {} s", inner.failures, wait.as_secs());
         }
         LoginError::Wrong
     }

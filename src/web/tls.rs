@@ -1,4 +1,4 @@
-//! Eltern-Seite: Einstellungen › Verschlüsselung (HTTPS) und der Rückweg von der Spotify-Anmeldung
+//! Eltern-App: Einstellungen › Sichere Verbindung (HTTPS) und der Rückweg von der Spotify-Anmeldung
 
 use super::*;
 
@@ -68,7 +68,7 @@ pub(super) async fn set_tls(State(web): Ctx, headers: HeaderMap, Json(b): Json<T
 }
 
 /// Rückkehr von Spotify (`https://<Box>/spotify-callback?code=…&state=…`). Der Browser schickt das Sitzungs-Cookie
-/// bei einem Sprung von einer fremden Seite nicht mit; darum geht es auf der Eltern-Seite weiter, die sich normal
+/// bei einem Sprung von einer fremden Seite nicht mit; darum geht es in der Eltern-App weiter, die sich normal
 /// anmeldet und den Code einlöst. Hinter dem „#“ kommt er in kein Protokoll.
 pub(super) async fn spotify_callback(req: Request) -> Response {
     let query = req.uri().query().unwrap_or_default();

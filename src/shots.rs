@@ -191,7 +191,7 @@ fn fenster_hoeren_mit(state: i32, devices: Vec<BtData>) -> Vec<UiMsg> {
     vec![UiMsg::Output { field: true, state, choosable: true, battery, devices }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player), UiMsg::OutputWindow(true)]
 }
 
-/// Erfundener Schlüssel für die Bilder (vier Zeichen je Gruppe wie auf der Eltern-Seite)
+/// Erfundener Schlüssel für die Bilder (vier Zeichen je Gruppe wie in der Eltern-App)
 const KEY: &str = "3f2a 9c41 d0b7 5e88 a1c6 7f30 2b9d e4a5 0c7e 81f2 46ad 9b13 c5e0 7a2f d816 3e94";
 
 /// Ein Schritt der Einrichtung (erfundene Adresse)
@@ -892,7 +892,7 @@ mod tests {
                 vec![
                     ("Netzwerk", |c| matches!(c, Command::SettingsTile(0))),
                     ("Bluetooth", |c| matches!(c, Command::SettingsTile(1))),
-                    ("Eltern-Seite", |c| matches!(c, Command::SettingsTile(3))),
+                    ("Eltern-App", |c| matches!(c, Command::SettingsTile(3))),
                 ],
             ),
             ("eltern-qr", vec![("schließen", |c| matches!(c, Command::ParentsClose))]),

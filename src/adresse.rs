@@ -77,7 +77,7 @@ mod tests {
         assert_eq!(aus_busctl("Call failed"), None);
     }
 
-    /// Das Skript, das root ausführt, prüft genauso streng wie die Eltern-Seite und ist im Paket und in den Rechten
+    /// Das Skript, das root ausführt, prüft genauso streng wie die Eltern-App und ist im Paket und in den Rechten
     #[test]
     fn dienst_ist_eingerichtet() {
         let install = include_str!("../packaging/install.sh");

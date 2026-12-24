@@ -1,5 +1,5 @@
-// Browser-Test: Punkte aus dem Usability-Report vom 23.12.2026, die die Eltern-Seite betreffen (U-02, U-07, U-12,
-// U-13, U-14, U-15). Jede Prüfung beschreibt das gewünschte Verhalten.
+// Browser-Test: Punkte aus dem Usability-Report vom 23.12.2026, die die Eltern-App betreffen (U-02, U-07, U-12,
+// U-13, U-14, U-15), und vom 24.12.2026 (E-02 bis E-18). Jede Prüfung beschreibt das gewünschte Verhalten.
 //
 // Läuft wie eltern.mjs gegen eine frische Box ohne Display mit erfundenen Daten (tests/e2e/lauf.sh), in GitHub
 // Actions bei jedem Build. Umgebung: BASE, LOGIN, BROWSER (siehe eltern.mjs).
@@ -60,6 +60,298 @@ try {
   await warte(900)
   await api('/api/setup/done', { method: 'POST' })
   await geh('start', 1200)
+
+  await fall('E-04 Startseite: Wiedergabe mit Lautstärke ohne Scrollen, Hinweise darunter in „Für dich“', async () => {
+    const lage = await page.evaluate(() => {
+      const y = (s) => document.querySelector(s)?.getBoundingClientRect()
+      return { ende: y('.card.now')?.bottom, reiter: y('#tabbar')?.top, you: y('#for-you')?.top, box: y('#box-tiles')?.top, sofort: y('#q-quiet')?.top, karten: document.querySelectorAll('#blocker, #unlock').length }
+    })
+    const zahl = await text('#tabbar .badge')
+    const t = await text()
+    return [lage.ende <= lage.reiter && lage.sofort < lage.you && lage.you < lage.box && lage.karten <= 1 && zahl === '2' && !t.includes('Hier tippen'), JSON.stringify({ ...lage, zahl })]
+  })
+
+  await fall('E-04 Kacheln der Box führen zu ihren Seiten', async () => {
+    const falsch = []
+    for (const [id, ziel] of [['tile-wlan', 'wlan'], ['tile-spotify', 'spotify'], ['tile-phones', 'bluetooth'], ['tile-vol', 'lautstaerke']]) {
+      await geh('start', 900)
+      await page.click(`#${id}`)
+      await warte(400)
+      if (!page.url().endsWith(`#/${ziel}`)) falsch.push(`${id}: ${page.url()}`)
+    }
+    return [falsch.length === 0, falsch.join(', ')]
+  })
+
+  await fall('E-03 Box antwortet nicht: Hinweis, jeder Tipp sagt es, danach von selbst wieder gut', async () => {
+    await geh('start', 1200)
+    const weg = 'Die Box antwortet nicht. Ist sie an und im WLAN?'
+    await ctx.route('**/api/**', (r) => r.abort())
+    // (vor dem Hinweis: ein Tipp, der ins Leere geht, meldet sich)
+    await page.click('[data-sleep="15"]')
+    const sofort = await page.locator('.toast', { hasText: weg }).first().waitFor({ timeout: 4000 }).then(() => true, () => false)
+    await page.waitForSelector('#away', { timeout: 15000 })
+    await page.locator('.toast').first().waitFor({ state: 'detached', timeout: 6000 }).catch(() => {})
+    await page.locator('[data-ctl="toggle"], #q-quiet').first().click({ force: true })
+    const gesperrt = await page.locator('.toast', { hasText: weg }).first().waitFor({ timeout: 2000 }).then(() => true, () => false)
+    await geh('lautstaerke', 800)
+    const andere = (await text()).includes(weg)
+    await geh('start', 500)
+    await ctx.unroute('**/api/**')
+    const zurueck = await page.locator('#away').waitFor({ state: 'detached', timeout: 10000 }).then(() => true, () => false)
+    return [sofort && gesperrt && andere && zurueck, JSON.stringify({ sofort, gesperrt, andere, zurueck })]
+  })
+
+  await fall('E-02 Wünsche: Der Name ist bei 320, 390 und 430 px ganz zu lesen', async () => {
+    const schlecht = []
+    for (const width of [320, 390, 430]) {
+      await page.setViewportSize({ width, height: 844 })
+      await geh('start', 300)
+      await geh('wuensche', 900)
+      const m = await page.locator('.hit', { hasText: 'Lumi 9: Der Wunsch' }).evaluate((z) => {
+        const b = z.querySelector('b')
+        return { frei: b.clientWidth, noetig: b.scrollWidth, hoch: b.scrollHeight - b.clientHeight, zeilen: Math.round(b.clientHeight / 22), darunter: z.querySelector('.btn').getBoundingClientRect().top >= z.querySelector('.lbl').getBoundingClientRect().bottom, quer: document.documentElement.scrollWidth - innerWidth }
+      })
+      if (m.noetig > m.frei || m.hoch > 1 || m.zeilen > 2 || !m.darunter || m.quer > 0) schlecht.push(`${width}: ${JSON.stringify(m)}`)
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    return [schlecht.length === 0 && (await text()).includes('gewünscht am'), schlecht.join(' / ')]
+  })
+
+  await fall('E-05 Einstellungen: alle 23 Seiten genau einmal, jede mit eigenem Zeichen', async () => {
+    await geh('einstellungen', 600)
+    const z = await page.locator('#set-all .navrow').evaluateAll((l) => l.map((e) => [e.dataset.go, e.querySelector('svg').innerHTML]))
+    const seiten = new Set(z.map((x) => x[0])).size
+    const zeichen = new Set(z.map((x) => x[1])).size
+    return [z.length === 23 && seiten === 23 && zeichen === 23, `${z.length} Zeilen, ${seiten} Seiten, ${zeichen} Zeichen`]
+  })
+
+  await fall('E-06 Umgezogene Einstellungen stehen auf der neuen Seite und speichern', async () => {
+    const st = async () => (await api('/api/settings')).b.display
+    await geh('lautstaerke')
+    const alt = await page.locator('#vol-back').count()
+    await geh('display')
+    await page.click('#vol-back [data-v="stop"]')
+    await warte(600)
+    const zurueck = (await st()).player_back
+    await page.click('#vol-back [data-v="minimize"]')
+    await geh('bluetooth')
+    await page.locator('label.switch:has(#out-pick)').click()
+    await warte(600)
+    const waehlen = (await st()).output_picker
+    await page.locator('label.switch:has(#out-pick)').click()
+    await geh('backup')
+    const zu = await page.locator('#mb-btns').isVisible()
+    await page.click('details:has(#mb-btns) summary')
+    const auf = await page.locator('#mb-btns').isVisible()
+    return [alt === 0 && zurueck === 'stop' && waehlen === false && !zu && auf, JSON.stringify({ alt, zurueck, waehlen, zu, auf })]
+  })
+
+  await fall('E-07 Suche in den Einstellungen: Alltagswörter führen zur passenden Seite', async () => {
+    const wort = {
+      leiser: 'lautstaerke', laut: 'lautstaerke', ton: 'lautstaerke', schlafen: 'spielzeit', 'gute nacht': 'spielzeit', zeit: 'spielzeit', sperren: 'spielzeit', internet: 'wlan', dunkel: 'display', hell: 'display',
+      'geht nicht': 'zustand', hilfe: 'handbuch', 'neues lied': 'bibliothek', löschen: 'bibliothek', sprache: 'sprachausgabe', sicherung: 'backup', akku: 'bluetooth', kopfhörer: 'bluetooth', code: 'passwort', name: 'ueber',
+      vorrat: 'freigaben', konflikte: 'spotify', theme: 'aussehen', taster: 'autoaus',
+    }
+    await geh('einstellungen', 600)
+    const fehlt = []
+    for (const [w, seite] of Object.entries(wort)) {
+      await page.fill('#set-q', w)
+      if (!(await page.locator(`#set-hits [data-hit="${seite}"]`).count())) fehlt.push(`${w} → ${seite}`)
+    }
+    return [fehlt.length === 0, fehlt.join(', ')]
+  })
+
+  await fall('E-08 Spielzeit: Reihenfolge, aus = ein Satz, Tage in Stunden, Seltenes unter „Mehr“', async () => {
+    const setze = (an) => api('/api/playtime', { method: 'PUT', body: { limit: { enabled: an, minutes: [120, 90, 0, 45, 60, 60, 60] }, quiet: { enabled: an } } })
+    await setze(false)
+    await geh('spielzeit', 1200)
+    const aus = await text()
+    const titel = await page.locator('#content h2').allInnerTexts()
+    await setze(true)
+    await geh('start', 300)
+    await geh('spielzeit', 1200)
+    const tage = await page.locator('.day .val').allInnerTexts()
+    const zu = await page.locator('#reset-hour').isVisible()
+    await page.click('[data-fold="limit"] summary')
+    await page.selectOption('#reset-hour', '4')
+    await warte(700)
+    const stunde = (await api('/api/playtime')).b.rules.limit.reset_hour
+    await setze(false)
+    const gut = titel.join('|') === 'Heute|Sofort-Aktionen|Tageslimit|Ruhezeiten|Schlaftimer' && aus.includes('Aus. Dein Kind kann so lange hören, wie es will.') && !aus.includes('Neuer Tag beginnt') && tage.slice(0, 4).join('|') === '2 h|1:30 h|aus|45 min' && !zu && stunde === 4
+    return [gut, JSON.stringify({ titel, tage, zu, stunde })]
+  })
+
+  await fall('E-09 Bibliothek: die Liste beginnt oben, „Verwalten“ steht darunter', async () => {
+    await geh('bibliothek', 1200)
+    const m = await page.evaluate(() => {
+      const y = (s) => document.querySelector(s).getBoundingClientRect()
+      return { liste: Math.round(y('#lib-list').top), gleich: y('#add').top === y('#folder-new').top, wunsch: !document.querySelector('#lib-wish').hidden, unten: y('#lib-tiles').top > y('#lib-list').bottom, ziele: [...document.querySelectorAll('#lib-tiles [data-go]')].map((b) => b.dataset.go).join() }
+    })
+    const zeile = await page.locator('#lib-list [data-group]', { hasText: 'Ivo' }).innerText()
+    return [m.liste < 500 && m.gleich && m.wunsch && m.unten && m.ziele === 'wuensche,freigaben,verwaltet,spotify' && zeile.split('Ivo').length === 2, JSON.stringify({ ...m, zeile })]
+  })
+
+  await fall('E-10 Alte Namen stehen auf keiner Seite mehr', async () => {
+    const alt = /Verwaltete Inhalte|Reiter am Display|Vorrat|Konflikte|Abgleich|abgleichen|Vom Sync|Zeitfenster|Taster|Ein-\/Ausschalter|\bThemes?\b|\bNetze?\b|Ordner oder Künstler|Letzter Tag|Eltern-Seite/
+    const treffer = []
+    for (const id of ['start', 'spielzeit', 'bibliothek', 'einstellungen', 'verwaltet', 'freigaben', 'wuensche', 'inhalte', 'spotify', 'suche', 'ansicht', 'aussehen', 'autoaus', 'wlan', 'ueber', 'updates', 'zustand', 'backup']) {
+      await geh(id, 700)
+      const m = alt.exec(await page.locator('#content').evaluate((e) => e.textContent))
+      if (m) treffer.push(`${id}: ${m[0]}`)
+    }
+    return [treffer.length === 0, treffer.join(', ')]
+  })
+
+  await fall('E-11 „Ruhe sofort“ sagt, dass die Musik erst nach etwa 20 Sekunden stoppt', async () => {
+    const medien = (await api('/api/media')).b.items
+    await api('/api/control', { method: 'POST', body: { action: 'play', id: medien.find((i) => i.source.kind === 'radio').id } })
+    await geh('spielzeit', 300)
+    await geh('start', 2500)
+    await page.click('#q-quiet')
+    const frage = await text('#sheet')
+    await page.click('#c-yes')
+    await page.locator('.now-label', { hasText: /wird leiser/i }).waitFor({ timeout: 6000 }).catch(() => {})
+    const lage = await text()
+    await api('/api/playtime/action', { method: 'POST', body: { action: 'clear' } })
+    return [frage.includes('stoppt nach etwa 20 Sekunden') && /wird leiser/i.test(lage) && /noch (59|60) min/.test(lage), `${frage} / ${lage.slice(0, 200)}`]
+  })
+
+  await fall('E-11 WLAN: Empfang in Worten, „Passwort ändern“ und „Löschen“ ausgeschrieben', async () => {
+    await geh('wlan', 1500)
+    const t = await text()
+    return [/Empfang (gut|mittel|schwach)/.test(t) && !/Signal \d/.test(t) && t.includes('Passwort ändern') && t.includes('Löschen') && t.includes('müssen im selben WLAN sein'), t.slice(0, 300)]
+  })
+
+  await fall('E-12 Suche & Wünsche: je Schalter höchstens zwei Zeilen; Einzelheiten im Handbuch', async () => {
+    await geh('suche', 900)
+    const lang = await page.locator('.row small').evaluateAll((l) => l.filter((e) => e.getClientRects().length && e.getBoundingClientRect().height > 2.3 * parseFloat(getComputedStyle(e).lineHeight)).map((e) => e.textContent))
+    const fett = await page.locator('small b', { hasText: 'ohne deine Freigabe' }).count()
+    await geh('handbuch', 500)
+    await page.click('[data-kap="suche"]')
+    const buch = await text()
+    await geh('inhalte', 900)
+    const ideen = await text()
+    return [lang.length === 0 && fett === 2 && buch.includes('radio-browser.info') && buch.includes('Ganz löschen') && ideen.includes('Radio suchen') && ideen.split('Treffer antippen').length === 2, JSON.stringify({ lang, fett })]
+  })
+
+  await fall('E-13 Hinzufügen und Bearbeiten: gleiche Reihenfolge, Hauptknopf immer zu sehen', async () => {
+    const lage = () =>
+      page.evaluate(() => {
+        const s = document.querySelector('#sheet')
+        const k = s.querySelector('.sheet-foot .btn.primary').getBoundingClientRect()
+        const felder = [...s.querySelectorAll('.field > label, details.more > summary')].filter((e) => e.checkVisibility()).map((e) => e.firstChild.textContent.trim())
+        return { felder: felder.join('|'), knopf: k.bottom <= innerHeight && k.top >= 0, adresse: s.querySelector('#f-cover').checkVisibility() }
+      })
+    await geh('bibliothek', 900)
+    await page.locator('#lib-list [data-group]', { hasText: 'Ivo' }).first().click()
+    await warte(300)
+    const alt = await lage()
+    const allein = await page.locator('#i-del').evaluate((b) => b.parentElement.querySelectorAll('button').length)
+    await schliessen()
+    await geh('podsuche', 1500)
+    await page.locator('#d-results [data-i]').first().click()
+    await warte(300)
+    const neu = await lage()
+    const soll = 'Name|Rubrik|Ordner|Cover|Mehr Einstellungen'
+    return [alt.felder === soll && neu.felder === soll && alt.knopf && neu.knopf && !alt.adresse && !neu.adresse && allein === 1, JSON.stringify({ alt, neu, allein })]
+  })
+
+  await fall('E-14 Updates: oben die Antwort, Kanäle und Prüfsummen zugeklappt', async () => {
+    const info = (neu) => ({ installed: 'aaaaaaa', installed_date: '2026-12-20T10:00:00Z', installed_from: { kanal: 'dev', name: 'Entwicklung' }, channel: 'dev', only_stable: false, latest: 'bbbbbbb', latest_name: '', published: '2026-12-24T10:00:00Z', available: neu, testmodus: false, reachable: true, broken: false, broken_version: '', channels: [{ kanal: 'dev', version: neu ? 'bbbbbbb' : 'aaaaaaa', name: '', datum: neu ? '2026-12-24T10:00:00Z' : '2026-12-20T10:00:00Z' }], result: '', result_time: 0 })
+    let neu = true
+    await page.route('**/api/update**', (r) => r.fulfill({ json: info(neu) }))
+    try {
+      await geh('updates', 900)
+      const a = await text('#upd-box')
+      const knoepfe = await page.locator('#upd-box button:visible').count()
+      neu = false
+      await geh('start', 300)
+      await geh('updates', 900)
+      const b = await text('#upd-box')
+      await page.click('[data-fold="versionen"] summary')
+      const c = await text('#upd-box')
+      return [a.includes('Neue Version vom 24.12.2026') && a.includes('Bitte nicht ausschalten') && !a.includes('bbbbbbb') && knoepfe === 1 && b.includes('Deine Box ist aktuell.') && c.includes('Fester Entwicklungsstand') && !c.includes('Entwicklung Entwicklung'), `${a} / ${b} / ${c}`]
+    } finally {
+      await page.unroute('**/api/update**')
+    }
+  })
+
+  await fall('E-15 Fehlerberichte: „Ja“ und „Nein“ gleich gestaltet', async () => {
+    await api('/api/settings', { method: 'PUT', body: { diagnose_gefragt: false } })
+    await geh('zustand', 900)
+    const k = await page.locator('[data-diag]').evaluateAll((l) => l.map((e) => [e.textContent, e.className, getComputedStyle(e).backgroundColor, Math.round(e.getBoundingClientRect().width)]))
+    const t = await text()
+    return [k.length === 2 && k[0][0] === 'Ja' && k[1][0] === 'Nein' && k[0].slice(1).join() === k[1].slice(1).join() && t.includes('Darf die Box anonyme Fehlerberichte senden? Ohne Namen, ohne Gehörtes.'), JSON.stringify(k)]
+  })
+
+  await fall('E-16 Player-Zeichen heißen für Vorleseprogramme richtig', async () => {
+    const medien = (await api('/api/media')).b.items
+    await api('/api/control', { method: 'POST', body: { action: 'play', id: medien.find((i) => i.source.kind === 'radio').id } })
+    await geh('spielzeit', 300)
+    await geh('start', 2500)
+    const n = await page.locator('.now-ctrl [data-ctl]').evaluateAll((l) => l.map((e) => e.getAttribute('aria-label')))
+    return [n[0] === 'Voriger Titel' && n[2] === 'Nächster Titel' && n[3] === 'Stopp', n.join('|')]
+  })
+
+  await fall('E-17 Anmeldung: erst die drei Schritte, dann das Feld', async () => {
+    const c2 = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'de-DE' })
+    const p2 = await c2.newPage()
+    await p2.goto(`${BASE}/`)
+    await p2.waitForSelector('#code')
+    const m = await p2.evaluate(() => ({ schritte: document.querySelectorAll('#code-form li').length, davor: document.querySelector('#code-form ol').getBoundingClientRect().bottom <= document.querySelector('#code').getBoundingClientRect().top, knopf: document.querySelector('#code-form button').textContent }))
+    await c2.close()
+    return [m.schritte === 3 && m.davor && m.knopf === 'Mit Code anmelden', JSON.stringify(m)]
+  })
+
+  await fall('E-18 PC: zwei Spalten; hell: Hauptknopf mit Kontrast ab 4,5 : 1', async () => {
+    await page.setViewportSize({ width: 1400, height: 900 })
+    const spalten = {}
+    for (const id of ['start', 'einstellungen']) {
+      await geh(id, 900)
+      spalten[id] = await page.locator('.stack.two > *').evaluateAll((l) => new Set(l.map((e) => Math.round(e.getBoundingClientRect().left))).size)
+    }
+    await geh('backup', 900)
+    const kontrast = await page.evaluate(() => {
+      const vorher = document.documentElement.dataset.theme
+      document.documentElement.dataset.theme = 'light'
+      const s = getComputedStyle(document.querySelector('.btn.primary'))
+      const hell = (c) => c.match(/[\d.]+/g).slice(0, 3).map((x) => x / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)).reduce((a, x, i) => a + x * [0.2126, 0.7152, 0.0722][i], 0)
+      const [a, b] = [hell(s.color), hell(s.backgroundColor)].sort((x, y) => y - x)
+      document.documentElement.dataset.theme = vorher
+      return (a + 0.05) / (b + 0.05)
+    })
+    await page.setViewportSize({ width: 390, height: 844 })
+    return [spalten.start === 2 && spalten.einstellungen === 2 && kontrast >= 4.5, JSON.stringify({ spalten, kontrast })]
+  })
+
+  await fall('E-01 bis E-18 Bei 320, 390 und 430 px ist kein Knopf abgeschnitten und nichts läuft über den Rand', async () => {
+    const schlecht = []
+    await api('/api/playtime', { method: 'PUT', body: { limit: { enabled: true, minutes: [630, 90, 0, 45, 60, 60, 60] }, quiet: { enabled: true } } })
+    for (const width of [320, 390, 430]) {
+      await page.setViewportSize({ width, height: 844 })
+      for (const id of ['start', 'spielzeit', 'bibliothek', 'einstellungen', 'wlan', 'suche', 'inhalte', 'updates', 'zustand', 'bluetooth', 'backup', 'ueber']) {
+        await geh(id, 700)
+        const m = await page.evaluate(() => {
+          const aus = document.scrollingElement.scrollWidth - innerWidth
+          const eng = [...document.querySelectorAll('#content button, #content a.btn, #content h2')].filter((e) => e.getClientRects().length && !e.closest('.pills') && (e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > innerWidth + 1)).map((e) => e.textContent.trim().slice(0, 30))
+          return { aus, eng }
+        })
+        if (m.aus > 0 || m.eng.length) schlecht.push(`${id}@${width}: ${m.aus} ${m.eng.join(',')}`)
+      }
+    }
+    // die Titel aller Seiten, auch am kleinsten Handy
+    for (const width of [320, 375, 390]) {
+      await page.setViewportSize({ width, height: 844 })
+      for (const id of ['spielzeit', 'bibliothek', 'einstellungen', 'lautstaerke', 'bluetooth', 'suche', 'sprachausgabe', 'texte', 'display', 'aussehen', 'ansicht', 'startbilder', 'wlan', 'spotify', 'ueber', 'autoaus', 'neustart', 'updates', 'backup', 'passwort', 'handbuch', 'zustand', 'rechtliches', 'https', 'homeassistant', 'inhalte', 'freigaben', 'verwaltet', 'wuensche', 'verlauf']) {
+        await geh(id, 250)
+        const zu = await page.locator('#topbar .title').evaluate((e) => (e.scrollHeight > e.clientHeight + 2 ? e.textContent : ''))
+        if (zu) schlecht.push(`Titel „${zu}“@${width}`)
+      }
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    await api('/api/playtime', { method: 'PUT', body: { limit: { enabled: false }, quiet: { enabled: false } } })
+    return [schlecht.length === 0, schlecht.join(' / ')]
+  })
 
   await fall('U-12 Tageslimit aufgebraucht: eine Frage „Weiter hören lassen?“ mit 15 / 30 / 60 min', async () => {
     // (0 Minuten an jedem Tag: gleich aufgebraucht)

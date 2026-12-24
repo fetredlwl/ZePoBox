@@ -1,4 +1,4 @@
-//! Was die Eltern-Seite und Home Assistant der Box sagen, und was die Box von sich zeigt.
+//! Was die Eltern-App und Home Assistant der Box sagen, und was die Box von sich zeigt.
 //!
 //! Die Webseite läuft in eigenen Aufgaben; sie ändert nichts direkt am Abspielen, sondern schickt `Remote`
 //! an den Kern. Der Kern legt nach jeder Änderung einen `Snapshot` ab, den die Webseite liest.
@@ -30,7 +30,7 @@ pub enum Control {
 
 #[derive(Debug)]
 pub enum Remote {
-    /// Eintrag der Medienliste spielen (an der gemerkten Stelle weiter), von der Eltern-Seite; die Antwort sagt, warum
+    /// Eintrag der Medienliste spielen (an der gemerkten Stelle weiter), von der Eltern-App; die Antwort sagt, warum
     /// es nicht geht (gesperrt, Spotify, Eintrag fehlt)
     PlayAnswer(String, tokio::sync::oneshot::Sender<Result<(), String>>),
     /// Eine Folge einer Sendung (`show`: ihr Name)
@@ -47,7 +47,7 @@ pub enum Remote {
     Sleep(u32),
     /// Medienliste und Einstellungen neu lesen
     Reload,
-    /// WLAN per WPS-Taste am Router (von der Eltern-Seite)
+    /// WLAN per WPS-Taste am Router (von der Eltern-App)
     Wps,
     /// Neu starten (true) oder ausschalten
     Power(bool),
@@ -71,13 +71,13 @@ pub enum Remote {
     OutputChanged,
     /// Einrichtung auf dem Handy abgeschlossen: das Display zeigt „Fertig“
     SetupDone,
-    /// Neuer Name der Box (Eltern-Seite); die Box startet dafür neu
+    /// Neuer Name der Box (Eltern-App); die Box startet dafür neu
     Rename(String),
-    /// Das Update wurde auf der Eltern-Seite gestartet
+    /// Das Update wurde in der Eltern-App gestartet
     Updating,
     /// Spielzeit: Sofort-Aktion oder neue Regeln der Eltern (mit Antwort)
     Playtime(PlaytimeCmd, Reply),
-    /// Hör-Verlauf jetzt sichern (die Eltern-Seite will ihn zeigen)
+    /// Hör-Verlauf jetzt sichern (die Eltern-App will ihn zeigen)
     SaveHistory(Reply),
 }
 
@@ -96,7 +96,7 @@ pub enum PlaytimeCmd {
     Rules(Box<crate::playtime::Rules>),
 }
 
-/// Zustand der Box für die Eltern-Seite
+/// Zustand der Box für die Eltern-App
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Snapshot {
     pub box_name: String,

@@ -1,4 +1,4 @@
-//! Suche für die Bibliothek der Eltern-Seite, wie im Fork: Podcasts im Verzeichnis von Apple, Sendungen der
+//! Suche für die Bibliothek der Eltern-App, wie im Fork: Podcasts im Verzeichnis von Apple, Sendungen der
 //! ARD Audiothek und Radiosender bei radio-browser.info. Alle drei sind frei, ohne Schlüssel und ohne Anmeldung.
 //!
 //! Ein Treffer hat schon die Form eines Eintrags der Medienliste (Titel, Bild, Quelle), die Seite muss nur

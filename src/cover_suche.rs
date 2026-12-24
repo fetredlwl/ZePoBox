@@ -1,4 +1,4 @@
-//! Cover im Internet suchen (Eltern-Seite, „Cover“ eines Eintrags): Alben bei iTunes, Deezer und – wenn die
+//! Cover im Internet suchen (Eltern-App, „Cover“ eines Eintrags): Alben bei iTunes, Deezer und – wenn die
 //! Spotify-Suche eingerichtet ist – bei Spotify, wie im Fork. Das gewählte Bild holt die Box selbst und legt es zu
 //! den eigenen Bildern; danach braucht sie die Dienste dafür nicht mehr.
 

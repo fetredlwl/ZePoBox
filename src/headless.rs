@@ -1,5 +1,5 @@
-//! Ohne Display: `zepobox --ohne-display [config.toml]` startet die ganze Box (Kern, Eltern-Seite, Home Assistant)
-//! mit einem unsichtbaren Fenster. Für den automatischen Test der Eltern-Seite im Browser (GitHub Actions hat
+//! Ohne Display: `zepobox --ohne-display [config.toml]` startet die ganze Box (Kern, Eltern-App, Home Assistant)
+//! mit einem unsichtbaren Fenster. Für den automatischen Test der Eltern-App im Browser (GitHub Actions hat
 //! keinen Bildschirm); mit `simulate = true` in der config.toml ohne Lautsprecher, WLAN und Spotify.
 
 use std::collections::VecDeque;

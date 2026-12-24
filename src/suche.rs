@@ -719,7 +719,7 @@ impl Suche {
     /// In die Bibliothek stellen, als vom Kind geholt
     async fn put(&self, ding: &Ding, category: &str, pool_id: &str, own: bool, albums: &[Album]) -> R<Put> {
         if !CATEGORIES.contains(&category) {
-            return err("Unbekannter Reiter");
+            return err("Unbekannte Rubrik");
         }
         let kid = Kid { at: now_secs(), pool: pool_id.into(), own };
         self.change(|media, sync| {
@@ -802,7 +802,7 @@ impl Suche {
 
     pub async fn move_own(&self, ident: &str, category: &str) -> R<()> {
         if !CATEGORIES.contains(&category) {
-            return err("Unbekannter Reiter");
+            return err("Unbekannte Rubrik");
         }
         self.change(|media, sync| {
             if let Some(a) = sync.abos.iter_mut().find(|a| a.kid.is_some() && format!("artist:{}", a.id) == ident) {
@@ -1064,7 +1064,7 @@ impl Suche {
         }
         let Some(ding) = self.offered(ident).filter(|d| matches!(d.art, Art::Artist | Art::Album | Art::Show | Art::Track)) else { return err("Nicht angeboten") };
         if !CATEGORIES.contains(&category) {
-            return err("Unbekannter Reiter");
+            return err("Unbekannte Rubrik");
         }
         let target = if ding.art == Art::Track {
             if !settings.tracks {

@@ -1,4 +1,4 @@
-//! Backup einer MuPiBox lesen und schreiben (Eltern-Seite › Backup): Kacheln, Einstellungen, Spielzeit, Smart-Sync,
+//! Backup einer MuPiBox lesen und schreiben (Eltern-App › Backup): Kacheln, Einstellungen, Spielzeit, Smart-Sync,
 //! Vorrat, Wünsche, Reihenfolge des Kindes und eigene Bilder gehen in beide Richtungen.
 //!
 //! Das Backup der MuPiBox ist eine ZIP-Datei mit den Pfaden der Box (`etc/mupibox/mupiboxconfig.json`,

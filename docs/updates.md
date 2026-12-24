@@ -1,13 +1,14 @@
 # Updates: stabil, Entwicklung und benannte Stände
 
-Eine Box holt ihre Versionen aus einem von drei Kanälen, wie die MuPiBox. Auf der Eltern-Seite unter
-**Einstellungen › Updates** steht für jeden eine Zeile mit eigenem Knopf.
+Eine Box holt ihre Versionen aus einem von drei Kanälen, wie die MuPiBox. In der Eltern-App unter
+**Einstellungen › Updates** steht oben, ob es etwas Neues gibt, mit dem Knopf „Aktualisieren“. Unter „Andere
+Versionen“ steht für jeden Kanal eine Zeile mit eigenem Knopf.
 
 | Auf der Seite | Was es ist | Heißt auf GitHub |
 |---|---|---|
 | **Stabil** (grün) | die geprüfte Version für den Alltag | `v1.0`, `v1.1` …, dort als **Latest** markiert |
 | **Entwicklung** (orange) | der letzte Stand, bei jeder Änderung neu | `dev` (Pre-release) |
-| **Letzter Tag** (orange) | ein festgehaltener Entwicklungsstand; bleibt, wie er ist | `dev-2026-12-23-name` oder mit Nummer `dev-0.0.1` (Pre-release) |
+| **Fester Entwicklungsstand** (orange) | ein festgehaltener Entwicklungsstand; bleibt, wie er ist | `dev-2026-12-23-name` oder mit Nummer `dev-0.0.1` (Pre-release) |
 
 **Stabil ist nur, was eine Nummer mit `v` trägt und auf GitHub keine Vorabversion ist.** Alles mit `dev` ist nicht
 geprüft.
@@ -17,7 +18,7 @@ Tipp auf den Knopf eines anderen Kanals wechselt. Das geht auch zu einer ältere
 Startet eine Version nicht, holt die Box die vorige samt Kanal von selbst zurück.
 
 GitHub nimmt je Internetanschluss höchstens 60 Anfragen in der Stunde an, alle Geräte im Heimnetz zusammen. Die Box
-merkt sich darum die Liste: Für die Eltern-Seite ist sie höchstens eine Minute alt, für Home Assistant höchstens eine
+merkt sich darum die Liste: Für die Eltern-App ist sie höchstens eine Minute alt, für Home Assistant höchstens eine
 Stunde. Sind die Anfragen aufgebraucht, sagt die Seite, ab wann es wieder geht.
 
 ## Eine stabile Version oder einen benannten Stand machen
@@ -31,7 +32,7 @@ Stunde. Sind die Anfragen aufgebraucht, sagt die Seite, ab wann es wieder geht.
 4. **Run workflow**. Der Bau prüft alles wie sonst und veröffentlicht erst danach.
 
 Dasselbe macht eine Marke mit so einem Namen, die mit Git hochgeladen wird (`v1.0`, `dev-2026-12-23-startseite`,
-`dev-0.0.1`). Den Namen zeigt die Eltern-Seite unter Einstellungen › Über die Box und unter Updates.
+`dev-0.0.1`). Den Namen zeigt die Eltern-App unter Einstellungen › Name & Speicher und unter Updates.
 Eine Nummer gibt es nur einmal; für eine Korrektur die nächste nehmen (`v1.0.1`).
 
 ## SD-Karten, die nur stabile Versionen holen
@@ -47,7 +48,7 @@ Das Abbild „nur stabil“ entsteht von selbst mit jeder stabilen Version. Vor 
 noch keins.
 
 Bei der Installation per SSH entscheidet ein Schalter: `install.sh --nur-stabil`. Umgekehrt hebt
-`install.sh --alle-kanaele` die Sperre wieder auf. Von der Eltern-Seite aus geht das absichtlich nicht.
+`install.sh --alle-kanaele` die Sperre wieder auf. Von der Eltern-App aus geht das absichtlich nicht.
 
 Die Sperre steht in `/etc/zepobox/install.conf` (`KANAELE=stabil`). Diese Datei kann nur root ändern, und das
 Update-Skript prüft sie selbst: Auch wenn jemand der Box etwas anderes unterschieben will, nimmt sie nur ein Paket, das

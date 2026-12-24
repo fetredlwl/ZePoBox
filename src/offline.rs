@@ -199,7 +199,7 @@ impl Offline {
         s.warten.iter().chain(&s.laeuft).any(|a| schluessel(&a.url) == key)
     }
 
-    /// Zahlen für die Eltern-Seite, auch nur zu einer Sendung
+    /// Zahlen für die Eltern-App, auch nur zu einer Sendung
     pub fn status(&self, sendung: Option<&str>) -> Value {
         let s = self.stand();
         let meine = |x: &str| sendung.is_none_or(|w| w == x);

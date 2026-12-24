@@ -3,7 +3,7 @@
 
   Einmal am PC (erzeugt den Entwickler-Schlüssel, fragt ein neues Passwort dafür):
     powershell -ExecutionPolicy Bypass -File tools\poweruser.ps1 -Einrichten
-  Einmal je Box (Code am Display: WLAN-Zeichen halten › Eltern-Seite):
+  Einmal je Box (Code am Display: WLAN-Zeichen halten › Eltern-App):
     powershell -ExecutionPolicy Bypass -File tools\poweruser.ps1 -Anmelden -Box <Adresse der Box>
   Einschalten (fragt das Passwort des Schlüssels) und zurück zum Stand davor:
     powershell -ExecutionPolicy Bypass -File tools\poweruser.ps1 -Ein [-Tage 14]
@@ -18,7 +18,7 @@
     -Befehl 'tippe 400 230'          am Display tippen, 'halte x y ms', 'wische x1 y1 x2 y2'
     -Befehl senden                   Diagnose jetzt senden
     -Befehl neu                      neuestes Testpaket holen
-    -Browser                         alle Seiten der Eltern-Seite im Browser durchgehen (tests/e2e/box.mjs)
+    -Browser                         alle Seiten der Eltern-App im Browser durchgehen (tests/e2e/box.mjs)
 
   - Der private Schlüssel liegt mit Passwort verschlüsselt unter $HOME\.zepobox-entwickler, nie im Repository.
   - Die Anmeldung an der Box liegt dort nur für dieses Windows-Konto verschlüsselt (DPAPI).

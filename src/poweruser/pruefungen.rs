@@ -538,7 +538,7 @@ impl Pruefer {
         Ok(())
     }
 
-    /// QR-Code für die Eltern-Seite zeigen und wieder schließen
+    /// QR-Code für die Eltern-App zeigen und wieder schließen
     async fn eltern_code(&self) -> Erg {
         let l = self.einstellungen_auf().await?;
         self.finger.tippe(l.breite * 0.747, 336.0).await;
@@ -1019,7 +1019,7 @@ impl Pruefer {
         self.laeuft_wirklich(10).await
     }
 
-    // ------------------------------------------------------------------------------------------ Eltern-Seite
+    // ------------------------------------------------------------------------------------------ Eltern-App
 
     async fn seiten_lesen(&self) -> Erg {
         for pfad in [

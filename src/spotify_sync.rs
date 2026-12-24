@@ -109,12 +109,12 @@ impl Default for SyncSettings {
 }
 
 impl SyncSettings {
-    /// Was die Eltern-Seite als Wörter am Anfang zeigt
+    /// Was die Eltern-App als Wörter am Anfang zeigt
     pub fn anfang<'a>(&'a self, box_name: &'a str) -> &'a str {
         if self.prefix_eigen { &self.prefix } else { box_name }
     }
 
-    /// Neue Wörter von der Eltern-Seite. Der Name der Box ist keine eigene Wahl: Heißt sie später anders, gilt der neue
+    /// Neue Wörter von der Eltern-App. Der Name der Box ist keine eigene Wahl: Heißt sie später anders, gilt der neue
     pub fn setze_anfang(&mut self, text: &str, box_name: &str) {
         let text = text.trim();
         if text != self.anfang(box_name) {
@@ -363,7 +363,7 @@ pub fn apply(list: &mut MediaList, wanted: &[Wanted], keep: &HashSet<String>, se
 
 // ---------- Ablauf ----------
 
-/// Stand für die Eltern-Seite
+/// Stand für die Eltern-App
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Status {
@@ -682,7 +682,7 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
         }
     }
 
-    // Anwenden (wie das Speichern der Eltern-Seite: eine Änderung zur Zeit)
+    // Anwenden (wie das Speichern der Eltern-App: eine Änderung zur Zeit)
     let _lock = media_lock.lock().await;
     // (während des Lesens kann ein Abo oder eine Einstellung geändert worden sein: dann gilt das Gelesene nicht mehr)
     let fresh = SyncSettings::load(&files.settings).clamped();
@@ -804,7 +804,7 @@ pub async fn run(web: std::sync::Arc<crate::web::Web>) {
     }
 }
 
-/// Für die Eltern-Seite: die Alben eines Künstlers mit ihrer Nummer, älteste zuerst (zum Wählen von–bis)
+/// Für die Eltern-App: die Alben eines Künstlers mit ihrer Nummer, älteste zuerst (zum Wählen von–bis)
 pub async fn artist_albums(http: &reqwest::Client, keys: &crate::spotify_search::Keys, cache: &Path, id: &str, singles: bool) -> Result<Vec<(u32, String, String)>, String> {
     if !valid_spotify_id(id) {
         return Err("Unbekannter Künstler".into());
@@ -895,7 +895,7 @@ mod tests {
             assert!(lauf().await.is_ok_and(|(_, _, changed)| !changed));
         }
         assert_eq!(spotify_api::gefragt("/artists/Sparsam"), vorher, "die Alben sind gemerkt");
-        // auch die Eltern-Seite nimmt die gemerkten
+        // auch die Eltern-App nimmt die gemerkten
         let keys = crate::spotify_search::load(&files.keys).unwrap();
         assert_eq!(artist_albums(&http, &keys, &files.cache, "SparsamA", false).await.unwrap().len(), 13);
         assert_eq!(spotify_api::gefragt("/artists/Sparsam"), vorher);

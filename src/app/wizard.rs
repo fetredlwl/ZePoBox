@@ -45,7 +45,7 @@ impl Wizard {
         Wizard { setup, ..Wizard::default() }
     }
 
-    /// Für die Eltern-Seite: leer, wenn eingerichtet
+    /// Für die Eltern-App: leer, wenn eingerichtet
     pub fn step_name(&self) -> String {
         if self.setup.done {
             return String::new();
@@ -114,7 +114,7 @@ impl App {
             UpdateState::Checking => "Suche nach einer neuen Version …".to_string(),
             UpdateState::Current => "Die Box ist auf dem neuesten Stand.".to_string(),
             UpdateState::Running => "Neue Version wird geladen.\nDie Box startet danach von selbst neu (5–15 Minuten).".to_string(),
-            UpdateState::Failed => "Gerade keine neue Version zu bekommen.\nDas geht später auch auf der Eltern-Seite.".to_string(),
+            UpdateState::Failed => "Gerade keine neue Version zu bekommen.\nDas geht später auch in der Eltern-App.".to_string(),
         };
         let link = match &w.qr {
             Some((link, _)) if w.setup.step == Step::Phone && !w.phone => link.clone(),
@@ -153,7 +153,7 @@ impl App {
             Step::Update if self.wizard.update == UpdateState::Running => {}
             Step::Update => {
                 if self.wizard.renamed && !self.config.simulate {
-                    // Den neuen Namen übernehmen alle Teile (Spotify, Home Assistant, Eltern-Seite) beim Start
+                    // Den neuen Namen übernehmen alle Teile (Spotify, Home Assistant, Eltern-App) beim Start
                     self.wizard.setup.step = Step::Phone;
                     self.wizard.setup.save(&self.config);
                     self.restart_for_name().await;
@@ -218,7 +218,7 @@ impl App {
         Ok(true)
     }
 
-    /// Neuer Name von der Eltern-Seite: gilt nach einem Neustart überall (Spotify, Home Assistant)
+    /// Neuer Name von der Eltern-App: gilt nach einem Neustart überall (Spotify, Home Assistant)
     pub(super) async fn rename(&mut self, name: String) {
         let Some(name) = setup::clean_name(&name) else { return };
         if self.set_box_name(name) == Ok(true) {
@@ -392,7 +392,7 @@ impl App {
         self.restart_app("Die Box übernimmt den neuen Namen …").await;
     }
 
-    /// Nur das Programm neu starten (Eltern-Seite › Neu starten & Ausschalten)
+    /// Nur das Programm neu starten (Eltern-App › Neu starten & Ausschalten)
     pub(super) async fn restart_app(&mut self, text: &str) {
         if self.config.simulate {
             log::warn!("Programm würde jetzt neu starten (Ersatz)");

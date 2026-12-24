@@ -10,7 +10,7 @@ WUNSCH="${W}/var/lib/zepobox/update-wunsch"
 NEUESTE="latest/download/zepobox-aarch64.tar.gz"
 FEHLER=0
 
-# Welche Adresse nimmt das Skript? $1 installiert aus, $2 Wunsch der Eltern-Seite, $3 Zeile KANAELE, $4 erwartet
+# Welche Adresse nimmt das Skript? $1 installiert aus, $2 Wunsch der Eltern-App, $3 Zeile KANAELE, $4 erwartet
 pruefe() {
 	local da
 	rm -f "${W}/opt/zepobox/KANAL" "${WUNSCH}" "${W}/opt/zepobox/VERSION.ergebnis"

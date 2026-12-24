@@ -3,7 +3,7 @@
 Stand: 23.12.2026 · gebaut, am PC geprüft, auf einer echten Box noch nicht gelaufen.
 
 Nur für die Box des Entwicklers. Sie spielt für ein paar Tage Kind und Eltern zugleich, tippt am Display, bedient die
-Eltern-Seite, hört Radio, Podcast und Spotify, und schreibt in die Diagnose, was nicht stimmte. Die tägliche
+Eltern-App, hört Radio, Podcast und Spotify, und schreibt in die Diagnose, was nicht stimmte. Die tägliche
 Auswertung macht daraus Verbesserungen, und die Box holt sich die verbesserte Version von selbst.
 
 ## 1. Der Kreislauf
@@ -75,7 +75,7 @@ kommen in eine Sicherung.
 
 **Zurück** auf vier Wegen, immer mit demselben Ergebnis:
 
-1. auf der Eltern-Seite ganz normal **Updates › Jetzt aktualisieren**, gleich aus welchem Kanal die Box ihre Updates holt (oder `tools\poweruser.ps1 -Zurueck`),
+1. in der Eltern-App ganz normal **Updates › Jetzt aktualisieren**, gleich aus welchem Kanal die Box ihre Updates holt (oder `tools\poweruser.ps1 -Zurueck`),
 2. von selbst, wenn die Freigabe abläuft (höchstens 30 Tage),
 3. von selbst, wenn die Karte in ein anderes Gerät kommt,
 4. sofort, wenn das Testpaket beim Einschalten nicht startet.
@@ -93,11 +93,11 @@ einmal ab (über 50) und vergleicht danach jede Datei. Der Test läuft bei jedem
 | Was könnte passieren? | Was es verhindert |
 |---|---|
 | Ein Freund macht ein normales Update | Es kennt nur die Kanäle Stabil, Entwicklung und Letzter Tag ([updates.md](updates.md)). In deren Paketen **steckt das Testprogramm gar nicht** (eigene Übersetzung `--features poweruser`, eigene Vorabversion „poweruser“) |
-| Er sucht einen Schalter | Es gibt keinen, weder am Display noch auf der Eltern-Seite |
+| Er sucht einen Schalter | Es gibt keinen, weder am Display noch in der Eltern-App |
 | Er findet die Adresse zum Einschalten | Sie verlangt eine **Freigabe, unterschrieben mit dem Schlüssel des Entwicklers** (Ed25519). Der liegt mit Passwort nur auf dessen PC; in der Box steckt nur der Teil zum Prüfen |
 | Er kopiert eine alte Freigabe | Sie gilt nur für **eine** Box (Kennung aus Karte und Gerät), nur zu einer Zahl, die die Box einmal nennt, und nur eine Stunde lang |
 | Er lädt das Testpaket von GitHub und spielt es von Hand auf | Ohne gültige Freigabe verhält es sich wie das normale Programm und testet nichts |
-| Ein Fehler in der Eltern-Seite lässt eine falsche Freigabe durch | Der Dienst mit root-Rechten prüft noch einmal selbst |
+| Ein Fehler in der Eltern-App lässt eine falsche Freigabe durch | Der Dienst mit root-Rechten prüft noch einmal selbst |
 | Der Entwickler verschenkt seine Box oder Karte | Die Freigabe läuft ab, oder das Gerät passt nicht: Die Box geht von selbst zurück |
 | Kein Schlüssel eingetragen | Der Modus ist überall gesperrt, GitHub veröffentlicht kein Testpaket |
 
@@ -110,21 +110,21 @@ testen. Das geschieht dann aber mit Absicht und nur auf seiner Box.
 
 - `-Status`: Ergebnis je Test, was das Display zeigt (Seitennummer, Anzahl der Kacheln), ob es spielt
 - `-Befehl 'test radio_spielt'`: einen Verdacht sofort nachprüfen, statt auf die nächste Runde zu warten
-- `-Befehl 'tippe 400 230'`: selbst am Display tippen, während die Eltern-Seite offen ist
-- `-Browser`: alle Seiten der Eltern-Seite im echten Browser gegen die echte Box (`tests/e2e/box.mjs`), während sich
+- `-Befehl 'tippe 400 230'`: selbst am Display tippen, während die Eltern-App offen ist
+- `-Browser`: alle Seiten der Eltern-App im echten Browser gegen die echte Box (`tests/e2e/box.mjs`), während sich
   die Box am Display selbst testet
 
 Die Antworten bestehen aus festen Wörtern und Zahlen: keine Namen, keine Titel, kein WLAN, keine Bilder. Erreichbar ist
-das nur im Heimnetz und nur mit der Anmeldung an der Eltern-Seite. Von außen gibt es keinen Zugang.
+das nur im Heimnetz und nur mit der Anmeldung an der Eltern-App. Von außen gibt es keinen Zugang.
 
 ## 6. Anleitung
 
 1. **Einmal:** `tools\poweruser.ps1 -Einrichten` (Passwort ausdenken). Danach hochladen, damit der öffentliche Teil des
    Schlüssels ins Programm kommt. Den Ordner `.zepobox-entwickler` auf einen USB-Stick sichern.
 2. Die Box normal aktualisieren.
-3. **Einmal je Box:** `tools\poweruser.ps1 -Anmelden -Box zepobox` (Code am Display: WLAN-Zeichen halten, Eltern-Seite).
+3. **Einmal je Box:** `tools\poweruser.ps1 -Anmelden -Box zepobox` (Code am Display: WLAN-Zeichen halten, Eltern-App).
 4. `tools\poweruser.ps1 -Ein -Tage 14`
-5. Zurück: normales Update auf der Eltern-Seite.
+5. Zurück: normales Update in der Eltern-App.
 
 ## 7. Neue Tests
 
@@ -135,7 +135,7 @@ einer echten Box gab (`src/sim.rs`), müssen die Tests anschlagen.
 
 Der erste Lauf am PC hat gleich einen echten Fehler gefunden: Der Stopp-Knopf in „Läuft gerade“ öffnete den Player,
 statt anzuhalten (die Berührungsfläche des ganzen Feldes lag darüber).
-Der Durchgang der Eltern-Seite zeigte außerdem, dass „Zustand“ sekundenlang leer bleiben konnte, während die Karte
+Der Durchgang der Eltern-App zeigte außerdem, dass „Zustand“ sekundenlang leer bleiben konnte, während die Karte
 schreibt, und dass die Box in dieser Zeit keine Ereignisse aufnahm. Beides ist behoben.
 Die Tests der Titelliste fanden den nächsten: Beim Spielen legte das Display die Titelzeilen jede Sekunde neu an. Lag
 dabei gerade ein Finger auf einer Zeile, ging das Tippen verloren. Auch das ist behoben.

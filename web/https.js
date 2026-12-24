@@ -1,4 +1,4 @@
-// Einstellungen › Verschlüsselung (HTTPS), Aufbau wie im Fork: Zertifikat der Box auf dem Gerät installieren,
+// Einstellungen › Sichere Verbindung (HTTPS), Aufbau wie im Fork: Zertifikat der Box auf dem Gerät installieren,
 // „Nur sichere Verbindung“, Name für Links, eigenes Zertifikat. app.js gibt seine Bausteine hinein.
 import { icon } from './icons.js'
 

@@ -137,7 +137,7 @@ fn id_name(v: &Value) -> Option<(&str, String)> {
     (!name.is_empty()).then_some((id, name))
 }
 
-/// Album für die Eltern-Seite. `artist`: der erste Künstler, unter ihm liegt es am Display (wie beim Künstler-Abo)
+/// Album für die Eltern-App. `artist`: der erste Künstler, unter ihm liegt es am Display (wie beim Künstler-Abo)
 fn album(v: &Value) -> Option<Value> {
     let (id, name) = id_name(v)?;
     let ids: Vec<&str> = v["artists"].as_array().into_iter().flatten().filter_map(|a| a["id"].as_str()).collect();

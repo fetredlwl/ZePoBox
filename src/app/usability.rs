@@ -151,13 +151,14 @@ async fn u13_weiterhoeren_haelt_was_es_verspricht() {
     assert_eq!(p.app.episode_start_with("p1", "2", true), 397_000);
 }
 
-/// U-04: dieselben Dinge heißen überall gleich (Display, Eltern-Seite, Hilfe, Suchwörter)
+/// U-04: dieselben Dinge heißen überall gleich (Display, Eltern-App, Hilfe, Suchwörter)
 #[test]
 fn u04_einheitliche_woerter() {
     let alt = [
-        "Eltern-WebApp", "Eltern-Setup", "Netz hinzufügen", "WLAN-Name (SSID)", "Netzname (SSID)", "IP-Adresse der Box",
+        "Eltern-WebApp", "Eltern-Seite", "Eltern-Setup", "Netz hinzufügen", "WLAN-Name (SSID)", "Netzname (SSID)", "IP-Adresse der Box",
         "\"Router: \"", "Cover-Flow-Ansicht", "Hörbuch/Hörspiel", "Playlist-Präfix", "Das Präfix", "Verstecktes Netz",
-        "„Einstellungen: ", "Hörspiele, Musik oder Sonstiges", "name: \"Netzwerk\"", "['Netzwerk'",
+        "„Einstellungen: ", "Hörspiele, Musik oder Sonstiges", "Verwaltete Inhalte<", "'Verwaltete Inhalte'", "Reiter am Display", "Ordner oder Künstler", "Vom Sync", "Farb-Themes",
+        "Jetzt abgleichen", "Neues Zeitfenster", "Lampe im Taster", "im Vorrat", "Letzter Tag'", "name: \"Netzwerk\"", "['Netzwerk'",
     ];
     let mut dateien: Vec<std::path::PathBuf> = vec!["ui/app.slint".into(), "src/config.rs".into(), "src/app/settings.rs".into(), "src/web.rs".into()];
     for e in std::fs::read_dir("web").unwrap().flatten() {
@@ -173,6 +174,45 @@ fn u04_einheitliche_woerter() {
             assert_eq!(treffer, 0, "„{wort}“ steht noch in {}", datei.display());
         }
     }
+}
+
+/// Usability-Report 24.12.2026, E-05: Jeder Weg „Einstellungen › X“ in App, Handbuch, Meldungen und Anleitungen nennt eine
+/// Seite, die es unter diesem Namen gibt
+#[test]
+fn e05_wege_zu_den_einstellungen_stimmen() {
+    let app = std::fs::read_to_string("web/app.js").unwrap();
+    let seiten = app.split("const PAGES = {").nth(1).unwrap().split("\nconst GROUPS").next().unwrap();
+    let namen: Vec<&str> = seiten.lines().filter_map(|l| l.split("title: '").nth(1)?.split('\'').next()).filter(|n| !n.is_empty()).collect();
+    assert!(namen.len() > 25 && namen.contains(&"Farben"));
+    let mut dateien: Vec<std::path::PathBuf> = ["ui/app.slint", "README.md", "docs/sd-karte.md", "docs/updates.md"].map(Into::into).to_vec();
+    let mut ordner: Vec<std::path::PathBuf> = vec!["web".into(), "src".into()];
+    while let Some(o) = ordner.pop() {
+        for e in std::fs::read_dir(o).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                ordner.push(p);
+            // (https.js nennt die Wege im Handy, diese Datei verbotene Wörter)
+            } else if p.extension().is_some_and(|x| x == "js" || x == "rs") && !p.ends_with("https.js") && !p.ends_with("usability.rs") {
+                dateien.push(p);
+            }
+        }
+    }
+    let mut wege = 0;
+    for datei in dateien {
+        let text = std::fs::read_to_string(&datei).unwrap().replace("&amp;", "&").replace("<b>", "").replace("**", "");
+        for (i, _) in text.match_indices("Einstellungen › ") {
+            let davor: String = text[..i].chars().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
+            let ziel = text[i + "Einstellungen › ".len()..].trim_start();
+            // (die Einstellungen einer MuPiBox und die am Display der Box haben eigene Namen)
+            if davor.contains("MuPiBox") || davor.contains("ihrer") || davor.ends_with("Display: ") || ziel.starts_with("Netzwerk") {
+                continue;
+            }
+            wege += 1;
+            let kurz: String = ziel.chars().take(50).collect();
+            assert!(namen.iter().any(|n| ziel.starts_with(n)), "{}: „Einstellungen › {kurz}“ gibt es nicht", datei.display());
+        }
+    }
+    assert!(wege > 30, "{wege}");
 }
 
 /// Rückmeldung 24.12.2026 (Kopfhörer zu laut): Ein neuer Ausgang bekommt sofort die Lautstärke der Box, nicht seine

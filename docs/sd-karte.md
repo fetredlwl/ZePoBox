@@ -31,7 +31,7 @@ Das Abbild ist für die erste Box eingerichtet: **Raspberry Pi 3 B+** (ein Pi Ze
 So verhält sich die ZePoBox gleich wie die MuPiBox: dieselben Hörspiele, Einstellungen, Spielzeit, Wünsche und der
 Spotify-Zugang. Die MuPiBox läuft dafür noch mit ihrer alten Karte. In ihrer Eltern-App unter **Einstellungen › Backup**
 das Backup der Einstellungen herunterladen (eine ZIP-Datei, die Musik braucht es nicht). Später, wenn die ZePoBox
-eingerichtet ist, dort unter **Einstellungen › Backup › Zurückholen** einspielen.
+eingerichtet ist, dort unter **Einstellungen › Backup & Zurücksetzen › Zurückholen** einspielen.
 
 In der Datei stehen Zugangsdaten: gut aufheben und nicht weitergeben.
 
@@ -60,7 +60,7 @@ Die Datei `data.json` liegt danach im aktuellen Ordner und bleibt auf deinem PC.
 5. Schreiben lassen, Karte auswerfen. Weiter mit **3. Karten tauschen**, danach gleich **5. Einrichtungsassistent**
    (Schritt 4 entfällt).
 
-Das Backup der MuPiBox (aus Schritt 1) spielst du bei Weg A später auf der Eltern-Seite ein: **Einstellungen › Backup ›
+Das Backup der MuPiBox (aus Schritt 1) spielst du bei Weg A später in der Eltern-App ein: **Einstellungen › Backup & Zurücksetzen ›
 Zurückholen**. Hast du nur die `data.json`: **Box einrichten › Inhalte auf die Box bringen › Von einer MuPiBox
 übernehmen**.
 
@@ -132,7 +132,7 @@ du gerade bist; der Stand bleibt auch über einen Neustart erhalten.
 2. **WLAN:** Bei Weg A „WLAN wählen“, das eigene Netz antippen und das Passwort auf der Bildschirmtastatur
    eingeben – oder **„WPS-Taste“** antippen und innerhalb von 2 Minuten die WPS-Taste am Router drücken.
    Bei Weg B ist die Box schon verbunden (aus dem Imager): „Weiter“.
-3. **Name:** so heißt die Box in der Spotify-App, am Display und auf der Eltern-Seite (Vorgabe „ZePoBox“). Bei einem
+3. **Name:** so heißt die Box in der Spotify-App, am Display und in der Eltern-App (Vorgabe „ZePoBox“). Bei einem
    neuen Namen startet die Box einmal kurz neu („Bis gleich!“) und macht dann weiter.
 4. **Update:** sucht eine neuere Version. Gibt es eine, zeigt das Display **„… bekommt ein Update – bitte nicht
    ausschalten“**; nach 5–15 Minuten startet die Box von selbst neu und macht beim nächsten Schritt weiter. Direkt
@@ -154,14 +154,14 @@ du gerade bist; der Stand bleibt auch über einen Neustart erhalten.
    `--import ~/data.json` angegeben hast.
 4. Freiwillig: ein Passwort setzen. Dann geht die Anmeldung auch ohne Display, z. B. am PC: `http://zepobox.local`.
 5. **„Einrichtung abschließen“**: das Display zeigt „Fertig! … ist bereit.“ und, wie man später wieder auf die
-   Eltern-Seite kommt. „Los geht's“ führt zur Startseite mit den Covern.
+   Eltern-App kommt. „Los geht's“ führt zur Startseite mit den Covern.
 
-Am Display geht es mit **„Später“** auch ohne Handy weiter. Die Startseite der Eltern-Seite weist dann darauf hin,
+Am Display geht es mit **„Später“** auch ohne Handy weiter. Die Startseite der Eltern-App weist dann darauf hin,
 was noch fehlt (Spotify einrichten, noch keine Hörspiele auf der Box).
 
-**Später** öffnet sich die Eltern-Seite am Display so: **3 Sekunden lang auf das WLAN-Zeichen** oben rechts drücken ›
-**Eltern-Seite** › QR-Code scannen (oder Adresse und Code abtippen). Den Namen der Box ändert man auf der
-Eltern-Seite unter **Einstellungen › Über die Box** (die Box startet dafür kurz neu). Dort steht auch die Adresse im
+**Später** öffnet sich die Eltern-App am Display so: **3 Sekunden lang auf das WLAN-Zeichen** oben rechts drücken ›
+**Eltern-App** › QR-Code scannen (oder Adresse und Code abtippen). Den Namen der Box ändert man auf der
+Eltern-App unter **Einstellungen › Name & Speicher** (die Box startet dafür kurz neu). Dort steht auch die Adresse im
 Netz: Bei zwei Boxen gibst du einer davon eine eigene, z. B. `leos-box.local`.
 
 ## 6. Was du testen kannst
@@ -170,45 +170,45 @@ Netz: Bei zwei Boxen gibst du einer davon eine eigene, z. B. `leos-box.local`.
 |---|---|
 | Hörspiel, Podcast, Radio | Cover antippen; im Player Pause, leiser/lauter, Titel vor/zurück, spulen |
 | Weiterhören | Hörspiel stoppen, später wieder antippen: es geht an derselben Stelle weiter |
-| Schlaftimer | Eltern-Seite › Start › z. B. „15 min“; die Box wird am Ende leiser und geht aus |
-| Tageslimit | Eltern-Seite › Spielzeit › Tageslimits aktiv, heutigen Tag antippen, z. B. 2 min; nach 2 Minuten Hören spielt der Titel zu Ende, dann zeigt das Display „Heute war genug Musik“. „+ Bonus-Zeit“ gibt wieder frei |
-| Suchen und hinzufügen | Eltern-Seite › Bibliothek › Hinzufügen › Radiosender suchen, z. B. „Kinderradio“ suchen, Treffer antippen, „Hinzufügen“; am Display unter „Sonstiges“ antippen |
-| Aussehen | Eltern-Seite › Einstellungen › Aussehen, z. B. „Weltkugel“ antippen: das Display wechselt sofort; zurück mit „Sonnenhof“ |
-| Hör-Verlauf | Etwas über eine Minute hören, dann Eltern-Seite › Spielzeit › Hör-Verlauf: „Heute“ zeigt die Minuten, der Balken für heute ist orange |
-| Ruhezeit | Eltern-Seite › Spielzeit › „+ Zeitfenster“ mit Bezeichnung, z. B. „Gute Nacht“, ab der nächsten Viertelstunde; oder „Ruhe sofort“ (wird über 20 s leiser). Zum Entsperren: „Ruhe beenden“ oder Zeitfenster löschen |
-| Automatisch aus | Eltern-Seite › Einstellungen › Ein- und Ausschalten |
+| Schlaftimer | Eltern-App › Start › z. B. „15 min“; die Box wird am Ende leiser und geht aus |
+| Tageslimit | Eltern-App › Spielzeit › Tageslimits aktiv, heutigen Tag antippen, z. B. 2 min; nach 2 Minuten Hören spielt der Titel zu Ende, dann zeigt das Display „Heute war genug Musik“. „+ Bonus-Zeit“ gibt wieder frei |
+| Suchen und hinzufügen | Eltern-App › Bibliothek › Hinzufügen › Radiosender suchen, z. B. „Kinderradio“ suchen, Treffer antippen, „Hinzufügen“; am Display unter „Sonstiges“ antippen |
+| Aussehen | Eltern-App › Einstellungen › Farben, z. B. „Weltkugel“ antippen: das Display wechselt sofort; zurück mit „Sonnenhof“ |
+| Hör-Verlauf | Etwas über eine Minute hören, dann Eltern-App › Spielzeit › Hör-Verlauf: „Heute“ zeigt die Minuten, der Balken für heute ist orange |
+| Ruhezeit | Eltern-App › Spielzeit › „+ Zeitfenster“ mit Bezeichnung, z. B. „Gute Nacht“, ab der nächsten Viertelstunde; oder „Ruhe sofort“ (wird über 20 s leiser). Zum Entsperren: „Ruhe beenden“ oder Zeitfenster löschen |
+| Automatisch aus | Eltern-App › Einstellungen › Von selbst ausschalten |
 | Lampe im Taster | dieselbe Seite: Helligkeit ziehen, die Lampe folgt sofort; Display dunkel: sie wird schwächer; Ausschalten: sie blinkt dreimal. Leuchtet sie nicht, einen anderen Anschluss wählen und neu starten |
-| Umzug von der MuPiBox | an der MuPiBox das Backup der Einstellungen herunterladen, hier unter Einstellungen › Backup einspielen; die Seite zählt auf, was übernommen wurde |
+| Umzug von der MuPiBox | an der MuPiBox das Backup der Einstellungen herunterladen, hier unter Einstellungen › Backup & Zurücksetzen einspielen; die Seite zählt auf, was übernommen wurde |
 | Folgen ohne WLAN | bei einem Podcast „Auf der Box speichern“ wählen, warten, WLAN am Router aus: die gespeicherten Folgen spielen |
-| Hörschutz | Eltern-Seite › Einstellungen › Lautstärke › Maximum |
+| Hörschutz | Eltern-App › Einstellungen › Lautstärke › Maximum |
 | Bluetooth-Kopfhörer | Display: Einstellungen › Bluetooth › Suchen › Koppeln; im Player oben rechts zwischen Lautsprecher und Kopfhörer wechseln |
-| WLAN | Display: Einstellungen › Netzwerk (Bildschirmtastatur) oder Eltern-Seite › WLAN |
+| WLAN | Display: Einstellungen › Netzwerk (Bildschirmtastatur) oder Eltern-App › WLAN |
 | WPS | Display: Einstellungen › Netzwerk › „WPS“, dann innerhalb von 2 Minuten die WPS-Taste am Router drücken; die Box verbindet sich und merkt sich das Netz. „Abbrechen“ beendet das Warten |
-| Inhalte hinzufügen | Eltern-Seite › Bibliothek › Hinzufügen › Auf Spotify suchen, Podcasts suchen, Radiosender suchen oder Link einfügen (Spotify-App: „Teilen › Link kopieren“) |
-| Anmelden ohne QR-Scanner | Display: WLAN-Zeichen 3 s › Eltern-Seite; am PC die angezeigte Adresse öffnen und den Code eingeben. Ein falscher Code wird abgewiesen, nach mehreren falschen Versuchen muss man kurz warten |
-| Name der Box | Eltern-Seite › Einstellungen › Über die Box › Name; die Box startet kurz neu („Bis gleich! … startet neu“) und heißt danach in der Spotify-App, am Display und auf der Eltern-Seite so |
-| Backup | Eltern-Seite › Einstellungen › Backup |
-| Update | Eltern-Seite › Einstellungen › Updates; ist eine neue Version da: „Jetzt aktualisieren“, das Display zeigt „… bekommt ein Update – bitte nicht ausschalten“, danach startet die Box neu |
+| Inhalte hinzufügen | Eltern-App › Bibliothek › Hinzufügen › Auf Spotify suchen, Podcasts suchen, Radiosender suchen oder Link einfügen (Spotify-App: „Teilen › Link kopieren“) |
+| Anmelden ohne QR-Scanner | Display: WLAN-Zeichen 3 s › Eltern-App; am PC die angezeigte Adresse öffnen und den Code eingeben. Ein falscher Code wird abgewiesen, nach mehreren falschen Versuchen muss man kurz warten |
+| Name der Box | Eltern-App › Einstellungen › Name & Speicher › Name; die Box startet kurz neu („Bis gleich! … startet neu“) und heißt danach in der Spotify-App, am Display und in der Eltern-App so |
+| Backup | Eltern-App › Einstellungen › Backup & Zurücksetzen |
+| Update | Eltern-App › Einstellungen › Updates; ist eine neue Version da: „Jetzt aktualisieren“, das Display zeigt „… bekommt ein Update – bitte nicht ausschalten“, danach startet die Box neu |
 | Home Assistant | siehe unten |
 
 ### Home Assistant koppeln
 
-1. Eltern-Seite › Einstellungen › **Home Assistant** › „Home Assistant erlauben“ einschalten. Es erscheint
+1. Eltern-App › Einstellungen › Home Assistant › „Home Assistant erlauben“ einschalten. Es erscheint
    „Bereit unter https://…:8443“.
 2. In Home Assistant die Integration **MuPiBox** (HACS) hinzufügen. Die Box wird meist von selbst gefunden;
    sonst die Adresse der Box eintippen.
-3. Auf der Eltern-Seite „Schlüssel kopieren“ und in Home Assistant einfügen.
-4. Auf der Eltern-Seite **„Koppeln erlauben (60 s)“** tippen, dann in Home Assistant auf „Weiter“.
+3. In der Eltern-App „Schlüssel kopieren“ und in Home Assistant einfügen.
+4. In der Eltern-App **„Koppeln erlauben (60 s)“** tippen, dann in Home Assistant auf „Weiter“.
 5. Am Display der Box: wenn Home Assistant mehr möchte als Anzeigen und Steuern, „Nur Anzeigen und Steuern“
    oder „Alles erlauben“ wählen. Dann zeigt das Display einen **sechsstelligen Code** – den in Home Assistant
    eingeben.
 6. Ausprobieren: Player in Home Assistant (Pause, Lautstärke, Medien durchsuchen), Schlaftimer, Nachricht
    (Benachrichtigung an die Box), Display-Bild (Kamera).
 
-Eine Kopplung löst du auf der Eltern-Seite unter „Gekoppelt“ › „Entfernen“.
+Eine Kopplung löst du in der Eltern-App unter „Gekoppelt“ › „Entfernen“.
 
 Fällt dir etwas auf, notiere bitte **was du gemacht hast** und **was passiert ist**. Das Protokoll der Box hilft beim
-Finden; es steht auf der Eltern-Seite unter **Einstellungen › Protokolle** oder per SSH:
+Finden; es steht in der Eltern-App unter **Einstellungen › Protokolle** oder per SSH:
 
 ```bash
 journalctl -u zepobox -n 200 --no-pager
@@ -216,10 +216,10 @@ journalctl -u zepobox -n 200 --no-pager
 
 ## 7. Zurück zur MuPiBox
 
-1. Eltern-Seite › Ausschalten (oder Ein-/Aus-Taster), warten, Strom abziehen.
+1. Eltern-App › Ausschalten (oder Ein-/Aus-Taster), warten, Strom abziehen.
 2. ZePoBox-Karte heraus, MuPiBox-Karte hinein, Strom an. Alles ist wie vorher.
 
-Die ZePoBox-Karte behält ihre Einstellungen für den nächsten Test. Neue Version holen: Eltern-Seite ›
+Die ZePoBox-Karte behält ihre Einstellungen für den nächsten Test. Neue Version holen: Eltern-App ›
 Einstellungen › Updates.
 
 ## Wenn etwas nicht klappt
@@ -233,13 +233,13 @@ Einstellungen › Updates.
 | Weg A: Imager bietet „Eigenes Image“ nicht an | Imager aktualisieren (ab Version 2); die Datei muss auf `.img.xz` enden |
 | Weg A: Die Box findet kein WLAN | Steckt ein WLAN-Stick, sucht die Box mit ihm und dem eingebauten WLAN und nimmt den, der das Netz besser hört. Sonst Router näher stellen oder „WPS-Taste“ probieren. Ein Netz mit verstecktem Namen erscheint nicht in der Liste: „Netz hinzufügen“ und den Namen genau eintippen |
 | Etwas geht nicht, und die Box hat kein Netz (kein SSH) | Box mindestens 3 Minuten laufen lassen, ausschalten, Karte in den PC stecken. Auf dem Laufwerk „bootfs“ liegt `zepobox-bericht.txt` (alle 5 Minuten neu): WLAN-Empfänger, USB-Geräte, Anzeige und die passenden Zeilen aus dem Protokoll. WLAN-Namen, Adressen und Seriennummern sind darin geschwärzt; vor dem Weitergeben trotzdem kurz durchsehen |
-| Home Assistant findet die Box nicht | In Home Assistant die Adresse der Box eintippen (steht auf der Eltern-Seite unter „Bereit unter …“, ohne `https://` und `:8443`) |
-| Home Assistant: „Kopplung nicht erlaubt“ | Auf der Eltern-Seite zuerst „Koppeln erlauben (60 s)“ tippen, dann innerhalb einer Minute in Home Assistant auf „Weiter“ |
+| Home Assistant findet die Box nicht | In Home Assistant die Adresse der Box eintippen (steht in der Eltern-App unter „Bereit unter …“, ohne `https://` und `:8443`) |
+| Home Assistant: „Kopplung nicht erlaubt“ | In der Eltern-App zuerst „Koppeln erlauben (60 s)“ tippen, dann innerhalb einer Minute in Home Assistant auf „Weiter“ |
 | Kein Ton | `wpctl status` zeigt die Ausgänge; mit MupiHAT muss beim Installieren `--mupihat` dabei gewesen sein |
 | Bluetooth-Kopfhörer koppeln, aber kein Ton | Kopfhörer aus- und wieder einschalten; im Player oben rechts auf das Kopfhörer-Feld tippen |
-| Eltern-Seite geht nicht auf | Handy im selben WLAN (kein Gast-WLAN)? Adresse steht in den Display-Einstellungen oben in der Titelzeile |
-| Code wird nicht angenommen | Er gilt 3 Minuten und nur einmal; am Display steht immer der aktuelle (Eltern-Seite neu öffnen). Nach mehreren falschen Versuchen kurz warten |
+| Eltern-App geht nicht auf | Handy im selben WLAN (kein Gast-WLAN)? Adresse steht in den Display-Einstellungen oben in der Titelzeile |
+| Code wird nicht angenommen | Er gilt 3 Minuten und nur einmal; am Display steht immer der aktuelle (Eltern-App neu öffnen). Nach mehreren falschen Versuchen kurz warten |
 | WPS: „Kein Router hat sich gemeldet“ | WPS am Router einschalten (Fritz!Box: WLAN › Sicherheit › WPS-Schnellverbindung); reine WPA3-Netze gehen mit WPS nicht – dann „WLAN wählen“ |
-| Kein Einrichtungsassistent nach der Installation | Er erscheint nur auf einer neuen Box. Lief die Karte schon einmal (Anmeldung, Spotify-Schlüssel oder Weiterhören vorhanden), geht es direkt zur Startseite – alles Weitere dann über die Eltern-Seite |
+| Kein Einrichtungsassistent nach der Installation | Er erscheint nur auf einer neuen Box. Lief die Karte schon einmal (Anmeldung, Spotify-Schlüssel oder Weiterhören vorhanden), geht es direkt zur Startseite – alles Weitere dann über die Eltern-App |
 | Update-Bild verschwindet mit „Update hat nicht geklappt“ | Die Box läuft mit der bisherigen Version weiter; Internet prüfen und später unter Einstellungen › Updates noch einmal versuchen. Protokoll: `journalctl -u zepobox-update -n 50` |
-| Spotify: Box taucht in der App nicht auf | Handy im selben WLAN, kein VPN, mit dem Konto der Box angemeldet; Eltern-Seite › Bibliothek › Spotify zeigt den Stand |
+| Spotify: Box taucht in der App nicht auf | Handy im selben WLAN, kein VPN, mit dem Konto der Box angemeldet; Eltern-App › Bibliothek › Spotify zeigt den Stand |

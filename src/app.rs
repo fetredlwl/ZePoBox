@@ -183,7 +183,7 @@ pub struct App {
     bt: Bt,
     auth: Auth,
     settings: SettingsState,
-    /// Zustand für die Eltern-Seite
+    /// Zustand für die Eltern-App
     shared: Shared,
     last_volume_guard: Instant,
     /// Zuletzt gesehener Ausgang: Ändert er sich, kam z. B. ein Kopfhörer dazu
@@ -220,7 +220,7 @@ pub struct App {
     diag_tipp: Option<(String, Instant, u32)>,
 }
 
-/// Verbindung zur Eltern-Seite
+/// Verbindung zur Eltern-App
 pub struct Links {
     pub auth: Auth,
     pub shared: Shared,
@@ -1095,7 +1095,7 @@ impl App {
         }
     }
 
-    /// Befehle der Eltern-Seite (wecken das Display nicht)
+    /// Befehle der Eltern-App (wecken das Display nicht)
     async fn on_remote(&mut self, r: Remote) {
         if self.shutting_down {
             return;
@@ -1134,7 +1134,7 @@ impl App {
             Remote::Sleep(minutes) => self.set_sleep(minutes),
             Remote::Reload => self.reload().await,
             Remote::Wps => self.wifi_wps(),
-            Remote::Power(reboot) => self.shutdown(if reboot { "Neustart (Eltern-Seite)" } else { "Ausschalten (Eltern-Seite)" }, reboot).await,
+            Remote::Power(reboot) => self.shutdown(if reboot { "Neustart (Eltern-App)" } else { "Ausschalten (Eltern-App)" }, reboot).await,
             Remote::LinkUsed => {
                 self.ui.send(UiMsg::Parents(None));
                 self.setup_link_used();
@@ -1198,7 +1198,7 @@ impl App {
         self.publish();
     }
 
-    /// Stopp von der Eltern-Seite oder aus Home Assistant
+    /// Stopp von der Eltern-App oder aus Home Assistant
     fn stop_remote(&mut self) {
         self.stop_playing();
         if self.screen == Screen::Player {
@@ -1345,7 +1345,7 @@ impl App {
     }
 
     /// Einen Eintrag spielen, auch Podcasts und ARD-Sendungen (angefangene Folge, sonst die neueste)
-    /// „Abspielen“ von der Eltern-Seite: Err sagt ehrlich, warum nichts läuft (statt „Läuft auf der Box“)
+    /// „Abspielen“ von der Eltern-App: Err sagt ehrlich, warum nichts läuft (statt „Läuft auf der Box“)
     fn play_from_parents(&mut self, id: &str) -> Result<(), String> {
         let Some(item) = self.media.item(id).cloned() else {
             return Err("Diesen Eintrag gibt es nicht mehr.".into());
@@ -1414,7 +1414,7 @@ impl App {
         Ok(())
     }
 
-    /// Neue Medienliste oder Einstellungen von der Eltern-Seite
+    /// Neue Medienliste oder Einstellungen von der Eltern-App
     async fn reload(&mut self) {
         let tab = self.categories().get(self.category).copied();
         self.config.apply_parent_settings();
@@ -1472,7 +1472,7 @@ impl App {
         }
     }
 
-    /// Zustand für die Eltern-Seite ablegen
+    /// Zustand für die Eltern-App ablegen
     fn publish(&self) {
         let (album, track, cover) = match &self.current {
             Some(c) => {
@@ -2083,7 +2083,7 @@ impl App {
         self.config.display.brightness_at(chrono::Local::now().hour() as u8)
     }
 
-    /// Neue Helligkeit (Eltern-Seite oder Abend): gleich setzen, wenn das Display an ist
+    /// Neue Helligkeit (Eltern-App oder Abend): gleich setzen, wenn das Display an ist
     fn update_brightness(&mut self) {
         let now = self.brightness_now();
         if self.display_on && now != self.brightness {

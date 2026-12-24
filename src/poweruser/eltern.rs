@@ -1,4 +1,4 @@
-//! Die Rolle der Eltern: eine echte Anmeldung an der Eltern-Seite dieser Box und dieselben Aufrufe wie vom Handy.
+//! Die Rolle der Eltern: eine echte Anmeldung an der Eltern-App dieser Box und dieselben Aufrufe wie vom Handy.
 //! Fragt nur 127.0.0.1.
 
 use std::sync::Mutex;

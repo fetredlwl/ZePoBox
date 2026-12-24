@@ -1,4 +1,4 @@
-// Browser-Test der Eltern-Seite (Teil des Testkonzepts, docs/testkonzept.md, Ebene 4).
+// Browser-Test der Eltern-App (Teil des Testkonzepts, docs/testkonzept.md, Ebene 4).
 //
 // Läuft gegen eine Box ohne Display im Simulationsmodus (`zepobox --ohne-display config.toml`), in GitHub Actions
 // bei jedem Build und am PC mit `tests/e2e/lauf.sh`. Nur erfundene Daten (fixtures/).
@@ -188,7 +188,7 @@ try {
   await page.evaluate(() => (location.hash = '#/bibliothek'))
   await warte(900)
   // (eine Gruppe je Künstler; „Ivo“ hat nur einen Eintrag, der öffnet sich gleich)
-  pruefe((await page.locator('#lib-list [data-group]').count()) > 5 && (await text('#lib-count')).includes('14 von 14'), 'Bibliothek: Einträge sichtbar')
+  pruefe((await page.locator('#lib-list [data-group]').count()) > 5 && (await text('#lib-count')).trim() === '14 Einträge', 'Bibliothek: Einträge sichtbar')
   await page.locator('#lib-list [data-group]', { hasText: 'Lumi' }).click()
   pruefe((await page.locator('#sheet [data-entry]').count()) === 3, 'Bibliothek: Künstler öffnet seine drei Folgen')
   await page.locator('#sheet [data-entry]').first().click()
@@ -350,7 +350,7 @@ try {
   await oeffne('bibliothek')
   const podcast = await page.evaluate(async () => (await (await fetch('/api/media')).json()).items.find((i) => i.source.kind === 'podcast'))
   await page.click(`[data-cat="${podcast.category}"]`)
-  await page.click('[data-src="podcast"]')
+  await page.selectOption('#lib-src', 'podcast')
   await page.locator('#lib-list [data-group]').first().click()
   const png = await page.evaluate(() => {
     const c = Object.assign(document.createElement('canvas'), { width: 300, height: 300 })
@@ -436,7 +436,7 @@ try {
   await warte(900)
   pruefe((await text()).includes('Abgelehnt') && !(await titel()).includes('Tilo 9: Nicht dieses'), 'Wunsch abgelehnt')
   await zeige('freigaben')
-  pruefe((await text()).includes('Lumi 9: Der Wunsch') && (await text()).includes('Vom Kind auf die Startseite geholt'), 'Freigabe steht im Vorrat und unter „Vom Kind geholt“')
+  pruefe((await text()).includes('Lumi 9: Der Wunsch') && (await text()).includes('Vom Kind auf die Startseite geholt'), 'Freigabe steht unter „Freigaben“ und unter „Vom Kind geholt“')
   await zeige('wuensche')
   await page.locator('[data-w-revoke]').first().click()
   await page.click('#c-yes')
@@ -499,9 +499,8 @@ try {
   pruefe((await treffer('Alben', 'Folge 2: Der Test').innerText()).includes('In der Bibliothek'), 'Album: der Haken steht sofort in der Suche')
   // Playlist in einem Ordner
   await page.locator('#s-mine .lib-row', { hasText: 'Autofahrt' }).click()
-  pruefe((await page.inputValue('#add-cat')) === 'music', 'Playlist: Musik vorgeschlagen')
-  await page.click('#sheet [data-place="folder"]')
-  await page.fill('#add-folder', 'Unterwegs')
+  pruefe((await page.locator('#f-cat [aria-pressed="true"]').getAttribute('data-v')) === 'music', 'Playlist: Musik vorgeschlagen')
+  await page.fill('#f-artist', 'Unterwegs')
   await page.click('#sheet [data-add]')
   await page.waitForFunction(() => document.querySelector('#sheet').hidden, null, { timeout: 8000 })
   neu = (await inhalte()).find((i) => i.source.uri === 'spotify:playlist:Autofahrt')
@@ -535,7 +534,7 @@ try {
   await page.evaluate(() => (location.hash = '#/bibliothek'))
   await warte(900)
   await page.click('[data-cat="all"]')
-  await page.click('[data-src="sync"]')
+  await page.selectOption('#lib-src', 'sync')
   await page.locator('#lib-list [data-group]', { hasText: 'Erfundene Bande' }).click()
   await page.click('#sheet [data-albums]')
   await page.waitForSelector('#abo-albums .entry', { timeout: 8000 })
@@ -556,7 +555,7 @@ try {
   pruefe((await inhalte()).filter((i) => i.sync).length === 4, 'Abo: nur Folge 1 bis 5 (Folge 2 ist von Hand)')
   await page.evaluate(() => (location.hash = '#/verwaltet'))
   await warte(900)
-  pruefe((await text()).includes('Folgen 1–5') && (await text()).includes('Folge 2: Der Test'), 'Verwaltete Inhalte: Abo und einzelnes Album')
+  pruefe((await text()).includes('Folgen 1–5') && (await text()).includes('Folge 2: Der Test'), 'Abos & Alben: Abo und einzelnes Album')
   await page.click('[data-abo]')
   await page.click('#sheet [data-end]')
   await page.click('#c-yes')
@@ -626,7 +625,8 @@ try {
   await page.evaluate(() => (location.hash = '#/start'))
   await warte(500)
   await page.evaluate(() => (location.hash = '#/updates'))
-  await page.waitForSelector('[data-kanal]', { timeout: 15000 })
+  await page.waitForSelector('[data-kanal-go]', { timeout: 15000 })
+  await page.click('[data-fold="versionen"] summary')
   const versionen = await page.locator('#upd-box').innerText()
   pruefe(/aaaaaaa · 01\.12\.2026/.test(versionen) && /bbbbbbb\s+15\.12\.2026/.test(versionen), 'Updates: Datum neben beiden Versionen')
   // … drei Kanäle, und es ist klar, welcher stabil ist und woher die Updates kommen
@@ -667,12 +667,12 @@ try {
   // … die Seite steht auch unter Einstellungen
   await page.evaluate(() => (location.hash = '#/einstellungen'))
   await warte(400)
-  pruefe((await page.locator('#set-all [data-go="spotify"]').count()) === 1, 'Einstellungen: Spotify steht unter „Dienste“')
+  pruefe((await page.locator('#set-all [data-go="spotify"]').count()) === 1, 'Einstellungen: Spotify steht unter „Verbindung“')
   await page.locator('#set-all [data-go="spotify"]').click()
   await page.waitForSelector('#sync-status', { timeout: 5000 }).catch(() => {})
   const stand1 = await text('#sync-status')
   pruefe(/bis morgen, 1:15 Uhr/.test(stand1) && stand1.includes('Zeit gibt Spotify vor') && !/Minuten/.test(stand1), 'Spotify bremst: Ende mit Tag und Uhrzeit')
-  pruefe(/Letzter Abgleich\s+heute, 1:1[45] Uhr/.test(stand1) && /Nächster Abgleich\s+morgen, 1:1[56] Uhr/.test(stand1), 'Abgleich: letzter und nächster mit Uhrzeit')
+  pruefe(/Zuletzt geholt\s+heute, 1:1[45] Uhr/.test(stand1) && /Das nächste Mal\s+morgen, 1:1[56] Uhr/.test(stand1), 'Abgleich: letzter und nächster mit Uhrzeit')
   pruefe((await page.inputValue('#sync-prefix')) === 'Wolkenschloss' && (await text()).includes('Playlists mit „MuPiBox“ am Anfang gehen weiter'), 'Abgleich: Wörter am Anfang sind der Name der Box')
   pruefe((await page.inputValue('#sync-int')) === '1440' && (await page.locator('#sync-int option').first().getAttribute('value')) === '360', 'Abgleich: einmal am Tag, höchstens alle sechs Stunden')
   await page.selectOption('#sync-int', '10080')
@@ -684,7 +684,8 @@ try {
 
   // Name und Adresse der Box sind zweierlei
   await page.evaluate(() => (location.hash = '#/ueber'))
-  await page.waitForSelector('#box-host', { timeout: 5000 }).catch(() => {})
+  await page.waitForSelector('#box-host', { state: 'attached', timeout: 5000 })
+  if (!(await page.locator('#box-host').isVisible())) await page.click('details:has(#box-host) summary')
   const boxName = await page.inputValue('#box-name')
   await page.fill('#box-host', 'Küche 1')
   await page.click('#host-save')
@@ -699,8 +700,19 @@ try {
   await page.evaluate(() => (document.querySelector('#sheet-scrim').click(), (location.hash = '#/start')))
   await warte(400)
   await page.evaluate(() => (location.hash = '#/ueber'))
-  await page.waitForSelector('#box-host', { timeout: 5000 }).catch(() => {})
+  await page.waitForSelector('#box-host', { state: 'attached', timeout: 5000 })
+  if (!(await page.locator('#box-host').isVisible())) await page.click('details:has(#box-host) summary')
   pruefe((await page.inputValue('#box-host')) === 'zweite-box' && (await page.inputValue('#box-name')) === boxName, 'Adresse der Box: geändert, der Name bleibt')
+
+  // Ganz unten auf der Spotify-Seite: der Abstand der Anfragen im Hintergrund und „Hängenden Titel neu laden“
+  await page.route('**/api/spotify', (r) => r.fulfill({ json: { state: 'ready', detail: '', hasKey: true, search: false, deviceName: 'Wolkenschloss', konto: null, redirect: 'https://zepobox.local/spotify-callback', redirectChanged: false, sync: { enabled: true, prefix: 'Wolkenschloss', earlier: '', interval: 1440, abos: [], hidden: 0, items: 0 }, status: {}, conflicts: [], blocked_until: 0 } }))
+  await page.evaluate(() => (location.hash = '#/spotify'))
+  await page.selectOption('#s-bg', '45', { timeout: 5000 })
+  await page.locator('label.switch:has(#stall)').click()
+  await warte(700)
+  const fein = await page.evaluate(async () => [(await (await fetch('/api/suche')).json()).settings.background_seconds, (await (await fetch('/api/settings')).json()).display.stall_retry])
+  pruefe(fein[0] === 45 && fein[1] === false, `Spotify: Abstand der Anfragen und „Hängenden Titel neu laden“ gespeichert (${fein})`)
+  await page.unroute('**/api/spotify')
 
   // Reinhören vor dem Hinzufügen: Link prüfen, Folgen zeigen, am Handy abspielen (Ton und Feed erfunden)
   await page.route('**/api/media/resolve', (r) => r.fulfill({ json: { title: 'Probe-Podcast', cover: '', category: 'other', source: { kind: 'podcast', feed: 'https://example.org/probe.xml' } } }))
@@ -730,14 +742,15 @@ try {
   await warte(1500)
   await page.evaluate(() => (location.hash = '#/start'))
   await page.waitForSelector('#up-close', { timeout: 15000 }).catch(() => {})
-  pruefe((await text()).includes('Neue Version verfügbar'), 'Start: Hinweis auf eine neue Version')
+  pruefe(/Neue Version\s+Vom \d\d\.\d\d\.\d{4}\. Dauert/.test(await text()), 'Start: Hinweis auf eine neue Version')
   await page.click('#up-close')
   await warte(1200)
-  pruefe(!(await text()).includes('Neue Version verfügbar'), 'Start: Hinweis geschlossen')
+  pruefe((await page.locator('#up-close').count()) === 0 && !(await text()).includes('Neue Version'), 'Start: Hinweis geschlossen')
   await page.unroute('**/api/update')
 
   // Ein- und Ausschalten: Lampe im Schalter
   await oeffne('autoaus')
+  await page.click('details:has(#led-pin) summary')
   await page.selectOption('#led-pin', '12')
   await warte(900)
   await page.evaluate(() => {
@@ -827,10 +840,10 @@ try {
   await browser.close()
 }
 
-console.log(`Eltern-Seite: ${ok.length} Prüfungen bestanden, ${fehler.length} Fehler`)
+console.log(`Eltern-App: ${ok.length} Prüfungen bestanden, ${fehler.length} Fehler`)
 for (const f of fehler) console.log(`  FEHLER  ${f}`)
 if (fehler.length) {
   // (als Hinweis in der Zusammenfassung von GitHub Actions)
-  if (process.env.GITHUB_ACTIONS) console.log(`::error title=Eltern-Seite::${fehler.join(' / ').slice(0, 900)}`)
+  if (process.env.GITHUB_ACTIONS) console.log(`::error title=Eltern-App::${fehler.join(' / ').slice(0, 900)}`)
   process.exit(1)
 }

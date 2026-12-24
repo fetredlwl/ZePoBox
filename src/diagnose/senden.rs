@@ -112,7 +112,7 @@ pub async fn schleife(config: Config, dir: PathBuf) {
 }
 
 /// Auf Wunsch der Eltern (akutes Problem): Diagnose von gestern und heute einmal sofort senden, auch wenn das
-/// automatische Senden aus ist. Nichts wird vorgemerkt oder wiederholt. Ergebnis: Text für die Eltern-Seite.
+/// automatische Senden aus ist. Nichts wird vorgemerkt oder wiederholt. Ergebnis: Text für die Eltern-App.
 pub async fn sofort(dir: &Path, text: String) -> Result<(), &'static str> {
     if !bereit() {
         return Err("Die Empfangsstelle für Berichte ist nicht eingerichtet.");

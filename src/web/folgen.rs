@@ -1,4 +1,4 @@
-//! Eltern-Seite: die Folgen einer Sendung ansehen, auf der Box spielen, auf der Karte behalten oder löschen.
+//! Eltern-App: die Folgen einer Sendung ansehen, auf der Box spielen, auf der Karte behalten oder löschen.
 
 use super::*;
 use crate::episodes::{self, Show};
@@ -29,7 +29,7 @@ async fn laden(web: &Web, source: &Source) -> Result<Show, String> {
         Source::Radio { .. } => return Err("Dieser Eintrag hat keine Folgen.".into()),
     };
     show.map_err(|e| {
-        log::info!("Folgen für die Eltern-Seite: {e:#}");
+        log::info!("Folgen für die Eltern-App: {e:#}");
         "Die Folgen ließen sich nicht laden. Ist die Box mit dem Internet verbunden?".into()
     })
 }

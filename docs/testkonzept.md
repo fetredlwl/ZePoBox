@@ -1,7 +1,7 @@
 # Testkonzept ZePoBox
 
 Stand: 22.12.2026. Ziel: Jede Änderung wird automatisch so weit geprüft, dass nichts unbemerkt kaputtgeht –
-weder am Display noch auf der Eltern-Seite, weder bei der Sicherheit noch beim Datenschutz. Was sich nur auf
+weder am Display noch in der Eltern-App, weder bei der Sicherheit noch beim Datenschutz. Was sich nur auf
 einer echten Box prüfen lässt, steht in einer festen Liste (Ebene 7).
 
 ## Grundsätze
@@ -11,7 +11,7 @@ einer echten Box prüfen lässt, steht in einer festen Liste (Ebene 7).
 2. **Nur erfundene Daten.** Tests benutzen `fixtures/media.json` (erfundene Einträge), erfundene Schlüssel
    (`0123456789abcdef…`) und Konten („Familie Beispiel“). Nie echte Zugangsdaten, nie echte Dokumente.
    Der Simulationsmodus sendet nie Fehlerberichte (auch nicht „Problem jetzt melden“).
-3. **Jede Schnittstelle hat einen Schutztest.** Neue Adressen der Eltern-Seite: ohne Anmeldung 401, ohne
+3. **Jede Schnittstelle hat einen Schutztest.** Neue Adressen der Eltern-App: ohne Anmeldung 401, ohne
    CSRF-Token 403, schlechte Eingaben 400, Geheimnisse kommen nie zurück und nie ins Backup.
 4. **Neue Seiten prüfen sich selbst mit.** Der Browser-Test liest die Seitenliste aus `web/app.js`; eine neue
    Seite wird ohne Änderung am Test geöffnet und auf Fehler geprüft.
@@ -24,11 +24,11 @@ einer echten Box prüfen lässt, steht in einer festen Liste (Ebene 7).
 
 | Ebene | Was | Wo | Wann |
 |---|---|---|---|
-| 1 Statisch | Clippy mit `-D warnings`, `node --check` für die Skripte der Eltern-Seite und den Browser-Test, `bash -n` für alle Shell-Skripte | GitHub Actions, am PC | jeder Push |
+| 1 Statisch | Clippy mit `-D warnings`, `node --check` für die Skripte der Eltern-App und den Browser-Test, `bash -n` für alle Shell-Skripte | GitHub Actions, am PC | jeder Push |
 | 2 Einheiten | `cargo test`: Regeln, Grenzen, Umwandlungen (siehe unten) | GitHub Actions (aarch64), am PC | jeder Push |
-| 3 Schnittstellen | `cargo test`: die ganze Eltern-Seite von außen (axum ohne Netz), Home Assistant über echtes TLS | GitHub Actions, am PC | jeder Push |
+| 3 Schnittstellen | `cargo test`: die ganze Eltern-App von außen (axum ohne Netz), Home Assistant über echtes TLS | GitHub Actions, am PC | jeder Push |
 | 4 Display | `zepobox --screenshots`: alle Seiten in 800×480 und 1024×600 als Bilder (als Artefakt nur, wenn der Lauf fehlschlägt) | GitHub Actions | jeder Push |
-| 5 Eltern-Seite im Browser | `tests/e2e/eltern.mjs` (Playwright, Chromium) gegen eine Box ohne Display | GitHub Actions | jeder Push |
+| 5 Eltern-App im Browser | `tests/e2e/eltern.mjs` (Playwright, Chromium) gegen eine Box ohne Display | GitHub Actions | jeder Push |
 | 6 Paket und Abbild | Paket bauen; SD-Karten-Abbild (Raspberry Pi OS Lite + ZePoBox) | GitHub Actions (nur `main`) | Paket: jeder Push auf `main`; Abbild: nach Änderungen in `packaging/`, montags, von Hand |
 | 7 Echte Box | Checkliste unten | Testbox (Pi 3B+, Waveshare 4,3″, MupiHAT) | vor dem Weitergeben einer Version, nach Änderungen an Hardware-Teilen |
 
@@ -54,7 +54,7 @@ einer echten Box prüfen lässt, steht in einer festen Liste (Ebene 7).
 | Podcasts | neue Folgen, Stelle merken mit Frist, Hörstand, Auswahl und Reihenfolge |
 | Bluetooth | verbindet von selbst, aber nicht nach Trennen von Hand |
 
-### Ebene 3: Schnittstellen der Eltern-Seite
+### Ebene 3: Schnittstellen der Eltern-App
 
 Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus) und spricht sie über HTTP an.
 
@@ -74,7 +74,7 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 - **Sprachausgabe, eigene Cover, Geräteliste, „Anmeldung verlangen“, Zurücksetzen:** leere Texte und fremde
   Pfade abgewiesen, ohne „Verstanden“ bleibt die Anmeldung an, wieder an heißt: Gäste sind sofort draußen.
 
-### Ebene 5: Eltern-Seite im Browser
+### Ebene 5: Eltern-App im Browser
 
 `tests/e2e/eltern.mjs` startet nichts selbst, sondern prüft eine laufende Box (`zepobox --ohne-display`):
 
@@ -90,7 +90,7 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 5. Schutz: ohne CSRF 403, zu groß abgewiesen, ohne Anmeldung 401, fremder Host 421;
 6. Abmelden, danach gilt die Sitzung nicht mehr.
 
-`tests/e2e/befunde.mjs` prüft gegen eine zweite, frische Box die behobenen Fehler der Eltern-Seite (Lautstärkeregler,
+`tests/e2e/befunde.mjs` prüft gegen eine zweite, frische Box die behobenen Fehler der Eltern-App (Lautstärkeregler,
 Minutenfeld, zwei Handys, „Zurück“, Hell/Dunkel, Link kopieren, Update-Seite, 320 px). `tests/e2e/lauf.sh` startet
 sie nacheinander, dazu `tests/e2e/usability.mjs` (Punkte aus dem Usability-Report); `NUR=befunde.mjs` nur eines.
 
@@ -111,13 +111,13 @@ Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als B
 | Künstler-Kachel | Link eines Künstlers einfügen, auf der Box öffnen, Album wählen, in der Titelliste einen Titel antippen |
 | Podcasts, ARD, Radio | je ein Eintrag spielt, Folgenliste, Fortschritt |
 | Spielzeit | Limit 1 Minute → Sperrbildschirm, +15 min hebt auf, Ruhezeit |
-| Eltern-Seite | QR-Code, 6-stelliger Code, Durchsage, Backup herunterladen und einspielen |
+| Eltern-App | QR-Code, 6-stelliger Code, Durchsage, Backup herunterladen und einspielen |
 | Verschlüsselung | Zertifikat auf dem Handy installieren, Seite über https ohne Warnung, Umleitung an und wieder aus |
 | Sprachausgabe | Probe anhören, dieselbe Ansage ohne Internet noch einmal, Durchsage bei laufender Musik (leiser bzw. Pause und weiter), Restzeit-Ansage |
 | Eigene Cover | Foto vom Handy hochladen, erscheint am Display |
 | Update-Kanäle | Von Entwicklung zu einem benannten Stand und zurück; zu einer stabilen Version; danach kommt der Hinweis nur für den gewählten Kanal. Karte „nur stabil“: Seite zeigt nur Stabil |
 | Reinhören | Podcast und ARD-Sendung suchen, „Folgen ansehen und reinhören“: spielt am Handy (auch über https), Box bleibt still |
-| Update | Update auf der Eltern-Seite (Wartungsbild bleibt bis zum Neustart stehen), Betriebssystem aktualisieren, danach läuft die neue Version, Box startet bei geänderten Boot-Einstellungen selbst neu |
+| Update | Update in der Eltern-App (Wartungsbild bleibt bis zum Neustart stehen), Betriebssystem aktualisieren, danach läuft die neue Version, Box startet bei geänderten Boot-Einstellungen selbst neu |
 | Selbsthilfe | Router kurz aus: WLAN kommt von selbst wieder; „Spotify neu starten“ während ein Album läuft |
 | Lampe im Taster | blinkt beim Hochfahren, leuchtet bei hellem Display, wird mit ihm dunkler, blinkt beim Ausschalten dreimal; Anschluss ändern und neu starten |
 | Umzug | Backup der Einstellungen einer MuPiBox einspielen; das „Backup für die MuPiBox“ auf einer MuPiBox wiederherstellen |
@@ -218,13 +218,14 @@ zurücknimmt (Gegenprobe vom 23.12.2026).
 | U-01 Kopfhörer auf der Bluetooth-Seite verbinden | `src/app/usability.rs` u01_*, `src/shots.rs` u01_bluetooth_zeile_verbindet |
 | U-02 Warnung vor dem Löschen des verbundenen WLANs | shots.rs u02_warnung_beim_verbundenen_wlan, `tests/e2e/usability.mjs` |
 | U-03 Zurück in der Einrichtung | usability.rs u03_*, shots.rs u03_einrichtung_hat_einen_zurueck_pfeil |
-| U-04 Einheitliche Wörter | usability.rs u04_einheitliche_woerter (Wache über Display und Eltern-Seite) |
+| U-04 Einheitliche Wörter | usability.rs u04_einheitliche_woerter (Wache über Display und Eltern-App) |
 | U-07 Hinweis mit Bild und Satz | usability.rs u07_*, `src/web.rs` u07_satz_zum_hinweis_im_backup, usability.mjs |
 | U-08 „Hören mit“: Tipp öffnet immer das Fenster | usability.rs u08_*, shots.rs u08_hoeren_mit_auswahl |
 | U-12 Tageslimit wieder freigeben | usability.mjs (2 Prüfungen) |
 | U-13 „Weiterhören“ an der Stelle | usability.rs u13_*, usability.mjs |
 | U-14 Anderes WLAN, WPS am Handy | web.rs u14_wps_vom_handy, usability.mjs (2 Prüfungen) |
 | U-15 WLAN-Passwort | `src/net.rs` connect_errors, usability.mjs (2 Prüfungen) |
+| E-01 bis E-18 Eltern-App (Report vom 24.12.2026) | `tests/e2e/usability.mjs`, je Punkt mindestens eine Prüfung; Wege und Namen: usability.rs e05_*, u04_* |
 
 ## Was die Automatik nicht kann (bewusst)
 

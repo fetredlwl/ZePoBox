@@ -4,7 +4,7 @@
 //! - In jeder ZePoBox steckt nur der **öffentliche** Schlüssel (`entwickler-schluessel.txt`). Er kann prüfen, nicht
 //!   freigeben. Fehlt er, ist der Modus überall gesperrt.
 //! - Eine Freigabe gilt für **eine** Box (Kennung aus Karte und Gerät), höchstens 30 Tage, und muss frisch sein.
-//! - Geprüft wird zweimal: von der Eltern-Seite und noch einmal vom Dienst mit root-Rechten (packaging/poweruser.sh),
+//! - Geprüft wird zweimal: von der Eltern-App und noch einmal vom Dienst mit root-Rechten (packaging/poweruser.sh),
 //!   der dem Programm der Box nicht glaubt.
 //!
 //! ```text

@@ -128,7 +128,7 @@ impl App {
         }
     }
 
-    /// Von der Eltern-Seite oder Home Assistant: das zuletzt gehörte Album weiter, sonst das erste der Liste.
+    /// Von der Eltern-App oder Home Assistant: das zuletzt gehörte Album weiter, sonst das erste der Liste.
     /// Falsch: die Alben müssen erst geholt werden.
     pub(super) fn play_artist(&mut self, tile: &MediaItem) -> bool {
         let shown = self.shown_albums(tile);

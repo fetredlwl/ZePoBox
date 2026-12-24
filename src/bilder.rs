@@ -100,7 +100,7 @@ pub fn gibt_es(id: &str) -> bool {
     SZENEN.iter().any(|(s, _)| *s == id)
 }
 
-/// Eine Szene ohne Text (für die Auswahl auf der Eltern-Seite)
+/// Eine Szene ohne Text (für die Auswahl in der Eltern-App)
 pub fn szene_svg(id: &str) -> Option<String> {
     let (_, svg) = SZENEN.iter().find(|(s, _)| *s == id)?;
     Some(fassung(svg.split_once('\n')?.1, "start"))

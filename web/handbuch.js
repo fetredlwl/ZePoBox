@@ -14,7 +14,7 @@ export const KAPITEL = [
     'Erste Schritte',
     'Einschalten, WLAN, Handy verbinden',
     h('Die Box einschalten') +
-      p('Den Taster kurz drücken. Zuerst blinkt die Lampe im Taster und ein Startbild erscheint, nach etwa einer Minute ist die Startseite da.') +
+      p('Den Knopf an der Box kurz drücken. Zuerst blinkt die Lampe im Knopf und ein Startbild erscheint, nach etwa einer Minute ist die Startseite da.') +
       h('Eine neue Box einrichten') +
       ol(
         '<b>WLAN wählen</b> und das Passwort eintippen, oder „WPS-Taste“ antippen und am Router die WPS-Taste drücken.',
@@ -22,15 +22,15 @@ export const KAPITEL = [
         'Den <b>QR-Code</b> mit dem Handy scannen. Das Handy muss im selben WLAN sein (nicht im Gast-WLAN).',
         'Am Handy Spotify verbinden und die ersten Hörspiele hinzufügen.',
       ) +
-      h('Die Eltern-Seite öffnen') +
+      h('Die Eltern-App öffnen') +
       ol(
         'Am Display 3 Sekunden lang auf das <b>WLAN-Zeichen</b> oben rechts drücken.',
-        '<b>„Eltern-Seite“</b> antippen.',
+        '<b>„Eltern-App“</b> antippen.',
         'Den QR-Code scannen, oder die Adresse im Browser öffnen und den 6-stelligen Code eingeben.',
       ) +
-      p('Das Gerät bleibt danach angemeldet. Wer sich ohne Display anmelden möchte, setzt unter Einstellungen › Passwort &amp; Anmeldung ein Passwort. Im Heimnetz reicht meist die Adresse <b>http://zepobox.local</b>. Bei zwei Boxen gibst du einer davon unter Einstellungen › Über die Box eine andere Adresse; heißen dürfen beide gleich.') +
-      h('So ist die Eltern-Seite aufgebaut') +
-      li('<b>Start</b>: was gerade läuft, Lautstärke, Schlaftimer, Sofort-Aktionen und Hinweise.', '<b>Spielzeit</b>: Tageslimits, Ruhezeiten, Hör-Verlauf.', '<b>Bibliothek</b>: alles, was auf der Box ist, und „Hinzufügen“.', '<b>Einstellungen</b>: alles Übrige, mit Suchfeld.'),
+      p('Das Gerät bleibt danach angemeldet. Wer sich ohne Display anmelden möchte, setzt unter Einstellungen › Anmeldung &amp; Passwort ein Passwort. Im Heimnetz reicht meist die Adresse <b>http://zepobox.local</b>. Bei zwei Boxen gibst du einer davon unter Einstellungen › Name &amp; Speicher eine andere Adresse; heißen dürfen beide gleich.') +
+      h('So ist die Eltern-App aufgebaut') +
+      li('<b>Start</b>: was gerade läuft, Lautstärke, Schlaftimer, Sofort-Aktionen und unter „Für dich“, was auf dich wartet.', '<b>Spielzeit</b>: Tageslimit, Ruhezeiten, Hör-Verlauf.', '<b>Bibliothek</b>: alles, was auf der Box ist, und „Hinzufügen“.', '<b>Einstellungen</b>: alles Übrige, mit Suchfeld.'),
   ],
   [
     'display',
@@ -51,7 +51,7 @@ export const KAPITEL = [
         '<b>Titelliste</b>: ein Tipp auf „3 / 8“ oder langes Drücken auf das Cover.',
         '<b>Zufall</b> (gekreuzte Pfeile): mischt die Titel. Zu sehen bei Spotify in Musik und Radio & Podcasts, nicht bei Hörspielen.',
         '<b>Hören mit</b>: Ein Tipp auf das Zeichen oder die Prozente oben rechts öffnet die Auswahl zwischen Box und Bluetooth-Kopfhörern, mit Zustand und Akkustand (wenn der Kopfhörer ihn meldet). Dafür muss ein Gerät gekoppelt sein.',
-        '<b>Zurück</b>: Ob die Musik dabei weiterläuft oder aufhört, stellst du unter Einstellungen › Lautstärke ein.',
+        '<b>Zurück</b>: Ob die Musik dabei weiterläuft oder aufhört, stellst du unter Einstellungen › Helligkeit &amp; Bedienung ein.',
       ) +
       h('Zeichen und Sperren') +
       li('Bei Tageslimit oder Ruhezeit erscheint ein schlafendes Maskottchen. Pause und Lautstärke gehen weiter, etwas Neues starten nicht.', 'Ab 10 Minuten Rest zeigt das Display die verbleibende Zeit.'),
@@ -59,7 +59,7 @@ export const KAPITEL = [
   [
     'inhalte',
     'plus',
-    'Inhalte hinzufügen',
+    'Etwas hinzufügen',
     'Spotify, Podcasts, ARD, Radio',
     p('Bibliothek › <b>Hinzufügen</b>. Auf der Box liegt immer ein Link: zu einem Album, einer Sendung oder einem Sender. Sie zeigt ihn sofort am Display.') +
       li(
@@ -71,7 +71,7 @@ export const KAPITEL = [
         '<b>Spotify-Suche als Kachel</b>: ein festes Suchwort. Das Kind tippt die Kachel an und sieht die Treffer.',
       ) +
       h('Ordnen') +
-      li('<b>Ordner</b>: Bibliothek › „Neuer Ordner“, Namen eintragen und auswählen, was hinein soll, z. B. alle Radiosender. Alles darin liegt am Display hinter einem Cover. Beim Hinzufügen geht es auch gleich: „In einem Ordner“.', 'Einen Ordner in der Bibliothek antippen: Einträge hinzufügen, herausnehmen oder ihn umbenennen. Auch beim einzelnen Eintrag steht das Feld „Ordner oder Künstler“.', 'Ein Tipp auf einen Eintrag öffnet ihn: Name, Rubrik, Cover, Reihenfolge und welche Folgen das Display zeigt.', 'Sortieren am Display (langes Drücken auf ein Cover) schaltest du unter Einstellungen › Display &amp; Bedienung ein.') +
+      li('<b>Ordner</b>: Bibliothek › „Neuer Ordner“, Namen eintragen und auswählen, was hinein soll, z. B. alle Radiosender. Alles darin liegt am Display hinter einem Cover. Beim Hinzufügen geht es auch gleich: im Feld „Ordner“.', 'Einen Ordner in der Bibliothek antippen: Einträge hinzufügen, herausnehmen oder ihn umbenennen. Auch beim einzelnen Eintrag steht das Feld „Ordner“.', 'Ein Tipp auf einen Eintrag öffnet ihn: Name, Rubrik, Cover, Reihenfolge und welche Folgen das Display zeigt.', 'Sortieren am Display (langes Drücken auf ein Cover) schaltest du unter Einstellungen › Suche &amp; Wünsche ein.') +
       h('Folgen auf der Box speichern') +
       p('Beim Eintrag eines Podcasts „Auf der Box speichern“ wählen, z. B. die 3 neuesten Folgen. Die Box lädt sie von selbst nach und räumt alte weg. Ohne WLAN zeigt sie nur die gespeicherten. Unter „Folgen ansehen“ lassen sich auch einzelne Folgen speichern. Spotify erlaubt das Speichern nicht.'),
   ],
@@ -85,11 +85,11 @@ export const KAPITEL = [
       h('Suchen') +
       p('Für die Suche braucht die Box eine eigene, kostenlose „App“ bei Spotify (Client ID und Client Secret). Die Seite zeigt jeden Schritt.') +
       h('Automatisch von Spotify holen') +
-      p('Playlists in deinem Spotify-Konto, deren Name mit dem Namen der Box beginnt (z. B. „ZePoBox Hörspiele“), landen von selbst auf der Box, jedes Album als eigene Kachel. Steht „Hörspiel“ im Namen, kommen sie zu den Hörspielen. Die Box sieht einmal am Tag nach; „Jetzt abgleichen“ holt Neues sofort.') +
+      p('Playlists in deinem Spotify-Konto, deren Name mit dem Namen der Box beginnt (z. B. „ZePoBox Hörspiele“), landen von selbst auf der Box, jedes Album als eigener Eintrag. Steht „Hörspiel“ im Namen, kommen sie zu den Hörspielen. Die Box sieht einmal am Tag nach; „Jetzt holen“ holt Neues sofort.') +
       p('Fragt die Box zu oft, macht Spotify eine Pause und nennt selbst, wie lange. Die Seite zeigt dann Tag und Uhrzeit. Was auf der Box ist, spielt weiter.') +
-      li('<b>Konflikte</b>: Einträge, die du von Hand angelegt hast und die auch in einer Playlist stehen. Das automatische Holen lässt sie in Ruhe, bis du „Vom Sync verwalten“ antippst.', 'Löschst du einen abgeglichenen Eintrag, kommt er nicht wieder. „Zurückholen“ macht das rückgängig.') +
+      li('<b>Doppelt vorhanden</b>: Einträge, die du von Hand angelegt hast und die auch in einer Playlist stehen. Das automatische Holen lässt sie in Ruhe, bis du „Automatisch verwalten“ antippst.', 'Löschst du einen automatisch geholten Eintrag, kommt er nicht wieder. „Zurückholen“ macht das rückgängig.') +
       h('Künstler-Abo') +
-      p('Neue Alben einer Hörspielreihe kommen von selbst dazu: Künstler suchen, öffnen, „Ganzen Künstler abonnieren“. Bei Musik kommen auch Singles und EPs mit; umstellen lässt sich das im Abo unter „Auch Singles und EPs“.') +
+      p('Neue Alben einer Hörspielreihe kommen von selbst dazu: Künstler suchen, öffnen, „Ganzen Künstler abonnieren“. Ändern und beenden: Bibliothek › Abos &amp; Alben. Bei Musik kommen auch Singles und EPs mit; umstellen lässt sich das im Abo unter „Auch Singles und EPs“.') +
       h('Anmeldung nach einem halben Jahr erneuern') +
       p('Spotify lässt die Verbindung für das automatische Holen 180 Tage gelten. Verlängern kann das nur ein Mensch, nicht die Box. Sie erinnert dich 14 Tage vorher auf der Startseite; dann einmal „Neu mit Spotify verbinden“ antippen.'),
   ],
@@ -99,9 +99,9 @@ export const KAPITEL = [
     'Spielzeit',
     'Limits, Ruhezeiten, Schlaftimer, Verlauf',
     li(
-      '<b>Tageslimits</b>: Minuten je Wochentag. 0 sperrt den Tag. Ist die Zeit um, darf je nach Einstellung der Titel oder das Album noch zu Ende laufen.',
-      '<b>Ruhezeiten</b>: Zeitfenster, in denen die Box nichts Neues spielt, z. B. „Gute Nacht“ von 19:30 bis 6:30 Uhr.',
-      '<b>Sofort-Aktionen</b>: „+15 min“, „Ruhe sofort“ und „Durchsage“ (die Box spricht deinen Text).',
+      '<b>Tageslimit</b>: Zeit je Wochentag. 0 sperrt den Tag. Unter „Mehr“: ob der Titel oder das Album noch zu Ende laufen darf, wenn die Zeit um ist, und um wie viel Uhr der neue Tag beginnt.',
+      '<b>Ruhezeiten</b>: Zeiten, in denen die Box nichts Neues spielt, z. B. „Gute Nacht“ von 19:30 bis 6:30 Uhr.',
+      '<b>Sofort-Aktionen</b>: „+15 min“, „Ruhe sofort“ (die Musik wird leiser und stoppt nach etwa 20 Sekunden) und „Durchsage“ (die Box spricht deinen Text).',
       '<b>Schlaftimer</b>: Die Musik wird am Ende leiser, dann geht die Box aus.',
       '<b>Hör-Verlauf</b>: was wann wie lange lief, 30 Tage lang. Er bleibt auf der Box.',
     ),
@@ -111,8 +111,24 @@ export const KAPITEL = [
     'search',
     'Suche und Wünsche des Kindes',
     'Lupe am Display, Freigaben',
-    p('Ab Werk aus. Unter Einstellungen › Suche am Display schaltest du jeden Teil einzeln ein.') +
-      li('<b>Nur in der Suche</b>: Du gibst Sachen frei, das Kind findet sie und holt sie sich selbst.', '<b>Wünsche</b>: Das Kind sucht bei Spotify und wünscht sich etwas. Auf die Box kommt es erst, wenn du es unter Bibliothek › Wünsche freigibst.', '<b>Songs und Playlists</b>: Das Kind sammelt einzelne Songs in eigenen Playlists.'),
+    p('Ab Werk aus. Unter Einstellungen › Suche &amp; Wünsche schaltest du jeden Teil einzeln ein. Alles außer „Nur in der Suche“ und dem Sortieren braucht „Suche auf dem Display“.') +
+      h('Suche auf dem Display') +
+      p('Eine Lupe oben links auf der Startseite öffnet eine Suche mit Bildschirmtastatur. Gesucht wird in der Bibliothek der Box, in den sichtbaren Rubriken, und in den Freigaben.') +
+      h('Freigaben: „Nur in der Suche“') +
+      p('Beim Hinzufügen eines Albums, Künstlers, Podcasts oder einer Playlist gibt es dann den Knopf „Nur in der Suche“. Der Eintrag steht nicht auf der Startseite; das Kind findet ihn mit der Lupe und holt ihn sich selbst. Schaltest du den Knopf wieder aus, bleiben die Freigaben erhalten, und die Suche findet sie weiter. Ansehen und entfernen: Bibliothek › Freigaben.') +
+      h('Wünsche aus Spotify') +
+      p('Eine Kachel „Bei Spotify suchen“ in der Suche findet Alben, Künstler und Podcasts. Das Kind wünscht sich etwas und wählt die Rubrik. Auf die Box kommt es erst, wenn du es unter Bibliothek › Wünsche freigibst. Spotify wird erst beim Tippen auf die Kachel gefragt, jeweils 10 Treffer; jede Seite merkt sich die Box einen Tag.') +
+      h('Einzelne Songs und Playlists') +
+      li(
+        '<b>Einzelne Songs aus Spotify</b>: Die Suche findet auch Songs, nie solche mit anstößigem Text. Kann das Kind den Song schon hören, legt es ihn gleich in eine seiner Playlists auf der Startseite; sonst wünscht es ihn sich für eine davon. Braucht „Wünsche aus Spotify“.',
+        '<b>Playlists in der Suche</b>: Eine Kachel „Playlists“ zeigt die Playlists, die du freigegeben hast (Hinzufügen › Auf Spotify suchen › Meine Playlists › „Nur in der Suche“). Das Kind hört sie an und holt sie selbst auf die Startseite. Songs kommen nur in Playlists, die dem Konto der Box selbst gehören.',
+        '<b>Kind darf Playlists anlegen</b>: Hinter der Kachel „Playlists“ legt das Kind mit „Neue Playlist“ eine eigene, private Playlist im Spotify-Konto der Box an und holt sie in eine Rubrik seiner Wahl. Wie viele am Tag, stellst du ein.',
+        '<b>Kind darf eigene Playlists löschen</b>: nur, was es am Display selbst angelegt hat. Unter „Einträge verwalten“ gibt es dann „Ganz löschen“, mit einer Nachfrage. Aus: Es kann sie nur von der Startseite nehmen.',
+      ) +
+      h('Podcasts und Radio für Kinder') +
+      li('<b>Podcasts</b>: Eine Kachel sucht nur in den Rubriken für Kinder (Apples Podcast-Verzeichnis und ARD Audiothek).', '<b>Radio</b>: nur Sender, die als Kinderradio eingetragen sind (radio-browser.info).', 'Was das Kind hier findet, holt es <b>ohne deine Freigabe</b> selbst auf die Startseite.') +
+      h('Startseite sortieren') +
+      p('Lange auf ein Cover drücken, dann an seinen Platz ziehen. „A–Z“ sortiert wieder alphabetisch. Neues kommt nach vorne.'),
   ],
   [
     'ton',
@@ -120,55 +136,58 @@ export const KAPITEL = [
     'Ton und Kopfhörer',
     'Hörschutz, Lautstärke angleichen, Bluetooth',
     li(
-      '<b>Maximum (Hörschutz)</b>: lauter wird die Box nie, auch nicht über die Eltern-Seite.',
+      '<b>Maximum (Hörschutz)</b>: lauter wird die Box nie, auch nicht über die Eltern-App.',
       '<b>Eigenes Maximum für Kopfhörer</b>: gilt, solange über Bluetooth gespielt wird.',
-      '<b>Lautstärke angleichen</b>: macht leise Podcasts und Sender lauter und laute leiser, „Sanft“ oder „Kräftig“. Spotify bleibt, wie es ist.',
+      '<b>Lautstärke angleichen</b>: macht leise Podcasts und Sender lauter und laute leiser, „Sanft“ oder „Kräftig“. Spotify bleibt, wie es ist. Auf einem Raspberry Pi 3 kann es beim Start kurz ruckeln.',
       '<b>Beim Einschalten</b>: eine feste Lautstärke oder wie zuletzt. Mit fester Lautstärke startet auch jeder neu verbundene Kopfhörer damit, egal wie laut er vorher am Handy war.',
       '<b>Kopfhörer zu leise oder zu laut?</b> Lauter und leiser regelt nur die Box. Stelle den Kopfhörer einmal an seinen eigenen Tasten auf eine mittlere Lautstärke, danach alles an der Box.',
     ) +
       p('Alles unter Einstellungen › Lautstärke.') +
       h('Kopfhörer koppeln') +
-      ol('Den Kopfhörer in den Kopplungsmodus bringen (meist lange drücken, bis er blinkt).', 'Einstellungen › Bluetooth › <b>Suchen</b>, dann <b>Koppeln</b>. Geht auch am Display.', 'Im Player zwischen Lautsprecher und Kopfhörer wechseln.') +
-      p('Soll das Kind das nicht selbst können: Einstellungen › Display &amp; Bedienung › „Box oder Kopfhörer am Display wählen“ ausschalten.'),
+      ol('Den Kopfhörer in den Kopplungsmodus bringen (meist lange drücken, bis er blinkt).', 'Einstellungen › Kopfhörer &amp; Bluetooth › <b>Suchen</b>, dann <b>Koppeln</b>. Geht auch am Display.', 'Im Player zwischen Lautsprecher und Kopfhörer wechseln.') +
+      p('„Automatisch verbinden“ (ab Werk an): Geht ein gekoppelter Kopfhörer oder Lautsprecher in Reichweite an, verbindet die Box ihn spätestens nach 30 Sekunden.') +
+      p('Am Display öffnet ein Tipp auf die Lautstärke oben im Player „Hören mit“, sobald ein Gerät gekoppelt ist.') +
+      p('Soll das Kind das nicht selbst können: Einstellungen › Kopfhörer &amp; Bluetooth › „Box oder Kopfhörer am Display wählen“ ausschalten.'),
   ],
   [
     'aussehen',
     'pal',
     'Aussehen und Anzeige',
-    'Themes, Bilder, Helligkeit, Texte',
+    'Farben, Bilder, Helligkeit, Texte',
     li(
-      '<b>Aussehen</b>: Farben des Displays; ein Tipp stellt sofort um.',
-      '<b>Ansicht</b>: ein großes Cover oder drei gleich große, Scrollleiste, Kopfzeile.',
-      '<b>Start- und Wartungsbilder</b>: beim Hochfahren, beim Update und beim Ausschalten; auch ein eigenes Foto.',
-      '<b>Texte auf dem Display</b>: was bei Tageslimit und Ruhezeit dasteht.',
-      '<b>Display &amp; Bedienung</b>: Helligkeit, abends dunkler, Rubriken, Haltezeiten, Podcasts.',
+      '<b>Farben</b>: wie das Display aussieht; ein Tipp stellt sofort um.',
+      '<b>Startseite &amp; Player</b>: ein großes Cover oder drei gleich große, Scrollleiste, Kopfzeile.',
+      '<b>Startbild</b>: beim Hochfahren, beim Update und beim Ausschalten; auch ein eigenes Foto.',
+      '<b>Texte am Display</b>: was bei Tageslimit und Ruhezeit dasteht.',
+      '<b>Helligkeit &amp; Bedienung</b>: Helligkeit, abends dunkler, Rubriken, Haltezeiten, Podcasts. Manche Displays (z. B. Waveshare) flackern unter 100 %.',
     ),
   ],
   [
     'strom',
     'power',
     'Ein- und Ausschalten',
-    'Taster, Lampe, von selbst aus',
+    'Knopf, Lampe, von selbst aus',
     li(
-      '<b>Ausschalten</b>: den Taster gedrückt halten (ab Werk 3 Sekunden), oder über die Einstellungen am Display oder auf der Eltern-Seite. Erst danach den Strom trennen.',
+      '<b>Ausschalten</b>: den Knopf an der Box gedrückt halten (ab Werk 3 Sekunden), oder über die Einstellungen am Display oder in der Eltern-App. Erst danach den Strom trennen.',
       '<b>Von selbst aus</b>: wenn eine Weile nichts läuft und niemand etwas drückt.',
-      '<b>Lampe im Taster</b>: hell bei leuchtendem Display, gedimmt, wenn es dunkel ist; beim Ausschalten blinkt sie. Helligkeit und Anschluss (GPIO) stehen unter Einstellungen › Ein- und Ausschalten. Ein anderer Anschluss gilt nach einem Neustart.',
+      '<b>Lampe im Knopf</b>: hell bei leuchtendem Display, gedimmt, wenn es dunkel ist; beim Ausschalten blinkt sie. Helligkeit und Anschluss (GPIO) stehen unter Einstellungen › Von selbst ausschalten › „Lampe im Knopf“. Ein anderer Anschluss gilt nach einem Neustart.',
     ),
   ],
   [
     'netz',
     'wifi',
     'WLAN und Sicherheit',
-    'Netze, verstecktes WLAN, Passwort, HTTPS',
+    'Verbinden, verstecktes WLAN, Passwort, HTTPS',
     p('Einstellungen › WLAN:') +
       li(
-        '<b>Verbinden</b>: Netz antippen und das Passwort eingeben. Die Box merkt es sich.',
+        '<b>Verbinden</b>: WLAN antippen und das Passwort eingeben. Die Box merkt es sich.',
         '<b>Anderes WLAN</b>: ein WLAN, das seinen Namen nicht zeigt, oder per WPS-Taste am Router.',
-        '<b>Passwort</b>: das Passwort eines gespeicherten WLANs ändern, z. B. nach einem neuen Router.',
-        '<b>WLAN neu starten</b>: hilft, wenn die Box das Netz verloren hat. Hängt es, versucht sie das auch von selbst.',
+        '<b>Passwort ändern</b>: das Passwort eines gespeicherten WLANs ändern, z. B. nach einem neuen Router.',
+        '<b>WLAN neu starten</b>: hilft, wenn die Box das WLAN verloren hat. Hängt es, versucht sie das auch von selbst.',
+        '<b>Eingebautes WLAN</b> (unter „Mehr“, nur mit WLAN-Stick): aus heißt, die Box nutzt nur den Stick. Ohne Stick bleibt das eingebaute WLAN immer an.',
       ) +
       h('Sicherheit') +
-      li('Die Eltern-Seite antwortet nur Geräten im Heimnetz.', 'Unter „Verschlüsselung (HTTPS)“ steht, wie ein Gerät dem Zertifikat der Box vertraut. Dann warnt der Browser nicht mehr.', 'Unter „Passwort &amp; Anmeldung“ siehst du alle angemeldeten Geräte und kannst sie abmelden.'),
+      li('Die Eltern-App antwortet nur Geräten im Heimnetz.', 'Unter „Sichere Verbindung (HTTPS)“ steht, wie ein Gerät dem Zertifikat der Box vertraut. Dann warnt der Browser nicht mehr.', 'Unter „Anmeldung &amp; Passwort“ siehst du alle angemeldeten Geräte und kannst sie abmelden.'),
   ],
   [
     'wartung',
@@ -176,16 +195,16 @@ export const KAPITEL = [
     'Backup, Updates, Umzug',
     'Sichern, einspielen, von und zur MuPiBox',
     h('Backup') +
-      p('Einstellungen › Backup › <b>Backup herunterladen</b>. „Backup einspielen“ holt alles zurück. Darin sind Bibliothek, eigene Cover, Einstellungen und Spielzeit, aber weder Passwort noch Spotify-Schlüssel.') +
+      p('Einstellungen › Backup &amp; Zurücksetzen › <b>Backup herunterladen</b>. „Backup einspielen“ holt alles zurück. Darin sind Bibliothek, eigene Cover, Einstellungen und Spielzeit, aber weder Passwort noch Spotify-Schlüssel.') +
       h('Von einer MuPiBox zur ZePoBox') +
-      ol('An der MuPiBox: Einstellungen › Backup, das Backup der <b>Einstellungen</b> herunterladen (eine ZIP-Datei).', 'Hier: Einstellungen › Backup › Datei wählen › <b>Backup einspielen</b>.', 'Die Seite sagt, was übernommen wurde und was es hier nicht gibt (z. B. eigene Dateien, TIDAL).') +
+      ol('An der MuPiBox: Einstellungen › Backup, das Backup der <b>Einstellungen</b> herunterladen (eine ZIP-Datei).', 'Hier: Einstellungen › Backup &amp; Zurücksetzen › Datei wählen › <b>Backup einspielen und Einträge ersetzen</b>.', 'Die Seite sagt, was übernommen wurde und was es hier nicht gibt (z. B. eigene Dateien, TIDAL).') +
       h('Von der ZePoBox zur MuPiBox') +
-      ol('Hier: <b>Backup für die MuPiBox</b> herunterladen.', 'An der MuPiBox unter Einstellungen › Backup wiederherstellen.', 'Dort kurz Passwort und Ton-Ausgabe ansehen.') +
+      ol('Hier: Einstellungen › Backup &amp; Zurücksetzen › „Backup für eine MuPiBox“, dann <b>Backup für die MuPiBox</b> herunterladen.', 'An der MuPiBox unter Einstellungen › Backup wiederherstellen.', 'Dort kurz Passwort und Ton-Ausgabe ansehen.') +
       p('In dieser Datei stehen wie bei der MuPiBox auch die Spotify-Zugangsdaten. Bitte sicher aufheben.') +
       h('Updates') +
-      p('Gibt es eine neue Version, steht das auf der Startseite. Einstellungen › Updates › „Aktualisieren“; das dauert 5 bis 15 Minuten, dabei nicht ausschalten. Startet die neue Version nicht, kommt die vorige von selbst zurück.') +
-      p('Dort wählst du auch, woher die Box ihre Versionen holt:') +
-      li('<b>Stabil</b>: die geprüfte Version für den Alltag. Sie heißt v1.0, v1.1 …', '<b>Entwicklung</b>: der allerneueste Stand, kann Fehler haben.', '<b>Letzter Tag</b>: ein festgehaltener Entwicklungsstand mit Datum im Namen.') +
+      p('Gibt es eine neue Version, steht das auf der Startseite. Einstellungen › Updates › „Aktualisieren“: Das dauert 5 bis 15 Minuten, dabei nicht ausschalten. Startet die neue Version nicht, kommt die vorige von selbst zurück.') +
+      p('Unter „Andere Versionen“ wählst du, woher die Box ihre Versionen holt:') +
+      li('<b>Stabil</b>: die geprüfte Version für den Alltag. Sie heißt v1.0, v1.1 …', '<b>Entwicklung</b>: der allerneueste Stand, kann Fehler haben.', '<b>Fester Entwicklungsstand</b>: ein festgehaltener Entwicklungsstand mit Datum im Namen.') +
       p('Die nächsten Updates kommen aus dem Kanal, den du zuletzt installiert hast. Manche Boxen bieten nur „Stabil“ an: Das wurde beim Bau ihrer SD-Karte so festgelegt.'),
   ],
   [
@@ -193,18 +212,18 @@ export const KAPITEL = [
     'info',
     'Wenn etwas nicht geht',
     'Kein Ton, kein WLAN, Spotify spielt nicht',
-    h('Die Eltern-Seite öffnet sich nicht') +
-      ol('Ist die Box an und das Handy im selben WLAN (nicht im Gast-WLAN)?', 'Am Display unter „Eltern-Seite“ steht die richtige Adresse. Sie kann sich ändern.', 'Router und Box einmal neu starten.') +
+    h('Die Eltern-App öffnet sich nicht') +
+      ol('Ist die Box an und das Handy im selben WLAN (nicht im Gast-WLAN)?', 'Am Display unter „Eltern-App“ steht die richtige Adresse. Sie kann sich ändern.', 'Router und Box einmal neu starten.') +
       h('Kein Ton') +
       li('Lautstärke und Maximum ansehen.', 'Im Player prüfen, ob „Hören mit“ auf einem Kopfhörer steht.', 'Die Box neu starten.') +
       h('Spotify spielt nicht') +
-      li('Hat das Konto Premium, und spielt es gerade nicht auf einem anderen Gerät? Spotify spielt immer nur an einer Stelle.', 'Einstellungen › Neu starten &amp; Ausschalten › „Spotify neu starten“.', 'Steht auf der Startseite ein Hinweis zu Spotify? Antippen, er führt zur richtigen Stelle.') +
+      li('Hat das Konto Premium, und spielt es gerade nicht auf einem anderen Gerät? Spotify spielt immer nur an einer Stelle.', 'Einstellungen › Neu starten › „Spotify neu starten“.', 'Steht auf der Startseite ein Hinweis zu Spotify? Antippen, er führt zur richtigen Stelle.') +
       h('Ein Podcast lädt nicht') +
       li('Der Anbieter kann kurz nicht erreichbar sein. Später noch einmal versuchen.', 'Gespeicherte Folgen spielen auch ohne WLAN.') +
       h('Neue Playlist taucht nicht auf') +
-      li('Beginnt ihr Name mit den Wörtern, die du unter „Automatisch von Spotify holen“ eingestellt hast?', 'Bibliothek › Spotify › „Jetzt abgleichen“.') +
+      li('Beginnt ihr Name mit den Wörtern, die du unter „Automatisch von Spotify holen“ eingestellt hast?', 'Bibliothek › Spotify › „Jetzt holen“.') +
       h('Nichts davon hilft') +
-      p('Einstellungen › <b>Zustand &amp; Fehlerberichte</b> zeigt, wo es hakt, und „Problem jetzt melden“ schickt einen anonymen Bericht. Unter „Protokolle“ steht, was die Box zuletzt gemeldet hat. Bleibt der Ton weg, obwohl etwas läuft: noch nicht neu starten, sondern dort zuerst „Ton“ herunterladen.'),
+      p('Einstellungen › <b>Problem melden</b> zeigt, wo es hakt, und „Problem jetzt melden“ schickt einen anonymen Bericht. Unter „Protokolle“ steht, was die Box zuletzt gemeldet hat. Bleibt der Ton weg, obwohl etwas läuft: noch nicht neu starten, sondern dort zuerst „Ton“ herunterladen.'),
   ],
 ]
 

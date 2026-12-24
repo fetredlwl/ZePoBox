@@ -35,7 +35,7 @@ pub const WIEDERHOLT_MS: u64 = 60_000;
 pub enum Signal {
     /// Der Abspieler meldet einen neuen Status
     Status { laeuft: bool, quelle: Option<Quelle> },
-    /// Bedient (Display, Eltern-Seite, Home Assistant) oder ein bekannter Grund (Schlaftimer, Spielzeit, …)
+    /// Bedient (Display, Eltern-App, Home Assistant) oder ein bekannter Grund (Schlaftimer, Spielzeit, …)
     Bedient(Grund),
     /// Soloist hat auf einen Befehl geantwortet
     SpotifyAntwort,
@@ -209,7 +209,7 @@ impl Beobachter {
                 }
             }
             Ereignis::AnsageStumm => self.melde_als(&mut r, Befund::AnsageStumm, Ursache::TonAusgang, t),
-            // (beim Ausschalten antwortet der Kern der Eltern-Seite nicht mehr: kein Programmfehler)
+            // (beim Ausschalten antwortet der Kern der Eltern-App nicht mehr: kein Programmfehler)
             Ereignis::SeiteFehler { stelle: super::ereignis::Stelle::Server, .. } if self.schaltet_aus(t) => {}
             Ereignis::SeiteFehler { .. } => self.melde_als(&mut r, Befund::SeiteFehler, Ursache::Programmfehler, t),
             Ereignis::UpdateErgebnis { ergebnis } => match ergebnis {
@@ -607,7 +607,7 @@ mod tests {
         assert_eq!(befunde(&b.ereignis(120_000, &Ereignis::MpvEnde { code: Some(1), signal: None }, &z)), [Befund::MpvAbsturz]);
     }
 
-    /// Bericht vom 24.12.2026: Ein Befehl der Eltern-Seite kam an, als sich die Box gerade ausschaltete
+    /// Bericht vom 24.12.2026: Ein Befehl der Eltern-App kam an, als sich die Box gerade ausschaltete
     #[test]
     fn eltern_seite_beim_ausschalten_ist_kein_programmfehler() {
         use crate::diagnose::ereignis::Stelle;

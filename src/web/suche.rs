@@ -1,4 +1,4 @@
-//! Eltern-Seite: „Suche am Display“ (Schalter), „Für die Suche freigegeben“ (Vorrat), „Wünsche“.
+//! Eltern-App: „Suche am Display“ (Schalter), „Für die Suche freigegeben“ (Vorrat), „Wünsche“.
 
 use super::*;
 use crate::suche::{Ding, Fehler, Put};

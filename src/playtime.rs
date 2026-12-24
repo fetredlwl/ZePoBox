@@ -114,7 +114,7 @@ impl Rules {
         q.grace_max_minutes = q.grace_max_minutes.clamp(1, 180);
         for day in &mut q.schedule {
             if day.len() > MAX_WINDOWS_PER_DAY {
-                return Err("Zu viele Zeitfenster an einem Tag".into());
+                return Err("Zu viele Ruhezeiten an einem Tag".into());
             }
             for w in day.iter_mut() {
                 let (Some(from), Some(to)) = (hhmm(&w.from), hhmm(&w.to)) else {
@@ -225,7 +225,7 @@ pub struct Playtime {
     pub clock_synced: bool,
 }
 
-/// Der Stand für Eltern-Seite, Display und Home Assistant
+/// Der Stand für Eltern-App, Display und Home Assistant
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Status {
     /// Irgendeine Regel oder Sofort-Aktion ist an
@@ -519,7 +519,7 @@ impl Playtime {
         self.forced = false;
     }
 
-    /// Neue Regeln von der Eltern-Seite (ein abgeschaltetes Limit gibt beim Auswerten frei)
+    /// Neue Regeln von der Eltern-App (ein abgeschaltetes Limit gibt beim Auswerten frei)
     pub fn set_rules(&mut self, rules: Rules) {
         self.rules = rules;
     }

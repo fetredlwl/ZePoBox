@@ -1,4 +1,4 @@
-//! Eltern-Seite: Sprachausgabe (Stimmen), eigene Cover, Bild vom Display, angemeldete Geräte, Protokolle, Zurücksetzen.
+//! Eltern-App: Sprachausgabe (Stimmen), eigene Cover, Bild vom Display, angemeldete Geräte, Protokolle, Zurücksetzen.
 
 use std::collections::HashMap;
 use std::path::Path as FsPath;
@@ -200,14 +200,14 @@ pub async fn set_login_required(State(web): Ctx, headers: HeaderMap, Json(b): Js
     if !b.required && !web.auth.devices(&token).iter().any(|d| d.current) {
         return fail(StatusCode::FORBIDDEN, "Dafür bitte erst anmelden.");
     }
-    log::warn!("Eltern-Seite: Anmeldung {}", if b.required { "nötig" } else { "ausgeschaltet" });
+    log::warn!("Eltern-App: Anmeldung {}", if b.required { "nötig" } else { "ausgeschaltet" });
     web.auth.set_open(!b.required);
     ok()
 }
 
 // ---------- Protokolle ----------
 
-/// Dienste, deren Protokoll die Eltern-Seite zeigt: Kennung → Argumente für journalctl
+/// Dienste, deren Protokoll die Eltern-App zeigt: Kennung → Argumente für journalctl
 const LOGS: &[(&str, &[&str])] = &[
     ("box", &["-u", "zepobox"]),
     ("update", &["-u", "zepobox-update"]),

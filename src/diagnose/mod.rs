@@ -5,7 +5,7 @@
 //! - **Zustand:** alle 10 s gemessen (Netz, Speicher, Strom, Ton), in Stufen
 //! - **Leistung:** Höchst- und Tiefstwerte je Viertelstunde, nur mitgelesen (`leistung.rs`)
 //! - **Befunde:** Regeln erkennen Fehlerbilder und vermuten die Ursache (`regeln.rs`)
-//! - **Ablage:** eine Datei je Tag, 7 Tage (`datei.rs`); Eltern-Seite zeigt und lädt sie herunter
+//! - **Ablage:** eine Datei je Tag, 7 Tage (`datei.rs`); Eltern-App zeigt und lädt sie herunter
 //! - **Senden:** verschlüsselt an die feste Empfangsstelle, wenn die Eltern es erlauben (`senden.rs`)
 //!
 //! Alle Aufrufe gehen über freie Funktionen (`ereignis`, `signal`, …). Vor `init` (Tests, Screenshots) tun sie
@@ -487,7 +487,7 @@ pub fn dienst_fehler(dienst: Dienst, was: DienstFehlerArt, status: Option<u16>) 
     ereignis(Ereignis::DienstFehler { dienst, was, status });
 }
 
-/// Programmfehler auf der Eltern-Seite; derselbe höchstens einmal in der Stunde, zusammen höchstens 20 je Programmstart
+/// Programmfehler in der Eltern-App; derselbe höchstens einmal in der Stunde, zusammen höchstens 20 je Programmstart
 /// (sonst füllte eine kaputte Seite die Datei)
 pub fn seite_fehler(stelle: ereignis::Stelle, zeile: Option<u32>) {
     static GESEHEN: Mutex<Vec<(ereignis::Stelle, Option<u32>, Instant)>> = Mutex::new(Vec::new());
@@ -613,7 +613,7 @@ fn panik(file: &str, line: u32) {
     }
 }
 
-/// Für die Eltern-Seite
+/// Für die Eltern-App
 pub fn uebersicht(config: &Config) -> serde_json::Value {
     let Some(d) = D.get() else { return anzeige::uebersicht(None, &[], config, None) };
     let zustand = d.mit(|i, _| i.zustand.clone()).unwrap_or_default();
@@ -623,7 +623,7 @@ pub fn uebersicht(config: &Config) -> serde_json::Value {
     anzeige::uebersicht(Some(&zustand), &tage, config, senden::zuletzt(&d.ablage.dir))
 }
 
-/// Alle Tage als eine Datei (Herunterladen auf der Eltern-Seite)
+/// Alle Tage als eine Datei (Herunterladen in der Eltern-App)
 pub fn datei_text() -> String {
     let Some(d) = D.get() else { return String::new() };
     d.ablage.alles() + &puffer_text(d)

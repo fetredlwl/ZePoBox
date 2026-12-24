@@ -1,4 +1,4 @@
-//! Die Eltern-Seite: eine kleine Web-App (Aussehen wie die Eltern-App des MuPiBox-Forks), ausgeliefert von der Box.
+//! Die Eltern-App: eine kleine Web-App (Aussehen wie die Eltern-App des MuPiBox-Forks), ausgeliefert von der Box.
 //!
 //! Sicherheit (siehe auch `auth.rs`):
 //! - Anmelden nur mit dem Einmal-Link vom Display oder mit dem Passwort der Eltern; kein Standard-Passwort.
@@ -79,7 +79,7 @@ fn ok() -> Response {
 }
 
 fn internal(e: impl std::fmt::Display) -> Response {
-    log::warn!("Eltern-Seite: {e}");
+    log::warn!("Eltern-App: {e}");
     crate::diagnose::seite_fehler(crate::diagnose::ereignis::Stelle::Server, None);
     fail(StatusCode::INTERNAL_SERVER_ERROR, "Das hat nicht geklappt.")
 }
@@ -342,7 +342,7 @@ fn is_local_example(path: &str) -> bool {
     !path.is_empty() && !path.starts_with('/') && !path.starts_with('\\') && !path.contains("..") && !path.contains(':')
 }
 
-/// Prüft einen Eintrag, wie er von der Eltern-Seite kommt
+/// Prüft einen Eintrag, wie er von der Eltern-App kommt
 pub fn check_item(item: &MediaItem, allow_local: bool) -> Result<(), String> {
     let text_ok = |t: &str, max: usize| t.chars().count() <= max && !t.chars().any(char::is_control);
     if !valid_id(&item.id) {
@@ -441,7 +441,7 @@ async fn put_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<PutMediaBo
     let _lock = web.media_lock.lock().await;
     let path = web.config.media_file();
     if b.version.is_some_and(|v| v != media_version(&path)) {
-        return fail(StatusCode::CONFLICT, "Die Bibliothek hat sich gerade geändert (Spotify-Abgleich). Bitte noch einmal versuchen.");
+        return fail(StatusCode::CONFLICT, "Die Bibliothek hat sich gerade geändert (neu von Spotify). Bitte noch einmal versuchen.");
     }
     let offline = |l: &MediaList| l.items.iter().filter(|i| i.source.has_episodes()).map(|i| (i.source.ident(), i.options.offline, i.options.pick.clone())).collect::<Vec<_>>();
     let before = MediaList::load(&path).map(|l| offline(&l)).unwrap_or_default();
@@ -729,7 +729,7 @@ struct SeiteBody {
     zeile: u32,
 }
 
-/// Programmfehler auf der Eltern-Seite: nur welche Datei und Zeile, nie die Meldung (darin könnte ein Titel stehen)
+/// Programmfehler in der Eltern-App: nur welche Datei und Zeile, nie die Meldung (darin könnte ein Titel stehen)
 async fn post_diagnose_seite(State(web): Ctx, headers: HeaderMap, Json(b): Json<SeiteBody>) -> Response {
     use crate::diagnose::ereignis::Stelle;
     if let Err(r) = guard(&web, &headers, true) {
@@ -745,7 +745,7 @@ async fn post_diagnose_seite(State(web): Ctx, headers: HeaderMap, Json(b): Json<
         _ => Stelle::Sonstige,
     };
     let zeile = Some(b.zeile).filter(|z| (1..100_000).contains(z));
-    log::warn!("Eltern-Seite: Programmfehler in {stelle:?}, Zeile {}", zeile.unwrap_or(0));
+    log::warn!("Eltern-App: Programmfehler in {stelle:?}, Zeile {}", zeile.unwrap_or(0));
     crate::diagnose::seite_fehler(stelle, zeile);
     ok()
 }
@@ -817,7 +817,7 @@ async fn announce(State(web): Ctx, headers: HeaderMap, Json(b): Json<AnnounceBod
     let mut config = web.config.clone();
     config.apply_parent_settings();
     if !config.speech.on || !config.speech.parents {
-        return fail(StatusCode::CONFLICT, "Durchsagen sind ausgeschaltet (Einstellungen › Sprachausgabe).");
+        return fail(StatusCode::CONFLICT, "Durchsagen sind ausgeschaltet (Einstellungen › Ansagen).");
     }
     if crate::sprache::speaking() {
         return fail(StatusCode::CONFLICT, "Die Box spricht gerade. Gleich noch einmal versuchen.");
@@ -825,7 +825,7 @@ async fn announce(State(web): Ctx, headers: HeaderMap, Json(b): Json<AnnounceBod
     if let Err(e) = crate::sprache::prepare(&web.http, &text, web.config.simulate).await {
         return fail(StatusCode::BAD_GATEWAY, e);
     }
-    log::info!("Eltern-Seite: Durchsage ({} Zeichen)", text.chars().count());
+    log::info!("Eltern-App: Durchsage ({} Zeichen)", text.chars().count());
     let _ = web.remote.send(Remote::Say(text));
     ok()
 }
@@ -1051,7 +1051,7 @@ async fn spotify_sync_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<
                 Err(e) => return internal(e),
             };
             if !crate::spotify_sync::uebergeben(&mut list, &mut s, &b.uri) {
-                return bad("Diesen Konflikt gibt es nicht mehr. Bitte die Seite neu laden.");
+                return bad("Diesen Eintrag gibt es nicht mehr. Bitte die Seite neu laden.");
             }
             if let Err(e) = state::write_atomic(&web.config.media_file(), &serde_json::to_vec_pretty(&list).unwrap_or_default()) {
                 return internal(e);
@@ -1224,7 +1224,7 @@ async fn wifi_connect(State(web): Ctx, headers: HeaderMap, Json(b): Json<WifiBod
     match web.net.connect(&b.ssid, &b.password, b.secured, b.saved.as_deref()).await {
         Ok(()) => ok(),
         Err(e) => {
-            log::warn!("WLAN (Eltern-Seite): {e:#}");
+            log::warn!("WLAN (Eltern-App): {e:#}");
             bad(&net::connect_error_text(&format!("{e:#}"), &b.ssid, b.secured).replace('\n', " "))
         }
     }
@@ -1320,7 +1320,7 @@ async fn bt_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<BtBody>) -
     match result {
         Ok(()) => Json(bt_json(&web.bt.status().await)).into_response(),
         Err(e) => {
-            log::warn!("Bluetooth (Eltern-Seite): {e:#}");
+            log::warn!("Bluetooth (Eltern-App): {e:#}");
             bad(if b.action == "pair" { "Koppeln hat nicht geklappt. Ist das Gerät im Kopplungsmodus?" } else { "Das hat nicht geklappt." })
         }
     }
@@ -1625,7 +1625,7 @@ async fn set_adresse(State(web): Ctx, headers: HeaderMap, Json(body): Json<Adres
     Json(json!({ "ok": true, "host": neu })).into_response()
 }
 
-/// Neuer Name der Box: Spotify, Home Assistant, Display und Eltern-Seite; die Box startet dafür kurz neu
+/// Neuer Name der Box: Spotify, Home Assistant, Display und Eltern-App; die Box startet dafür kurz neu
 async fn set_name(State(web): Ctx, headers: HeaderMap, Json(body): Json<NameBody>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
@@ -1818,7 +1818,7 @@ asset!(font_fredoka_ext, "fonts/fredoka-latin-ext-wght-normal.woff2", "font/woff
 asset!(font_nunito, "fonts/nunito-sans-latin-wght-normal.woff2", "font/woff2");
 asset!(font_nunito_ext, "fonts/nunito-sans-latin-ext-wght-normal.woff2", "font/woff2");
 
-/// Kennung der Eltern-Seite in diesem Programm (Kopfzeile `x-seite`). Ändert sie sich nach einem Update, lädt sich
+/// Kennung der Eltern-App in diesem Programm (Kopfzeile `x-seite`). Ändert sie sich nach einem Update, lädt sich
 /// eine noch offene ältere Seite selbst neu, statt der Box Anfragen zu schicken, die sie nicht mehr versteht.
 fn seiten_kennung() -> &'static HeaderValue {
     static KENNUNG: std::sync::OnceLock<HeaderValue> = std::sync::OnceLock::new();
@@ -1908,7 +1908,7 @@ async fn ha_remove(State(web): Ctx, headers: HeaderMap, Path(id): Path<String>) 
     }
     match web.ha.remove_client(&id) {
         Ok(true) => {
-            log::info!("Home Assistant: eine Kopplung wurde auf der Eltern-Seite entfernt");
+            log::info!("Home Assistant: eine Kopplung wurde in der Eltern-App entfernt");
             ok()
         }
         Ok(false) => fail(StatusCode::NOT_FOUND, "Diese Kopplung gibt es nicht."),
@@ -1965,7 +1965,7 @@ async fn protect(State(web): Ctx, req: Request, next: Next) -> Response {
     if let Some(ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<SocketAddr>>()
         && !local_peer(peer.ip())
     {
-        log::warn!("Eltern-Seite: Anfrage von außerhalb des Heimnetzes abgewiesen");
+        log::warn!("Eltern-App: Anfrage von außerhalb des Heimnetzes abgewiesen");
         return fail(StatusCode::FORBIDDEN, "Nur im Heimnetz");
     }
     let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
@@ -1979,7 +1979,7 @@ async fn protect(State(web): Ctx, req: Request, next: Next) -> Response {
     // „Nur sichere Verbindung“ (das Zertifikat der Box muss ein neues Gerät trotzdem laden können)
     if !secure && web.https.only() && path != "/api/tls/ca.crt" && !path.starts_with("/api/ha/v1") {
         if api {
-            return fail(StatusCode::FORBIDDEN, "Die Eltern-Seite geht nur noch über https.");
+            return fail(StatusCode::FORBIDDEN, "Die Eltern-App geht nur noch über https.");
         }
         let target = format!("{}{}", web.https.https_url(&name), req.uri().path_and_query().map_or("/", |p| p.as_str()));
         return match HeaderValue::from_str(&target) {
@@ -2133,18 +2133,18 @@ pub fn router(web: Arc<Web>) -> Router {
         .with_state(web)
 }
 
-/// Startet die Eltern-Seite (läuft, bis die Box ausgeht)
+/// Startet die Eltern-App (läuft, bis die Box ausgeht)
 pub async fn serve(web: Arc<Web>, port: u16) {
     let listener = match tokio::net::TcpListener::bind(net::listen_on(port)).await {
         Ok(l) => l,
         Err(e) => {
-            log::error!("Eltern-Seite: Port {port} geht nicht ({e})");
+            log::error!("Eltern-App: Port {port} geht nicht ({e})");
             return;
         }
     };
-    log::info!("Eltern-Seite auf Port {port}");
+    log::info!("Eltern-App auf Port {port}");
     if let Err(e) = axum::serve(listener, router(web).into_make_service_with_connect_info::<SocketAddr>()).await {
-        log::error!("Eltern-Seite: {e}");
+        log::error!("Eltern-App: {e}");
     }
 }
 
@@ -2601,7 +2601,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 
-    /// Folgen einer Sendung auf der Eltern-Seite: ansehen, auf der Box spielen, behalten und wieder löschen
+    /// Folgen einer Sendung in der Eltern-App: ansehen, auf der Box spielen, behalten und wieder löschen
     #[tokio::test]
     async fn folgen_ansehen_spielen_behalten() {
         let mut b = test_box("folgen");
@@ -2885,7 +2885,7 @@ mod tests {
         let (status, _, body) = send(&b, post("/api/spotify/konto/start", r#"{"suche":true}"#.into())).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("192.168.178.42") && body.contains("spotify-callback") && body.contains("%7Esuche"), "{body}");
-        // Rückweg: die Antwort von Spotify landet hinter dem „#“ der Eltern-Seite (auch ohne Anmeldung)
+        // Rückweg: die Antwort von Spotify landet hinter dem „#“ der Eltern-App (auch ohne Anmeldung)
         let (status, headers, _) = send(&b, req("GET", "/spotify-callback?code=abc&state=zb-1~", None, None, None)).await;
         assert_eq!((status, headers[header::LOCATION].to_str().unwrap()), (StatusCode::SEE_OTHER, "/#spotify-back?code=abc&state=zb-1~"));
         assert!(body.contains("https://accounts.spotify.com/authorize?") && body.contains("playlist-read-private") && !body.contains("fedcba98"));

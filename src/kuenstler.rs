@@ -165,7 +165,7 @@ async fn seite(http: &reqwest::Client, keys: &Keys, woher: &Woher, offset: usize
     })
 }
 
-/// Zum Aussuchen auf der Eltern-Seite: die gemerkten Alben, sonst nur eine Seite ab `offset`. Dazu, wie viele es sind
+/// Zum Aussuchen in der Eltern-App: die gemerkten Alben, sonst nur eine Seite ab `offset`. Dazu, wie viele es sind
 /// und ob das alle waren.
 pub async fn seite_ab(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, id: &str, offset: usize) -> Result<(Vec<Album>, usize, bool), ApiError> {
     if !crate::spotify_sync::valid_spotify_id(id) {
@@ -211,7 +211,7 @@ pub async fn im_hintergrund(http: &reqwest::Client, keys: &Keys, cache_dir: &Pat
     besorgen(http, keys, cache_dir, &Woher::Kuenstler(id.into()), true, pause.max(PAUSE)).await.map(|g| (sortiert(g.alben), g.name))
 }
 
-/// Dasselbe, während jemand auf der Eltern-Seite darauf wartet
+/// Dasselbe, während jemand in der Eltern-App darauf wartet
 pub async fn fuer_die_eltern(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, id: &str) -> Result<(Vec<Album>, String), ApiError> {
     let _einer = NACHEINANDER.lock().await;
     besorgen(http, keys, cache_dir, &Woher::Kuenstler(id.into()), true, PAUSE).await.map(|g| (sortiert(g.alben), g.name))

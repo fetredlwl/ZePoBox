@@ -1,4 +1,4 @@
-//! Für die Eltern-Seite: Ampel je Baustein und die Befunde der letzten 7 Tage im Klartext, jeweils mit einem
+//! Für die Eltern-App: Ampel je Baustein und die Befunde der letzten 7 Tage im Klartext, jeweils mit einem
 //! Satz, der weiterhilft.
 
 use std::collections::BTreeMap;
@@ -33,7 +33,7 @@ pub fn befund_text(b: Befund) -> (&'static str, &'static str) {
         Befund::WlanVerbindenFehler => ("WLAN: Verbinden ging nicht", "Am Display noch einmal versuchen (lange auf das WLAN-Zeichen drücken)."),
         Befund::DienstGestoert => ("Ein Dienst im Internet antwortete nicht", "Suche, Ansagen oder Folgenlisten gingen zeitweise nicht. Oft hilft Abwarten."),
         Befund::AnsageStumm => ("Ansage war nicht zu hören", "Die Box konnte eine Ansage nicht abspielen."),
-        Befund::SeiteFehler => ("Fehler auf der Eltern-Seite", "Ein Teil der Seite ist auf einen Programmfehler gelaufen. Die Stelle ist im Bericht vermerkt."),
+        Befund::SeiteFehler => ("Fehler in der Eltern-App", "Ein Teil der App ist auf einen Programmfehler gelaufen. Die Stelle ist im Bericht vermerkt."),
         Befund::UpdateFehler => ("Update hat nicht geklappt", "Die Box läuft mit der vorigen Version weiter. Später noch einmal versuchen."),
     }
 }

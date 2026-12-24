@@ -1,5 +1,5 @@
 //! Einrichtung einer neuen Box: der Assistent am Display (Willkommen, WLAN, Name, Update, Handy, Fertig) und
-//! sein Gegenstück auf der Eltern-Seite (Spotify, Inhalte, Passwort).
+//! sein Gegenstück in der Eltern-App (Spotify, Inhalte, Passwort).
 //!
 //! „Neu“ heißt: `setup.json` fehlt und die Box hat noch nie etwas gespeichert (keine Anmeldung, kein
 //! Spotify-Schlüssel, keine Weiterhören-Stellen). Eine Box, die schon vor dem Assistenten lief, gilt nach einem

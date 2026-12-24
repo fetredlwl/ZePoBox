@@ -19,7 +19,7 @@ RuntimeDirectory=zepobox
 LimitRTPRIO=95
 LimitNICE=-19
 LimitMEMLOCK=64M
-# Eltern-Seite auf den Ports 80 und 443 (ohne root)
+# Eltern-App auf den Ports 80 und 443 (ohne root)
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 # Schutz: das System ist für die Box nur lesbar, schreiben darf sie nur in ihre eigenen Ordner
 NoNewPrivileges=yes

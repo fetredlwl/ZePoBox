@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Browser-Tests der Eltern-Seite: startet für jedes Prüfskript eine frische Box ohne Display mit erfundenen Daten.
+# Browser-Tests der Eltern-App: startet für jedes Prüfskript eine frische Box ohne Display mit erfundenen Daten.
 #   eltern.mjs   jede Seite, die wichtigsten Abläufe, Schutz der Schnittstellen
 #   befunde.mjs  behobene Fehler (jeder soll nur einmal vorkommen)
-#   usability.mjs  Punkte aus dem Usability-Report (Eltern-Seite)
+#   usability.mjs  Punkte aus dem Usability-Report (Eltern-App)
 # Aufruf im Projektordner: tests/e2e/lauf.sh PROGRAMM [PORT]   (Playwright liegt in tests/e2e/node_modules)
 set -euo pipefail
 PROGRAMM=$1

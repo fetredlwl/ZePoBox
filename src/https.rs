@@ -1,4 +1,4 @@
-//! Verschlüsselte Eltern-Seite (HTTPS), wie „Verschlüsselung“ im MuPiBox-Fork:
+//! Verschlüsselte Eltern-App (HTTPS), wie „Verschlüsselung“ im MuPiBox-Fork:
 //!
 //! - **Zertifikat der Box:** Die Box ist ihre eigene kleine Zertifizierungsstelle, begrenzt auf Adressen im Heimnetz
 //!   (private IPv4-Bereiche und `.local`). Wer ihr Zertifikat auf dem Handy installiert, vertraut damit der Box und
@@ -27,7 +27,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::ha::tls::{self, Identity, Purpose};
 use crate::state::{now_secs, write_atomic, write_private};
 
-/// So viele Tage vor dem Ablauf warnt die Eltern-Seite (eigenes Zertifikat)
+/// So viele Tage vor dem Ablauf warnt die Eltern-App (eigenes Zertifikat)
 const WARN_DAYS: u64 = 14;
 /// Größer ist kein Zertifikat samt Zwischenzertifikaten
 pub const MAX_PEM: usize = 64 * 1024;
@@ -232,7 +232,7 @@ impl Https {
         format!("https://{host}{}", Self::port_text(self.port, 443))
     }
 
-    /// Anfang der Adresse der Eltern-Seite für QR-Code und Links: https, wenn es ohne Warnung geht oder verlangt ist
+    /// Anfang der Adresse der Eltern-App für QR-Code und Links: https, wenn es ohne Warnung geht oder verlangt ist
     pub fn base(&self, ip: &str) -> String {
         let s = self.settings();
         let host = if s.link_host.is_empty() { ip } else { &s.link_host };
@@ -336,7 +336,7 @@ impl Https {
             Ok(l) => l,
             Err(e) => return log::error!("HTTPS: Port {} geht nicht ({e})", self.port),
         };
-        log::info!("Eltern-Seite verschlüsselt auf Port {}", self.port);
+        log::info!("Eltern-App verschlüsselt auf Port {}", self.port);
         self.listening.store(true, Ordering::Relaxed);
         let slots = Arc::new(tokio::sync::Semaphore::new(48));
         let mut checks = tokio::time::interval(Duration::from_secs(60));
@@ -348,7 +348,7 @@ impl Https {
                         continue;
                     };
                     if !crate::web::local_peer(peer.ip()) {
-                        log::warn!("Eltern-Seite: Verbindung von außerhalb des Heimnetzes abgewiesen");
+                        log::warn!("Eltern-App: Verbindung von außerhalb des Heimnetzes abgewiesen");
                         continue;
                     }
                     let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
@@ -371,7 +371,7 @@ impl Https {
     }
 }
 
-/// TLS mit diesem Aussteller (für die Eltern-Seite und die Schnittstelle für Home Assistant)
+/// TLS mit diesem Aussteller (für die Eltern-App und die Schnittstelle für Home Assistant)
 pub fn acceptor(certs: Arc<dyn ResolvesServerCert>) -> Result<TlsAcceptor, rustls::Error> {
     let mut c = rustls::ServerConfig::builder_with_provider(tls::provider())
         .with_safe_default_protocol_versions()?

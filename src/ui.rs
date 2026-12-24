@@ -46,7 +46,7 @@ pub enum Command {
     Wake,
     PopupOk,
     PowerButton,
-    /// Kachel der Einstellungen: 0 WLAN, 1 Bluetooth, 3 Eltern-Seite (2 ist die Nachfrage am Display)
+    /// Kachel der Einstellungen: 0 WLAN, 1 Bluetooth, 3 Eltern-App (2 ist die Nachfrage am Display)
     SettingsTile(usize),
     /// Neu starten (true) oder ausschalten
     Power(bool),
@@ -438,7 +438,7 @@ impl Ui {
     }
 
     /// Bild vom Display als PNG für Home Assistant. Err(true): das Display zeigt gerade etwas Geheimes (Code zum
-    /// Koppeln, QR-Code der Eltern-Seite, WLAN-Passwort) – dann gibt es kein Bild; Err(false): ging nicht.
+    /// Koppeln, QR-Code der Eltern-App, WLAN-Passwort) – dann gibt es kein Bild; Err(false): ging nicht.
     pub async fn screenshot_png(&self) -> Result<Vec<u8>, bool> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.weak

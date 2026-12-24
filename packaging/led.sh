@@ -2,7 +2,7 @@
 # Lampe im Ein-/Ausschalter (Dienst zepobox-led, root; wie led_control.py der MuPiBox).
 #
 # - Trägt den gewählten Anschluss in die config.txt ein (gilt nach einem Neustart). Gewählt wird er auf der
-#   Eltern-Seite; die Box legt ihn in /var/lib/zepobox/led-pin ab. Ohne Auswahl: GPIO 13 beim MupiHAT, sonst keiner.
+#   Eltern-App; die Box legt ihn in /var/lib/zepobox/led-pin ab. Ohne Auswahl: GPIO 13 beim MupiHAT, sonst keiner.
 # - Macht die Lampe für die Box beschreibbar und blinkt, bis die Box läuft. Hell, gedimmt und aus schaltet dann das
 #   Programm (src/led.rs).
 #

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Adresse der Box im Heimnetz ändern (Dienst zepobox-adresse, root): „leos-box“ -> http://leos-box.local
-# Den Wunsch legt die Box in /var/lib/zepobox/adresse ab (Eltern-Seite › Über die Box). Er wird hier noch einmal geprüft.
+# Den Wunsch legt die Box in /var/lib/zepobox/adresse ab (Eltern-App › Über die Box). Er wird hier noch einmal geprüft.
 
 set -eu
 W="${ZEPOBOX_WURZEL:-}" # (nur für den Test: tests/adresse.sh)

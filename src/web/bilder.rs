@@ -1,4 +1,4 @@
-//! Eltern-Seite › Start- und Wartungsbilder: Auswahl, Vorschau, eigenes Foto. Gewählt wird in `/api/settings`.
+//! Eltern-App › Start- und Wartungsbilder: Auswahl, Vorschau, eigenes Foto. Gewählt wird in `/api/settings`.
 
 use super::*;
 use crate::bilder::{self, Anlass};

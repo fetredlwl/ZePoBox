@@ -111,7 +111,7 @@ impl Options {
         }
     }
 
-    /// Von der Eltern-Seite: nur, was die Box versteht
+    /// Von der Eltern-App: nur, was die Box versteht
     pub fn valid(&self) -> bool {
         ["", "new", "old", "az", "za"].contains(&self.sorting.as_str()) && (self.pick.is_empty() || self.parse_pick().is_some()) && usize::from(self.offline) <= crate::offline::MAX_BEHALTEN
     }

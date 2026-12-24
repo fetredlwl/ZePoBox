@@ -230,11 +230,11 @@ polkit.addRule(function (action, subject) {
 	if (subject.user != "zepobox") {
 		return polkit.Result.NOT_HANDLED;
 	}
-	// Ausschalten und neu starten (Schlaftimer, Taster, Eltern-Seite)
+	// Ausschalten und neu starten (Schlaftimer, Taster, Eltern-App)
 	if (action.id.indexOf("org.freedesktop.login1.power-off") == 0 || action.id.indexOf("org.freedesktop.login1.reboot") == 0) {
 		return polkit.Result.YES;
 	}
-	// WLAN suchen, verbinden, vergessen (Display und Eltern-Seite)
+	// WLAN suchen, verbinden, vergessen (Display und Eltern-App)
 	if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0) {
 		return polkit.Result.YES;
 	}
@@ -320,12 +320,12 @@ else
 	echo "unverändert"
 fi
 rm -f "${NEU}"
-# Adresse der Box im Heimnetz (Eltern-Seite › Über die Box)
+# Adresse der Box im Heimnetz (Eltern-App › Über die Box)
 if [ -f "${ARBEIT}/inhalt/adresse.sh" ]; then
 	install -m 0755 "${ARBEIT}/inhalt/adresse.sh" /opt/zepobox/adresse.sh
 	install -m 0644 "${ARBEIT}/inhalt/zepobox-adresse.service" /etc/systemd/system/zepobox-adresse.service
 fi
-# Lampe im Ein-/Ausschalter: eigener Block, den auch die Eltern-Seite ändern kann (led.sh)
+# Lampe im Ein-/Ausschalter: eigener Block, den auch die Eltern-App ändern kann (led.sh)
 if [ -f "${ARBEIT}/inhalt/led.sh" ]; then
 	install -m 0755 "${ARBEIT}/inhalt/led.sh" /opt/zepobox/led.sh
 	install -m 0644 "${ARBEIT}/inhalt/zepobox-led.service" /etc/systemd/system/zepobox-led.service
@@ -444,7 +444,7 @@ if [ "${ABBILD}" = 1 ]; then
 	echo "Fertig fürs Abbild."
 	exit 0
 elif [ "${NEUSTART:-0}" = 1 ] && [ "${UPDATE}" = 1 ]; then
-	# Update über die Eltern-Seite oder das Display: Niemand tippt dort „sudo reboot“. Die Box startet selbst
+	# Update über die Eltern-App oder das Display: Niemand tippt dort „sudo reboot“. Die Box startet selbst
 	# neu, damit die neuen Boot-Einstellungen (Display, Konsole) gelten und das neue Programm läuft
 	echo
 	echo "Fertig. Die Boot-Einstellungen haben sich geändert: Die Box startet neu."

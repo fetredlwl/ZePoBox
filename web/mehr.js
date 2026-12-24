@@ -1,4 +1,4 @@
-// Weitere Seiten der Eltern-Seite, Aufbau und Texte wie im Fork: Sprachausgabe, Ansicht, Texte auf dem Display,
+// Weitere Seiten der Eltern-App, Aufbau und Texte wie im Fork: Sprachausgabe, Ansicht, Texte auf dem Display,
 // Passwort & Anmeldung, Protokolle, Rechtliches und die Suche in den Einstellungen.
 // app.js gibt seine Bausteine hinein.
 import { icon } from './icons.js'
@@ -42,7 +42,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       return saved
     }
     const text = (id, value, standard, hint) =>
-      `<div class="field"><label for="${id}">Text</label><div class="field-pick"><input class="input" id="${id}" maxlength="300" value="${esc(value)}" placeholder="${esc(standard)}"><button type="button" class="btn" data-try="${id}">${icon('vol', 16)}Probe</button></div><small>${esc(hint)}Leer: der graue Text.</small></div>`
+      `<div class="field"><label for="${id}">Text</label><div class="field-pick"><input class="input" id="${id}" maxlength="300" value="${esc(value)}" placeholder="${esc(standard)}"><button type="button" class="btn" data-try="${id}">${icon('vol', 16)}Probe</button></div><small>${esc(hint)}Leer lassen: Die Box nimmt ihren eigenen Text.</small></div>`
     main.innerHTML =
       card(
         'Stimme',
@@ -61,7 +61,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
         <div class="dep" data-dep="sp-bed" ${s.bedtime ? '' : 'hidden'}>${text('text_bedtime', s.text_bedtime, info.standard.bedtime, '{name} ist der Name der Ruhezeit. ')}</div>
         ${sw('sp-sleep', 'Ende des Schlaftimers ansagen', 'Eine Minute, bevor der Schlaftimer die Box ausschaltet.', s.sleep_end)}
         <div class="dep" data-dep="sp-sleep" ${s.sleep_end ? '' : 'hidden'}>${text('text_sleep', s.text_sleep, info.standard.sleep, '')}</div>
-        ${sw('sp-hint', 'Bei einem Hinweis am Display etwas sagen', 'Klappt etwas nicht, erscheint am Display ein Hinweis mit Bild. Kinder, die noch nicht lesen, hören dazu diesen Satz.', s.hint)}
+        ${sw('sp-hint', 'Bei einem Hinweis am Display etwas sagen', 'Für Kinder, die noch nicht lesen: Die Box sagt dazu diesen Satz.', s.hint)}
         <div class="dep" data-dep="sp-hint" ${s.hint ? '' : 'hidden'}>${text('text_hint', s.text_hint, info.standard.hint, '')}</div>
         <div class="field"><label>Lautstärke der Ansagen</label>${seg('sp-level', [[40, 'Leise'], [70, 'Mittel'], [100, 'Wie die Musik']], s.level)}<small>Nie lauter, als die Box gerade ist (Hörschutz).</small></div>`,
       ) +
@@ -76,7 +76,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       ) +
       card(
         'Vorgelesene Namen',
-        `${sw('sp-auto', 'Namen vorlesen, wenn das Cover stehen bleibt', st.display.stage ? 'Beim Wischen, sobald ein Cover in der Mitte stehen bleibt.' : 'Nur mit der Bühne – die ist gerade aus (Einstellungen › Ansicht).', st.display.auto_read)}
+        `${sw('sp-auto', 'Namen vorlesen, wenn das Cover stehen bleibt', st.display.stage ? 'Beim Wischen, sobald ein Cover in der Mitte stehen bleibt.' : 'Nur mit der Bühne – die ist gerade aus (Einstellungen › Startseite & Player).', st.display.auto_read)}
         <div class="field"><label>Musik währenddessen</label>${seg('sp-names', [['duck', 'Leiser'], ['pause', 'Anhalten'], ['over', 'Unverändert']], s.names_music)}<small id="sp-names-help">${esc(MUSIC_HELP[s.names_music])}</small></div>`,
       )
     const speak = async (words) => {
@@ -132,16 +132,16 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     main.innerHTML =
       card(
         'Startseite',
-        sw('vw-stage', 'Cover im Bogen (Bühne)', 'Ein großes Cover in der Mitte, die anderen kleiner daneben. Aus: drei gleich große Cover nebeneinander.', d.stage) +
+        sw('vw-stage', 'Cover im Bogen (Bühne)', 'Ein großes Cover in der Mitte. Aus: drei gleich große nebeneinander.', d.stage) +
           `<div class="field"><label>Scrollleiste unter den Covern</label>${seg('vw-bar', [['standard', 'Standard'], ['full', 'Breit'], ['hide', 'Keine']], d.scrollbar)}<small>Breit: über die ganze Seite und dicker, leichter zu treffen.</small></div>`,
       ) +
       card(
-        'Farb-Themes',
-        `<p class="help">Gilt für die einfarbigen Themes (Blau, Schokolade, Mint …), nicht für die mit Bild.</p>
+        'Einfarbige Farben',
+        `<p class="help">Gilt für Farben ohne Bild (Blau, Schokolade, Mint …), nicht für die mit Bild.</p>
         ${sw('vw-band', 'Band hinter der Kopfzeile', 'Aus: Die Zeichen oben stehen direkt auf dem Hintergrund.', d.header_band)}
         ${sw('vw-panel', 'Fläche hinter den Knöpfen im Player', '', d.player_panel)}`,
       ) +
-      card('', `<div class="btns"><button class="btn" data-go="aussehen">${icon('pal', 18)}Theme wählen</button><button class="btn" data-go="sprachausgabe">${icon('vol', 18)}Namen vorlesen</button></div>`)
+      card('', `<div class="btns"><button class="btn" data-go="aussehen">${icon('pal', 18)}Farben wählen</button><button class="btn" data-go="sprachausgabe">${icon('vol', 18)}Namen vorlesen</button></div>`)
     links(main)
     for (const [id, key] of [['vw-stage', 'stage'], ['vw-band', 'header_band'], ['vw-panel', 'player_panel']]) $(`#${id}`, main).onchange = (e) => save({ [key]: e.target.checked })
     onSeg(main, 'vw-bar', (v) => save({ scrollbar: v }))
@@ -164,7 +164,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     const draw = () => {
       main.innerHTML = card(
         'Texte',
-        `<p class="help">Was das Kind sieht, wenn die Spielzeit aufgebraucht ist oder eine Ruhezeit läuft, dazu der QR-Code für Eltern. Leer: der graue Text.</p>
+        `<p class="help">Was das Kind sieht, wenn die Spielzeit aufgebraucht ist oder eine Ruhezeit läuft, dazu der QR-Code für Eltern. Leer lassen: Die Box nimmt ihren eigenen Text.</p>
         ${seg('dt-seg', Object.entries(TEXTS).map(([k, [l]]) => [k, l]), textScreen)}
         <div class="dt-preview" id="dt-preview" aria-label="Vorschau"></div>
         ${TEXTS[textScreen][1].map(([key, label]) => `<div class="field"><label for="dt-${key}">${esc(label)}</label><input class="input" id="dt-${key}" data-dt="${key}" maxlength="120" value="${esc(own[key])}" placeholder="${esc(standard[key])}"></div>`).join('')}
@@ -213,7 +213,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     main.innerHTML =
       card(
         'Passwort',
-        `<p class="help">Ohne Passwort meldest du dich mit dem QR-Code am Display an (lange auf das WLAN-Zeichen drücken › „Eltern-Seite“). Mit Passwort geht es auch am PC ohne Kamera.</p>
+        `<p class="help">Ohne Passwort meldest du dich mit dem QR-Code am Display an (lange auf das WLAN-Zeichen drücken › „Eltern-App“). Mit Passwort geht es auch am PC ohne Kamera.</p>
         <div class="field"><label for="pw1">${d.hasPassword ? 'Neues Passwort' : 'Passwort (mindestens 6 Zeichen)'}</label><input class="input" id="pw1" type="password" autocomplete="new-password" maxlength="200"></div>
         <div class="field"><label for="pw2">Noch einmal</label><input class="input" id="pw2" type="password" autocomplete="new-password" maxlength="200"></div>
         <div class="btns"><button class="btn primary" id="pw-save">${d.hasPassword ? 'Passwort ändern' : 'Passwort festlegen'}</button>${d.hasPassword ? '<button class="btn danger" id="pw-del">Passwort entfernen</button>' : ''}</div>
@@ -222,7 +222,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       card(
         'Anmeldung',
         `${sw('sec-login', 'Anmeldung verlangen', 'Der QR-Code am Display geht immer.', d.loginRequired)}
-        ${d.loginRequired ? '' : note('Jeder im Heimnetz kann die Eltern-Seite ohne Anmeldung bedienen.', true)}`,
+        ${d.loginRequired ? '' : note('Jeder im Heimnetz kann die Eltern-App ohne Anmeldung bedienen.', true)}`,
       ) +
       card(
         'Angemeldete Geräte',
@@ -303,7 +303,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       <div class="btns"><button class="btn" id="lreload">${icon('sync', 18)}Neu laden</button><button class="btn" id="lg-auto">${logView.auto ? 'Anhalten' : 'Mitlaufen'}</button><button class="btn" id="lg-dl">${icon('download', 18)}Herunterladen</button></div>
       <p class="help">Geräte- und IP-Adressen sind durch „x“ ersetzt. Namen (WLAN, Kopfhörer, Gehörtes) können noch darin stehen: vor dem Weitergeben ansehen.</p>
       <pre class="input mono log-box" id="lg-view">Lade …</pre>
-      ${sw('lg-debug', 'Ausführliches Protokoll', 'Schreibt mehr mit, auch jede Meldung des Spotify-Players. Bis zum nächsten Neustart; nach der Fehlersuche wieder aus.', false)}`,
+      ${sw('lg-debug', 'Ausführliches Protokoll', 'Schreibt mehr mit, bis zum nächsten Neustart. Nur für die Fehlersuche.', false)}`,
     )
     let text = ''
     const load = async (end = false) => {
@@ -366,12 +366,12 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
         'Datenschutz',
         `<p class="help">Alles, was die Box über ihre Nutzung weiß, bleibt auf ihr: Bibliothek, Einstellungen, Hör-Verlauf und wo Folgen zuletzt gehört wurden. Keine Nutzungsstatistik, keine Werbung.</p>
         <p class="help">Nach außen geht nur, was ein Dienst für seine Aufgabe braucht:</p>
-        <ul class="help steps"><li>Spotify: die Anmeldung und was abgespielt, gesucht oder abgeglichen wird.</li>
+        <ul class="help steps"><li>Spotify: die Anmeldung und was abgespielt, gesucht oder automatisch geholt wird.</li>
           <li>Podcasts und Radio: der Abruf der eingetragenen Feeds, Folgen, Cover und Sender.</li>
           <li>Suchen (Apple, ARD, radio-browser.info; Cover: Apple, Deezer und Spotify): der Suchbegriff.</li>
           <li>GitHub: die Frage nach Updates und die Updates selbst.</li>
           <li>Google: der Text einer gesprochenen Ansage, einmal; auch die Namen, wenn die Box sie vorliest. Die Ansage bleibt danach auf der Box.</li>
-          <li>Anonyme Fehlerberichte: nur, wenn eingeschaltet (Einstellungen › Zustand & Fehlerberichte).</li></ul>`,
+          <li>Anonyme Fehlerberichte: nur, wenn eingeschaltet (Einstellungen › Problem melden).</li></ul>`,
       ) +
       card('Externe Dienste', `<div class="rows">${SERVICES.map(([n, what, href]) => `<div class="entry"><span class="lbl"><b>${esc(n)}</b><small>${esc(what)}</small></span>${ext(href, 'Ansehen')}</div>`).join('')}</div>`) +
       card('Unabhängigkeit', '<p class="help">ZePoBox ist ein unabhängiges Projekt. Es ist nicht mit Spotify, der ARD, Apple oder anderen hier genannten Anbietern verbunden und wird von ihnen weder unterstützt noch autorisiert. Alle genannten Marken gehören ihren jeweiligen Inhabern.</p>')
@@ -423,7 +423,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
           'Vorschau',
           `<img class="boot-preview" id="boot-img" src="/api/bilder-vorschau?bild=${shownScene()}&anlass=${kind}&t=${stamp}" alt="So sieht es am Display aus">
           ${seg('boot-kind', ANLASS, kind)}
-          <small class="help">Der Name der Box steht mit im Bild. Ändern: Einstellungen › Über die Box.</small>`,
+          <small class="help">Der Name der Box steht mit im Bild. Ändern: Einstellungen › Name & Speicher.</small>`,
         ) +
         card(
           'Startbild',
@@ -480,35 +480,54 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
 
   // Was auf den Seiten steht (Wort für die Suche → Seite)
   const FIND = {
-    aussehen: 'Theme|Farben|Hintergrund',
+    aussehen: 'Aussehen|Hintergrund',
     ansicht: 'Cover im Bogen|Cover-Flow|Bühne|Drei Cover nebeneinander|Scrollleiste|Kopfzeile|Player-Fläche',
-    startbilder: 'Startbild|Bootscreen|Wartungsbild|Bild beim Ausschalten|Eigenes Foto|Zufälliges Bild',
+    startbilder: 'Bootscreen|Wartungsbild|Bild beim Ausschalten|Eigenes Foto|Zufälliges Bild',
     texte: 'Limit erreicht|Ruhezeit-Text|QR-Code für Eltern|Countdown',
-    display: 'Helligkeit|Abends dunkler|Rubriken ausblenden|Startet mit|Weiterhören: Anzahl der Einträge|Haltezeit Titelliste|Haltezeit Einstellungen|Podcasts weiterhören|Neue Folgen markieren|Hörstand zeigen|Hängenden Titel neu laden|Box oder Kopfhörer am Display wählen',
-    suche: 'Lupe|Wünsche aus Spotify|Einzelne Songs|Playlists anlegen|Podcasts für Kinder|Radio für Kinder|Startseite sortieren',
-    lautstaerke: 'Maximum (Hörschutz)|Eigene Grenze für Kopfhörer|Lautstärke angleichen|Zurück im Player: Minimieren oder Beenden|Beim Start auf festen Wert setzen|Lautstärke beim Einschalten',
-    bluetooth: 'Kopfhörer koppeln|Automatisch verbinden',
+    display: 'Abends dunkler|Rubriken ausblenden|Startet mit|Weiterhören: Anzahl der Einträge|Haltezeit Titelliste|Haltezeit Einstellungen|Podcasts weiterhören|Neue Folgen markieren|Hörstand zeigen|Zurück im Player: Minimieren oder Beenden',
+    suche: 'Suche am Display|Lupe|Wünsche aus Spotify|Einzelne Songs|Playlists anlegen|Podcasts für Kinder|Radio für Kinder|Startseite sortieren',
+    lautstaerke: 'Maximum (Hörschutz)|Eigene Grenze für Kopfhörer|Lautstärke angleichen|Beim Start auf festen Wert setzen|Lautstärke beim Einschalten',
+    bluetooth: 'Kopfhörer koppeln|Automatisch verbinden|Box oder Kopfhörer am Display wählen',
     sprachausgabe: 'Stimme|Google|Restzeit ansagen|Ruhezeit ansagen|Ende des Schlaftimers ansagen|Durchsagen und Vorlagen|Gong|Namen vorlesen',
-    autoaus: 'Ausschalten nach|Automatisch ausschalten|Display aus nach|Taster gedrückt halten|Lampe im Schalter (LED-Pin)|LED-Helligkeit',
+    autoaus: 'Ausschalten nach|Automatisch ausschalten|Display aus nach|Knopf an der Box gedrückt halten|Lampe im Knopf (LED-Pin)|Helligkeit der Lampe',
     neustart: 'Neu starten|Ausschalten|Spotify neu starten|Display neu starten',
     wlan: 'WLAN hinzufügen|Anderes WLAN|Verstecktes WLAN|WPS|Name des WLANs|WLAN-Passwort ändern|WLAN löschen|WLAN neu starten|Gespeicherte WLANs|Eingebautes WLAN',
     homeassistant: 'Koppeln|Schlüssel',
-    https: 'Zertifikat|SSL|Nur sichere Verbindung|Adresse für Links',
+    https: 'Verschlüsselung|Zertifikat|SSL|Nur sichere Verbindung|Adresse für Links',
     passwort: 'Passwort ändern|Anmeldung verlangen|Angemeldete Geräte|Alle anderen abmelden',
-    zustand: 'Temperatur|Unterspannung|SD-Karte|Fehlerberichte|Problem melden|Diagnose-Datei',
-    ueber: 'Name der Box|Version|Adresse der Box|Adresse im Netz ändern|Zwei Boxen im selben Netz|Speicherplatz',
-    updates: 'Neue Version|Update-Kanal|Stabile Version|Entwicklungsversion|Letzter Tag|Betriebssystem aktualisieren|apt',
+    zustand: 'Zustand der Box|Temperatur|Unterspannung|SD-Karte|Fehlerberichte|Problem melden|Diagnose-Datei',
+    ueber: 'Über die Box|Name der Box|Version|Adresse der Box|Adresse ändern|Mehrere Boxen im selben WLAN|Speicherplatz',
+    updates: 'Neue Version|Update-Kanal|Stabile Version|Entwicklungsversion|Fester Entwicklungsstand|Betriebssystem aktualisieren|apt',
     backup: 'Sichern|Einspielen|Backup von einer MuPiBox|Backup für eine MuPiBox|Zurücksetzen auf Werkseinstellungen|Bibliothek leeren',
     protokolle: 'Log|Fehlersuche|Ausführliches Protokoll',
     rechtliches: 'Lizenzen|Datenschutz',
     handbuch: 'Hilfe|Anleitung|Kein Ton|Spotify spielt nicht',
-    spielzeit: 'Tageslimit|Ruhezeiten|Bonus|Schlaftimer|Tageswechsel',
+    spielzeit: 'Tageslimit|Ruhezeiten|Bonus|Schlaftimer|Neuer Tag beginnt um',
     verlauf: 'Hör-Verlauf|Meistgehört',
-    spotify: 'Spotify-Konto|Client ID|Automatisch von Spotify holen|Smart-Sync|Konflikte|Spotify-Anmeldung erneuern|Wörter am Anfang|Künstler-Abos|Schlüssel für den Player',
+    spotify: 'Spotify-Konto|Client ID|Automatisch von Spotify holen|Doppelt vorhanden|Spotify-Anmeldung erneuern|Wörter am Anfang|Künstler-Abos|Schlüssel für den Player|Hängenden Titel neu laden|Sekunden zwischen Spotify-Anfragen',
     bibliothek: 'Eigenes Cover|Cover suchen|Folge anhören vor dem Hinzufügen|Reihenfolge der Folgen',
     inhalte: 'Von einer MuPiBox übernehmen|data.json',
     wuensche: 'Wünsche freigeben',
-    freigaben: 'Vorrat|Nur in der Suche',
+    freigaben: 'Nur in der Suche',
+  }
+  // Wörter, mit denen Eltern suchen, und frühere Namen: Der Treffer zeigt nur die Seite
+  const ALLTAG = {
+    lautstaerke: 'leiser|lauter|Ton|zu laut|Gehör',
+    bluetooth: 'Akku|Batterie|Lautsprecher',
+    display: 'dunkel|dunkler|hell|Bildschirm|Nacht|Ansicht',
+    sprachausgabe: 'Sprache|Stimme|sprechen|vorlesen|Sprachausgabe',
+    spielzeit: 'schlafen|gute Nacht|Schlafenszeit|sperren|Zeit begrenzen|Pause|Zeitfenster|Tageswechsel',
+    wlan: 'Internet|Router|Netz|offline|Signal',
+    backup: 'Sicherung|löschen|Werkseinstellungen|neu anfangen',
+    bibliothek: 'neues Lied|Hörspiel|hinzufügen|löschen|Eintrag|Kachel|Inhalte',
+    zustand: 'geht nicht|kaputt|Fehler|hängt|Hilfe|hakt',
+    spotify: 'Musik|Konto|Premium|Sync|Smart-Sync|Abgleich|abgleichen|Konflikte',
+    passwort: 'Code|Anmelden',
+    autoaus: 'Taster|Schalter|Ausschalter|Lampe im Schalter',
+    aussehen: 'Theme|Themes|Aussehen',
+    verwaltet: 'Verwaltete Inhalte|Künstler-Abos',
+    freigaben: 'Vorrat|Für die Suche freigegeben',
+    updates: 'Letzter Tag|Aktualisieren',
   }
   const plain = (t) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss')
 
@@ -520,10 +539,12 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     const out = []
     for (const [id, p] of Object.entries(pages())) {
       if (!p.title || id === 'einrichten') continue
-      if (hit(p.title)) out.push([id, ''])
-      for (const line of (FIND[id] || '').split('|')) if (line && hit(`${line} ${p.title}`) && hit(line)) out.push([id, line])
+      const named = hit(p.title)
+      if (named || (ALLTAG[id] || '').split('|').some(hit)) out.push([id, '', named ? 0 : 1])
+      for (const line of (FIND[id] || '').split('|')) if (line && hit(`${line} ${p.title}`) && hit(line)) out.push([id, line, 2])
     }
-    return out.slice(0, 12)
+    // (zuerst die Seiten selbst, dann einzelne Einstellungen darauf)
+    return out.sort((a, b) => a[2] - b[2]).slice(0, 12)
   }
 
   function wireFind(main) {

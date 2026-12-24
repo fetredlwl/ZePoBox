@@ -2,7 +2,7 @@
 //! lesen (Smart-Sync, spotify_sync.rs). Abspielen bleibt bei Soloist.
 //!
 //! Spotify schickt nach dem „Zustimmen“ nur an https-Adressen zurück. Darum geht der Rückweg wie im Fork über die
-//! verschlüsselte Eltern-Seite der Box selbst: `https://<Box>/spotify-callback` (https.rs). Diese Adresse steht in der
+//! verschlüsselte Eltern-App der Box selbst: `https://<Box>/spotify-callback` (https.rs). Diese Adresse steht in der
 //! Spotify-App der Eltern. Kommt der Browser nicht von selbst zurück, lässt sich die Adresse auch einfügen.
 //!
 //! Der Code allein nützt niemandem: Einlösen kann ihn nur, wer das Client Secret kennt (nur die Box).
@@ -64,11 +64,11 @@ pub struct Konto {
 /// So lange gilt eine Anmeldung bei Spotify. Verlängern kann sie nur ein Mensch: Auch wenn die Box den Zugang jeden Tag
 /// erneuert, zählt Spotify ab dem „Zustimmen“ (seit dem 20.07.2026)
 const TAGE: u64 = 180;
-/// So viele Tage vorher erinnert die Eltern-Seite (wie der Fork: 14 Tage, und noch einmal dringender 3 Tage vorher)
+/// So viele Tage vorher erinnert die Eltern-App (wie der Fork: 14 Tage, und noch einmal dringender 3 Tage vorher)
 const ERINNERN: u64 = 14;
 const DRINGEND: u64 = 3;
 
-/// Stand der Anmeldung für die Eltern-Seite
+/// Stand der Anmeldung für die Eltern-App
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Anmeldung {
     /// "ok", "soon" (läuft in 14 Tagen ab), "urgent" (in 3 Tagen), "refused" (abgelaufen)
@@ -106,7 +106,7 @@ static STATES: Mutex<Option<HashMap<String, (Instant, String)>>> = Mutex::new(No
 /// Zugang des Kontos (eine Stunde gültig)
 static TOKEN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
-/// Anmelden beginnen: Adresse der Spotify-Seite „Zustimmen“. `from`: Seite der Eltern-Seite, auf der es danach
+/// Anmelden beginnen: Adresse der Spotify-Seite „Zustimmen“. `from`: Seite der Eltern-App, auf der es danach
 /// weitergeht (steht am Ende des `state`: http und https teilen sich keinen Speicher im Browser)
 pub fn start(keys: &Keys, redirect: &str, scopes: &str, from: &str) -> Result<String, String> {
     let mut random = [0u8; 16];

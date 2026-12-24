@@ -142,7 +142,7 @@ async fn tls_ca(State(ha): Ctx) -> Response {
 
 // ---------- read ----------
 
-/// Wo die Eltern-Seite ist (für „Besuchen“ in Home Assistant), mit dem Namen, unter dem Home Assistant die Box erreicht
+/// Wo die Eltern-App ist (für „Besuchen“ in Home Assistant), mit dem Namen, unter dem Home Assistant die Box erreicht
 fn web_url(ha: &Ha, headers: &HeaderMap) -> Value {
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default();
     let name = host.rsplit_once(':').map_or(host, |(h, p)| if p.bytes().all(|b| b.is_ascii_digit()) { h } else { host });
@@ -370,7 +370,7 @@ async fn outputs_select(State(ha): Ctx, headers: HeaderMap, bytes: Bytes) -> Ans
     }
 }
 
-/// GET /update: gibt es eine neuere Version? (installiert wird nur auf der Eltern-Seite)
+/// GET /update: gibt es eine neuere Version? (installiert wird nur in der Eltern-App)
 async fn update(State(ha): Ctx, headers: HeaderMap) -> Answer {
     allowed(&ha, &headers, "read")?;
     let installed = crate::web::installed_version();
@@ -978,7 +978,7 @@ mod tests {
         assert_eq!(s, 200);
         assert_eq!(info["generation"], "classic");
         assert_eq!(info["device_id"], ha.device_id);
-        // (die Eltern-Seite: Port 80 auf der Box, 8080 am PC)
+        // (die Eltern-App: Port 80 auf der Box, 8080 am PC)
         let port = ha.config.web.port;
         let expected = if port == 80 { "http://192.168.1.5/".to_string() } else { format!("http://192.168.1.5:{port}/") };
         assert_eq!(info["web_url"], expected);

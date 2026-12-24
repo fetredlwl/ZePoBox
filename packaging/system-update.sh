@@ -1,6 +1,6 @@
 #!/bin/bash
 # Betriebssystem der ZePoBox aktualisieren (Pakete von Raspberry Pi OS), wie „Betriebssystem aktualisieren“ der MuPiBox.
-# Läuft als Dienst zepobox-system-update.service (root); gestartet über die Eltern-Seite oder von Hand:
+# Läuft als Dienst zepobox-system-update.service (root); gestartet über die Eltern-App oder von Hand:
 #   sudo systemctl start zepobox-system-update.service      (Protokoll: journalctl -u zepobox-system-update)
 #
 # Es wird nichts entfernt und nie auf eine neue Ausgabe von Raspberry Pi OS gewechselt (upgrade, nicht full-upgrade).

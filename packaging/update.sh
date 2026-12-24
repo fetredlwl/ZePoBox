@@ -1,17 +1,17 @@
 #!/bin/bash
 # ZePoBox aktualisieren: Paket holen, prüfen und mit dessen install.sh einspielen.
-# Läuft als Dienst zepobox-update.service (root); gestartet über die Eltern-Seite oder von Hand:
+# Läuft als Dienst zepobox-update.service (root); gestartet über die Eltern-App oder von Hand:
 #   sudo systemctl start zepobox-update.service      (Protokoll: journalctl -u zepobox-update)
 #
 # Startet die neue Version nicht, kommt das vorige Programm von selbst zurück (dann steht ihre Kennung in
-# /opt/zepobox/VERSION.fehlerhaft, die Eltern-Seite sagt es). Wie es ausging, steht in /opt/zepobox/update-ergebnis
+# /opt/zepobox/VERSION.fehlerhaft, die Eltern-App sagt es). Wie es ausging, steht in /opt/zepobox/update-ergebnis
 # (ein Wort, für die Diagnose).
 #
 # Woher das Paket kommt (Kanal, wie auf der MuPiBox):
 #   stabil   die letzte stabile Version (Veröffentlichung v1.0, v1.1 …)
 #   dev      der letzte Entwicklungsstand
 #   tag      ein benannter Entwicklungsstand (dev-2026-12-23… oder mit Nummer dev-0.0.1)
-# Die Eltern-Seite legt ihre Wahl in /var/lib/zepobox/update-wunsch ab („stabil v1.0“). Ohne Wunsch bleibt es bei dem
+# Die Eltern-App legt ihre Wahl in /var/lib/zepobox/update-wunsch ab („stabil v1.0“). Ohne Wunsch bleibt es bei dem
 # Kanal, aus dem die installierte Version kommt (/opt/zepobox/KANAL). Steht in install.conf KANAELE=stabil, nimmt
 # dieses Skript nur stabile Versionen, gleich was gewünscht ist.
 #
@@ -67,7 +67,7 @@ laeuft() {
 
 nur_stabil() { grep -qx 'KANAELE=stabil' "${W}/etc/zepobox/install.conf" 2>/dev/null; }
 
-# Kanal bestimmen: setzt KANAL und PAKET_URL (nach einer Wahl auf der Eltern-Seite auch ERZWINGEN)
+# Kanal bestimmen: setzt KANAL und PAKET_URL (nach einer Wahl in der Eltern-App auch ERZWINGEN)
 kanal_waehlen() {
 	local wunsch="${W}/var/lib/zepobox/update-wunsch" zeile="" name
 	if [ -f "${wunsch}" ] && [ ! -L "${wunsch}" ]; then
@@ -75,7 +75,7 @@ kanal_waehlen() {
 		zeile=$(head -c 120 "${wunsch}" | head -n 1)
 		rm -f "${wunsch}"
 		if ! [[ "${zeile}" =~ ^[a-z0-9\ .-]+$ ]]; then
-			echo "Die Wahl der Eltern-Seite ist nicht lesbar. Es bleibt alles, wie es ist." >&2
+			echo "Die Wahl der Eltern-App ist nicht lesbar. Es bleibt alles, wie es ist." >&2
 			ergebnis laden
 			exit 1
 		fi
@@ -122,7 +122,7 @@ main() {
 	aktualisieren
 }
 
-# Paket von PAKET_URL einspielen. ERZWINGEN=1: auch wenn die Kennung schon stimmt (Wahl auf der Eltern-Seite, Wechsel des Pakets)
+# Paket von PAKET_URL einspielen. ERZWINGEN=1: auch wenn die Kennung schon stimmt (Wahl in der Eltern-App, Wechsel des Pakets)
 aktualisieren() {
 	ARBEIT=$(mktemp -d)
 	trap 'rm -rf "${ARBEIT}"' EXIT

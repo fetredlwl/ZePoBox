@@ -31,15 +31,15 @@ pub struct Config {
     pub theme: String,
     /// Diagnose: Fehlerberichte senden (siehe docs/diagnose-konzept.md)
     pub diagnose: DiagnoseConfig,
-    /// Helligkeit und Bedienung am Display (Eltern-Seite › Display & Bedienung)
+    /// Helligkeit und Bedienung am Display (Eltern-App › Display & Bedienung)
     pub display: DisplayConfig,
-    /// Suche am Display (Eltern-Seite › Suche am Display)
+    /// Suche am Display (Eltern-App › Suche am Display)
     pub search: SearchConfig,
-    /// Ansagen und Durchsagen (Eltern-Seite › Sprachausgabe)
+    /// Ansagen und Durchsagen (Eltern-App › Sprachausgabe)
     pub speech: SpeechConfig,
     /// Bekannte Bluetooth-Kopfhörer von selbst verbinden
     pub bt_auto: bool,
-    /// Lampe im Ein-/Ausschalter (Eltern-Seite › Ein- und Ausschalten)
+    /// Lampe im Ein-/Ausschalter (Eltern-App › Ein- und Ausschalten)
     pub led: LedConfig,
 }
 
@@ -208,7 +208,7 @@ impl DisplayTexts {
             blocked_heading: "Heute war genug Musik".into(),
             blocked_sub: "Morgen geht's weiter".into(),
             quiet_sub: "Bald gibt es wieder Musik".into(),
-            parents_title: "Eltern-Seite".into(),
+            parents_title: "Eltern-App".into(),
             parents_hint: "Mit der Handy-Kamera scannen. Ohne Kamera: im Browser öffnen und den Code eingeben:".into(),
             parents_countdown: "Verschwindet in {s} Sek".into(),
             parents_close: "Schließen".into(),
@@ -426,7 +426,7 @@ impl DisplayConfig {
 #[serde(default)]
 pub struct DiagnoseConfig {
     pub senden: bool,
-    /// Die Eltern wurden schon gefragt (Einrichtung oder Hinweis auf der Eltern-Seite)
+    /// Die Eltern wurden schon gefragt (Einrichtung oder Hinweis in der Eltern-App)
     pub gefragt: bool,
 }
 
@@ -439,9 +439,9 @@ impl Default for DiagnoseConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WebConfig {
-    /// Port der Eltern-Seite (auf der Box 80: dann reicht „http://Adresse“)
+    /// Port der Eltern-App (auf der Box 80: dann reicht „http://Adresse“)
     pub port: u16,
-    /// Port für die verschlüsselte Eltern-Seite (auf der Box 443; 0: aus)
+    /// Port für die verschlüsselte Eltern-App (auf der Box 443; 0: aus)
     pub https_port: u16,
 }
 
@@ -714,7 +714,7 @@ impl Config {
         self.data_dir.join("settings.json")
     }
 
-    /// Die Einstellungen der Eltern-Seite übernehmen (fehlt die Datei: die aus config.toml)
+    /// Die Einstellungen der Eltern-App übernehmen (fehlt die Datei: die aus config.toml)
     pub fn apply_parent_settings(&mut self) {
         let Ok(text) = std::fs::read_to_string(self.parent_settings_file()) else { return };
         match serde_json::from_str::<ParentSettings>(&text) {

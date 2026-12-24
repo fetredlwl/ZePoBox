@@ -1,4 +1,4 @@
-// Browser-Test: behobene Fehler der Eltern-Seite (Fehlerbericht und Nachtest, BUG-xx). Jeder Fehler soll nur
+// Browser-Test: behobene Fehler der Eltern-App (Fehlerbericht und Nachtest, BUG-xx). Jeder Fehler soll nur
 // einmal vorkommen: Jede Prüfung beschreibt das richtige Verhalten und scheitert, wenn der Fehler wiederkommt.
 //
 // Läuft wie eltern.mjs gegen eine frische Box ohne Display mit erfundenen Daten (tests/e2e/lauf.sh), in GitHub
@@ -241,7 +241,7 @@ try {
     return [/developer\.spotify/.test(kopiert), `kopiert „${kopiert}“, Meldung „${await toasts()}“`]
   })
 
-  await fall('BUG-26 „Zurück“ auf einer direkt geöffneten Seite bleibt in der Eltern-Seite', async () => {
+  await fall('BUG-26 „Zurück“ auf einer direkt geöffneten Seite bleibt in der Eltern-App', async () => {
     const p2 = await ctx.newPage()
     await p2.goto('about:blank')
     await p2.goto(`${BASE}/#/wlan`)
@@ -293,7 +293,7 @@ try {
     })
     try {
       await geh('updates', 1500)
-      await page.locator('[data-kanal="dev"]').click()
+      await page.locator('[data-kanal-go]').click()
       await page.click('#c-yes')
       await page.evaluate(() => (window.__nochDa = true))
       // die alte Version antwortet noch: nicht neu laden
@@ -314,7 +314,7 @@ try {
     for (const b of [390, 320]) {
       await page.setViewportSize({ width: b, height: 700 })
       for (const id of seiten) {
-        await geh(id, 300)
+        await geh(id, 300).catch((e) => { throw new Error(`${id}@${b}: ${e.message}`) })
         await page.waitForLoadState('networkidle', { timeout: 4000 }).catch(() => {})
         await warte(300)
         const ueber = await page.evaluate(() => {

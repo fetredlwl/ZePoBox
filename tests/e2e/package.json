@@ -1,7 +1,7 @@
 {
   "name": "zepobox-browser-test",
   "private": true,
-  "description": "Browser-Test der Eltern-Seite (GitHub Actions: npm ci, dann lauf.sh)",
+  "description": "Browser-Test der Eltern-App (GitHub Actions: npm ci, dann lauf.sh)",
   "devDependencies": {
     "playwright": "1.66.1"
   }

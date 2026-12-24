@@ -247,7 +247,7 @@ nachsehen() {
 main() {
 	case "${1:-}" in
 		"" | aus)
-			# (nie zweimal gleichzeitig: Zeitgeber, Eltern-Seite und normales Update)
+			# (nie zweimal gleichzeitig: Zeitgeber, Eltern-App und normales Update)
 			exec 9> "${W}/run/zepobox-poweruser.lock"
 			flock 9
 			if [ "${1:-}" = aus ]; then ausschalten; else nachsehen; fi

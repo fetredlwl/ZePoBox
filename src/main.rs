@@ -5,7 +5,7 @@
 //!
 //! Aufruf: `zepobox [config.toml]` (Vorgabe auf der Box: /etc/zepobox/config.toml)
 //! Display-Prüfung: `zepobox --screenshots ORDNER [TEIL-DES-NAMENS …]`
-//! Ohne Display (Browser-Test der Eltern-Seite): `zepobox --ohne-display [config.toml]`
+//! Ohne Display (Browser-Test der Eltern-App): `zepobox --ohne-display [config.toml]`
 //! Kacheln aus einer MuPiBox übernehmen: `zepobox --import-mupibox data.json [media.json]`
 //! Diagnose am PC: `zepobox --diagnose-schluessel DATEI`, `zepobox --diagnose-auswerten ORDNER [--schluessel DATEI]`
 
@@ -63,7 +63,7 @@ use std::path::PathBuf;
 slint::include_modules!();
 
 fn main() -> anyhow::Result<()> {
-    // (ausführlich nur auf Wunsch: Eltern-Seite › Protokolle schaltet es bis zum nächsten Neustart ein)
+    // (ausführlich nur auf Wunsch: Eltern-App › Protokolle schaltet es bis zum nächsten Neustart ein)
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,zepobox=debug")).format_timestamp_secs().init();
     if std::env::var_os("RUST_LOG").is_none() {
         log::set_max_level(log::LevelFilter::Info);
@@ -145,11 +145,11 @@ fn main() -> anyhow::Result<()> {
 
     // Kern in tokio (zwei Threads reichen), Oberfläche im Haupt-Thread
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    // Eltern-Seite und Kern teilen sich Anmeldung, WLAN, Bluetooth und den Zustand der Box
+    // Eltern-App und Kern teilen sich Anmeldung, WLAN, Bluetooth und den Zustand der Box
     let auth = auth::Auth::load(Some(config.auth_file()));
     if config.simulate {
         // (nur am PC: Anmelde-Link fürs Ausprobieren, 60 Sekunden gültig)
-        log::info!("Eltern-Seite zum Ausprobieren: http://localhost:{}/#login={}", config.web.port, auth.magic_link());
+        log::info!("Eltern-App zum Ausprobieren: http://localhost:{}/#login={}", config.web.port, auth.magic_link());
     }
     let shared = remote::Shared::default();
     let (remote_tx, remote_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -160,7 +160,7 @@ fn main() -> anyhow::Result<()> {
         runtime.spawn(led::run());
     }
     let bt = bt::Bt::new(config.simulate);
-    // Suche am Display: Vorrat, Wünsche, Playlists des Kindes (von Display und Eltern-Seite gemeinsam benutzt)
+    // Suche am Display: Vorrat, Wünsche, Playlists des Kindes (von Display und Eltern-App gemeinsam benutzt)
     let media_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
     let suche = std::sync::Arc::new(suche::Suche::new(config.clone(), episodes::http_client(), remote_tx.clone(), media_lock.clone()));
     runtime.spawn(suche.clone().run());
@@ -168,7 +168,7 @@ fn main() -> anyhow::Result<()> {
     // Home Assistant (eigener HTTPS-Port, nur wenn die Eltern es einschalten)
     let ha = ha::Ha::new(config.clone(), shared.clone(), remote_tx.clone(), bt.clone(), episodes::http_client(), handle.clone(), suche.clone());
     runtime.spawn(ha.clone().run());
-    // Verschlüsselte Eltern-Seite (eigenes Zertifikat der Box oder ein hochgeladenes)
+    // Verschlüsselte Eltern-App (eigenes Zertifikat der Box oder ein hochgeladenes)
     let https = https::Https::new(&config);
     let web_state = std::sync::Arc::new(web::Web {
         auth: auth.clone(),

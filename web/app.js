@@ -1,4 +1,4 @@
-// ZePoBox – Eltern-Seite. Aufbau und Aussehen wie die Eltern-App des MuPiBox-Forks (Bereiche unten bzw. links,
+// ZePoBox – Eltern-App. Aufbau und Aussehen wie die Eltern-App des MuPiBox-Forks (Bereiche unten bzw. links,
 // Karten, Zeilen, Schalter, Blätter von unten). Ohne Build-Schritt, ohne fremde Bibliotheken, nur Deutsch.
 import { icon } from './icons.js'
 import { suchePages } from './suche.js'
@@ -10,7 +10,7 @@ import { zeigeHandbuch } from './handbuch.js'
 const $ = (s, el = document) => el.querySelector(s)
 const $$ = (s, el = document) => [...el.querySelectorAll(s)]
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
-const app = { csrf: '', hasPassword: false, snap: null, media: null, timers: new Set() }
+const app = { csrf: '', hasPassword: false, snap: null, fails: 0, media: null, timers: new Set() }
 
 const CATS = [
   ['audiobook', 'Hörspiele', 'book'],
@@ -45,6 +45,8 @@ applyTheme()
 
 /* ---------- Verbindung zur Box ---------- */
 
+// Ein Satz dafür, überall gleich
+const WEG = 'Die Box antwortet nicht. Ist sie an und im WLAN?'
 async function api(path, opts = {}) {
   const init = { method: opts.method || 'GET', credentials: 'same-origin', headers: {} }
   if (opts.body !== undefined) {
@@ -57,11 +59,17 @@ async function api(path, opts = {}) {
     init.body = opts.raw
   }
   if (init.method !== 'GET') init.headers['X-CSRF'] = app.csrf
+  // (ist die Box vom Strom, käme sonst minutenlang gar keine Antwort)
+  const stop = opts.timeout ? new AbortController() : null
+  const uhr = stop && setTimeout(() => stop.abort(), opts.timeout)
+  if (stop) init.signal = stop.signal
   let res
   try {
     res = await fetch(path, init)
   } catch {
-    return { ok: false, status: 0, body: { error: 'Die Box ist gerade nicht erreichbar.' } }
+    return { ok: false, status: 0, body: { error: WEG } }
+  } finally {
+    clearTimeout(uhr)
   }
   seiteVergleichen(res.headers.get('x-seite'))
   const type = res.headers.get('content-type') || ''
@@ -98,8 +106,15 @@ function reportError(e) {
 addEventListener('error', (e) => reportError(e.error))
 addEventListener('unhandledrejection', (e) => reportError(e.reason))
 // (Text statt JSON: Die Box versteht die Anfrage nicht, diese Seite ist älter oder neuer als die Box)
+// Befehl an die Box (Wiedergabe, Lautstärke, Schlaftimer, Ausschalten …): Klappt er nicht, steht da, warum
+async function control(body, okText = '', kind = 'ok') {
+  const r = await api('/api/control', { method: 'POST', body, timeout: 12000 })
+  if (!r.ok) toast(errText(r), 'info')
+  else if (okText) toast(okText, kind)
+  return r.ok
+}
 const errText = (r) => r.body?.error || ([400, 404, 405, 415, 422].includes(r.status) && typeof r.body === 'string' ? 'Diese Seite passt nicht mehr zur Box. Bitte neu laden.' : 'Das hat nicht geklappt.')
-const suche = suchePages({ connectSpotify: (...a) => connectSpotify(...a), $, $$, esc, api, errText, toast, card: (...a) => card(...a), note: (...a) => note(...a), blockText: (...a) => blockText(...a), confirmSheet, go })
+const suche = suchePages({ connectSpotify: (...a) => connectSpotify(...a), $, $$, esc, api, errText, toast, card: (...a) => card(...a), note: (...a) => note(...a), confirmSheet, go, refreshChrome: async () => (await loadSnap(), renderChrome(currentId())) })
 
 const mehr = mehrPages({
   $, $$, esc, api, errText, toast, confirmSheet, openSheet, go, every, loadSettings, saveSettings, app,
@@ -110,7 +125,8 @@ const mehr = mehrPages({
 })
 const pageHttps = httpsPage({ $, $$, esc, api, errText, toast, confirmSheet, every, card: (...a) => card(...a), note: (...a) => note(...a), currentId: () => currentId() })
 const bib = bibliothekPages({
-  $, $$, esc, api, errText, toast, openSheet, confirmSheet, go, every, app, loadMedia, folderChips, itemForm, readForm, wireSeg, wirePick, openItemSheet, pickFields, readOptions, spotifySearchSetup,
+  $, $$, esc, api, errText, toast, openSheet, confirmSheet, go, every, app, loadMedia, itemForm, readForm, wireSeg, openItemSheet, spotifySearchSetup,
+  catSeg: (v) => catSeg(v),
   card: (...a) => card(...a),
   note: (...a) => note(...a),
   currentId: () => currentId(),
@@ -118,7 +134,7 @@ const bib = bibliothekPages({
   coverSrc: (c) => coverSrc(c),
   spotifyText: (s) => SPOTIFY_TEXT[s] || '',
 })
-// Adresse eines Covers für die Eltern-Seite: aus dem Internet oder ein eigenes Bild (liegt auf der Box)
+// Adresse eines Covers für die Eltern-App: aus dem Internet oder ein eigenes Bild (liegt auf der Box)
 const coverSrc = (c) => (/^https?:\/\//.test(c || '') ? c : /^eigen:[0-9a-f]{16}\.(jpg|png)$/.test(c || '') ? `/api/cover/${c.slice(6)}` : '')
 
 /* ---------- Bereiche und Seiten ---------- */
@@ -139,43 +155,44 @@ const PAGES = {
   podsuche: { parent: 'bibliothek', title: 'Podcasts suchen', icon: 'globe', render: bib.pagePodcasts },
   radiosuche: { parent: 'bibliothek', title: 'Radiosender suchen', icon: 'vol', render: bib.pageRadio },
   link: { parent: 'bibliothek', title: 'Link einfügen', icon: 'link', render: bib.pageLink },
-  verwaltet: { parent: 'bibliothek', title: 'Verwaltete Inhalte', icon: 'lib', render: bib.pageManaged },
-  spotify: { parent: 'bibliothek', title: 'Spotify', icon: 'music', sub: 'Anmeldung, automatisch holen, Suche', render: pageSpotify },
+  verwaltet: { parent: 'bibliothek', title: 'Abos & Alben', icon: 'lib', render: bib.pageManaged },
+  spotify: { parent: 'bibliothek', title: 'Spotify', icon: 'music', sub: 'Konto, Suche, automatisch holen', render: pageSpotify },
   wuensche: { parent: 'bibliothek', title: 'Wünsche', icon: 'bulb', sub: 'Was sich das Kind am Display wünscht', render: suche.pageWishes },
-  freigaben: { parent: 'bibliothek', title: 'Für die Suche freigegeben', icon: 'search', sub: 'Was das Kind selbst holen darf', render: suche.pageReleases },
-  inhalte: { parent: 'bibliothek', title: 'Ideen und Anleitung', icon: 'bulb', sub: 'Inhalte auf die Box bringen', render: pageContent },
+  freigaben: { parent: 'bibliothek', title: 'Freigaben', icon: 'search', sub: 'Was das Kind selbst holen darf', render: suche.pageReleases },
+  inhalte: { parent: 'bibliothek', title: 'Ideen und Anleitung', icon: 'bulb', sub: 'So kommt etwas auf die Box', render: pageContent },
   einrichten: { parent: 'start', title: 'Box einrichten', icon: 'check', render: pageSetup },
-  aussehen: { parent: 'einstellungen', title: 'Aussehen', icon: 'pal', sub: 'Farben am Display', render: pageTheme },
-  ansicht: { parent: 'einstellungen', title: 'Ansicht', icon: 'grid', sub: 'Bühne, Scrollleiste, Kopfzeile', render: mehr.pageView },
-  startbilder: { parent: 'einstellungen', title: 'Start- und Wartungsbilder', icon: 'image', sub: 'Beim Hochfahren, Update und Ausschalten', render: mehr.pageBoot },
-  texte: { parent: 'einstellungen', title: 'Texte auf dem Display', icon: 'text', sub: 'Limit, Ruhezeit, QR-Code für Eltern', render: mehr.pageTexts },
-  display: { parent: 'einstellungen', title: 'Display & Bedienung', icon: 'display', sub: 'Helligkeit, Rubriken, Haltezeiten, Podcasts', render: pageDisplay },
-  suche: { parent: 'einstellungen', title: 'Suche am Display', icon: 'search', sub: 'Lupe, Wünsche, Songs, Playlists, Podcasts, Radio', render: suche.pageSearch },
-  lautstaerke: { parent: 'einstellungen', title: 'Lautstärke', icon: 'vol', sub: 'Jetzt, Maximum (Hörschutz), beim Start', render: pageVolume },
-  bluetooth: { parent: 'einstellungen', title: 'Bluetooth', icon: 'bt', sub: 'Kopfhörer koppeln', render: pageBt },
-  sprachausgabe: { parent: 'einstellungen', title: 'Sprachausgabe', icon: 'text', sub: 'Stimme, Ansagen, Durchsagen, Namen', render: mehr.pageSpeech },
-  autoaus: { parent: 'einstellungen', title: 'Ein- und Ausschalten', icon: 'moon', sub: 'Von selbst aus, Taster und seine Lampe', render: pageAutoOff },
-  neustart: { parent: 'einstellungen', title: 'Neu starten & Ausschalten', icon: 'power', sub: 'Die Box, Spotify oder nur das Display', render: pagePower },
-  wlan: { parent: 'einstellungen', title: 'WLAN', icon: 'wifi', sub: 'Netze und Adresse der Box', render: pageWifi },
-  passwort: { parent: 'einstellungen', title: 'Passwort & Anmeldung', icon: 'lock', sub: 'Passwort, angemeldete Geräte', render: mehr.pageSecurity },
-  https: { parent: 'einstellungen', title: 'Verschlüsselung (HTTPS)', icon: 'lock', sub: 'Zertifikat, sichere Verbindung', render: pageHttps },
-  ueber: { parent: 'einstellungen', title: 'Über die Box', icon: 'info', sub: 'Name, Adresse im Netz, Version, Speicherplatz', render: pageAbout },
+  aussehen: { parent: 'einstellungen', title: 'Farben', icon: 'pal', sub: 'Wie die Box aussieht', render: pageTheme },
+  ansicht: { parent: 'einstellungen', title: 'Startseite & Player', icon: 'grid', sub: 'Große oder kleine Cover, Leiste', render: mehr.pageView },
+  startbilder: { parent: 'einstellungen', title: 'Startbild', icon: 'image', sub: 'Beim Hochfahren, Update und Ausschalten', render: mehr.pageBoot },
+  texte: { parent: 'einstellungen', title: 'Texte am Display', icon: 'text', sub: 'Was bei Limit und Ruhezeit dasteht', render: mehr.pageTexts },
+  display: { parent: 'einstellungen', title: 'Helligkeit & Bedienung', icon: 'display', sub: 'Helligkeit, Rubriken, Weiterhören', render: pageDisplay },
+  suche: { parent: 'einstellungen', title: 'Suche & Wünsche', icon: 'search', sub: 'Was das Kind selbst suchen und holen darf', render: suche.pageSearch },
+  lautstaerke: { parent: 'einstellungen', title: 'Lautstärke', icon: 'vol', sub: 'Lauter, leiser, Hörschutz', render: pageVolume },
+  bluetooth: { parent: 'einstellungen', title: 'Kopfhörer & Bluetooth', icon: 'bt', sub: 'Verbinden und neue finden', render: pageBt },
+  sprachausgabe: { parent: 'einstellungen', title: 'Ansagen', icon: 'say', sub: 'Die Box spricht: Restzeit, Namen, Durchsagen', render: mehr.pageSpeech },
+  autoaus: { parent: 'einstellungen', title: 'Von selbst ausschalten', icon: 'moon', sub: 'Nach wie viel Zeit, Knopf an der Box', render: pageAutoOff },
+  neustart: { parent: 'einstellungen', title: 'Neu starten', icon: 'power', sub: 'Box, Spotify oder nur das Display', render: pagePower },
+  wlan: { parent: 'einstellungen', title: 'WLAN', icon: 'wifi', sub: 'Verbinden, wechseln, Adresse der Box', render: pageWifi },
+  passwort: { parent: 'einstellungen', title: 'Anmeldung & Passwort', icon: 'lock', sub: 'Wer in die Eltern-App darf', render: mehr.pageSecurity },
+  https: { parent: 'einstellungen', title: 'Sichere Verbindung (HTTPS)', icon: 'shield', sub: 'Warnung im Browser abstellen', render: pageHttps },
+  ueber: { parent: 'einstellungen', title: 'Name & Speicher', icon: 'info', sub: 'Name, Version, freier Platz', render: pageAbout },
   updates: { parent: 'einstellungen', title: 'Updates', icon: 'sync', sub: 'Neue Version holen', render: pageUpdates },
-  backup: { parent: 'einstellungen', title: 'Backup', icon: 'save', sub: 'Sichern, zurückholen, zurücksetzen', render: pageBackup },
-  protokolle: { parent: 'einstellungen', title: 'Protokolle', icon: 'doc', sub: 'Was die Box zuletzt gemeldet hat', render: mehr.pageLogs },
-  handbuch: { parent: 'einstellungen', title: 'Handbuch', icon: 'book', sub: 'Anleitung zu Box, Display und Eltern-Seite', render: (main) => zeigeHandbuch(main, { icon, esc }) },
-  rechtliches: { parent: 'einstellungen', title: 'Rechtliches', icon: 'doc', sub: 'Lizenzen, Datenschutz, Dienste', render: mehr.pageLegal },
-  zustand: { parent: 'einstellungen', title: 'Zustand & Fehlerberichte', icon: 'pulse', sub: 'Wo es hakt, anonyme Berichte', render: pageDiagnose },
-  homeassistant: { parent: 'einstellungen', title: 'Home Assistant', icon: 'home2', sub: 'Anzeigen und steuern in Home Assistant', render: pageHa },
+  backup: { parent: 'einstellungen', title: 'Backup & Zurücksetzen', icon: 'save', sub: 'Sichern und zurückholen', render: pageBackup },
+  protokolle: { parent: 'einstellungen', title: 'Protokolle', icon: 'doc', sub: 'Technische Meldungen zur Fehlersuche', render: mehr.pageLogs },
+  handbuch: { parent: 'einstellungen', title: 'Handbuch', icon: 'book', sub: 'Anleitung zu Box und App', render: (main) => zeigeHandbuch(main, { icon, esc }) },
+  rechtliches: { parent: 'einstellungen', title: 'Rechtliches', icon: 'law', sub: 'Lizenzen, Datenschutz', render: mehr.pageLegal },
+  zustand: { parent: 'einstellungen', title: 'Problem melden', icon: 'pulse', sub: 'Zustand der Box, Fehlerberichte', render: pageDiagnose },
+  homeassistant: { parent: 'einstellungen', title: 'Home Assistant', icon: 'home2', sub: 'Box im Smart Home steuern', render: pageHa },
 }
+// (geordnet nach dem, was Eltern suchen, nicht nach der Technik dahinter)
 const GROUPS = [
-  ['Display', ['aussehen', 'ansicht', 'startbilder', 'texte', 'display', 'suche']],
-  ['Audio', ['lautstaerke', 'bluetooth', 'sprachausgabe']],
-  ['Strom', ['autoaus', 'neustart']],
-  ['WLAN', ['wlan']],
-  ['Dienste', ['spotify', 'homeassistant']],
-  ['Sicherheit', ['passwort', 'https']],
-  ['System', ['zustand', 'ueber', 'updates', 'backup', 'protokolle', 'handbuch', 'rechtliches']],
+  ['Ton', ['lautstaerke', 'bluetooth']],
+  ['Für das Kind', ['suche', 'sprachausgabe', 'texte']],
+  ['Display', ['display', 'aussehen', 'ansicht', 'startbilder']],
+  ['Verbindung', ['wlan', 'spotify']],
+  ['Diese Box', ['ueber', 'autoaus', 'neustart', 'updates', 'backup', 'passwort']],
+  ['Hilfe', ['handbuch', 'zustand', 'rechtliches']],
+  ['Für Fortgeschrittene', ['https', 'homeassistant', 'protokolle']],
 ]
 
 const currentId = () => {
@@ -183,7 +200,7 @@ const currentId = () => {
   return PAGES[id] ? id : 'start'
 }
 const areaOf = (id) => PAGES[id]?.parent || id
-// Wie tief man in der Eltern-Seite ist (je Wechsel eins mehr): „Zurück“ geht nur innerhalb der Seite zurück, nicht
+// Wie tief man in der Eltern-App ist (je Wechsel eins mehr): „Zurück“ geht nur innerhalb der Seite zurück, nicht
 // auf eine fremde Seite davor (Lesezeichen, QR-Code)
 function go(id) {
   if (location.hash !== `#/${id}`) history.pushState({ tiefe: (history.state?.tiefe || 0) + 1 }, '', `#/${id}`)
@@ -226,7 +243,7 @@ async function route() {
     console.error(e)
     // (ein einfacher Error ist eine Absage der Box, z. B. ohne Internet – kein Programmfehler)
     if (e?.constructor !== Error) reportError(e)
-    main.innerHTML = `<div class="card"><div class="note warn">${icon('info', 18)}<span>Die Seite lässt sich gerade nicht laden.</span></div><div class="btns"><button class="btn primary" id="again">Nochmal</button></div></div>`
+    main.innerHTML = `<div class="card"><div class="note warn">${icon('info', 18)}<span>${e?.message === WEG ? WEG : 'Die Seite lässt sich gerade nicht laden.'}</span></div><div class="btns"><button class="btn primary" id="again">Nochmal</button></div></div>`
     $('#again').onclick = () => route()
   }
   if (main.isConnected) window.scrollTo(0, 0)
@@ -235,8 +252,7 @@ async function route() {
 function renderChrome(id) {
   const page = PAGES[id]
   const area = areaOf(id)
-  // (weiche Trennstelle: das lange Wort passt am Handy sonst nicht in die Kopfzeile)
-  const title = (page.title || app.snap?.box_name || 'ZePoBox').replace('Verschlüsselung', 'Verschlüsse\u00adlung')
+  const title = page.title || app.snap?.box_name || 'ZePoBox'
   $('#topbar').innerHTML = `
     ${page.parent ? `<button class="icon-btn" id="back" aria-label="Zurück">${icon('back')}</button>` : `<div class="brand-dot"><img src="logo.svg" alt=""></div>`}
     <div class="title">${esc(title)}</div>
@@ -247,16 +263,19 @@ function renderChrome(id) {
   $('#theme-btn').onclick = toggleTheme
   $('#power-btn').onclick = openPowerSheet
   $('#logout-btn').onclick = () =>
-    confirmSheet('Abmelden', 'Von der Eltern-Seite abmelden? Danach brauchst du wieder den QR-Code am Display oder das Passwort.', 'Abmelden', async () => {
+    confirmSheet('Abmelden', 'Von der Eltern-App abmelden? Danach brauchst du wieder den QR-Code am Display oder das Passwort.', 'Abmelden', async () => {
       await api('/api/logout', { method: 'POST' })
       app.csrf = ''
       renderLogin()
     })
+  // (offene Wünsche als kleine Zahl an der Bibliothek)
+  const wishes = app.snap?.wishes_open || 0
+  const badge = (a) => (a.id === 'bibliothek' && wishes ? `<i class="badge" aria-label="${wishes} offene Wünsche">${wishes > 9 ? '9+' : wishes}</i>` : '')
   $('#tabbar').innerHTML = AREAS.map(
-    (a) => `<button class="tab" data-go="${a.id}" ${a.id === area ? 'aria-current="page"' : ''}><span class="pill">${icon(a.icon, 21)}</span><span>${a.title}</span></button>`,
+    (a) => `<button class="tab" data-go="${a.id}" ${a.id === area ? 'aria-current="page"' : ''}><span class="pill">${icon(a.icon, 21)}${badge(a)}</span><span>${a.title}</span></button>`,
   ).join('')
   $('#sidebar').innerHTML = `<div class="brand"><span class="brand-dot"><img src="logo.svg" alt=""></span>${esc(app.snap?.box_name || 'ZePoBox')}</div>
-    ${AREAS.map((a) => `<button class="side-link" data-go="${a.id}" ${a.id === area ? 'aria-current="page"' : ''}>${icon(a.icon)}${a.title}</button>`).join('')}`
+    ${AREAS.map((a) => `<button class="side-link" data-go="${a.id}" ${a.id === area ? 'aria-current="page"' : ''}>${icon(a.icon)}${a.title}${badge(a)}</button>`).join('')}`
   for (const el of $$('[data-go]')) el.onclick = () => go(el.dataset.go)
 }
 
@@ -274,6 +293,12 @@ const versionText = (version, date) => {
   const d = new Date(date || NaN)
   return Number.isNaN(d.getTime()) ? version : `${version} · ${d.toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })}`
 }
+// „Vom 24.12.2026. “ (leer, wenn das Datum fehlt)
+const tagOf = (date) => {
+  const d = new Date(date || NaN)
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })
+}
+const vomTag = (date) => (tagOf(date) ? `Vom ${tagOf(date)}. ` : '')
 const kv = (rows) => `<dl class="kv">${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v || '–')}</dd></div>`).join('')}</dl>`
 function slider(key, label, value, min, max, step, fmt = (v) => `${v} %`) {
   return `<div class="field"><div class="slider-head"><label for="k-${key}">${esc(label)}</label><span class="value-pill" data-out="${key}">${esc(fmt(value))}</span></div>
@@ -353,13 +378,11 @@ function openPowerSheet() {
     <div class="btns"><button class="btn primary" id="p-reboot">${icon('sync', 18)}Neu starten</button><button class="btn danger" id="p-off">${icon('power', 18)}Ausschalten</button></div>`, (s, close) => {
     $('#p-reboot', s).onclick = async () => {
       close()
-      await api('/api/control', { method: 'POST', body: { action: 'reboot' } })
-      toast('Die Box startet neu …', 'info')
+      control({ action: 'reboot' }, 'Die Box startet neu …', 'info')
     }
     $('#p-off', s).onclick = async () => {
       close()
-      await api('/api/control', { method: 'POST', body: { action: 'poweroff' } })
-      toast('Die Box geht aus.', 'info')
+      control({ action: 'poweroff' }, 'Die Box geht aus.', 'info')
     }
   })
 }
@@ -382,17 +405,16 @@ function renderLogin(message = '') {
   }
   $('#content').innerHTML = `<div class="login">
     <div class="logo"><img src="logo.svg" alt=""></div>
-    <div class="login-head"><h1>ZePoBox</h1><p class="help">Die Eltern-Seite der Box</p></div>
+    <div class="login-head"><h1>ZePoBox</h1><p class="help">Die Eltern-App der Box</p></div>
     ${message ? `<p class="login-msg">${esc(message)}</p>` : ''}
-    <form class="card" id="code-form"><div class="field"><label for="code">Code vom Display</label>
+    <form class="card" id="code-form"><ol class="help steps"><li>Am Display das WLAN-Zeichen 3 Sekunden halten.</li><li>„Eltern-App“ antippen.</li><li>QR-Code scannen oder den Code hier eingeben.</li></ol>
+      <div class="field"><label for="code">Code vom Display</label>
       <div class="input-wrap"><input class="input mono" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123 456" required></div></div>
-      <button class="btn primary block" type="submit">Anmelden</button></form>
+      <button class="btn primary block" type="submit">Mit Code anmelden</button></form>
     ${app.hasPassword ? `<form class="card" id="login-form"><div class="field"><label for="pw">Passwort</label>
       <div class="input-wrap"><input class="input" id="pw" type="password" autocomplete="current-password" required></div></div>
-      <button class="btn primary block" type="submit">Anmelden</button></form>` : ''}
-    <div class="login-other"><p class="eyebrow">So kommst du an den Code</p>
-      <div class="entry">${icon('mobile', 22)}<span class="lbl"><b>QR-Code oder Code am Display</b><small>Am Display lange (3 Sekunden) auf das WLAN-Zeichen oben rechts drücken, dann „Eltern-Seite“ antippen. Den QR-Code mit dem Handy scannen – oder den Code darunter hier eingeben.</small></span></div>
-    </div></div>`
+      <button class="btn block" type="submit">Mit Passwort anmelden</button></form>` : ''}
+    </div>`
   $('#code-form').addEventListener('submit', async (e) => {
     e.preventDefault()
     const btn = $('#code-form button')
@@ -448,7 +470,7 @@ async function boot() {
   }
   const s = await api('/api/session')
   if (!s.ok) {
-    $('#content').innerHTML = `<div class="loading"><p>Die Box ist gerade nicht erreichbar.</p><button class="btn primary" id="again">Nochmal</button></div>`
+    $('#content').innerHTML = `<div class="loading"><p>${WEG}</p><button class="btn primary" id="again">Nochmal</button></div>`
     $('#again').onclick = boot
     return
   }
@@ -460,17 +482,25 @@ async function boot() {
 /* ---------- Start ---------- */
 
 async function loadSnap() {
-  const r = await api('/api/state')
+  const r = await api('/api/state', { timeout: 4000 })
   if (r.ok) app.snap = r.body
+  // (erst beim zweiten Mal hintereinander gilt sie als weg: ein einzelner Aussetzer im WLAN ist keiner)
+  app.fails = r.ok ? 0 : app.fails + 1
   return app.snap
 }
+const boxAway = () => app.fails >= 2
 
+// „Ruhe sofort“: so viele Minuten noch
+const quietLeft = (p) => Math.max(0, Math.ceil(((p?.block_until || 0) - Date.now() / 1000) / 60))
 function nowCard(s) {
   if (!s.state) {
     return card('', `<div class="now-empty"><div class="mupi-circle"><img src="logo.svg" alt="" width="56" height="56"></div><b>Gerade läuft nichts</b>
-      <small>Auf der Box ein Cover antippen oder unter „Bibliothek“ etwas abspielen.</small></div>`, 'now')
+      <small>Auf der Box ein Cover antippen oder unter „Bibliothek“ etwas abspielen.</small></div>
+      <div class="btns"><button class="btn block" data-go="bibliothek">${icon('lib', 18)}Zur Bibliothek</button></div>`, 'now')
   }
-  const label = { playing: 'Läuft gerade', paused: 'Pause', loading: 'Verbinde …', idle: 'Zu Ende' }[s.state] || ''
+  // („Ruhe sofort“: Die Box blendet noch aus)
+  const fading = s.state === 'playing' && quietLeft(s.playtime) > 0
+  const label = boxAway() ? 'Zuletzt' : fading ? 'Wird leiser …' : { playing: 'Läuft gerade', paused: 'Pause', loading: 'Verbinde …', idle: 'Zu Ende' }[s.state] || ''
   const progress = s.live
     ? ''
     : s.duration_ms > 0
@@ -482,10 +512,10 @@ function nowCard(s) {
       <span class="now-title">${esc(s.album)}</span><span class="now-meta">${esc(s.track)}</span></div></div>
     ${progress}
     <div class="now-ctrl">
-      <button class="cbtn" data-ctl="prev" aria-label="Zurück">${icon('back', 22)}</button>
+      <button class="cbtn" data-ctl="prev" aria-label="Voriger Titel">${icon('prev', 22)}</button>
       <button class="cbtn big" data-ctl="toggle" aria-label="${s.state === 'playing' ? 'Pause' : 'Weiter'}">${s.state === 'playing' ? pauseIcon : playIcon}</button>
-      <button class="cbtn" data-ctl="next" aria-label="Weiter">${icon('chevron', 22)}</button>
-      <button class="cbtn" data-ctl="stop" aria-label="Stopp">${icon('close', 22)}</button>
+      <button class="cbtn" data-ctl="next" aria-label="Nächster Titel">${icon('next', 22)}</button>
+      <button class="cbtn" data-ctl="stop" aria-label="Stopp">${icon('stop', 22)}</button>
     </div>
     <div class="now-vol">${icon('vol', 20)}<div class="vol-wrap"><input type="range" id="vol" min="0" max="${s.volume_max}" step="5" value="${s.volume}" aria-label="Lautstärke"></div><b id="vol-out">${s.volume} %</b></div>`, 'now')
 }
@@ -494,7 +524,7 @@ const pauseIcon = `<svg class="ic" width="30" height="30" viewBox="0 0 24 24" ar
 
 function sleepCard(s) {
   const left = s.sleep_left
-  return card('Schlaftimer', `<p class="help">Schaltet die ganze Box aus, wenn die Zeit um ist. In den letzten 20 Sekunden wird es leiser.</p>
+  return card('Schlaftimer', `<p class="help">Danach wird die Musik leiser und die Box geht aus.</p>
     ${left ? `<p class="sleep-line"><b>Die Box geht in ${esc(mins(left))} aus.</b></p>` : ''}
     <div class="quick">${[15, 30, 45, 60, 90].map((m) => `<button class="qbtn${left ? '' : ' blue'}" data-sleep="${m}">${icon('moon', 20)}<span>${m} min</span></button>`).join('')}
     ${left ? `<button class="qbtn accent" data-sleep="0">${icon('close', 20)}<span>Stoppen</span></button>` : ''}</div>`)
@@ -503,7 +533,7 @@ function sleepCard(s) {
 function wireNow(main) {
   for (const b of $$('[data-ctl]', main)) {
     b.onclick = async () => {
-      await api('/api/control', { method: 'POST', body: { action: b.dataset.ctl } })
+      await control({ action: b.dataset.ctl })
       setTimeout(refreshStart, 400)
     }
   }
@@ -515,17 +545,17 @@ function wireNow(main) {
       $('#vol-out').textContent = `${vol.value} %`
       vol.style.setProperty('--fill', `${(vol.value / vol.max) * 100}%`)
     }
-    vol.onchange = () => {
+    vol.onchange = async () => {
       // (losgelassen: die Seite darf wieder nachsehen, auch wenn der Regler den Fokus behält)
       volDragging = false
-      api('/api/control', { method: 'POST', body: { action: 'volume', value: Number(vol.value) } })
+      // (nicht angekommen: der Regler zeigt wieder, was gilt)
+      if (!(await control({ action: 'volume', value: Number(vol.value) }))) main.dataset.html = ''
     }
   }
   for (const b of $$('[data-sleep]', main)) {
     b.onclick = async () => {
       const m = Number(b.dataset.sleep)
-      await api('/api/control', { method: 'POST', body: { action: 'sleep', value: m } })
-      toast(m ? `Schlaftimer: ${m} Minuten` : 'Schlaftimer aus')
+      await control({ action: 'sleep', value: m }, m ? `Schlaftimer: ${m} Minuten` : 'Schlaftimer aus')
       setTimeout(refreshStart, 300)
     }
   }
@@ -552,17 +582,16 @@ function ptTiles(p) {
       <span class="tile-bar" data-kind="${left <= 10 ? 'warn' : 'accent'}"><i data-pct="${pct}"></i></span></button>`)
   }
   if (p.quiet_enabled || p.block_source === 'override') {
-    const val = p.block_source === 'override' ? 'Ruhe sofort' : p.in_window ? (p.quiet_label || 'läuft') : p.next_window ? `ab ${p.next_window}` : 'heute keine mehr'
+    const val = p.block_source === 'override' ? (quietLeft(p) ? `noch ${quietLeft(p)} min` : 'gleich vorbei') : p.in_window ? (p.quiet_label || 'läuft') : p.next_window ? `ab ${p.next_window}` : 'heute keine mehr'
     tiles.push(`<button class="tile-card" id="tile-quiet" data-go="spielzeit"><span class="tile-head">${icon('moon', 16)}Ruhezeit</span><span class="tile-val">${esc(val)}</span></button>`)
   }
-  return tiles.join('')
+  return tiles.length ? `<div class="tiles" id="child-tiles">${tiles.join('')}</div>` : ''
 }
 
 const day = (secs) => new Date(secs * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })
 // Spotify lässt eine Anmeldung 180 Tage gelten. Verlängern kann die Box sie nicht, das muss ein Mensch tun
 const LOGIN_TITLE = { soon: 'Spotify-Anmeldung läuft bald ab', urgent: 'Spotify-Anmeldung läuft in wenigen Tagen ab', refused: 'Spotify-Anmeldung abgelaufen' }
 const loginText = (l) => (l.state === 'refused' ? 'Das automatische Holen von Spotify und die Playlists des Kindes stehen still. Bitte neu verbinden.' : `Sie gilt bis ${day(l.until)}. Einmal neu verbinden, dann hält sie wieder ein halbes Jahr.`)
-const loginNotice = (l) => `<button class="notice-body notice" data-go="spotify">${icon('sync', 20)}<span><b>${LOGIN_TITLE[l.state] || ''}</b><small>${esc(loginText(l))}</small></span></button>`
 
 // Bis wann, ohne zu rechnen: „heute, 23:40 Uhr“, „morgen, 1:15 Uhr“, „So., 27.12., 8:00 Uhr“ (auf die volle Minute
 // aufgerundet, sonst wäre es kurz zu früh)
@@ -601,7 +630,7 @@ async function checkVersion() {
 function updateNotice() {
   const v = newVersion
   if (!v || remembered('zb-update-weg') === v.latest) return ''
-  return `<div class="notice"><button class="notice-body" data-go="updates">${icon('sync', 20)}<span><b>Neue Version verfügbar</b><small>${esc(`${KANAL[v.channel][0]}${v.latest_name ? ` ${v.latest_name}` : ''} · ${versionText(v.latest, v.published)}`)} · Hier tippen: ansehen und holen.</small></span></button><button class="notice-x" id="up-close" aria-label="Hinweis schließen">${icon('close', 18)}</button></div>`
+  return `<div class="you-row">${youRow('updates', 'sync', 'Neue Version', `${vomTag(v.published)}Dauert 5 bis 15 Minuten.`)}<button class="notice-x" id="up-close" aria-label="Hinweis schließen">${icon('close', 18)}</button></div>`
 }
 
 let startBusy = false
@@ -618,30 +647,19 @@ async function refreshStart() {
   startBusy = true
   const s = await loadSnap()
   startBusy = false
-  if (!s || currentId() !== 'start') return
-  const spotifyWarn = s.spotify !== 'ready' && s.spotify !== 'off' && s.spotify !== 'starting'
-  const html = `
-    ${s.setup ? `<button class="notice-body notice" data-go="einrichten">${icon('check', 20)}<span><b>Einrichtung fortsetzen</b><small>Noch ein paar Schritte, dann ist die Box bereit.</small></span></button>` : ''}
-    ${!s.setup && !s.items ? `<button class="notice-body notice" data-go="inhalte">${icon('bulb', 20)}<span><b>Noch keine Hörspiele auf der Box</b><small>Hier tippen: so kommen Hörspiele, Musik und Radio drauf.</small></span></button>` : ''}
-    ${s.wishes_open ? `<button class="notice-body notice" data-go="wuensche">${icon('bulb', 20)}<span><b>${s.wishes_open === 1 ? 'Ein Wunsch wartet' : `${s.wishes_open} Wünsche warten`}</b><small>Hier tippen: ansehen und freigeben.</small></span></button>` : ''}
-    ${!s.setup && !s.diagnose_gefragt ? `<button class="notice-body notice" data-go="zustand">${icon('pulse', 20)}<span><b>Neu: anonyme Fehlerberichte</b><small>Hier tippen: ansehen, was gesendet wird, und ja oder nein sagen.</small></span></button>` : ''}
-    ${s.tls_warning ? `<button class="notice-body notice" data-go="https">${icon('lock', 20)}<span><b>Zertifikat</b><small>${esc(s.tls_warning)}</small></span></button>` : ''}
-    ${s.spotify_login ? loginNotice(s.spotify_login) : ''}
-    ${s.spotify_blocked_until ? `<button class="notice-body notice" data-go="spotify">${icon('sync', 20)}<span><b>Spotify macht Pause bis ${esc(whenText(s.spotify_blocked_until))}</b><small>So lange keine Suche und kein Abgleich. Was auf der Box ist, spielt weiter.</small></span></button>` : ''}
-    ${updateNotice()}
-    ${spotifyWarn && !s.setup ? `<button class="notice-body notice" data-go="spotify">${icon('music', 20)}<span><b>Spotify: ${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</b><small>Hier tippen, um Spotify einzurichten.</small></span></button>` : ''}
-    ${unlockCard(s)}
+  if (!app.csrf || currentId() !== 'start') return
+  // (noch nie etwas von der Box gehört: es gibt nichts zu zeigen)
+  if (!s) return void (main.innerHTML = awayCard())
+  const away = boxAway()
+  const zeilen = away ? '' : forYou(s)
+  const html = `${away ? awayCard() : blocker(s)}<div class="stack two">
     ${nowCard(s)}
-    ${sleepCard(s)}
+    ${ptTiles(s.playtime)}
     ${quickCard(s)}
-    <div class="tiles">
-      ${ptTiles(s.playtime)}
-      <div class="tile-card" id="tile-wlan"><span class="tile-head">${icon('wifi', 16)}WLAN</span><span class="tile-val">${esc(s.ssid || 'nicht verbunden')}</span><small class="help">${esc(s.ip)}</small></div>
-      <div class="tile-card"><span class="tile-head">${icon('music', 16)}Spotify</span><span class="tile-val">${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</span></div>
-      <div class="tile-card"><span class="tile-head">${icon('phones', 16)}Hören mit</span><span class="tile-val">${esc(s.headphones || 'Lautsprecher')}${s.headphones && s.headphones_battery != null ? ` <small class="${s.headphones_battery <= 20 ? 'bt-low' : 'help'}">${s.headphones_battery} %</small>` : ''}</span></div>
-      <div class="tile-card" id="tile-vol"><span class="tile-head">${icon('vol', 16)}Lautstärke</span><span class="tile-val">${s.volume} % <small class="help">(max. ${s.volume_max} %)</small></span></div>
-    </div>
-    ${card('', `<div class="navlist">${navRow('handbuch')}</div>`, 'nav-card')}`
+    ${sleepCard(s)}
+    ${zeilen ? card('Für dich', `<div class="navlist" id="for-you">${zeilen}</div>`, 'nav-card') : ''}
+    ${boxTiles(s)}
+    ${card('', `<div class="navlist">${navRow('handbuch')}</div>`, 'nav-card')}</div>`
   // (nur bei einer Änderung neu: sonst ginge ein Tipp ins Leere, wenn der Knopf gerade ersetzt wird)
   if (main.dataset.html === html || pressing) return
   main.dataset.html = html
@@ -653,8 +671,58 @@ async function refreshStart() {
     main.dataset.html = ''
     refreshStart()
   })
+  if (away) return lockStart(main)
   wireNow(main)
   wireQuick(main)
+}
+
+/* Startseite: zuerst, was die Box am Spielen hindert (nur das Wichtigste), dann Musik, Kind, Technik. */
+
+const awayCard = () => `<div class="note warn" id="away" role="status">${icon('info', 18)}<span>${WEG}</span></div>`
+// Solange die Box weg ist, geht hier nichts: Ein Tipp sagt es, statt ins Leere zu gehen
+function lockStart(main) {
+  for (const el of $$('[data-ctl], [data-sleep], #q-bonus, #q-quiet, #q-say', main)) {
+    el.setAttribute('aria-disabled', 'true')
+    el.onclick = () => toast(WEG, 'info')
+  }
+  const vol = $('#vol', main)
+  if (vol) vol.disabled = true
+}
+
+const noticeCard = (page, ic, title, text) =>
+  `<button class="notice-body notice" id="blocker" data-go="${page}">${icon(ic, 20)}<span class="lbl"><b>${esc(title)}</b><small>${esc(text)}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`
+function blocker(s) {
+  if (limitReached(s.playtime)) return unlockCard(s)
+  if (s.setup) return noticeCard('einrichten', 'check', 'Einrichtung fortsetzen', 'Noch ein paar Schritte, dann ist die Box bereit.')
+  if (!['ready', 'off', 'starting'].includes(s.spotify)) return noticeCard('spotify', 'music', `Spotify: ${SPOTIFY_TEXT[s.spotify] || s.spotify}`, 'Ansehen und einrichten.')
+  if (!s.items) return noticeCard('inhalte', 'bulb', 'Noch keine Hörspiele auf der Box', 'So kommen Hörspiele, Musik und Radio drauf.')
+  return ''
+}
+
+// Was auf die Eltern wartet, aber nichts aufhält: je eine Zeile
+const youRow = (page, ic, title, text) =>
+  `<button class="navrow" data-go="${page}"><span class="tile">${icon(ic, 18)}</span><span class="lbl"><b>${esc(title)}</b><small>${esc(text)}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`
+function forYou(s) {
+  return [
+    s.wishes_open ? youRow('wuensche', 'bulb', s.wishes_open === 1 ? 'Ein Wunsch wartet' : `${s.wishes_open} Wünsche warten`, 'Ansehen und freigeben') : '',
+    s.spotify_blocked_until ? youRow('spotify', 'time', `Spotify macht Pause bis ${whenText(s.spotify_blocked_until)}`, 'So lange keine Suche und nichts Neues. Was auf der Box ist, spielt weiter.') : '',
+    s.spotify_login ? youRow('spotify', 'music', LOGIN_TITLE[s.spotify_login.state] || '', loginText(s.spotify_login)) : '',
+    updateNotice(),
+    !s.setup && !s.diagnose_gefragt ? youRow('zustand', 'pulse', 'Anonyme Fehlerberichte', 'Ansehen und ja oder nein sagen') : '',
+    s.tls_warning ? youRow('https', 'shield', 'Zertifikat', s.tls_warning) : '',
+  ].join('')
+}
+
+function boxTiles(s) {
+  const tile = (id, page, ic, title, value, cls = '') =>
+    `<button class="tile-card" id="${id}" data-go="${page}"><span class="tile-head">${icon(ic, 16)}${title}</span><span class="tile-val ${cls}">${value}</span></button>`
+  const akku = s.headphones && s.headphones_battery != null ? ` <small class="${s.headphones_battery <= 20 ? 'bt-low' : 'help'}">${s.headphones_battery} %</small>` : ''
+  return `<div class="tiles" id="box-tiles">
+      ${tile('tile-wlan', 'wlan', 'wifi', 'WLAN', esc(s.ssid || 'nicht verbunden'), 'two')}
+      ${tile('tile-spotify', 'spotify', 'music', 'Spotify', esc(SPOTIFY_TEXT[s.spotify] || s.spotify), 'two')}
+      ${tile('tile-phones', 'bluetooth', 'phones', 'Hören mit', `${esc(s.headphones || 'Lautsprecher')}${akku}`, 'two')}
+      ${tile('tile-vol', 'lautstaerke', 'vol', 'Lautstärke', `${s.volume} % <small class="help">(max. ${s.volume_max} %)</small>`)}
+    </div>`
 }
 
 // Tageslimit aufgebraucht: nur eine Frage, die immer wirkt (gibt für so lange frei, wie „Sperren aufheben“)
@@ -677,7 +745,7 @@ function quickCard(s) {
     'Sofort-Aktionen',
     `<div class="btns">${bonus}
       <button class="btn" id="q-quiet" data-on="${quiet ? 1 : 0}">${icon('moon', 18)}${quiet ? 'Ruhe beenden' : 'Ruhe sofort'}</button>
-      <button class="btn" id="q-say">${icon('text', 18)}Durchsage</button></div>`,
+      <button class="btn" id="q-say">${icon('say', 18)}Durchsage</button></div>`,
   )
 }
 
@@ -696,7 +764,7 @@ function wireQuick(main) {
     quiet.onclick = () =>
       quiet.dataset.on === '1'
         ? act('clear', 0, 'Ruhe beendet')
-        : confirmSheet('Ruhe sofort', 'Die Box hält jetzt an und nimmt eine Stunde lang nichts Neues an (Pause, Stopp und Lautstärke gehen weiter).', 'Ruhe sofort', () => act('quiet', 60, 'Ruhe für eine Stunde'), false)
+        : confirmSheet('Ruhe sofort', 'Die Musik wird leiser und stoppt nach etwa 20 Sekunden. Eine Stunde lang spielt die Box dann nichts.', 'Ruhe sofort', () => act('quiet', 60, 'Ruhe für eine Stunde'), false)
   const say = $('#q-say', main)
   if (say)
     say.onclick = async () => {
@@ -830,8 +898,16 @@ function capMinutes(main) {
 
 const selectField = (key, label, text, help = '') =>
   `<div class="field"><label>${esc(label)}</label><button class="input select-btn" data-select="${key}"><span>${esc(text)}</span>${icon('chevron', 18)}</button>${help ? `<small>${esc(help)}</small>` : ''}</div>`
-const toggleRow = (key, label, on) =>
-  `<div class="row"><span class="lbl"><b>${esc(label)}</b></span><label class="switch"><input type="checkbox" data-toggle="${key}" ${on ? 'checked' : ''} aria-label="${esc(label)}"><span></span></label></div>`
+const toggle = (key, label, on) => `<label class="switch"><input type="checkbox" data-toggle="${key}" ${on ? 'checked' : ''} aria-label="${esc(label)}"><span></span></label>`
+const toggleRow = (key, label, on) => `<div class="row"><span class="lbl"><b>${esc(label)}</b></span>${toggle(key, label, on)}</div>`
+// Karte mit dem Schalter in der Überschrift
+const toggleCard = (key, label, on, body) => `<section class="card" data-card="${key}"><div class="card-head"><h2>${esc(label)}</h2>${toggle(key, label, on)}</div>${body}</section>`
+// Seltenes zugeklappt; bleibt offen, wenn die Seite nach dem Speichern neu gezeichnet wird
+const moreOpen = new Set()
+const moreFold = (key, body) => `<details class="fold" data-fold="${key}" ${moreOpen.has(key) ? 'open' : ''}><summary>Mehr</summary>${body}</details>`
+const wireFolds = (root) => {
+  for (const d of $$('[data-fold]', root)) d.ontoggle = () => (d.open ? moreOpen.add(d.dataset.fold) : moreOpen.delete(d.dataset.fold))
+}
 
 // Auswahl in einem Blatt (wie openSelect im Fork)
 function openOptions(label, options, current, onPick) {
@@ -851,12 +927,14 @@ function openOptions(label, options, current, onPick) {
   )
 }
 
+// Minuten eines Tages, kurz: „45 min“, „1:30 h“, „2 h“; 0: „aus“
+const dayText = (m) => (m === 0 ? 'aus' : m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')} h` : `${m / 60} h`)
 function renderDays(rules) {
   const today = (new Date().getDay() + 6) % 7
   const vals = rules.limit.minutes
   const max = Math.max(60, ...vals)
   return `<div class="days">${DAY_SHORT.map(
-    (n, i) => `<button class="day${i === today ? ' today' : ''}" data-day="${i}" aria-label="${DAY_LONG[i]}: ${vals[i]} Minuten"><span class="col"><i data-hpct="${(vals[i] / max) * 100}"></i></span><b>${n}</b><span>${vals[i]}</span></button>`,
+    (n, i) => `<button class="day${i === today ? ' today' : ''}" data-day="${i}" aria-label="${DAY_LONG[i]}: ${vals[i]} Minuten"><span class="col"><i data-hpct="${(vals[i] / max) * 100}"></i></span><b>${n}</b><span class="val">${dayText(vals[i])}</span></button>`,
   ).join('')}</div>`
 }
 
@@ -915,7 +993,7 @@ function dayRange(days) {
 
 function renderRules() {
   const rules = quietRules()
-  if (!rules.length) return `<p class="help rules-empty">Noch keine Zeitfenster. Leg eins an, z. B. Schlafenszeit 19:30–7:00.</p>`
+  if (!rules.length) return `<p class="help rules-empty">Noch keine Ruhezeit. Leg eine an, z. B. Schlafenszeit 19:30–7:00.</p>`
   return `<div class="rules">${rules
     .map(
       (r, i) => `<button class="rule" data-rule="${i}"><span class="rule-time">${esc(r.from)}–${esc(r.to)}</span>
@@ -930,12 +1008,12 @@ function timeSelect(id, value) {
   return `<select class="input" id="${id}">${opts.map((t) => `<option${t === value ? ' selected' : ''}>${t}</option>`).join('')}</select>`
 }
 
-// Das Blatt eines Zeitfensters (rule = null: ein neues)
+// Das Blatt einer Ruhezeit (rule = null: ein neues)
 function openRule(rule, main) {
   const r = rule ?? { from: '19:30', to: '07:00', label: '', days: [0, 1, 2, 3, 4, 5, 6] }
   const days = new Set(r.days)
   openSheet(
-    `<h2>${rule ? 'Zeitfenster bearbeiten' : 'Neues Zeitfenster'}</h2>
+    `<h2>${rule ? 'Ruhezeit bearbeiten' : 'Neue Ruhezeit'}</h2>
      <div class="field"><label for="rule-label">Bezeichnung</label><input class="input" id="rule-label" maxlength="80" placeholder="z. B. Schlafenszeit" value="${esc(r.label)}">
        <small>Steht auf dem Display als Überschrift, solange diese Ruhezeit läuft – z. B. „Hausaufgaben“ oder „Gute Nacht“.</small></div>
      <div class="rule-times"><div class="field"><label for="rule-from">Von</label>${timeSelect('rule-from', r.from)}</div>
@@ -988,7 +1066,7 @@ async function saveRule(old, next, main) {
     if (next?.days.includes(i)) list.push({ from: next.from, to: next.to, ...(next.label ? { label: next.label } : {}) })
     return list.sort((a, b) => a.from.localeCompare(b.from))
   })
-  if (await savePlaytime(rules, next ? 'Zeitfenster gespeichert' : 'Zeitfenster gelöscht')) drawPlaytime(main)
+  if (await savePlaytime(rules, next ? 'Ruhezeit gespeichert' : 'Ruhezeit gelöscht')) drawPlaytime(main)
 }
 
 function drawPlaytime(main) {
@@ -1004,25 +1082,38 @@ function drawPlaytime(main) {
       <div class="btns"><button class="btn accent" id="pt-bonus" ${l.enabled ? '' : 'disabled title="Nur mit Tageslimit"'}>+ Bonus-Zeit</button><button class="btn" id="pt-allow">Sperren aufheben</button><button class="btn" id="pt-quiet">Ruhe sofort</button></div>
       <p class="help">Bonus = +N Minuten zum heutigen Limit. Sperren aufheben = N Minuten freie Wiedergabe. Ruhe sofort = N Minuten Stopp.</p>`,
     )}
-    ${sleepCard(s)}
-    ${card('', `<div class="navlist">${navRow('autoaus')}${navRow('verlauf')}</div>`, 'nav-card')}
-    ${card(
-      'Tageslimits',
-      `${toggleRow('limit', 'Tageslimits aktiv', l.enabled)}
-      <div class="field">${renderDays(pt.rules)}<small>Minuten pro Wochentag. 0 = an diesem Tag gesperrt.</small></div>
-      <div class="field"><label for="reset-hour">Tageswechsel um (Stunde 0–23)</label><input class="input" id="reset-hour" type="number" inputmode="numeric" min="0" max="23" value="${l.reset_hour}">
-        <small>Zu dieser Stunde beginnt der neue Tag. Z. B. 4, damit spätes Hören nicht mittendrin abbricht.</small></div>
-      ${selectField('limit-grace', 'Wenn das Limit erreicht ist', graceText(l.grace_mode), 'Podcasts dürfen die Folge beenden, Radio stoppt sofort.')}
-      ${selectField('limit-max', 'Höchstens so lange weiterspielen', graceMaxText(l.grace_max_minutes), 'Danach stoppt die Box auch mitten im Titel oder Album.')}`,
+    ${toggleCard(
+      'limit',
+      'Tageslimit',
+      l.enabled,
+      l.enabled
+        ? `<div class="field">${renderDays(pt.rules)}<small>Tag antippen und ändern. Orange ist heute.</small></div>
+      ${moreFold(
+        'limit',
+        `<div class="field"><label for="reset-hour">Neuer Tag beginnt um</label><select class="input" id="reset-hour">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === l.reset_hour ? 'selected' : ''}>${h} Uhr</option>`).join('')}</select>
+        <small>Z. B. 4 Uhr, damit spätes Hören nicht mittendrin abbricht.</small></div>
+      ${selectField('limit-grace', 'Wenn die Zeit um ist', graceText(l.grace_mode), 'Podcasts dürfen die Folge beenden, Radio stoppt sofort.')}
+      ${selectField('limit-max', 'Höchstens noch', graceMaxText(l.grace_max_minutes), 'Danach stoppt die Box auch mitten im Titel oder Album.')}`,
+      )}`
+        : '<p class="help">Aus. Dein Kind kann so lange hören, wie es will.</p>',
     )}
-    ${card(
+    ${toggleCard(
+      'quiet',
       'Ruhezeiten',
-      `${toggleRow('quiet', 'Ruhezeiten aktiv', q.enabled)}
-      ${renderRules()}
-      <div class="btns"><button class="btn" id="rule-new">+ Zeitfenster</button></div>
-      ${selectField('quiet-grace', 'Wenn eine Ruhezeit beginnt', graceText(q.grace_mode))}
-      ${selectField('quiet-max', 'Höchstens so lange weiterspielen', graceMaxText(q.grace_max_minutes), 'Danach stoppt die Box auch mitten im Titel oder Album.')}`,
-    )}`
+      q.enabled,
+      q.enabled
+        ? `${renderRules()}
+      <div class="btns"><button class="btn" id="rule-new">${icon('plus', 18)}Ruhezeit hinzufügen</button></div>
+      ${moreFold(
+        'quiet',
+        `${selectField('quiet-grace', 'Wenn eine Ruhezeit beginnt', graceText(q.grace_mode))}
+      ${selectField('quiet-max', 'Höchstens noch', graceMaxText(q.grace_max_minutes), 'Danach stoppt die Box auch mitten im Titel oder Album.')}`,
+      )}`
+        : '<p class="help">Aus. Die Box spielt zu jeder Uhrzeit.</p>',
+    )}
+    ${sleepCard(s)}
+    ${card('', `<div class="navlist">${navRow('verlauf')}${navRow('autoaus')}</div>`, 'nav-card')}`
+  wireFolds(main)
   drawRing($('#pt-hero', main), s)
   pt.sleepHtml = sleepCard(s)
   wireNow(main)
@@ -1037,38 +1128,32 @@ function drawPlaytime(main) {
   }
   $('#pt-quiet', main).onclick = () => {
     const m = capMinutes(main)
-    if (m) confirmSheet('Ruhe sofort', `Die Box stoppt jetzt und spielt ${m} Minuten lang nichts.`, 'Ruhe sofort', () => ptAction('quiet', m, `Ruhe für ${m} Minuten`), false)
+    if (m) confirmSheet('Ruhe sofort', `Die Musik wird leiser und stoppt nach etwa 20 Sekunden. Danach spielt die Box ${m} Minuten lang nichts.`, 'Ruhe sofort', () => ptAction('quiet', m, `Ruhe für ${m} Minuten`), false)
   }
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
   for (const el of $$('[data-day]', main)) el.onclick = () => openDay(Number(el.dataset.day), main)
   for (const el of $$('[data-rule]', main)) el.onclick = () => openRule(quietRules()[Number(el.dataset.rule)], main)
-  $('#rule-new', main).onclick = () => openRule(null, main)
+  $('#rule-new', main)?.addEventListener('click', () => openRule(null, main))
   for (const el of $$('[data-toggle]', main)) {
     el.onchange = async () => {
       const rules = structuredClone(pt.rules)
       const part = el.dataset.toggle === 'limit' ? rules.limit : rules.quiet
       part.enabled = el.checked
-      const what = el.dataset.toggle === 'limit' ? 'Tageslimits' : 'Ruhezeiten'
+      const what = el.dataset.toggle === 'limit' ? 'Tageslimit' : 'Ruhezeiten'
       if (await savePlaytime(rules, `${what} ${el.checked ? 'an' : 'aus'}`)) drawPlaytime(main)
       else el.checked = !el.checked
     }
   }
-  const hour = $('#reset-hour', main)
-  hour.onchange = async () => {
-    const v = ganzeZahl(hour.value, 0, 23)
-    if (v === null) {
-      hour.value = pt.rules.limit.reset_hour
-      return toast('Bitte eine Stunde von 0 bis 23 eintragen', 'info')
-    }
+  $('#reset-hour', main)?.addEventListener('change', async (e) => {
     const rules = structuredClone(pt.rules)
-    rules.limit.reset_hour = v
-    await savePlaytime(rules, `Neuer Tag beginnt um ${v} Uhr`)
-  }
+    rules.limit.reset_hour = Number(e.target.value)
+    if (!(await savePlaytime(rules, `Neuer Tag beginnt um ${e.target.value} Uhr`))) drawPlaytime(main)
+  })
   const selects = {
-    'limit-grace': ['Wenn das Limit erreicht ist', GRACE, (r) => r.limit, 'grace_mode'],
-    'limit-max': ['Höchstens so lange weiterspielen', GRACE_MAX.map((m) => [m, graceMaxText(m)]), (r) => r.limit, 'grace_max_minutes'],
+    'limit-grace': ['Wenn die Zeit um ist', GRACE, (r) => r.limit, 'grace_mode'],
+    'limit-max': ['Höchstens noch', GRACE_MAX.map((m) => [m, graceMaxText(m)]), (r) => r.limit, 'grace_max_minutes'],
     'quiet-grace': ['Wenn eine Ruhezeit beginnt', GRACE, (r) => r.quiet, 'grace_mode'],
-    'quiet-max': ['Höchstens so lange weiterspielen', GRACE_MAX.map((m) => [m, graceMaxText(m)]), (r) => r.quiet, 'grace_max_minutes'],
+    'quiet-max': ['Höchstens noch', GRACE_MAX.map((m) => [m, graceMaxText(m)]), (r) => r.quiet, 'grace_max_minutes'],
   }
   for (const el of $$('[data-select]', main)) {
     const [label, options, part, field] = selects[el.dataset.select]
@@ -1184,22 +1269,24 @@ function folderChips(box, input, category) {
     }
 }
 
+// Überall dieselbe Reihenfolge: Name, Rubrik, Ordner, Cover, dann Seltenes
+const catSeg = (value) => `<div class="field"><label>Rubrik</label><div class="seg" id="f-cat">${CATS.map(([id, name]) => `<button type="button" data-v="${id}" aria-pressed="${id === value}">${name}</button>`).join('')}</div></div>`
 function itemForm(i) {
   return `<div class="field"><label for="f-title">Name</label><input class="input" id="f-title" maxlength="200" value="${esc(i.title)}"></div>
-    <div class="field"><label for="f-artist">Ordner oder Künstler <small>(leer: eigene Kachel auf der Startseite)</small></label>
+    ${catSeg(i.category)}
+    <div class="field"><label for="f-artist">Ordner <small>(leer: eigenes Cover auf der Startseite)</small></label>
       <input class="input" id="f-artist" maxlength="200" autocomplete="off" value="${esc(i.artist || '')}">
       <div class="place-chips" id="f-folders"></div>
-      <p class="help tight">Einträge mit gleichem Namen liegen am Display hinter einem Cover. Vorhandenen Ordner antippen oder einen neuen Namen eintragen.</p></div>
-    <div class="field"><label>Reiter am Display</label><div class="seg" id="f-cat">${CATS.map(([id, name]) => `<button type="button" data-v="${id}" aria-pressed="${id === i.category}">${name}</button>`).join('')}</div></div>
-    ${coverField('f-cover', 'Cover', 'leer: von der Quelle', i.cover)}
-    <details class="help more"><summary>Mehr Einstellungen</summary>${optionFields(i)}</details>`
+      <p class="help tight">Einträge im selben Ordner liegen am Display hinter einem Cover.</p></div>
+    ${coverField('f-cover', 'Cover', i.cover)}
+    <details class="fold more"><summary>Mehr Einstellungen</summary>${optionFields(i)}</details>`
 }
-// Cover: Internet-Adresse oder ein eigenes Bild vom Handy
-const coverField = (id, label, hint, value) => `<div class="field"><label for="${id}">${label} <small>(${hint})</small></label>
-    <div class="field-pick"><span class="hit-cover" data-cover-show="${id}">${icon('image', 20)}${coverSrc(value) ? `<img src="${esc(coverSrc(value))}" alt="" referrerpolicy="no-referrer">` : ''}</span><input class="input" id="${id}" maxlength="2000" value="${esc(value || '')}" placeholder="https://…">
-</div>
-    <div class="btns"><button type="button" class="btn sm" data-cover-find="${id}">${icon('search', 16)}Cover suchen</button><label class="btn sm">${icon('image', 16)}Eigenes Bild<input type="file" accept="image/*" data-cover-file="${id}" hidden></label></div>
+// Cover: suchen oder ein eigenes Bild vom Handy; die Internet-Adresse steht als eigenes Feld unter „Mehr Einstellungen“
+const coverField = (id, label, value) => `<div class="field"><label>${label}</label>
+    <div class="cover-field"><span class="hit-cover" data-cover-show="${id}">${icon('image', 20)}${coverSrc(value) ? `<img src="${esc(coverSrc(value))}" alt="" referrerpolicy="no-referrer">` : ''}</span>
+    <button type="button" class="btn sm" data-cover-find="${id}">${icon('search', 16)}Cover suchen</button><label class="btn sm">${icon('image', 16)}Eigenes Bild<input type="file" accept="image/*" data-cover-file="${id}" hidden></label></div>
     <div data-cover-box="${id}" hidden></div></div>`
+const coverUrl = (id, label, hint, value) => `<div class="field"><label for="${id}">${label} <small>(${hint})</small></label><input class="input" id="${id}" maxlength="2000" value="${esc(value || '')}" placeholder="https://…"></div>`
 const SORTINGS = [['', 'Standard'], ['new', 'Neueste zuerst'], ['old', 'Älteste zuerst'], ['az', 'A–Z'], ['za', 'Z–A']]
 const PICKS = [['', 'Alle'], ['newest', 'Nur die neuesten …'], ['oldest', 'Nur die ältesten …'], ['span', 'Von … bis …']]
 const hasEpisodes = (i) => i.source.kind === 'podcast' || i.source.kind === 'ard' || !!showIdOf(i)
@@ -1283,12 +1370,14 @@ async function openEpisodes(item) {
     draw()
   })
 }
-// dazu Zufall und das Bild des Künstlers (wie „Inhalte verwalten“ im Fork)
+// dazu Zufall und das Bild des Ordners (wie „Inhalte verwalten“ im Fork)
 function optionFields(i) {
   const o = i.options || {}
   return `${pickFields(i)}
     ${i.source.kind === 'spotify' && !hasEpisodes(i) ? mehr.sw('f-shuffle', 'Titel in zufälliger Reihenfolge', 'Für Musik; Hörspiele besser ohne.', !!o.shuffle) : ''}
-    ${coverField('f-artist-cover', 'Bild des Ordners bzw. Künstlers', 'leer: das Cover des ersten Eintrags', o.artist_cover)}`
+    ${coverUrl('f-cover', 'Internet-Adresse des Covers', 'leer: von der Quelle', i.cover)}
+    ${coverField('f-artist-cover', 'Bild des Ordners', o.artist_cover)}
+    ${coverUrl('f-artist-cover', 'Internet-Adresse dieses Bildes', 'leer: das Cover des ersten Eintrags', o.artist_cover)}`
 }
 function readOptions(s, i) {
   const o = { ...(i.options || {}) }
@@ -1423,9 +1512,12 @@ function openItemSheet(item, after, back = null) {
   if (!item) return
   const playable = !hasEpisodes(item)
   const artist = artistIdOf(item)
-  openSheet(`${back ? `<button class="sheet-back" id="i-back">${icon('back', 18)}${esc(back.title)}</button>` : ''}<h2>${esc(item.title)}</h2><p class="help tight">${esc(searchOf(item) ? 'Spotify-Suche' : KINDS[item.source.kind])}</p>${searchOf(item) ? `<div class="field"><label for="f-query">Suchbegriff</label><input class="input" id="f-query" maxlength="200" value="${esc(searchOf(item))}"></div>` : ''}${itemForm(item)}
+  openSheet(`${back ? `<button class="sheet-back" id="i-back">${icon('back', 18)}${esc(back.title)}</button>` : ''}<h2>${esc(item.title)}</h2><p class="help tight">${esc(searchOf(item) ? 'Spotify-Suche' : KINDS[item.source.kind])}</p>
+    <div class="btns">${playable ? `<button class="btn" id="i-play">${icon('play', 18)}Abspielen</button>` : `<button class="btn" id="i-eps">${icon('text', 18)}Folgen ansehen</button>`}</div>
+    ${searchOf(item) ? `<div class="field"><label for="f-query">Suchbegriff</label><input class="input" id="f-query" maxlength="200" value="${esc(searchOf(item))}"></div>` : ''}${itemForm(item)}
     ${artist ? '<h3 class="hits-title">Alben</h3><div id="i-albums"><p class="help">Alben werden geladen …</p></div>' : ''}
-    <div class="btns"><button class="btn primary" id="i-save">Speichern</button>${playable ? `<button class="btn" id="i-play">${icon('chevron', 18)}Abspielen</button>` : `<button class="btn" id="i-eps">${icon('text', 18)}Folgen ansehen</button>`}<button class="btn danger" id="i-del">Löschen</button></div>`, (s, close) => {
+    <div class="btns"><button class="btn danger" id="i-del">Löschen</button></div>
+    <div class="sheet-foot"><button class="btn primary block" id="i-save">Speichern</button></div>`, (s, close) => {
     wireSeg(s)
     if (artist) loadArtistAlbums(artist, $('#i-albums', s))
     $('#i-back', s)?.addEventListener('click', () => back.open())
@@ -1495,6 +1587,21 @@ function spotifySearchSetup(el, redirect, done) {
   }
 }
 
+// Ganz unten auf der Spotify-Seite: was man selten braucht
+async function spotifyFine(box) {
+  const [st, su] = await Promise.all([api('/api/settings'), api('/api/suche')])
+  if (!box.isConnected || !st.ok || !su.ok) return
+  const seconds = su.body.settings.background_seconds
+  box.innerHTML = card('Wenn Spotify hakt', `${mehr.sw('stall', 'Hängenden Titel neu laden', 'Bleibt ein Spotify-Titel beim Start bei 0:00 stehen, lädt die Box ihn von selbst neu.', st.body.display.stall_retry)}
+    <div class="field"><label for="s-bg">Sekunden zwischen Spotify-Anfragen</label><select class="input" id="s-bg">${[5, 10, 15, 20, 30, 45, 60, 90, 120].map((n) => `<option value="${n}" ${n === seconds ? 'selected' : ''}>${n} s</option>`).join('')}</select>
+    <small>Gilt, wenn die Box im Hintergrund viel holt. Mehr Sekunden: dauert länger, Spotify macht seltener Pause.</small></div>`)
+  $('#stall', box).onchange = (e) => saveSettings({ display: { stall_retry: e.target.checked } })
+  $('#s-bg', box).onchange = async (e) => {
+    const r = await api('/api/suche/settings', { method: 'POST', body: { background_seconds: Number(e.target.value) } })
+    toast(r.ok ? 'Gespeichert' : errText(r), r.ok ? 'ok' : 'info')
+  }
+}
+
 /* ---------- Spotify einrichten (Bauplan 3.1a) ---------- */
 
 async function pageSpotify(main) {
@@ -1532,9 +1639,11 @@ async function pageSpotify(main) {
           'Suchen',
           sp.search
             ? `<p class="help">Die Suche ist eingerichtet: Bibliothek › Hinzufügen › Auf Spotify suchen.</p><div class="btns"><button class="btn" id="sp-new">Neue Zugangsdaten</button><button class="btn" id="sp-off">Suche ausschalten</button></div><div id="sp-setup"></div>`
-            : `<p class="help">Der Player spielt nur ab. Zum Suchen wie in der MuPiBox braucht die Box einmal eine eigene „App“ bei Spotify (kostet nichts, etwa drei Minuten). Damit gehen dann auch „Automatisch von Spotify holen“ und Künstler-Abos.</p><div id="sp-setup"></div>`,
+            : `<p class="help">Der Player spielt nur ab. Zum Suchen braucht die Box einmal eine eigene „App“ bei Spotify (kostet nichts, etwa drei Minuten). Damit gehen dann auch „Automatisch von Spotify holen“ und Künstler-Abos.</p><div id="sp-setup"></div>`,
         ) +
-        (sp.search ? spotifySyncHtml(sp) + spotifyAbosHtml(sp) : '')
+        (sp.search ? spotifySyncHtml(sp) + spotifyAbosHtml(sp) : '') +
+        '<div id="sp-fine"></div>'
+      spotifyFine($('#sp-fine', main))
       $('#newkey').onclick = () => {
         shownReady = false
         drawSteps(sp, true)
@@ -1548,7 +1657,7 @@ async function pageSpotify(main) {
       if ($('#sp-new')) $('#sp-new').onclick = () => spotifySearchSetup($('#sp-setup'), sp.redirect, again)
       if ($('#sp-off'))
         $('#sp-off').onclick = () =>
-          confirmSheet('Suche ausschalten', 'Ohne Client ID und Secret gehen auch das automatische Holen von Spotify und die Künstler-Abos nicht mehr. Die Kacheln auf der Box bleiben.', 'Ausschalten', async () => {
+          confirmSheet('Suche ausschalten', 'Ohne Client ID und Secret gehen auch das automatische Holen von Spotify und die Künstler-Abos nicht mehr. Die Einträge auf der Box bleiben.', 'Ausschalten', async () => {
             const r = await api('/api/spotify/search', { method: 'POST', body: { clientId: '', clientSecret: '' } })
             if (!r.ok) return toast(errText(r), 'info')
             toast('Spotify-Suche ausgeschaltet')
@@ -1597,9 +1706,9 @@ function syncStatusHtml(sp) {
   const blocked = sp.blocked_until || 0
   const next = Math.max(st.next || 0, blocked)
   return `${blocked ? note(esc(blockText(blocked)), true) : ''}${kv([
-    ['Letzter Abgleich', st.running ? 'läuft gerade …' : st.last ? whenText(st.last) : 'noch keiner'],
+    ['Zuletzt geholt', st.running ? 'läuft gerade …' : st.last ? whenText(st.last) : 'noch nie'],
     ...(st.text && !blocked ? [['Ergebnis', st.text]] : sp.sync.items ? [['Auf der Box', `${sp.sync.items} Einträge von Spotify`]] : []),
-    ...(st.running || !next ? [] : [['Nächster Abgleich', next * 1000 < Date.now() ? 'gleich' : whenText(next)]]),
+    ...(st.running || !next ? [] : [['Das nächste Mal', next * 1000 < Date.now() ? 'gleich' : whenText(next)]]),
   ])}`
 }
 
@@ -1608,7 +1717,7 @@ function spotifySyncHtml(sp) {
   if (!sp.konto)
     return card(
       'Automatisch von Spotify holen',
-      `<p class="help">Playlists in deinem Spotify-Konto, deren Name mit <b>„${esc(s.prefix)}“</b> beginnt (z. B. „${esc(s.prefix)} Hörspiele“), landen von selbst auf der Box – jedes Album darin als eigene Kachel. Neue Alben in der Playlist kommen dazu, entfernte gehen. Dafür verbindest du das Spotify-Konto einmal mit der Box.</p>
+      `<p class="help">Playlists in deinem Spotify-Konto, deren Name mit <b>„${esc(s.prefix)}“</b> beginnt (z. B. „${esc(s.prefix)} Hörspiele“), landen von selbst auf der Box – jedes Album darin als eigener Eintrag. Neue Alben in der Playlist kommen dazu, entfernte gehen. Dafür verbindest du das Spotify-Konto einmal mit der Box.</p>
       ${sp.redirectChanged ? note('Die Adresse der Box hat sich geändert. Bitte die neue Adresse aus Schritt 1 bei Spotify eintragen.', true) : ''}
       <ol class="help steps">
         <li>Auf der Spotify-Seite deine App öffnen (z. B. „ZePoBox Suche“), „Settings“ › „Edit“. Bei „Redirect URIs“ diese Adresse eintragen, „Add“ und ganz unten „Save“ tippen. Steht sie schon dort: weiter mit Schritt 2.
@@ -1629,22 +1738,22 @@ function spotifySyncHtml(sp) {
     <div id="sync-status">${syncStatusHtml(sp)}</div>
     ${sp.konto.login.state === 'ok' ? (sp.konto.login.until ? `<p class="help">Die Anmeldung gilt bis ${day(sp.konto.login.until)}. Die Box erinnert dich vorher.</p>` : '') : `${note(`<b>${LOGIN_TITLE[sp.konto.login.state]}.</b> ${esc(loginText(sp.konto.login))}`, true)}<div class="btns"><button class="btn primary" id="sp-connect">Neu mit Spotify verbinden</button></div>`}
     ${lists.length ? `<p class="help tight">Gefundene Playlists:</p>${lists.map(([name, cat, n]) => `<div class="row"><span class="lbl"><b>${esc(name)}</b><small>${esc(catName(cat))} · ${n} ${n === 1 ? 'Eintrag' : 'Einträge'}</small></span></div>`).join('')}` : ''}
-    <div class="row"><span class="lbl"><b>Playlists abgleichen</b><small>Aus: Es kommt nichts mehr dazu, vorhandene Kacheln bleiben.</small></span><label class="switch"><input type="checkbox" id="sync-on" ${s.enabled ? 'checked' : ''} aria-label="Playlists abgleichen"><span></span></label></div>
+    <div class="row"><span class="lbl"><b>Playlists automatisch holen</b><small>Aus: Es kommt nichts mehr dazu, vorhandene Einträge bleiben.</small></span><label class="switch"><input type="checkbox" id="sync-on" ${s.enabled ? 'checked' : ''} aria-label="Playlists automatisch holen"><span></span></label></div>
     <div class="field"><label for="sync-prefix">Wörter am Anfang des Playlist-Namens</label><input class="input" id="sync-prefix" maxlength="40" value="${esc(s.prefix)}" autocomplete="off"><small>${s.prefix === sp.deviceName ? 'Das ist der Name der Box.' : `Zurück zum Namen der Box: „${esc(sp.deviceName)}“ eintragen.`}${s.earlier && s.earlier !== s.prefix ? ` Playlists mit „${esc(s.earlier)}“ am Anfang gehen weiter wie bisher.` : ''}</small></div>
-    <div class="field"><label for="sync-int">Abgleichen alle</label><select class="input" id="sync-int">${SYNC_INTERVALS.map(([m, t]) => `<option value="${m}" ${m === s.interval ? 'selected' : ''}>${t}</option>`).join('')}</select><small>Jeder Abgleich kostet Anfragen, und Spotify erlaubt nur eine begrenzte Zahl. Neues sofort holen: „Jetzt abgleichen“.</small></div>
+    <div class="field"><label for="sync-int">Nachsehen alle</label><select class="input" id="sync-int">${SYNC_INTERVALS.map(([m, t]) => `<option value="${m}" ${m === s.interval ? 'selected' : ''}>${t}</option>`).join('')}</select><small>Seltener ist besser: Spotify erlaubt nur eine begrenzte Zahl Anfragen. Sofort: „Jetzt holen“.</small></div>
     <p class="help">Rubrik: Steht im Namen der Playlist „Hörspiel“ oder „Hörbuch“, kommen die Alben zu den Hörspielen, bei „Podcast“ oder „Radio“ zu Radio & Podcasts, sonst zur Musik.</p>
-    <div class="btns"><button class="btn primary" id="sync-save">Speichern</button><button class="btn" id="sync-now">Jetzt abgleichen</button><button class="btn" id="sp-disconnect">Konto trennen</button></div>
-    ${s.hidden ? `<p class="help">${s.hidden} gelöschte ${s.hidden === 1 ? 'Eintrag kommt' : 'Einträge kommen'} beim Abgleich nicht wieder. <button class="btn" id="sync-unhide">Zurückholen</button></p>` : ''}`,
+    <div class="btns"><button class="btn primary" id="sync-save">Speichern</button><button class="btn" id="sync-now">Jetzt holen</button><button class="btn" id="sp-disconnect">Konto trennen</button></div>
+    ${s.hidden ? `<p class="help">${s.hidden} gelöschte ${s.hidden === 1 ? 'Eintrag kommt' : 'Einträge kommen'} nicht wieder. <button class="btn" id="sync-unhide">Zurückholen</button></p>` : ''}`,
   ) + conflictsHtml(sp.conflicts || [])
 }
 
-// Von Hand angelegt und auch in einer abgeglichenen Playlist (wie „Konflikte“ im Fork)
+// Von Hand angelegt und auch in einer abgeglichenen Playlist („Konflikte“ im Fork)
 const conflictsHtml = (list) =>
   list.length
     ? card(
-        'Konflikte',
-        `<p class="help">Diese Einträge hast du von Hand auf die Box gebracht, sie stehen aber auch in einer deiner Playlists. Das automatische Holen lässt sie in Ruhe. „Vom Sync verwalten“: Sie bleiben, gehen aber von der Box, sobald du sie aus der Playlist nimmst.</p>
-        <div class="rows">${list.map((c, i) => `<div class="entry"><span class="lbl"><b>${esc([c.artist, c.title].filter(Boolean).join(' – '))}</b><small>auch in ${esc(c.playlists.join(', ') || 'einer Playlist')}</small></span><button class="btn" data-adopt="${i}">Vom Sync verwalten</button></div>`).join('')}</div>`,
+        'Doppelt vorhanden',
+        `<p class="help">Diese Einträge hast du von Hand auf die Box gebracht, sie stehen aber auch in einer deiner Playlists. Das automatische Holen lässt sie in Ruhe. „Automatisch verwalten“: Sie bleiben, gehen aber von der Box, sobald du sie aus der Playlist nimmst.</p>
+        <div class="rows">${list.map((c, i) => `<div class="entry"><span class="lbl"><b>${esc([c.artist, c.title].filter(Boolean).join(' – '))}</b><small>auch in ${esc(c.playlists.join(', ') || 'einer Playlist')}</small></span><button class="btn" data-adopt="${i}">Automatisch verwalten</button></div>`).join('')}</div>`,
       )
     : ''
 
@@ -1653,7 +1762,7 @@ function spotifyAbosHtml(sp) {
   return card(
     'Künstler-Abos',
     `<p class="help">Bei einer Hörspielreihe kommen neue Folgen von selbst auf die Box: Bibliothek › Hinzufügen › Auf Spotify suchen, den Künstler öffnen und „Ganzen Künstler abonnieren“. Geht auch ohne verbundenes Konto.</p>
-    <div class="btns"><button class="btn" data-go="spotifysuche">${icon('search', 18)}Auf Spotify suchen</button><button class="btn" data-go="verwaltet">Verwaltete Inhalte${n ? ` (${n} ${n === 1 ? 'Abo' : 'Abos'})` : ''}</button></div>`,
+    <div class="btns"><button class="btn" data-go="spotifysuche">${icon('search', 18)}Auf Spotify suchen</button><button class="btn" data-go="verwaltet">Abos & Alben${n ? ` (${n} ${n === 1 ? 'Abo' : 'Abos'})` : ''}</button></div>`,
   )
 }
 
@@ -1700,14 +1809,14 @@ function wireSpotifySync(main, sp, again) {
     const body = { enabled: $('#sync-on').checked, prefix: $('#sync-prefix').value, interval: Number($('#sync-int').value) }
     const r = await api('/api/spotify/sync', { method: 'POST', body })
     if (!r.ok) return toast(errText(r), 'info')
-    toast('Gespeichert – gleiche ab')
+    toast('Gespeichert – die Box sieht nach')
     again()
   })
-  $('#sync-now')?.addEventListener('click', () => action({ action: 'now' }, 'Abgleich gestartet'))
+  $('#sync-now')?.addEventListener('click', () => action({ action: 'now' }, 'Die Box holt Neues'))
   for (const b of $$('[data-adopt]', main)) b.onclick = () => action({ action: 'adopt', uri: sp.conflicts[Number(b.dataset.adopt)].uri }, 'Kommt jetzt automatisch von Spotify')
-  $('#sync-unhide')?.addEventListener('click', () => action({ action: 'unhide' }, 'Kommen beim nächsten Abgleich wieder'))
+  $('#sync-unhide')?.addEventListener('click', () => action({ action: 'unhide' }, 'Kommen beim nächsten Mal wieder'))
   $('#sp-disconnect')?.addEventListener('click', () =>
-    confirmSheet('Konto trennen', 'Die Box liest die Playlists dann nicht mehr. Die Kacheln, die schon auf der Box sind, bleiben.', 'Trennen', async () => {
+    confirmSheet('Konto trennen', 'Die Box liest die Playlists dann nicht mehr. Die Einträge, die schon auf der Box sind, bleiben.', 'Trennen', async () => {
       const r = await api('/api/spotify/konto/end', { method: 'POST' })
       if (!r.ok) return toast(errText(r), 'info')
       toast('Konto getrennt')
@@ -1735,7 +1844,7 @@ async function pageSetup(main) {
     if (!s.setup) {
       if (!show(card('', `<div class="now-empty"><div class="mupi-circle">${icon('check', 40)}</div><b>Die Box ist eingerichtet</b>
         <small>Alles Weitere findest du unter Bibliothek und Einstellungen.</small></div>
-        <div class="btns"><button class="btn primary" data-go="inhalte">Inhalte hinzufügen</button><button class="btn" data-go="start">Zur Startseite</button></div>`)))
+        <div class="btns"><button class="btn primary" data-go="inhalte">Etwas hinzufügen</button><button class="btn" data-go="start">Zur Startseite</button></div>`)))
         return
       for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
       return
@@ -1752,26 +1861,26 @@ async function pageSetup(main) {
       {
         done: s.items > 0,
         title: 'Hörspiele und Musik auf die Box',
-        text: s.items > 0 ? `${s.items} ${s.items === 1 ? 'Eintrag' : 'Einträge'} auf der Box. Es dürfen gern mehr werden.` : 'Ideen und Schritt-für-Schritt-Anleitung: Spotify, ARD Audiothek, Podcasts, Radio oder die Kacheln einer MuPiBox.',
+        text: s.items > 0 ? `${s.items} ${s.items === 1 ? 'Eintrag' : 'Einträge'} auf der Box. Es dürfen gern mehr werden.` : 'Ideen und Schritt-für-Schritt-Anleitung: Spotify, ARD Audiothek, Podcasts, Radio oder die Einträge einer MuPiBox.',
         go: 'inhalte',
         btn: s.items > 0 ? 'Mehr hinzufügen' : 'Los geht\'s',
+      },
+      {
+        done: app.hasPassword,
+        title: 'Passwort für den PC (freiwillig)',
+        text: app.hasPassword ? 'Gesetzt. Die Eltern-App geht auch am PC.' : 'Dieses Handy bleibt 180 Tage angemeldet. Mit Passwort geht die Eltern-App auch am PC.',
+        go: 'passwort',
+        btn: app.hasPassword ? 'Ändern' : 'Passwort setzen',
       },
       {
         done: st.diagnose_gefragt,
         title: 'Anonyme Fehlerberichte',
         text: st.diagnose_gefragt
-          ? (st.diagnose_senden ? 'Ja: Die Box sendet anonyme Fehlerberichte. Jederzeit abschaltbar unter Einstellungen › Zustand & Fehlerberichte.' : 'Nein: Die Box sendet keine Fehlerberichte. Ändern unter Einstellungen › Zustand & Fehlerberichte.')
-          : `${DIAG_KURZ} Darf die Box solche Berichte senden?`,
+          ? (st.diagnose_senden ? 'Ja: Die Box sendet anonyme Fehlerberichte. Jederzeit abschaltbar unter Einstellungen › Problem melden.' : 'Nein: Die Box sendet keine Fehlerberichte. Ändern unter Einstellungen › Problem melden.')
+          : DIAG_KURZ,
         go: 'zustand',
         btn: 'Ansehen',
         ask: !st.diagnose_gefragt,
-      },
-      {
-        done: app.hasPassword,
-        title: 'Passwort für den PC (freiwillig)',
-        text: app.hasPassword ? 'Gesetzt. Die Eltern-Seite geht auch am PC.' : 'Dieses Handy bleibt 180 Tage angemeldet. Mit Passwort geht die Eltern-Seite auch am PC.',
-        go: 'passwort',
-        btn: app.hasPassword ? 'Ändern' : 'Passwort setzen',
       },
     ]
     const next = steps.findIndex((x) => !x.done)
@@ -1783,17 +1892,18 @@ async function pageSetup(main) {
             '',
             `<div class="setup-step${x.done ? ' done' : ''}"><span class="setup-mark">${x.done ? icon('check', 18) : i + 1}</span>
               <span class="lbl"><b>${x.title}</b><small>${x.text}</small></span></div>
-            <div class="btns">${
+            ${
               x.ask
-                ? `<button class="btn primary" data-diag="1">Ja, senden</button><button class="btn" data-diag="0">Nein</button><button class="btn" data-go="${x.go}">Was wird gesendet?</button>`
-                : `<button class="btn${i === next ? ' primary' : ''}" data-go="${x.go}">${x.btn}</button>`
-            }</div>`,
+                ? `${DIAG_FRAGE}<div class="btns"><button class="link" data-diag-info>Was wird gesendet?</button></div>`
+                : `<div class="btns"><button class="btn${i === next ? ' primary' : ''}" data-go="${x.go}">${x.btn}</button></div>`
+            }`,
           ),
         )
         .join('')}
       ${card('', `<p class="help">Fertig? Dann zeigt das Display die Startseite.</p><div class="btns"><button class="btn${next < 0 ? ' primary' : ''}" id="finish">Einrichtung abschließen</button></div>`)}`
     if (!show(html)) return
     for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+    for (const el of $$('[data-diag-info]', main)) el.onclick = openDiagInfo
     for (const el of $$('[data-diag]', main))
       el.onclick = async () => {
         const r = await saveSettings({ diagnose_senden: el.dataset.diag === '1', diagnose_gefragt: true })
@@ -1818,43 +1928,27 @@ async function pageContent(main) {
   const s = (await loadSnap()) || {}
   await loadMedia()
   const spotifyOk = s.spotify === 'ready'
-  const how = (title, steps, buttons, extra = '') =>
-    card(title, `<ol class="help steps">${steps.map((x) => `<li>${x}</li>`).join('')}</ol>${extra}<div class="btns">${buttons}</div>`)
+  const way = (title, text, buttons, extra = '') => card(title, `<p class="help">${text}</p>${extra}<div class="btns">${buttons}</div>`)
   const add = (page, label) => `<button class="btn primary" data-go="${page}">${icon(page === 'link' ? 'link' : 'search', 18)}${label}</button>`
   const ext = (href, label) => `<a class="btn" href="${href}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}${label}</a>`
   main.innerHTML = `
-    ${card('', `<p class="help">Auf der Box ist, was du hier hinzufügst – sie zeigt es sofort am Display. Jeder Eintrag ist ein Link: zu einem Album, einer Sendung, einem Podcast oder einem Sender.
-      ${app.media.items.length ? `Gerade sind <b>${app.media.items.length}</b> Einträge auf der Box.` : 'Gerade ist die Box noch leer.'}</p>
-      <p class="help"><b>Tipp:</b> Einträge mit gleichem „Künstler“ liegen am Display hinter einem Cover – praktisch für Hörspielserien mit vielen Folgen.</p>`)}
-    ${how(
+    ${card('So geht es immer', `<ol class="help steps"><li>Unten eine Suche öffnen und einen Namen eingeben.</li><li>Einen Treffer antippen.</li><li>„Hinzufügen“ tippen. Die Box zeigt es sofort am Display.</li></ol>
+      <p class="help">${app.media.items.length ? `Gerade sind <b>${app.media.items.length}</b> Einträge auf der Box.` : 'Gerade ist die Box noch leer.'} Einträge im selben Ordner liegen am Display hinter einem Cover.</p>`)}
+    ${way(
       'Hörspiele und Musik von Spotify',
-      ['„Auf Spotify suchen“ antippen und ein Hörspiel, einen Künstler, ein Album oder eine Playlist suchen.', 'Den Treffer antippen und „Hinzufügen“. Bei einem Künstler wählst du einzelne Alben oder abonnierst alle.', 'Oder mit einem Link: in der Spotify-App ⋯ (drei Punkte) › Teilen › <b>Link kopieren</b>, hier „Link einfügen“.'],
+      'Alben, Playlists und Künstler – oder ein Link aus der Spotify-App (⋯ › Teilen › Link kopieren).',
       `${spotifyOk ? '' : '<button class="btn primary" data-go="spotify">Erst Spotify einrichten</button>'}${add('spotifysuche', 'Auf Spotify suchen')}${add('link', 'Link einfügen')}`,
       spotifyOk ? '' : note('Spotify ist noch nicht eingerichtet: Einträge lassen sich schon anlegen, spielen aber erst danach.', true),
     )}
-    ${how(
-      'ARD Audiothek: kostenlos, ohne Konto',
-      ['„Suchen“ antippen und den Namen einer Sendung eingeben (z. B. „Hörspiel“, „Kakadu“, „Gute Nacht“).', 'Einen Treffer antippen und „Hinzufügen“. Neue Folgen erscheinen dann von selbst auf der Box.'],
-      `${add('podsuche', 'Suchen')}${ext('https://www.ardaudiothek.de/', 'ARD Audiothek ansehen')}`,
-    )}
-    ${how(
-      'Podcasts',
-      ['„Suchen“ antippen und den Namen des Podcasts eingeben.', 'Einen Treffer antippen und „Hinzufügen“. Die Box holt neue Folgen selbst.'],
-      add('podsuche', 'Suchen'),
-      '<p class="help">Nicht gefunden? Die Adresse des Feeds (RSS) unter „Link einfügen“ eintragen.</p>',
-    )}
-    ${how(
-      'Radio',
-      ['„Suchen“ antippen und den Namen des Senders eingeben.', 'Einen Treffer antippen und „Hinzufügen“.'],
-      add('radiosuche', 'Suchen'),
-    )}
+    ${way('Podcasts und ARD Audiothek', 'Kostenlos und ohne Konto, z. B. „Kakadu“ oder „Gute Nacht“. Neue Folgen kommen von selbst.', `${add('podsuche', 'Podcasts suchen')}${ext('https://www.ardaudiothek.de/', 'ARD Audiothek ansehen')}`)}
+    ${way('Radio', 'Kinderradio und Sender aus vielen Ländern.', add('radiosuche', 'Radio suchen'))}
     ${card(
       'Von einer MuPiBox übernehmen',
-      `<p class="help">Die Datei <b>data.json</b> einer MuPiBox enthält ihre Kacheln. Wähle sie hier aus: Neue Einträge kommen dazu, vorhandene bleiben. Was die ZePoBox nicht spielen kann (z. B. lokale Dateien), wird ausgelassen und gezählt. Alles auf einmal, auch die Einstellungen: unter Einstellungen › Backup das Backup der MuPiBox einspielen.</p>
+      `<p class="help">Die Datei <b>data.json</b> einer MuPiBox enthält ihre Einträge. Neue kommen dazu, vorhandene bleiben. Was die ZePoBox nicht spielen kann, wird ausgelassen und gezählt. Alles auf einmal, auch die Einstellungen: unter Einstellungen › Backup & Zurücksetzen das Backup der MuPiBox einspielen.</p>
       <div class="field"><input class="input" type="file" id="mupi-file" accept="application/json,.json"></div>
       <div class="btns"><button class="btn primary" id="mupi-go">${icon('download', 18)}Übernehmen</button></div><div id="mupi-out"></div>`,
     )}
-    ${card('', `<div class="navlist">${navRow('backup')}</div><p class="help">Backup einer anderen ZePoBox einspielen: dort unter Einstellungen › Backup herunterladen und hier zurückholen.</p>`, 'nav-card')}
+    ${card('', `<div class="navlist">${navRow('backup')}</div><p class="help">Backup einer anderen ZePoBox einspielen: dort unter Einstellungen › Backup & Zurücksetzen herunterladen und hier zurückholen.</p>`, 'nav-card')}
     ${s.setup ? card('', `<div class="btns"><button class="btn primary" data-go="einrichten">Zurück zur Einrichtung</button></div>`) : ''}`
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
   $('#mupi-go').onclick = async () => {
@@ -1881,7 +1975,7 @@ async function pageContent(main) {
 
 async function pageSettings(main) {
   main.innerHTML = `<div class="search">${icon('search')}<input class="input" id="set-q" type="search" placeholder="Einstellung suchen" aria-label="Einstellung suchen" autocomplete="off"></div>
-    <div id="set-hits"></div><div id="set-all" class="stack">${GROUPS.map(([title, ids]) => card(title, `<div class="navlist">${ids.map((id) => navRow(id)).join('')}</div>`, 'nav-card')).join('')}</div>`
+    <div id="set-hits"></div><div id="set-all" class="stack two">${GROUPS.map(([title, ids]) => card(title, `<div class="navlist">${ids.map((id) => navRow(id)).join('')}</div>`, 'nav-card')).join('')}</div>`
   mehr.wireFind(main)
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
 }
@@ -1906,7 +2000,6 @@ async function pageVolume(main) {
   const cap = s.volume_max ?? st.volume_max
   const bt = st.volume_bt_max
   const loud = st.loudness !== 'off'
-  const stops = st.display.player_back === 'stop'
   main.innerHTML = card('', `${slider('vol', 'Lautstärke jetzt', s.volume, 0, cap, 5)}
     <small class="help">Höchstens ${cap} %${s.headphones && bt != null ? ' – gerade mit Kopfhörer oder Bluetooth-Lautsprecher.' : ' (Hörschutz).'}</small>
     ${slider('volMax', 'Maximum (Hörschutz)', st.volume_max, 10, 100, 5)}<small class="help">Lauter geht es auch am Display nicht.</small>
@@ -1914,19 +2007,14 @@ async function pageVolume(main) {
     ${bt != null ? `${slider('volBtMax', 'Maximum für Kopfhörer', bt, 10, 100, 5)}<small class="help">Ist die Box beim Verbinden lauter, geht sie gleich auf diesen Wert herunter.</small>` : ''}
     ${mehr.sw('vol-fixed', 'Beim Start auf festen Wert setzen', 'Aus: Die Box ist nach dem Einschalten so laut wie vor dem Ausschalten.', st.volume_fixed_start)}
     ${st.volume_fixed_start ? `${slider('volStart', 'Lautstärke beim Einschalten', st.volume_start, 0, st.volume_max, 5)}<small class="help">Damit startet auch jeder neu verbundene Kopfhörer oder Bluetooth-Lautsprecher.</small>` : ''}`) +
-    card('Lautstärke angleichen', `<p class="help">Podcasts, ARD-Sendungen und Radio werden auf eine gemeinsame Lautheit gebracht. Spotify spielt über sein eigenes Programm und bleibt, wie es ist.</p>
-      ${mehr.sw('vol-loud', 'Lautstärke angleichen', 'Standard aus. Braucht etwas Rechenleistung – auf einem Pi 3 kann es beim Start kurz ruckeln.', loud)}
-      ${loud ? `<div class="field"><label>Stärke</label>${mehr.seg('vol-mode', [['soft', 'Sanft'], ['strong', 'Kräftig']], st.loudness)}<small>Sanft lässt der Dynamik eines Hörspiels mehr Raum, kräftig gleicht stärker an.</small></div>` : ''}`) +
-    card('Zurück im Player', `<p class="help">Was der Zurück-Knopf oben links im Player auf dem Display macht.</p>
-      ${mehr.seg('vol-back', [['minimize', 'Minimieren'], ['stop', 'Beenden']], st.display.player_back)}
-      <small class="help">${stops ? 'Beenden: Die Musik stoppt, das Display geht eine Ebene zurück (Pfeil nach links).' : 'Minimieren: Die Musik läuft weiter, oben zeigt „Läuft gerade“, was spielt – mit einem Stopp-Knopf (Pfeil nach unten).'}</small>`)
+    card('', `${mehr.sw('vol-loud', 'Lautstärke angleichen', 'Macht leise Podcasts lauter und laute leiser. Spotify bleibt, wie es ist.', loud)}
+      ${loud ? `<div class="field"><label>Stärke</label>${mehr.seg('vol-mode', [['soft', 'Sanft'], ['strong', 'Kräftig']], st.loudness)}<small>Sanft lässt der Dynamik eines Hörspiels mehr Raum, kräftig gleicht stärker an.</small></div>` : ''}`)
   $('#vol-bt', main).onchange = async (e) => (await saveSettings({ volume_bt_max: e.target.checked ? Math.min(60, st.volume_max) : null })) && pageVolume(main)
   $('#vol-loud', main).onchange = async (e) => (await saveSettings({ loudness: e.target.checked ? 'soft' : 'off' })) && pageVolume(main)
   mehr.onSeg(main, 'vol-mode', async (v) => (await saveSettings({ loudness: v })) && pageVolume(main))
-  mehr.onSeg(main, 'vol-back', async (v) => (await saveSettings({ display: { player_back: v } })) && pageVolume(main))
   $('#vol-fixed', main).onchange = async (e) => (await saveSettings({ volume_fixed_start: e.target.checked })) && pageVolume(main)
   const pct = (v) => `${v} %`
-  wireSlider(main, 'vol', pct, (v) => api('/api/control', { method: 'POST', body: { action: 'volume', value: v } }))
+  wireSlider(main, 'vol', pct, (v) => control({ action: 'volume', value: v }))
   wireSlider(main, 'volMax', pct, async (v) => (await saveSettings({ volume_max: v })) && pageVolume(main))
   wireSlider(main, 'volBtMax', pct, async (v) => (await saveSettings({ volume_bt_max: v })) && pageVolume(main))
   wireSlider(main, 'volStart', pct, async (v) => (await saveSettings({ volume_start: v })) && pageVolume(main))
@@ -2065,14 +2153,15 @@ async function pageAutoOff(main) {
     if (saved) Object.assign(led, saved.led)
     return saved
   }
-  main.innerHTML = card('', `${slider('idle', 'Box aus, wenn nichts läuft und niemand drückt, nach', pick(IDLE, st.idle_off_minutes), 0, IDLE.length - 1, 1, (i) => never(IDLE[i]))}
+  main.innerHTML = card('', `${slider('idle', 'Box ausschalten nach', pick(IDLE, st.idle_off_minutes), 0, IDLE.length - 1, 1, (i) => never(IDLE[i]))}<small class="help">Nur, wenn nichts läuft.</small>
     ${slider('disp', 'Display dunkel ohne Berührung nach', pick(DISPLAY, st.display_off_minutes), 0, DISPLAY.length - 1, 1, (i) => never(DISPLAY[i]))}
     <small class="help">Den Schlaftimer stellst du unter „Spielzeit“ oder auf der Startseite.</small>`) +
-    card('Ein-/Ausschalter', `${slider('hold', 'So lange drücken, bis die Box ausgeht', st.button_hold, 1, 5, 1, (v) => `${v} s`)}
-    <div class="field"><label for="led-pin">Lampe im Schalter</label><select class="input" id="led-pin">${[0, ...LED_PINS].map((p) => `<option value="${p}" ${p === led.pin ? 'selected' : ''}>${p ? `GPIO ${p}${p === 13 ? ' (MupiHAT)' : ''}` : 'keine'}</option>`).join('')}</select>
+    card('Knopf an der Box', `${slider('hold', 'So lange drücken, bis die Box ausgeht', st.button_hold, 1, 5, 1, (v) => `${v} s`)}
+    <details class="fold"><summary>Lampe im Knopf</summary>
+    <div class="field"><label for="led-pin">Anschluss der Lampe</label><select class="input" id="led-pin">${[0, ...LED_PINS].map((p) => `<option value="${p}" ${p === led.pin ? 'selected' : ''}>${p ? `GPIO ${p}${p === 13 ? ' (MupiHAT)' : ''}` : 'keine'}</option>`).join('')}</select>
       <small>Der Anschluss gilt nach einem Neustart der Box, die Helligkeit sofort.</small></div>
     ${slider('ledMax', 'Helligkeit der Lampe, Display an', led.max, 0, 100, 5)}
-    ${slider('ledMin', 'Helligkeit der Lampe, Display dunkel', led.min, 0, 100, 5)}`)
+    ${slider('ledMin', 'Helligkeit der Lampe, Display dunkel', led.min, 0, 100, 5)}</details>`)
   wireSlider(main, 'idle', (i) => never(IDLE[i]), (i) => saveSettings({ idle_off_minutes: IDLE[i] }))
   wireSlider(main, 'hold', (v) => `${v} s`, (v) => saveSettings({ button_hold: v }))
   wireSlider(main, 'ledMax', (v) => `${v} %`, (v) => saveLed({ max: v }))
@@ -2086,7 +2175,11 @@ async function pageAutoOff(main) {
 const EP_DAYS = [['1 Monat', 30], ['3 Monate', 90], ['6 Monate', 180], ['1 Jahr', 365], ['Unbegrenzt', 0]]
 const tenths = (v) => `${(v / 10).toLocaleString('de-DE')} s`
 
-// Display & Bedienung (wie im Fork): Helligkeit, abends dunkler, Rubriken, Haltezeiten, Podcasts
+const BACK_HELP = {
+  minimize: 'Minimieren: Die Musik läuft weiter, oben zeigt „Läuft gerade“, was spielt – mit einem Stopp-Knopf (Pfeil nach unten).',
+  stop: 'Beenden: Die Musik stoppt, das Display geht eine Ebene zurück (Pfeil nach links).',
+}
+// Helligkeit & Bedienung (wie „Display & Bedienung“ im Fork): Helligkeit, abends dunkler, Rubriken, Haltezeiten, Podcasts
 async function pageDisplay(main) {
   const st = await loadSettings()
   const d = { brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40, hidden: [], ...st.display }
@@ -2098,7 +2191,7 @@ async function pageDisplay(main) {
   }
   main.innerHTML =
     card('Helligkeit', `${slider('bright', 'Helligkeit', d.brightness, 10, 100, 5)}
-      <small class="help">Ab Werk 100 %. Weniger kann bei manchen Displays (z. B. Waveshare) flackern.</small>`) +
+      <small class="help">Flackert das Display? Dann wieder 100 % einstellen.</small>`) +
     card('Abends dunkler', `<div class="row"><span class="lbl"><b>Abends dunkler</b><small>Nach der Uhr der Box</small></span><label class="switch"><input type="checkbox" id="night-on" ${d.night_dim ? 'checked' : ''} aria-label="Abends dunkler"><span></span></label></div>
       <div class="field"><label for="night-from">Ab</label><select class="input" id="night-from">${hours(d.night_from)}</select></div>
       <div class="field"><label for="night-to">Bis</label><select class="input" id="night-to">${hours(d.night_to)}</select></div>
@@ -2109,18 +2202,22 @@ async function pageDisplay(main) {
     card('Haltezeiten & Fortsetzen', `${slider('resume', 'Einträge unter „Weiterhören“', d.resume_count, 1, 99, 1, (v) => String(v))}
       ${slider('listHold', 'Haltezeit für die Titelliste', d.list_hold, 5, 50, 5, tenths)}<small class="help">So lange das Cover im Player gedrückt halten, bis die Titelliste aufgeht.</small>
       ${slider('setHold', 'Haltezeit für den Einstellungszugang', d.settings_hold, 10, 100, 10, tenths)}<small class="help">So lange das WLAN-Zeichen oben rechts drücken, bis die Einstellungen aufgehen.</small>`) +
-    card('Kopfhörer', mehr.sw('out-pick', 'Box oder Kopfhörer am Display wählen', 'Ein Tipp auf die Lautstärke oben im Player öffnet „Hören mit“, wenn ein Bluetooth-Gerät gekoppelt ist. Dort wählt das Kind Box oder Kopfhörer. Hier in der App geht es immer.', d.output_picker)) +
+    card('Zurück im Player', `<p class="help">Was der Zurück-Knopf oben links im Player auf dem Display macht.</p>
+      ${mehr.seg('vol-back', [['minimize', 'Minimieren'], ['stop', 'Beenden']], d.player_back)}
+      <small class="help" id="back-help">${BACK_HELP[d.player_back] || ''}</small>`) +
     card('Podcasts', `<p class="help">Wo eine Folge aufgehört wurde, was neu ist und wie weit gehört.</p>
       ${mehr.sw('ep-resume', 'An der letzten Stelle weiterhören', 'Gilt für die Folgenliste. Unter „Weiterhören“ am Display geht es immer an der gemerkten Stelle weiter.', d.episode_resume)}
       <div class="field"><label for="ep-days">Stelle merken für</label><select class="input" id="ep-days">${EP_DAYS.map(([l, v]) => `<option value="${v}" ${v === d.episode_days ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      ${mehr.sw('ep-new', 'Neue Folgen markieren', 'Ein Punkt auf dem Podcast und der neuen Folge. Weg, sobald die Folge angespielt wurde oder die Zeit um ist.', d.episode_new)}
+      ${mehr.sw('ep-new', 'Neue Folgen markieren', 'Ein Punkt am Podcast, bis die Folge angespielt wurde oder die Zeit um ist.', d.episode_new)}
       <div class="field"><label>Als neu markieren für</label>${mehr.seg('ep-new-days', [3, 7, 14].map((n) => [n, `${n} Tage`]), d.episode_new_days)}</div>
-      ${mehr.sw('ep-progress', 'Hörstand auf dem Display zeigen', 'Ein Balken bei angefangenen Folgen, ein Haken bei zu Ende gehörten.', d.episode_progress)}`) +
-    card('Spotify', mehr.sw('stall', 'Hängenden Titel neu laden', 'Bleibt ein Spotify-Titel beim Start bei 0:00 stehen, lädt die Box ihn von selbst neu.', d.stall_retry))
+      ${mehr.sw('ep-progress', 'Hörstand auf dem Display zeigen', 'Ein Balken bei angefangenen Folgen, ein Haken bei zu Ende gehörten.', d.episode_progress)}`)
+  mehr.onSeg(main, 'vol-back', async (v) => {
+    if (await save({ player_back: v })) $('#back-help', main).textContent = BACK_HELP[v]
+  })
   wireSlider(main, 'resume', (v) => String(v), (v) => save({ resume_count: v }))
   wireSlider(main, 'listHold', tenths, (v) => save({ list_hold: v }))
   wireSlider(main, 'setHold', tenths, (v) => save({ settings_hold: v }))
-  for (const [id, key] of [['ep-resume', 'episode_resume'], ['ep-new', 'episode_new'], ['ep-progress', 'episode_progress'], ['stall', 'stall_retry'], ['out-pick', 'output_picker']]) $(`#${id}`, main).onchange = (e) => save({ [key]: e.target.checked })
+  for (const [id, key] of [['ep-resume', 'episode_resume'], ['ep-new', 'episode_new'], ['ep-progress', 'episode_progress']]) $(`#${id}`, main).onchange = (e) => save({ [key]: e.target.checked })
   $('#ep-days', main).onchange = (e) => save({ episode_days: Number(e.target.value) })
   mehr.onSeg(main, 'ep-new-days', (v) => save({ episode_new_days: Number(v) }))
   const pct = (v) => `${v} %`
@@ -2198,30 +2295,38 @@ async function pagePower(main) {
       const r = await api('/api/control', { method: 'POST', body: { action: 'restart_app' } })
       toast(r.ok ? 'Startet neu' : errText(r), r.ok ? 'ok' : 'info')
     }, false)
-  $('#reboot').onclick = () => confirmSheet('Neu starten', 'Die Box jetzt neu starten?', 'Neu starten', () => api('/api/control', { method: 'POST', body: { action: 'reboot' } }), false)
-  $('#off').onclick = () => confirmSheet('Ausschalten', 'Die Box jetzt ausschalten? Einschalten geht dann nur an der Box.', 'Ausschalten', () => api('/api/control', { method: 'POST', body: { action: 'poweroff' } }))
+  $('#reboot').onclick = () => confirmSheet('Neu starten', 'Die Box jetzt neu starten?', 'Neu starten', () => control({ action: 'reboot' }, 'Die Box startet neu …', 'info'), false)
+  $('#off').onclick = () => confirmSheet('Ausschalten', 'Die Box jetzt ausschalten? Einschalten geht dann nur an der Box.', 'Ausschalten', () => control({ action: 'poweroff' }, 'Die Box geht aus.', 'info'))
 }
 
 async function pageBt(main) {
   const r = await api('/api/bt')
   if (!r.ok) throw new Error(errText(r))
-  btAuto = (await loadSettings()).bt_auto
+  const st = await loadSettings()
+  btAuto = st.bt_auto
+  outPick = st.display.output_picker
   drawBt(main, r.body, [])
 }
 let btAuto = false
+let outPick = true
 function drawBt(main, bt, found, scanning = false) {
   main.innerHTML = `${card('', `<div class="row"><span class="lbl"><b>Bluetooth</b><small>Für Kopfhörer und Lautsprecher</small></span>
       <label class="switch"><input type="checkbox" id="bt-on" ${bt.powered ? 'checked' : ''} aria-label="Bluetooth"><span></span></label></div>
-      ${bt.powered ? mehr.sw('bt-auto', 'Automatisch verbinden', 'Geht ein gekoppelter Kopfhörer oder Lautsprecher in Reichweite an, verbindet die Box ihn von selbst (spätestens nach 30 Sekunden). Ab Werk an.', btAuto) : ''}
+      ${bt.powered ? mehr.sw('bt-auto', 'Automatisch verbinden', 'Gekoppelte Kopfhörer verbinden sich von selbst, wenn sie angehen.', btAuto) : ''}
       <div class="btns"><button class="btn" data-go="lautstaerke">${icon('vol', 18)}Lautstärkegrenze für Kopfhörer</button></div>`)}
     ${bt.powered ? card('Gekoppelte Geräte', bt.paired.length ? `<div class="rows">${bt.paired.map((d) => `<div class="entry"><span class="avatar">${icon('phones', 18)}</span>
         <span class="lbl"><b>${esc(d.name)}</b><small>${d.connected ? 'verbunden' : 'nicht verbunden'}${d.battery != null ? `<span class="${d.battery <= 20 ? 'bt-low' : ''}"> · ${d.battery} %</span>` : ''}</small></span>
         <button class="btn" data-bt="${d.connected ? 'disconnect' : 'connect'}" data-mac="${esc(d.mac)}">${d.connected ? 'Trennen' : 'Verbinden'}</button>
         <button class="icon-btn" data-bt="remove" data-mac="${esc(d.mac)}" aria-label="Entfernen">${icon('close', 18)}</button></div>`).join('')}</div>` : '<p class="help">Noch keine Geräte gekoppelt.</p>') : ''}
-    ${bt.powered ? card('Neue Kopfhörer finden', `<p class="help">Kopfhörer in den Kopplungsmodus bringen (meist lange auf den Ein-Knopf drücken), dann „Suchen“.</p>
+    ${bt.powered ? card('Neue Kopfhörer finden', `<p class="help">1. Kopfhörer einschalten und den Knopf lange drücken, bis er blinkt.<br>2. Hier „Suchen“ tippen.</p>
         <div class="btns"><button class="btn primary" id="bt-scan" ${scanning ? 'disabled' : ''}>${icon('search', 18)}${scanning ? 'Suche …' : 'Suchen'}</button></div>
         ${found.length ? `<div class="rows">${found.map((d) => `<div class="entry"><span class="avatar">${icon('bt', 18)}</span><span class="lbl"><b>${esc(d.name)}</b><small>${esc(d.mac)}</small></span>
-          <button class="btn primary" data-bt="pair" data-mac="${esc(d.mac)}">Koppeln</button></div>`).join('')}</div>` : ''}`) : ''}`
+          <button class="btn primary" data-bt="pair" data-mac="${esc(d.mac)}">Koppeln</button></div>`).join('')}</div>` : ''}`) : ''}
+    ${card('Am Display', mehr.sw('out-pick', 'Box oder Kopfhörer am Display wählen', 'Das Kind tippt im Player auf die Lautstärke und wählt.', outPick))}`
+  $('#out-pick', main).onchange = async (e) => {
+    const saved = await saveSettings({ display: { output_picker: e.target.checked } })
+    if (saved) outPick = saved.display.output_picker
+  }
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
   $('#bt-auto', main)?.addEventListener('change', async (e) => {
     const saved = await saveSettings({ bt_auto: e.target.checked })
@@ -2262,17 +2367,17 @@ async function pageWifi(main) {
   if (!r.ok) throw new Error(errText(r))
   const w = r.body
   main.innerHTML = `${card('', kv([['Verbunden mit', w.ssid || 'keinem WLAN'], ['Adresse der Box', `${w.host}.local`], ['IP-Adresse', w.ip]]))}
-    ${note('Wechselst du hier das WLAN, verliert dieses Handy die Verbindung zur Box, wenn es nicht im selben WLAN ist.')}
-    ${card('WLANs in der Nähe', `<div class="rows">${w.networks.map((n, i) => `<div class="entry"><span class="avatar">${icon('wifi', 18)}</span>
-        <span class="lbl"><b>${esc(n.ssid)}${n.secured ? ' 🔒' : ''}</b><small>${esc([n.current ? 'verbunden' : n.saved ? 'gespeichert' : '', n.signal != null ? `Signal ${n.signal} %` : 'nicht in Reichweite'].filter(Boolean).join(' · '))}</small></span>
-        ${n.current ? '' : `<button class="btn" data-net="${i}">Verbinden</button>`}${n.saved && n.secured ? `<button class="btn" data-pw="${i}">Passwort</button>` : ''}${n.saved ? `<button class="icon-btn" data-forget="${i}" aria-label="Löschen">${icon('close', 18)}</button>` : ''}</div>`).join('')}</div>
+    ${note('Box und Handy müssen im selben WLAN sein. Wechselst du hier, wechsle danach auch am Handy.')}
+    ${card('WLANs in der Nähe', `<div class="rows">${w.networks.map((n, i) => `<div class="entry net"><span class="avatar">${icon('wifi', 18)}</span>
+        <span class="lbl"><b>${esc(n.ssid)}${n.secured ? ' 🔒' : ''}</b><small>${esc([n.current ? 'verbunden' : n.saved ? 'gespeichert' : '', n.signal != null ? `Empfang ${n.signal >= 60 ? 'gut' : n.signal >= 35 ? 'mittel' : 'schwach'}` : 'nicht in Reichweite'].filter(Boolean).join(' · '))}</small></span>
+        ${n.current ? '' : `<button class="btn" data-net="${i}">Verbinden</button>`}${n.saved && n.secured ? `<button class="btn" data-pw="${i}">Passwort ändern</button>` : ''}${n.saved ? `<button class="btn danger" data-forget="${i}">Löschen</button>` : ''}</div>`).join('')}</div>
       <div class="btns"><button class="btn" id="w-reload">${icon('search', 18)}Neu suchen</button><button class="btn" id="w-other">${icon('plus', 18)}Anderes WLAN</button><button class="btn" id="w-restart">${icon('sync', 18)}WLAN neu starten</button></div>`)}
     ${
       w.onboard && (w.stick || w.onboardOff)
         ? card(
-            'Empfänger',
-            `<div class="row"><span class="lbl"><b>Eingebautes WLAN</b><small>Steckt ein WLAN-Stick, reicht der. Aus: Die Box nutzt nur den Stick (wie in der MuPiBox). Ohne Stick bleibt das eingebaute WLAN immer an.</small></span>
-            <label class="switch"><input type="checkbox" id="w-onboard" ${w.onboardOff ? '' : 'checked'} aria-label="Eingebautes WLAN"><span></span></label></div>`,
+            '',
+            `<details class="fold"><summary>Mehr</summary><div class="row"><span class="lbl"><b>Eingebautes WLAN</b><small>Aus: Die Box nutzt nur den WLAN-Stick. Ohne Stick bleibt es immer an.</small></span>
+            <label class="switch"><input type="checkbox" id="w-onboard" ${w.onboardOff ? '' : 'checked'} aria-label="Eingebautes WLAN"><span></span></label></div></details>`,
           )
         : ''
     }`
@@ -2391,13 +2496,13 @@ async function pageAbout(main) {
   const r = await api('/api/info')
   if (!r.ok) throw new Error(errText(r))
   const i = r.body
-  main.innerHTML = `${card('Name der Box', `<p class="help">So heißt die Box überall: in der Spotify-App, am Display (Update, Neustart, Ausschalten), hier auf der Eltern-Seite und in Home Assistant. Zum Übernehmen startet die Box kurz neu.</p>
+  main.innerHTML = `${card('Name der Box', `<p class="help">So heißt die Box überall: in der Spotify-App, am Display (Update, Neustart, Ausschalten), hier in der Eltern-App und in Home Assistant. Zum Übernehmen startet die Box kurz neu.</p>
       <div class="field"><label for="box-name">Name</label><input class="input" id="box-name" maxlength="30" value="${esc(i.name)}" autocomplete="off"></div>
       <div class="btns"><button class="btn primary" id="name-save">Speichern</button></div>`)}
-    ${card('Adresse im Netz', `<p class="help">Unter dieser Adresse öffnest du die Eltern-Seite im Heimnetz. Mehrere Boxen dürfen gleich heißen, aber jede braucht ihre eigene Adresse. Erlaubt sind a–z, Ziffern und Bindestrich.</p>
-      ${i.host_im_netz ? note(`<b>${esc(i.host)}.local</b> gibt es in deinem Netz schon. Diese Box ist gerade unter <b>${esc(i.host_im_netz)}.local</b> erreichbar. Gib ihr am besten eine eigene Adresse.`, true) : ''}
+    ${card('', `<details class="fold" ${i.host_im_netz ? 'open' : ''}><summary>Adresse ändern (bei mehreren Boxen)</summary><p class="help">Unter dieser Adresse öffnest du die Eltern-App im Heimnetz. Mehrere Boxen dürfen gleich heißen, aber jede braucht ihre eigene Adresse. Erlaubt sind a–z, Ziffern und Bindestrich.</p>
+      ${i.host_im_netz ? note(`<b>${esc(i.host)}.local</b> gibt es in deinem Heimnetz schon. Diese Box ist gerade unter <b>${esc(i.host_im_netz)}.local</b> erreichbar. Gib ihr am besten eine eigene Adresse.`, true) : ''}
       <div class="field"><label for="box-host">Adresse (ohne „.local“)</label><input class="input mono" id="box-host" maxlength="30" value="${esc(i.host)}" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
-      <div class="btns"><button class="btn primary" id="host-save">Speichern</button></div>`)}
+      <div class="btns"><button class="btn primary" id="host-save">Speichern</button></div></details>`)}
     ${card('', kv([['Version', versionText(i.build && i.build !== i.version ? `${i.version} (${i.build})` : i.version, i.date)], ['Adresse', `${i.host_im_netz || i.host}.local`], ['IP-Adresse', i.ip], ['WLAN', i.ssid], ['Angemeldete Geräte', String(i.sessions)]]))}
     ${storageCard(i.storage)}
     ${card('', `<div class="navlist">${navRow('rechtliches')}</div>`, 'nav-card')}`
@@ -2407,7 +2512,7 @@ async function pageAbout(main) {
     const host = $('#box-host').value.trim().toLowerCase().replace(/\.local$/, '')
     if (host === i.host) return toast('Das ist schon die Adresse der Box.', 'info')
     if (!/^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])$/.test(host) || !/[a-z]/.test(host)) return toast('Bitte 2 bis 30 Zeichen: a–z, Ziffern und Bindestrich.', 'info')
-    confirmSheet('Adresse ändern', `Die Eltern-Seite ist dann unter ${host}.local erreichbar, nicht mehr unter ${i.host}.local. Dort meldest du dich einmal neu an. Der Name „${i.name}“ bleibt.`, 'Ändern', async () => {
+    confirmSheet('Adresse ändern', `Die Eltern-App ist dann unter ${host}.local erreichbar, nicht mehr unter ${i.host}.local. Dort meldest du dich einmal neu an. Der Name „${i.name}“ bleibt.`, 'Ändern', async () => {
       toast('Wird geändert …')
       const r = await api('/api/adresse', { method: 'POST', body: { adresse: host } })
       if (!r.ok) return toast(errText(r), 'info')
@@ -2445,13 +2550,13 @@ async function systemUpdateCard(box) {
     fehler: note('Das hat nicht geklappt. Woran es lag, steht in der Ausgabe. Du kannst es einfach noch einmal versuchen.', true),
     fehlt: note('Dafür braucht die Box erst die neueste ZePoBox-Version.'),
   }
-  box.innerHTML = card('Betriebssystem', `<p class="help">Aktualisiert die Pakete des Systems (apt). Dauert auf älteren Raspberry Pis bis zu 30 Minuten; die Box läuft dabei weiter. Danach neu starten.</p>
+  box.innerHTML = card('Betriebssystem', `<p class="help">Sicherheits-Updates für das System der Box. Dauert bis zu 30 Minuten, die Box läuft weiter. Danach neu starten.</p>
     ${text[s.zustand] || ''}
     ${s.ausgabe.length ? `<pre class="log-box" id="sys-log">${esc(s.ausgabe.join('\n'))}</pre>` : ''}
     <div class="btns">${s.zustand === 'fertig' ? `<button class="btn primary" id="sys-reboot">${icon('sync', 18)}Box neu starten</button>` : ''}<button class="btn" id="sys-go" ${busy || s.zustand === 'fehlt' ? 'disabled' : ''}>${icon('download', 18)}${busy ? 'Läuft …' : 'Betriebssystem aktualisieren'}</button></div>`)
   const log = $('#sys-log', box)
   if (log) log.scrollTop = log.scrollHeight
-  $('#sys-reboot', box)?.addEventListener('click', () => confirmSheet('Neu starten', 'Die Box jetzt neu starten?', 'Neu starten', () => api('/api/control', { method: 'POST', body: { action: 'reboot' } }), false))
+  $('#sys-reboot', box)?.addEventListener('click', () => confirmSheet('Neu starten', 'Die Box jetzt neu starten?', 'Neu starten', () => control({ action: 'reboot' }, 'Die Box startet neu …', 'info'), false))
   $('#sys-go', box).onclick = () =>
     confirmSheet('Betriebssystem aktualisieren', 'Das dauert einige Minuten. Bitte die Box solange nicht vom Strom trennen.', 'Aktualisieren', async () => {
       const r = await api('/api/system-update', { method: 'POST' })
@@ -2470,7 +2575,7 @@ async function pageUpdates(main) {
 const KANAL = {
   stabil: ['Stabil', 'ok', 'Die geprüfte Version für den Alltag.'],
   dev: ['Entwicklung', 'warn', 'Der allerneueste Stand. Kann Fehler haben.'],
-  tag: ['Letzter Tag', 'warn', 'Ein festgehaltener Entwicklungsstand mit Namen.'],
+  tag: ['Fester Entwicklungsstand', 'warn', 'Ein festgehaltener Entwicklungsstand mit Namen.'],
 }
 // Die Box des Entwicklers testet sich gerade selbst (docs/poweruser-konzept.md): Das Update führt zurück
 function testmodusCard(main, u) {
@@ -2524,15 +2629,32 @@ async function zepoboxUpdateCard(main) {
         <small>${esc(versionText(v.name ? v.version : '', v.datum).replace(/^ · /, ''))}<br>${info}${own}${broken ? ' <b>Lief auf dieser Box nicht.</b>' : ''}</small></span>
       <button class="btn sm${news && !broken ? ' primary' : ''}" data-kanal="${id}">${same ? 'Neu installieren' : older ? 'Installieren (älter)' : news ? 'Aktualisieren' : 'Installieren'}</button></div>`
   }
-  main.innerHTML = card('ZePoBox', `${kv([['Installiert', `${KANAL[from.kanal][0]}${from.name ? ` ${from.name}` : ''} · ${versionText(u.installed, u.installed_date)}`]])}
-    ${!u.reachable ? note(u.blocked_until ? `GitHub nimmt gerade keine weiteren Anfragen aus deinem Heimnetz an (höchstens 60 in der Stunde). Ab ${new Date(u.blocked_until * 1000).toLocaleTimeString('de-DE', { timeStyle: 'short' })} Uhr geht es wieder.` : 'GitHub ist gerade nicht erreichbar. Ist die Box online?', true) : !u.latest ? note(`Unter „${ownName}“ gibt es noch keine Version.`) : u.broken ? note('Die neueste Version lief auf deiner Box nicht. Sie ist von selbst zur vorigen zurückgekehrt. Am besten auf die nächste Version warten.', true) : u.available ? note(`Neue Version unter „${ownName}“ verfügbar.`) : note('Die Box ist auf dem neuesten Stand.')}
+  // Oben ein Satz und höchstens ein Knopf, alles andere zugeklappt
+  const own = u.channels.find((x) => x.kanal === u.channel)
+  const older = own && Date.parse(own.datum) < Date.parse(u.installed_date)
+  const fresh = u.reachable && u.latest && u.available && !u.broken && own && !older
+  const name = [KANAL[from.kanal][0], from.name && from.name !== KANAL[from.kanal][0] ? from.name : ''].filter(Boolean).join(' ')
+  const answer = !u.reachable
+    ? note(u.blocked_until ? `GitHub nimmt gerade keine weiteren Anfragen aus deinem Heimnetz an (höchstens 60 in der Stunde). Ab ${new Date(u.blocked_until * 1000).toLocaleTimeString('de-DE', { timeStyle: 'short' })} Uhr geht es wieder.` : 'GitHub ist gerade nicht erreichbar. Ist die Box online?', true)
+    : !u.latest
+      ? note(`Unter „${ownName}“ gibt es noch keine Version.`)
+      : u.broken
+        ? note('Die neueste Version lief auf deiner Box nicht. Sie ist von selbst zur vorigen zurückgekehrt. Am besten auf die nächste Version warten.', true)
+        : fresh
+          ? `<div class="btns"><button class="btn primary" data-kanal-go="${u.channel}">${icon('download', 18)}Aktualisieren</button></div><p class="help">Dauert 5 bis 15 Minuten. Bitte nicht ausschalten.</p>`
+          : ''
+  const title = fresh ? `Neue Version${tagOf(own.datum) ? ` vom ${tagOf(own.datum)}` : ''}` : u.reachable && u.latest && !u.broken ? 'Deine Box ist aktuell.' : 'ZePoBox'
+  main.innerHTML = card(title, `${answer}
+    <details class="fold" data-fold="versionen" ${moreOpen.has('versionen') ? 'open' : ''}><summary>Andere Versionen</summary>
+    ${kv([['Installiert', `${name} · ${versionText(u.installed, u.installed_date)}`]])}
     ${u.reachable ? `<div class="rows">${(u.only_stable ? ['stabil'] : ['stabil', 'dev', 'tag']).map(row).join('')}</div>` : ''}
     ${u.only_stable ? '<p class="help">Diese Box nimmt nur stabile Versionen. Das wurde beim Bau ihrer SD-Karte so festgelegt.</p>' : ''}
-    <div class="btns"><button class="btn" id="chk">Nochmal prüfen</button></div>`)
+    <div class="btns"><button class="btn" id="chk">Nochmal prüfen</button></div></details>`)
+  wireFolds(main)
   $('#chk').onclick = () => zepoboxUpdateCard(main)
-  for (const b of $$('[data-kanal]', main))
+  for (const b of $$('[data-kanal], [data-kanal-go]', main))
     b.onclick = () => {
-      const id = b.dataset.kanal
+      const id = b.dataset.kanal || b.dataset.kanalGo
       const v = u.channels.find((x) => x.kanal === id)
       const [label] = KANAL[id]
       const text = [
@@ -2547,12 +2669,12 @@ async function zepoboxUpdateCard(main) {
 async function pageBackup(main) {
   main.innerHTML = `${card('Sichern', `<p class="help">Eine Datei mit allen Einträgen, den Einstellungen und wo jedes Hörspiel weiterläuft. Ohne Passwort und ohne Spotify-Schlüssel.</p>
       <div class="btns"><a class="btn primary" href="/api/backup" download>${icon('download', 18)}Backup herunterladen</a></div>`)}
-    ${card('Für eine MuPiBox', `<p class="help">Dasselbe als Datei, die eine MuPiBox versteht (dort: Einstellungen › Backup). War diese Box früher eine MuPiBox, steht auch wieder darin, was es hier nicht gibt, z. B. NAS und TIDAL.</p>
-      <p class="help">In dieser Datei stehen wie auf der MuPiBox auch Zugangsdaten (Spotify). Bitte sicher aufheben. Danach an der MuPiBox kurz Passwort und Ton-Ausgabe ansehen.</p>
-      <div class="btns" id="mb-btns"><a class="btn" href="/api/backup/mupibox" download>${icon('download', 18)}Backup für die MuPiBox</a></div>`)}
     ${card('Zurückholen', `<p class="help">Ersetzt Einträge und Einstellungen der Box durch die aus dem Backup: von einer ZePoBox (.json) oder von einer MuPiBox (.zip, dort reicht das Backup der Einstellungen). Name und Passwort dieser Box bleiben.</p>
       <div class="field"><input class="input" type="file" id="file" accept="application/json,.json,application/zip,.zip"></div>
-      <div class="btns"><button class="btn danger" id="restore">Backup einspielen</button></div><div id="restore-out"></div>`)}
+      <div class="btns"><button class="btn danger" id="restore">Backup einspielen und Einträge ersetzen</button></div><div id="restore-out"></div>`)}
+    ${card('', `<details class="fold"><summary>Backup für eine MuPiBox</summary><p class="help">Dasselbe als Datei, die eine MuPiBox versteht (dort: Einstellungen › Backup). War diese Box früher eine MuPiBox, steht auch wieder darin, was es hier nicht gibt, z. B. NAS und TIDAL.</p>
+      <p class="help">In dieser Datei stehen wie auf der MuPiBox auch Zugangsdaten (Spotify). Bitte sicher aufheben. Danach an der MuPiBox kurz Passwort und Ton-Ausgabe ansehen.</p>
+      <div class="btns" id="mb-btns"><a class="btn" href="/api/backup/mupibox" download>${icon('download', 18)}Backup für die MuPiBox</a></div></details>`)}
     ${card('Zurücksetzen', `<p class="help">Spotify, WLAN, Name, Passwort und Spielzeit bleiben, wie sie sind. Am besten vorher ein Backup herunterladen.</p>
       <div class="btns"><button class="btn danger" data-reset="settings">Einstellungen zurücksetzen</button><button class="btn danger" data-reset="library">Bibliothek leeren</button></div>`)}`
   // („Anmeldung verlangen“ ist aus: ohne Anmeldung gibt es die Zugangsdaten nicht)
@@ -2561,7 +2683,7 @@ async function pageBackup(main) {
     if (btns && r.ok && !r.body.devices.some((d) => d.current)) btns.outerHTML = note('Dieses Backup gibt es nur nach einer Anmeldung: am Display den QR-Code zeigen und mit dem Handy öffnen.', true)
   })
   const RESET = {
-    settings: ['Einstellungen zurücksetzen', 'Aussehen, Display, Suche, Lautstärke, Sprachausgabe und Ausschaltzeiten auf den Stand ab Werk?', 'Zurücksetzen', 'Einstellungen zurückgesetzt'],
+    settings: ['Einstellungen zurücksetzen', 'Farben, Display, Suche, Lautstärke, Ansagen und Ausschaltzeiten auf den Stand ab Werk?', 'Zurücksetzen', 'Einstellungen zurückgesetzt'],
     library: ['Bibliothek leeren', 'Alle Einträge von der Box nehmen? Das lässt sich nur mit einem Backup zurückholen. Automatisch von Spotify geholte Einträge und Künstler-Abos kommen erst über Spotify › „Zurückholen“ wieder.', 'Alles löschen', 'Bibliothek geleert'],
   }
   for (const b of $$('[data-reset]', main))
@@ -2611,12 +2733,14 @@ async function pageBackup(main) {
 
 /* ---------- Zustand & Fehlerberichte (Diagnose) ---------- */
 
-const DIAG_KURZ = 'Wenn etwas hakt (z. B. Spotify hört auf), merkt sich die Box, was davor passiert ist – nur als Fehler-Nummern und Messwerte, ohne Namen, ohne Hörinhalte, ohne Uhrzeit. Einmal am Tag kann sie das verschlüsselt an die Entwickler der ZePoBox senden, damit die Box besser wird.'
+const DIAG_KURZ = 'Darf die Box anonyme Fehlerberichte senden? Ohne Namen, ohne Gehörtes.'
+// (beide Antworten gleich gestaltet: Die Frage soll zu keiner drängen)
+const DIAG_FRAGE = '<div class="btns even"><button class="btn" data-diag="1">Ja</button><button class="btn" data-diag="0">Nein</button></div>'
 const DIAG_DETAIL = `
   <h2>Was wird gesendet?</h2>
-  <p class="help">Einmal am Tag die Diagnose-Datei des Vortags, verschlüsselt. Lesen kann sie nur, wer den privaten Schlüssel der Entwickler hat.</p>
+  <p class="help">Geht etwas nicht (z. B. Spotify hört auf), merkt sich die Box, was davor passiert ist. Einmal am Tag sendet sie das verschlüsselt an die Entwickler der ZePoBox, damit die Box besser wird: die Diagnose-Datei des Vortags. Lesen kann sie nur, wer den privaten Schlüssel der Entwickler hat.</p>
   <p class="help"><b>Enthalten:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“), die Abläufe davor in Millisekunden seit dem Start, gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung), Bildmodus des Displays, Bauart des WLAN-Empfängers, welcher Dienst nicht antwortete (nie, wonach gesucht wurde), die Art des Gespielten (z. B. „Spotify-Album“, „Podcast“), Programmversion und Gerätetyp.</p>
-  <p class="help"><b>Nie enthalten:</b> Titel, Sender, Podcasts, Kacheln, Suchbegriffe, Namen (auch nicht der Box), WLAN-Name, Adressen, Uhrzeiten, Datum, Spielzeit-Regeln, Lautstärke, Protokolle. Es gibt keine Kennung der Box und keine Seriennummer.</p>
+  <p class="help"><b>Nie enthalten:</b> Titel, Sender, Podcasts, Einträge, Suchbegriffe, Namen (auch nicht der Box), WLAN-Name, Adressen, Uhrzeiten, Datum, Spielzeit-Regeln, Lautstärke, Protokolle. Es gibt keine Kennung der Box und keine Seriennummer.</p>
   <p class="help">Die Box nimmt über diesen Weg nichts an – keine Befehle, keinen Fernzugang. Ausschalten löscht noch nicht gesendete Berichte sofort.</p>
   <p class="help">Die Datei kannst du jederzeit selbst herunterladen und ansehen: genau so (unverschlüsselt) wird sie gesendet.</p>`
 const AMPEL = ['gruen', 'gelb', 'rot', 'grau']
@@ -2642,7 +2766,7 @@ function openProblemSheet() {
   openSheet(
     `<h2>Problem jetzt melden</h2>
     <p class="help tight">Die Box sendet die Diagnose von gestern und heute <b>einmal</b> verschlüsselt an die Entwickler der ZePoBox – auch wenn „Fehlerberichte senden“ aus ist. Die Einstellung bleibt, wie sie ist. Am besten gleich melden, solange das Problem frisch ist.</p>
-    <p class="help tight"><b>Wo hakt es?</b></p>
+    <p class="help tight"><b>Was geht nicht?</b></p>
     <div class="opts" role="listbox" id="p-liste">${liste()}</div>
     <div class="btns"><button class="btn primary" id="p-senden" disabled>${icon('share', 18)}Jetzt senden</button><button class="btn" id="p-abbr">Abbrechen</button></div>`,
     (sheet, close) => {
@@ -2708,9 +2832,9 @@ async function pageDiagnose(main) {
   main.innerHTML = `
     ${melden}
     ${card('Zustand der Box', `${ampel || '<p class="help">Noch keine Messung. Gleich nochmal ansehen.</p>'}<p class="help" id="off-state"></p>`)}
-    ${card('Was zuletzt gehakt hat', `${befunde}<small class="help">Die Box merkt sich 7 Tage. Bei Problemen hilft die Diagnose-Datei bei der Fehlersuche – sie enthält nichts Persönliches.</small>`)}
+    ${card('Letzte Probleme', `${befunde}<small class="help">Die Box merkt sich 7 Tage. Bei Problemen hilft die Diagnose-Datei bei der Fehlersuche – sie enthält nichts Persönliches.</small>`)}
     ${card('Anonyme Fehlerberichte', `<p class="help">${DIAG_KURZ}</p>
-      ${d.gefragt ? `${toggleRow('senden', 'Fehlerberichte senden', d.senden)}${status}` : `<div class="btns"><button class="btn primary" data-diag="1">Ja, senden</button><button class="btn" data-diag="0">Nein</button></div>`}
+      ${d.gefragt ? `${toggleRow('senden', 'Fehlerberichte senden', d.senden)}${status}` : DIAG_FRAGE}
       <div class="btns"><button class="btn" id="diag-info">${icon('info', 18)}Was wird gesendet?</button>
       <a class="btn" href="/api/diagnose/datei" download>${icon('download', 18)}Diagnose-Datei herunterladen</a></div>`)}`
   api('/api/offline').then((r) => {
@@ -2738,7 +2862,10 @@ async function pageDiagnose(main) {
   $('[data-toggle="senden"]', main)?.addEventListener('change', (e) => setzen(e.target.checked))
   for (const b of $$('[data-diag]', main)) b.onclick = () => setzen(b.dataset.diag === '1')
   $('#diag-melden', main)?.addEventListener('click', openProblemSheet)
-  $('#diag-info').onclick = () => openSheet(`${DIAG_DETAIL}<div class="btns"><button class="btn primary" id="diag-ok">Verstanden</button></div>`, (sheet, close) => ($('#diag-ok', sheet).onclick = close))
+  $('#diag-info').onclick = openDiagInfo
+}
+function openDiagInfo() {
+  openSheet(`${DIAG_DETAIL}<div class="btns"><button class="btn primary" id="diag-ok">Verstanden</button></div>`, (sheet, close) => ($('#diag-ok', sheet).onclick = close))
 }
 
 

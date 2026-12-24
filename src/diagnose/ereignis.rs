@@ -88,7 +88,7 @@ impl Quelle {
     }
 }
 
-/// Wo es hakt, wenn die Eltern ein Problem melden (Auswahl auf der Eltern-Seite, kein freier Text)
+/// Wo es hakt, wenn die Eltern ein Problem melden (Auswahl in der Eltern-App, kein freier Text)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Bereich {
@@ -185,7 +185,7 @@ pub enum Neustart {
     KeineAntwort,
     /// Antwortet gar nicht mehr oder ein Titel steht mitten im Lied
     Haengt,
-    /// „Spotify neu starten“ auf der Eltern-Seite
+    /// „Spotify neu starten“ in der Eltern-App
     Eltern,
 }
 
@@ -390,7 +390,7 @@ pub enum DienstFehlerArt {
     Antwort,
 }
 
-/// Wo auf der Eltern-Seite ein Programmfehler war (`Server`: in der Box)
+/// Wo in der Eltern-App ein Programmfehler war (`Server`: in der Box)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stelle {
@@ -571,7 +571,7 @@ pub enum Ereignis {
     },
     /// Der Ton einer Ansage ließ sich nicht abspielen
     AnsageStumm,
-    /// Programmfehler auf der Eltern-Seite (Datei und Zeile)
+    /// Programmfehler in der Eltern-App (Datei und Zeile)
     SeiteFehler {
         stelle: Stelle,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -640,7 +640,7 @@ pub enum Test {
     Einstellungen,
     ElternCode,
     Toben,
-    // Wiedergabe, bedient von der Eltern-Seite
+    // Wiedergabe, bedient von der Eltern-App
     /// Lässt sich der Ton am Ausgang hier überhaupt messen?
     TonMessbar,
     /// Nach Pause und Stopp wieder zu hören, in jeder Reihenfolge der Quellen
@@ -656,7 +656,7 @@ pub enum Test {
     SchnellerWechsel,
     BeideZugleich,
     Dauerlauf,
-    // Eltern-Seite
+    // Eltern-App
     SeitenLesen,
     OhneAnmeldung,
     OhneSchutz,

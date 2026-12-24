@@ -1,5 +1,5 @@
 //! Poweruser-Modus einschalten (tools/poweruser.ps1). Ohne eine Freigabe, die mit dem Schlüssel des Entwicklers
-//! unterschrieben ist, passiert hier nichts; auf der Eltern-Seite gibt es dafür keinen Knopf.
+//! unterschrieben ist, passiert hier nichts; in der Eltern-App gibt es dafür keinen Knopf.
 
 use super::*;
 use crate::entwickler::{self, Freigabe};

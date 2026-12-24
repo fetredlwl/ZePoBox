@@ -32,7 +32,7 @@ export struct TrackRow {
 }
 
 // Farben und Bilder des Themes (--km-* aus themes/<id>.css des Forks). Ab Werk „Sonnenhof“; die Box setzt sie
-// beim Start und beim Wechsel in der Eltern-Seite (src/themes.rs).
+// beim Start und beim Wechsel in der Eltern-App (src/themes.rs).
 export global T {
     in-out property <color> night: #BFE3E6;
     in-out property <color> night-2: #FFFFFF;
@@ -78,7 +78,7 @@ export global T {
     in-out property <image> mascot-sleeping: @image-url("assets/sonnenhof/maskottchen.svg");
 }
 
-// Aussehen und Bedienung, wie die Eltern es eingestellt haben (Eltern-Seite › Ansicht, Bedienung, Texte)
+// Aussehen und Bedienung, wie die Eltern es eingestellt haben (Eltern-App › Ansicht, Bedienung, Texte)
 export global Opt {
     in-out property <string> theme;
     in-out property <bool> light;
@@ -96,7 +96,7 @@ export global Opt {
     in-out property <color> panel-btn-ink;
     in-out property <duration> list-hold: 2.5s;
     in-out property <duration> settings-hold: 3s;
-    in-out property <string> parents-title: "Eltern-Seite";
+    in-out property <string> parents-title: "Eltern-App";
     in-out property <string> parents-hint;
     in-out property <string> parents-before;
     in-out property <string> parents-after;
@@ -1846,7 +1846,7 @@ export component AppWindow inherits Window {
     in property <bool> goodbye;
     // „Tschüss!“ beim Neustart: „Bis gleich!“
     in property <bool> goodbye-reboot;
-    // Name der Box (aus dem Assistenten bzw. von der Eltern-Seite)
+    // Name der Box (aus dem Assistenten bzw. von der Eltern-App)
     in property <string> box-name: "ZePoBox";
     // Das Update läuft: Hinweis über allem, bis die Box neu startet
     in property <bool> updating;
@@ -3265,7 +3265,7 @@ export component AppWindow inherits Window {
             { icon: DIcons.wifi, name: "WLAN" },
             { icon: DIcons.bluetooth, name: "Bluetooth" },
             { icon: DIcons.power, name: "Neustart / Ausschalten" },
-            { icon: DIcons.parents, name: "Eltern-Seite" },
+            { icon: DIcons.parents, name: "Eltern-App" },
         ]: Rectangle {
             property <length> half: parent.width / 2;
             width: Math.min(320px, self.half - 40px);
@@ -3571,7 +3571,7 @@ export component AppWindow inherits Window {
                 }
                 DField {
                     text: root.form-password;
-                    placeholder: root.form-secured ? "WLAN-Passwort" : "offenes Netz – kein Passwort";
+                    placeholder: root.form-secured ? "WLAN-Passwort" : "offenes WLAN – kein Passwort";
                     focused: root.form-focus == 1;
                     tapped => {
                         root.form-focus = 1;
@@ -4175,7 +4175,7 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // 5 · Fertig, mit dem Weg zur Eltern-Seite (ohne Adressen: die braucht niemand)
+            // 5 · Fertig, mit dem Weg zur Eltern-App (ohne Adressen: die braucht niemand)
             if root.setup-step == 5: VerticalLayout {
                 padding: 32px;
                 padding-bottom: 28px;
@@ -4206,7 +4206,7 @@ export component AppWindow inherits Window {
                         spacing: 6px;
                         for line[i] in [
                             "3 Sekunden auf das WLAN-Zeichen oben drücken",
-                            "„Eltern-Seite“ antippen",
+                            "„Eltern-App“ antippen",
                             "Den Code mit der Handy-Kamera scannen",
                         ]: HorizontalLayout {
                             spacing: 12px;
@@ -4322,7 +4322,7 @@ export component AppWindow inherits Window {
                 }
             }
             Text {
-                text: "So heißt die Box in der Spotify-App und auf der Eltern-Seite.";
+                text: "So heißt die Box in der Spotify-App und in der Eltern-App.";
                 color: D.muted;
                 font-size: 15px;
                 wrap: word-wrap;

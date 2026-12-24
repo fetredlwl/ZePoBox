@@ -11,12 +11,12 @@ Raspberry Pi Zero 2 W (oder einem vergleichbaren „Zero“-Board) läuft.
 
 **Stand:** Stufe 1 und 2 fertig zum Testen auf der Box. Spielt Spotify, Podcasts, ARD Sounds und Radio;
 Spielzeit (Tageslimits, Ruhezeiten, Sperrbildschirm), Schlaftimer, automatisches Ausschalten, Hörschutz; Einstellungen am Display (WLAN, Bluetooth, Kopfhörer) und die
-Eltern-Seite im Aussehen der MuPiBox-App (mit Suche nach Podcasts, ARD-Sendungen und Radiosendern, dem Hör-Verlauf und 19 Themes für das Display); Home Assistant über die Integration „MuPiBox“ (gleiche Schnittstelle wie der Fork). Details: [docs/funktionsliste.md](docs/funktionsliste.md); was gegenüber der MuPiBox noch fehlt: [docs/fehlt-gegenueber-mupibox.md](docs/fehlt-gegenueber-mupibox.md).
+Eltern-App im Aussehen der MuPiBox-App (mit Suche nach Podcasts, ARD-Sendungen und Radiosendern, dem Hör-Verlauf und 19 Themes für das Display); Home Assistant über die Integration „MuPiBox“ (gleiche Schnittstelle wie der Fork). Details: [docs/funktionsliste.md](docs/funktionsliste.md); was gegenüber der MuPiBox noch fehlt: [docs/fehlt-gegenueber-mupibox.md](docs/fehlt-gegenueber-mupibox.md).
 
 ## Ausprobieren
 
 **Am PC** (mit [Rust](https://rustup.rs)): `cargo run` öffnet die Oberfläche im Fenster, mit erfundenen Beispielen
-und Ersatz-Abspielern (kein Ton); die Eltern-Seite läuft auf http://localhost:8080 (der Anmelde-Link steht im
+und Ersatz-Abspielern (kein Ton); die Eltern-App läuft auf http://localhost:8080 (der Anmelde-Link steht im
 Protokoll). `cargo run -- --screenshots bilder` zeichnet alle Seiten als PNG.
 
 **Auf einem Raspberry Pi**, z. B. auf einer zweiten SD-Karte: Schritt für Schritt in

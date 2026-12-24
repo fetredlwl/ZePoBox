@@ -177,7 +177,7 @@ pub fn parse_devices(text: &str, usb: impl Fn(&str) -> bool) -> Vec<Device> {
     list
 }
 
-/// Eingebautes WLAN aus (Eltern-Seite › WLAN, wie „Enable/Disable OnBoard Wifi“ der MuPiBox): Welche
+/// Eingebautes WLAN aus (Eltern-App › WLAN, wie „Enable/Disable OnBoard Wifi“ der MuPiBox): Welche
 /// Empfänger NetworkManager ab- (false) oder wieder anmelden (true) soll. Anders als die MuPiBox nur, solange
 /// ein USB-Stick steckt: Fehlt er, bleibt das eingebaute WLAN an, sonst wäre die Box ohne Netz.
 pub fn onboard_plan(devices: &[Device], off: bool) -> Vec<(String, bool)> {
@@ -493,7 +493,7 @@ impl Net {
         true
     }
 
-    /// Gibt es einen eingebauten Empfänger und einen USB-Stick? (die Eltern-Seite zeigt den Schalter nur dann)
+    /// Gibt es einen eingebauten Empfänger und einen USB-Stick? (die Eltern-App zeigt den Schalter nur dann)
     pub async fn onboard_info(&self) -> (bool, bool) {
         if self.simulated {
             return (true, true);

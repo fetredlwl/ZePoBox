@@ -3,12 +3,12 @@
 //! MuPiBox Classic – ohne Änderung an der Integration.
 //!
 //! - Eigener HTTPS-Port 8443 (TLS 1.2+), nur aus dem Heimnetz. Aus, solange die Eltern ihn nicht einschalten.
-//! - Vertrauen: Home Assistant prüft den Fingerabdruck des Server-Schlüssels (`tls.rs`), den die Eltern-Seite zum
+//! - Vertrauen: Home Assistant prüft den Fingerabdruck des Server-Schlüssels (`tls.rs`), den die Eltern-App zum
 //!   Kopieren zeigt, und holt sich danach die CA der Box.
-//! - Koppeln: auf der Eltern-Seite 60 s erlauben → Home Assistant fragt an (`/pair/start`) → das Display zeigt die
+//! - Koppeln: in der Eltern-App 60 s erlauben → Home Assistant fragt an (`/pair/start`) → das Display zeigt die
 //!   gewünschten Rechte (Nachrichten, Ausschalten nur nach „Alles erlauben“) und dann einen sechsstelligen Code →
 //!   Home Assistant schickt ihn (`/pair/confirm`) und bekommt ein Token. Der Code steht nie in einer Antwort und nie
-//!   im Protokoll; das Token wird nur als SHA-256 gespeichert und kann auf der Eltern-Seite entzogen werden.
+//!   im Protokoll; das Token wird nur als SHA-256 gespeichert und kann in der Eltern-App entzogen werden.
 //! - Bekannt gemacht über mDNS (`_mupibox._tcp`, avahi-publish), damit Home Assistant die Box von selbst findet.
 
 pub mod api;
@@ -207,7 +207,7 @@ pub async fn local_ips() -> Vec<Ipv4Addr> {
 }
 
 impl Ha {
-    /// Bild vom Display (für Home Assistant und die Eltern-Seite), höchstens alle 2 s ein neues.
+    /// Bild vom Display (für Home Assistant und die Eltern-App), höchstens alle 2 s ein neues.
     /// Err(true): es zeigt gerade etwas Geheimes, Err(false): ging nicht
     pub async fn picture(&self) -> Result<Arc<Vec<u8>>, bool> {
         let mut last = self.shot.lock().await;
@@ -285,7 +285,7 @@ impl Ha {
         }
     }
 
-    /// Ein- oder ausschalten (Eltern-Seite); true: hört jetzt zu
+    /// Ein- oder ausschalten (Eltern-App); true: hört jetzt zu
     pub async fn set_enabled(self: &Arc<Self>, on: bool) -> anyhow::Result<bool> {
         write_atomic(&self.dir.join("settings.json"), &serde_json::to_vec(&Settings { enabled: on })?)?;
         self.enabled.store(on, Ordering::Relaxed);
@@ -357,7 +357,7 @@ impl Ha {
         self.clients().into_iter().find(|c| same(&c.token_sha256, &hash))
     }
 
-    /// Kopplung entfernen (Eltern-Seite oder Home Assistant selbst); false: gab es nicht
+    /// Kopplung entfernen (Eltern-App oder Home Assistant selbst); false: gab es nicht
     pub fn remove_client(&self, client_id: &str) -> std::io::Result<bool> {
         let known = self.clients().iter().any(|c| c.client_id == client_id);
         if known {
@@ -368,7 +368,7 @@ impl Ha {
 
     // ---------- Koppeln ----------
 
-    /// „Koppeln erlauben“ auf der Eltern-Seite: 60 s offen
+    /// „Koppeln erlauben“ in der Eltern-App: 60 s offen
     pub fn open_window(&self) -> Result<u64, &'static str> {
         let mut p = self.pairing.lock().map_err(|_| "busy")?;
         if p.pending_alive().is_some() {
@@ -381,7 +381,7 @@ impl Ha {
         Ok(WINDOW.as_secs())
     }
 
-    /// Beenden (Eltern-Seite oder „Abbrechen“ am Display)
+    /// Beenden (Eltern-App oder „Abbrechen“ am Display)
     pub fn end_pairing(&self) {
         if let Ok(mut p) = self.pairing.lock() {
             if p.window_until.is_some() || p.pending.is_some() {

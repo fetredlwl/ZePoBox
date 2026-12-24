@@ -509,7 +509,7 @@ async fn kacheln_der_einstellungen() {
     p.app.on_command(Command::SettingsTile(1)).await;
     assert!(p.app.screen == Screen::Bluetooth);
     bis(&mut p, "Bluetooth-Stand", |a| a.settings.bt.paired.len() == 1).await;
-    // Eltern-Seite: Der Code gilt, solange er zu sehen ist
+    // Eltern-App: Der Code gilt, solange er zu sehen ist
     p.app.settings.net.ip = "192.0.2.7".into();
     p.app.on_command(Command::SettingsTile(3)).await;
     assert_eq!(p.app.auth.magic_code().len(), 6);

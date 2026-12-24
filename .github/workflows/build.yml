@@ -142,7 +142,7 @@ jobs:
       - name: "Übersicht: Hat jede Funktion einen Test oder einen Grund? (docs/funktionsliste.md)"
         run: node tests/uebersicht.mjs
 
-      - name: Skripte prüfen (Eltern-Seite, Browser-Test, Shell)
+      - name: Skripte prüfen (Eltern-App, Browser-Test, Shell)
         run: |
           for f in web/*.js tests/*.mjs tests/e2e/*.mjs; do node --check "$f"; done
           for f in packaging/*.sh tests/*.sh; do bash -n "$f"; done
@@ -165,7 +165,7 @@ jobs:
 
       - name: Bauen
         id: bauen
-        # (das Datum des Commits kommt ins Programm; die Eltern-Seite zeigt es neben der Version)
+        # (das Datum des Commits kommt ins Programm; die Eltern-App zeigt es neben der Version)
         run: |
           export ZEPOBOX_STAND=$(TZ=UTC0 git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)
           echo "Stand: ${ZEPOBOX_STAND}"
@@ -175,7 +175,7 @@ jobs:
       - name: Display-Prüfung (Bilder aller Seiten)
         run: ./target/release/zepobox --screenshots screenshots
 
-      - name: Eltern-Seite im Browser prüfen (Box ohne Display, erfundene Daten)
+      - name: Eltern-App im Browser prüfen (Box ohne Display, erfundene Daten)
         # (Testkonzept Ebene 4: jede Seite, die wichtigsten Abläufe, Schutz der Schnittstellen)
         run: |
           set -euo pipefail
@@ -442,7 +442,7 @@ jobs:
       contents: write
     timeout-minutes: 60
     env:
-      # (stabil: Diese Karte holt sich nie etwas anderes; dev: auf der Eltern-Seite stehen alle Kanäle zur Wahl)
+      # (stabil: Diese Karte holt sich nie etwas anderes; dev: in der Eltern-App stehen alle Kanäle zur Wahl)
       KANAELE: ${{ needs.box.outputs.art == 'stabil' && 'nur-stabil' || '' }}
       BILD: ${{ needs.box.outputs.art == 'stabil' && 'zepobox-sd-karte-nur-stabil.img' || 'zepobox-sd-karte.img' }}
       VERSION: ${{ needs.box.outputs.name || 'dev' }}

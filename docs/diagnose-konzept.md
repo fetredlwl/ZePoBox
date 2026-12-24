@@ -53,7 +53,7 @@ verlässt Protokolltext die Box nie. Die Diagnose misst **zusätzlich** an dense
         ▼
  Diagnose-Datei (/var/lib/zepobox/diagnose/*.jsonl, max. 7 Tage, max. 2 MB)
         │
-        ├──► Eltern-Seite „Zustand“ (Ampel, Klartext, Herunterladen)
+        ├──► Eltern-App „Zustand“ (Ampel, Klartext, Herunterladen)
         ├──► Home Assistant (Sensoren, nur im Heimnetz)
         └──► Auswerte-Werkzeug (am PC): Bericht, Ursachen, Testfälle
 ```
@@ -83,7 +83,7 @@ Beispiele für Ereignisse (Auswahl, vollständige Liste im Code):
 | WLAN | `WLAN_VERBINDEN` (Ergebnis: ok / Passwort / nicht gefunden / Adresse / kein Empfänger / gesperrt / Zeit), `WPS` (Ergebnis) |
 | Dienste | `DIENST_FEHLER` (welcher Dienst: Spotify, Google-Stimme, Apple, ARD, Radio-Verzeichnis, Podcast, Cover-Suche, GitHub; Art: kein Netz / Zeit / Status + Nummer / Antwort) – nie, wonach gefragt wurde |
 | Ansagen | `ANSAGE_STUMM` (der Ton ließ sich nicht abspielen) |
-| Eltern-Seite | `SEITE_FEHLER` (Datei aus fester Liste, Zeile) – nie die Meldung selbst |
+| Eltern-App | `SEITE_FEHLER` (Datei aus fester Liste, Zeile) – nie die Meldung selbst |
 | Wartung | `UPDATE_GESTARTET`, `UPDATE_ERGEBNIS` (ok / laden / einspielen / zurück zur vorigen Version) |
 
 **Nicht erfasst:** Uhrzeiten, Datum, Titel, Kachel-Nummer, Lautstärke, Spielzeit-Regeln, wer bedient hat.
@@ -268,7 +268,7 @@ gespeichert. Ausgewertete Berichte liegen danach 90 Tage in `$HOME\.zepobox-diag
 ### 6.2 Ablauf bei einem Problem
 
 ```
- Box hakt ─► Eltern-Seite „Zustand“ zeigt Befund ─► Diagnose-Datei herunterladen
+ Box hakt ─► Eltern-App „Zustand“ zeigt Befund ─► Diagnose-Datei herunterladen
      ▲                                                        │
      │                                                        ▼
  Update mit Fix ◄── Testfall + Fix im Code ◄── Auswertung (Werkzeug, gern mit KI)
@@ -304,13 +304,13 @@ mehr bei `info`.
 
 | Weg | Wer sieht es | Wann |
 |---|---|---|
-| **Eltern-Seite „Zustand“** | Eltern, im Heimnetz | sofort: Ampel je Baustein, Befunde der letzten 7 Tage im Klartext mit **einem Satz und einem Knopf, der hilft** („Die Box bekommt zu wenig Strom. Bitte ein Netzteil mit mind. 2,5 A verwenden.“), Selbsttest, Knopf „Diagnose-Datei herunterladen“ |
+| **Eltern-App „Zustand“** | Eltern, im Heimnetz | sofort: Ampel je Baustein, Befunde der letzten 7 Tage im Klartext mit **einem Satz und einem Knopf, der hilft** („Die Box bekommt zu wenig Strom. Bitte ein Netzteil mit mind. 2,5 A verwenden.“), Selbsttest, Knopf „Diagnose-Datei herunterladen“ |
 | **Home Assistant** | du, im Heimnetz | Sensoren über `/api/ha/v1`: `zustand`, `befunde_heute`, letzter Befund + Ursache, Temperatur, Unterspannung. Neues Recht `diagnose:lesen`. So siehst du alle eigenen Boxen auf einen Blick und kannst Benachrichtigungen bauen. |
 | **Datei weitergeben** | wem die Eltern sie schicken | Eltern laden sie herunter und schicken sie selbst. Die Box sendet nichts. |
-| **Problem jetzt melden** | nur du | Knopf auf der Eltern-Seite (Zustand & Fehlerberichte), wenn gerade etwas hakt: Die Eltern wählen, wo es hakt (Spotify, Hörspiele/Podcasts/ARD, Radio, Display, Ton, Bluetooth, WLAN, Sonstiges – Auswahl, kein Freitext). Die Box vermerkt `PROBLEM_GEMELDET {bereich}` und sendet die Datei von gestern und heute **einmal sofort**, verschlüsselt, auch wenn das automatische Senden aus ist; die Einstellung bleibt unverändert. Nichts wird vorgemerkt oder wiederholt; höchstens alle 2 Minuten. Die Auswertung zeigt solche Meldungen mit den 5 Minuten davor. |
-| **Automatisch senden** | nur du | Vorgabe **an**; bei der Einrichtung fragt die Eltern-Seite einmal („Ja, senden“ / „Nein“), bereits eingerichtete Boxen zeigen dafür einen Hinweis auf der Startseite, bis die Eltern gewählt haben. Jederzeit abschaltbar unter Einstellungen › Zustand & Fehlerberichte; Ausschalten löscht noch nicht gesendete Berichte sofort. Einmal am Tag die Datei des Vortags, **verschlüsselt**, an deinen **eigenen Webspace** (Abschnitt 8.1). Zieladresse fest im Programm, nur HTTPS, kein Rückkanal, keine Kennung, keine Zugangsdaten auf der Box. |
+| **Problem jetzt melden** | nur du | Knopf in der Eltern-App (Zustand & Fehlerberichte), wenn gerade etwas hakt: Die Eltern wählen, wo es hakt (Spotify, Hörspiele/Podcasts/ARD, Radio, Display, Ton, Bluetooth, WLAN, Sonstiges – Auswahl, kein Freitext). Die Box vermerkt `PROBLEM_GEMELDET {bereich}` und sendet die Datei von gestern und heute **einmal sofort**, verschlüsselt, auch wenn das automatische Senden aus ist; die Einstellung bleibt unverändert. Nichts wird vorgemerkt oder wiederholt; höchstens alle 2 Minuten. Die Auswertung zeigt solche Meldungen mit den 5 Minuten davor. |
+| **Automatisch senden** | nur du | Vorgabe **an**; bei der Einrichtung fragt die Eltern-App einmal („Ja, senden“ / „Nein“), bereits eingerichtete Boxen zeigen dafür einen Hinweis auf der Startseite, bis die Eltern gewählt haben. Jederzeit abschaltbar unter Einstellungen › Problem melden; Ausschalten löscht noch nicht gesendete Berichte sofort. Einmal am Tag die Datei des Vortags, **verschlüsselt**, an deinen **eigenen Webspace** (Abschnitt 8.1). Zieladresse fest im Programm, nur HTTPS, kein Rückkanal, keine Kennung, keine Zugangsdaten auf der Box. |
 
-Die Eltern-Seite erklärt, was gesendet wird und was nie („Was wird gesendet?“), und bietet die Datei genau so zum
+Die Eltern-App erklärt, was gesendet wird und was nie („Was wird gesendet?“), und bietet die Datei genau so zum
 Herunterladen an, wie sie gesendet würde.
 
 ### 8.1 Empfang auf dem eigenen Webspace
@@ -366,7 +366,7 @@ verwirft alles, was nicht passt; Auswertungen zählen Gruppen erst ab mehreren B
 - Einmal am PC erzeugen: `zepobox --diagnose-schluessel DATEI`. Das Werkzeug fragt zweimal nach einer Passphrase
   (mind. 12 Zeichen), speichert den privaten Schlüssel damit verschlüsselt (age/scrypt) und gibt den öffentlichen
   Schlüssel (`age1pq1…`) aus. Der kommt in `src/diagnose/senden.rs` (`SCHLUESSEL`), die Adresse von `empfang.php`
-  in `ZIEL`. Sind beide leer, sendet die Box nichts, und die Eltern-Seite sagt das.
+  in `ZIEL`. Sind beide leer, sendet die Box nichts, und die Eltern-App sagt das.
 - Eine Sicherung des privaten Schlüssels offline ablegen (USB-Stick).
 - Geht der private Schlüssel verloren, sind alte Berichte nicht mehr lesbar – das ist hinnehmbar. Neuer Schlüssel
   = neue Programmversion.
@@ -443,7 +443,7 @@ eigenes Zielverzeichnis im Konto. Damit liegt der Eingang automatisch außerhalb
 | 1 | Modul `diagnose`: Flugschreiber, Zustand, Datei, Schema, Schutztests | mittel |
 | 2 | Spotify-Messpunkte in `src/soloist.rs` (inkl. Signal + `oom_kill`), Spotify-Regeln, `STOPP_UNERWARTET`/`START_OHNE_TON` | mittel |
 | 3 | Muster und Abdruck für Soloist-Meldungen | klein |
-| 4 | Eltern-Seite „Zustand“ + Herunterladen; HA-Sensoren | mittel |
+| 4 | Eltern-App „Zustand“ + Herunterladen; HA-Sensoren | mittel |
 | 5 | Auswerte-Werkzeug + Testfall-Erzeugung | mittel |
 | 6 | Abgleich-Phase auf den eigenen Boxen (Abschnitt 7) | laufend |
 | 7 | Selbstheilung je Befund, Erfolg messen | je Befund klein |

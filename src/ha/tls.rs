@@ -3,7 +3,7 @@
 //! - Eine eigene kleine Zertifizierungsstelle der Box (`ca.key`/`ca.crt`), einmal erzeugt. Home Assistant holt ihr
 //!   Zertifikat nach dem ersten Kontakt über `/api/ha/v1/tls/ca` und prüft danach jede Verbindung damit.
 //! - Ein eigener Schlüssel für den Server (`tls.key`), einmal erzeugt und nie ersetzt: Home Assistant prüft beim
-//!   Koppeln seinen Fingerabdruck (SHA-256 der SubjectPublicKeyInfo), den die Eltern-Seite und das Display zeigen.
+//!   Koppeln seinen Fingerabdruck (SHA-256 der SubjectPublicKeyInfo), den die Eltern-App und das Display zeigen.
 //! - Das Server-Zertifikat (`tls.crt`) wird mit demselben Schlüssel neu ausgestellt, wenn die Box eine neue Adresse
 //!   hat oder es älter als 300 Tage ist – die Kopplung bleibt dabei bestehen.
 //!
@@ -46,7 +46,7 @@ struct Issued {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
     HomeAssistant,
-    /// Eltern-Seite: Diese Zertifizierungsstelle installieren Eltern auf ihrem Handy, darum gilt sie nur im Heimnetz
+    /// Eltern-App: Diese Zertifizierungsstelle installieren Eltern auf ihrem Handy, darum gilt sie nur im Heimnetz
     Parents,
 }
 
