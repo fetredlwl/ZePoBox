@@ -125,6 +125,22 @@ Listen (`src/diagnose/geraet.rs`).
 | `wlan_empfaenger`, `wlan_treiber`, `wlan_anschluss`, `funk_gesperrt` | Anzahl, Bauart (feste Liste), USB oder eingebaut |
 | `wlan_abgelehnt`, `wlan_abbrueche`, `dienst_neustarts` | Anzahl seit dem Hochfahren |
 
+### 2.4 Leistung (seit Format 4)
+
+Jede Viertelstunde eine Zeile `leistung` mit Höchst- und Tiefstwerten. Sie soll zeigen, ob ein Pi Zero 2 W (512 MB)
+reicht. Die Box **liest nur mit**, was das System ohnehin zählt: kein Ton, kein Neustart, keine Bremse, also nichts,
+was beim Hören stört.
+
+| Feld | Werte |
+|---|---|
+| `messungen`, `wiedergabe` | Anzahl der Messungen (alle 10 s); ob in dieser Zeit etwas lief (nur ja/nein) |
+| `ram_gesamt_mb`, `ram_frei_min_mb`, `ram_frei_mittel_mb` | Arbeitsspeicher |
+| `swap_gesamt_mb`, `ausgelagert_max_mb`, `zram` | ausgelagerter Speicher; gepackt im Speicher statt auf der SD-Karte |
+| `cpu_mittel`, `cpu_max`, `last100_max`, `temp_max_c` | Prozessor in % aller Kerne, Last × 100, °C |
+| `zepobox_max_mb`, `spotify_max_mb`, `mpv_max_mb` | Verbrauch der drei eigenen Programme, alle 5 Minuten gemessen; andere Programme werden nicht vermerkt |
+
+Die Auswertung fasst das im Abschnitt „Leistung“ zusammen und schätzt, ob der Speicher eines Zero reicht.
+
 **Abgleich vom 22.12.2026:** Die letzten Display- und WLAN-Probleme ließen sich nur mit der Textdatei von der
 SD-Karte (`zepobox-bericht.txt`) klären; in der Diagnose stand davon fast nichts. Diese Zeile schließt die Lücke. Was
 sie weiterhin nicht sieht: ob das Bild für das Auge flackert. Dafür gibt es „Problem jetzt melden“ › Display. Und ohne
@@ -190,8 +206,8 @@ Lautstärke gekappt), WLAN (Abbrüche, Signal), Oberfläche (hängt, Startzeit),
 - Format **JSON Lines** (eine Zeile je Eintrag), eine Datei je Tag, `diagnose/tag-0.jsonl` (heute) bis
   `tag-6.jsonl`; danach gelöscht. Höchstens 2 MB insgesamt, sonst werden die ältesten Ereignisse verworfen (Befunde
   bleiben).
-- Zeilenarten: `kopf` (einmal je Programmstart), `ereignis`, `zustand` (nur bei Änderung), `befund`, `zaehler`
-  (Tagessummen).
+- Zeilenarten: `kopf` (einmal je Programmstart), `ereignis`, `zustand` (nur bei Änderung), `befund`, `leistung`
+  (jede Viertelstunde), `zaehler` (Tagessummen).
 - Kein Datum: Die Datei heißt „Tag 0, −1, …“, die Zeit ist „ms seit Programmstart“.
 - Format mit Versionsnummer (`v`), beschrieben als JSON-Schema im Repository (`docs/diagnose-schema.json`).
 

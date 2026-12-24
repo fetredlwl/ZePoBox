@@ -15,7 +15,7 @@ pub mod hoeren;
 pub mod pruefungen;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -104,7 +104,8 @@ pub struct Steuer {
     /// `stunden` enger, bis zum nächsten Neustart
     von: AtomicU32,
     bis: AtomicU32,
-    speicher_erst: AtomicU64,
+    /// Größe des Programms in der Mitte der Runde (KB)
+    speicher_mitte: Mutex<Option<u64>>,
 }
 
 /// Bibliothek und Spotify-Listen liegen im Testordner, auch wenn config.toml sie woanders hat: Nur der Datenordner ist
@@ -163,7 +164,7 @@ pub async fn laufen(config: Config, fenster: slint::Weak<AppWindow>, auth: Auth,
         ergebnisse: Mutex::new(Vec::new()),
         von: AtomicU32::new(0),
         bis: AtomicU32::new(24),
-        speicher_erst: AtomicU64::new(0),
+        speicher_mitte: Mutex::new(None),
         config,
     });
     let _ = STEUER.set(s.clone());
@@ -233,6 +234,24 @@ pub async fn laufen(config: Config, fenster: slint::Weak<AppWindow>, auth: Auth,
         }
         p.eltern.abmelden().await;
         *s.laeuft.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Ab hier sind alle Seiten einmal offen gewesen und alle Abspieler gelaufen: Was danach noch wächst, wächst weiter
+const MITTE: Test = Test::Stopp;
+/// So viel darf das Programm in der halben Runde dazunehmen (Bilder im Speicher)
+const WACHSTUM_KB: u64 = 40 * 1024;
+
+fn programm_kb() -> Option<u64> {
+    std::fs::read_to_string("/proc/self/status").ok()?.lines().find_map(|l| l.strip_prefix("VmRSS:")?.split_whitespace().next()?.parse().ok())
+}
+
+/// Fehlt ein Wert (Runde nicht ganz gelaufen, kein Linux), ist nichts geprüft: dann auch kein „ok“
+fn speicher_urteil(mitte: Option<u64>, ende: Option<u64>) -> TestErgebnis {
+    match (mitte, ende) {
+        (Some(m), Some(e)) if e > m + WACHSTUM_KB => TestErgebnis::Fehler,
+        (Some(_), Some(_)) => TestErgebnis::Ok,
+        _ => TestErgebnis::Uebersprungen,
     }
 }
 
@@ -349,6 +368,9 @@ impl Steuer {
             if nur.as_ref().is_some_and(|n| !n.split(',').any(|n| name == n)) {
                 continue;
             }
+            if test == MITTE {
+                *self.speicher_mitte.lock().unwrap_or_else(|e| e.into_inner()) = programm_kb();
+            }
             if self.stopp.load(Ordering::Relaxed) {
                 break;
             }
@@ -391,18 +413,12 @@ impl Steuer {
         }
     }
 
-    /// Wächst das Programm von Runde zu Runde? (Vergleich mit dem Ende der ersten Runde seit dem Start)
+    /// Wächst das Programm in der zweiten Hälfte der Runde? (Am Ende jeder Runde startet es neu: Ein Vergleich mit der
+    /// Runde davor käme nie zustande)
     fn speicher(&self) -> TestErgebnis {
-        let Some(kb) = std::fs::read_to_string("/proc/self/status").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("VmRSS:")?.split_whitespace().next()?.parse::<u64>().ok())) else {
-            self.melden(Test::Speicher, TestErgebnis::Uebersprungen, None, 0);
-            return TestErgebnis::Uebersprungen;
-        };
-        let erst = self.speicher_erst.load(Ordering::Relaxed);
-        if erst == 0 {
-            self.speicher_erst.store(kb, Ordering::Relaxed);
-        }
-        let (r, zeile) = if erst > 0 && kb > erst + 60 * 1024 { (TestErgebnis::Fehler, Some(line!())) } else { (TestErgebnis::Ok, None) };
-        self.melden(Test::Speicher, r, zeile, 0);
+        let mitte = self.speicher_mitte.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let r = speicher_urteil(mitte, programm_kb());
+        self.melden(Test::Speicher, r, (r == TestErgebnis::Fehler).then_some(line!()), 0);
         r
     }
 
@@ -451,6 +467,17 @@ async fn bis_mensch_kommt<T>(finger: &Finger, lauf: impl std::future::Future<Out
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speicher_vergleicht_mitte_und_ende_der_runde() {
+        let mitte = Some(90_000);
+        assert_eq!(speicher_urteil(mitte, Some(95_000)), TestErgebnis::Ok);
+        assert_eq!(speicher_urteil(mitte, Some(90_000 + WACHSTUM_KB + 1)), TestErgebnis::Fehler);
+        assert_eq!(speicher_urteil(None, Some(95_000)), TestErgebnis::Uebersprungen);
+        assert_eq!(speicher_urteil(mitte, None), TestErgebnis::Uebersprungen);
+        let stelle = |t: Test| pruefungen::ALLE.iter().position(|x| *x == t);
+        assert!(stelle(MITTE) < stelle(Test::Speicher) && stelle(Test::SpotifySpielt) < stelle(MITTE));
+    }
 
     #[test]
     fn testdaten_ohne_die_der_familie() {

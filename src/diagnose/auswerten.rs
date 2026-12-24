@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use age::secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 
-use super::ereignis::{Befund, Ereignis, Inhalt, Kopf, Sicher, SignalStufe, Test, TestErgebnis, TonErgebnis, TonSchritt, Ursache, Zeile, Zustand, kopf_version, panik_datei};
+use super::ereignis::{Befund, Ereignis, Inhalt, Kopf, Leistung, Sicher, SignalStufe, Test, TestErgebnis, TonErgebnis, TonSchritt, Ursache, Zeile, Zustand, kopf_version, panik_datei};
 use super::muster;
 
 /// Neues Schlüsselpaar: privater Schlüssel mit Passwort in `pfad`, öffentlicher auf den Bildschirm
@@ -356,6 +356,72 @@ fn poweruser(berichte: &[Bericht]) -> String {
     o
 }
 
+/// Schätzung: So viel bleibt auf einem Pi Zero 2 W (512 MB) nach Abzug für Grafik und Kernel
+const ZERO_RAM_MB: u32 = 420;
+/// Bis hierher passt es bequem, ab dem zweiten Wert wird es zu eng (belegter Speicher, Höchstwert)
+const ZERO_BEQUEM_MB: u32 = 350;
+const ZERO_ENG_MB: u32 = 400;
+/// So viele Viertelstunden mit Wiedergabe braucht ein Urteil (zusammen 5 Stunden)
+const ZERO_MINDESTENS: usize = 20;
+
+/// Speicher und Prozessor im Alltag, getrennt nach Gerät und danach, ob sich die Box gerade selbst testet
+fn leistung(berichte: &[Bericht]) -> String {
+    let mut gruppen: BTreeMap<(String, bool), Vec<&Leistung>> = BTreeMap::new();
+    for b in berichte {
+        let mut kopf = None;
+        for z in &b.zeilen {
+            match &z.inhalt {
+                Inhalt::Kopf(k) => kopf = Some((name(&k.board), k.poweruser)),
+                Inhalt::Leistung(l) => gruppen.entry(kopf.clone().unwrap_or(("?".into(), false))).or_default().push(l),
+                _ => {}
+            }
+        }
+    }
+    let mut o = String::new();
+    if gruppen.is_empty() {
+        return o;
+    }
+    let _ = writeln!(o, "## Leistung (reicht ein Pi Zero 2 W?)\n");
+    let _ = writeln!(o, "Je Viertelstunde eine Zeile, auf der Box nur mitgelesen. „Belegt“ = gesamt minus verfügbar, alles zusammen mit dem System.\n");
+    for ((board, selbsttest), l) in &gruppen {
+        let mitte = |f: &dyn Fn(&Leistung) -> Option<u32>| -> String {
+            let mut v: Vec<u32> = l.iter().filter_map(|x| f(x)).collect();
+            v.sort_unstable();
+            if v.is_empty() { "–".into() } else { v[v.len() / 2].to_string() }
+        };
+        let hoechst = |f: &dyn Fn(&Leistung) -> Option<u32>| l.iter().filter_map(|x| f(x)).max();
+        let text = |v: Option<u32>| v.map_or("–".into(), |v| v.to_string());
+        let spielt = l.iter().filter(|x| x.wiedergabe).count();
+        let _ = writeln!(o, "### {board}{} – {} Viertelstunden, davon {spielt} mit Wiedergabe\n", if *selbsttest { ", mit Selbsttest" } else { "" }, l.len());
+        let _ = writeln!(o, "| Wert | üblich | Höchstwert |\n|---|---:|---:|");
+        let belegt = hoechst(&|x| Some(x.ram_gesamt_mb.saturating_sub(x.ram_frei_min_mb))).unwrap_or(0);
+        let _ = writeln!(o, "| Arbeitsspeicher belegt (MB, von {}) | {} | {belegt} |", text(hoechst(&|x| Some(x.ram_gesamt_mb))), mitte(&|x| Some(x.ram_gesamt_mb.saturating_sub(x.ram_frei_mittel_mb))));
+        let zram = if l.iter().any(|x| x.zram) { "gepackt im Arbeitsspeicher" } else { "auf die SD-Karte" };
+        let _ = writeln!(o, "| Ausgelagert {zram} (MB) | {} | {} |", mitte(&|x| Some(x.ausgelagert_max_mb)), text(hoechst(&|x| Some(x.ausgelagert_max_mb))));
+        let _ = writeln!(o, "| ZePoBox (MB) | {} | {} |", mitte(&|x| x.zepobox_max_mb), text(hoechst(&|x| x.zepobox_max_mb)));
+        let _ = writeln!(o, "| Spotify-Player (MB) | {} | {} |", mitte(&|x| x.spotify_max_mb), text(hoechst(&|x| x.spotify_max_mb)));
+        let _ = writeln!(o, "| mpv (MB) | {} | {} |", mitte(&|x| x.mpv_max_mb), text(hoechst(&|x| x.mpv_max_mb)));
+        let _ = writeln!(o, "| Prozessor (%, alle Kerne) | {} | {} |", mitte(&|x| x.cpu_mittel), text(hoechst(&|x| x.cpu_max)));
+        let _ = writeln!(o, "| Last × 100 | {} | {} |", mitte(&|x| x.last100_max), text(hoechst(&|x| x.last100_max)));
+        let _ = writeln!(o, "| Temperatur (°C) | {} | {} |\n", mitte(&|x| x.temp_max_c), text(hoechst(&|x| x.temp_max_c)));
+        // (was ausgelagert ist, fehlt in „belegt“ und käme auf dem Zero dazu)
+        let bedarf = l.iter().map(|x| x.ram_gesamt_mb.saturating_sub(x.ram_frei_min_mb) + if x.zram { 0 } else { x.ausgelagert_max_mb }).max().unwrap_or(0);
+        let urteil = if board == "zero2w" {
+            continue;
+        } else if spielt < ZERO_MINDESTENS {
+            format!("noch zu wenig Messwerte (mindestens {ZERO_MINDESTENS} Viertelstunden mit Wiedergabe)")
+        } else if bedarf <= ZERO_BEQUEM_MB {
+            "Speicher sollte reichen".to_string()
+        } else if bedarf < ZERO_ENG_MB {
+            "Speicher wird knapp, nur mit einem Versuch auf einem echten Zero".to_string()
+        } else {
+            "Speicher reicht wahrscheinlich nicht ohne Auslagern".to_string()
+        };
+        let _ = writeln!(o, "**Pi Zero 2 W: {urteil}.** Bedarf hier höchstens {bedarf} MB, dort sind grob {ZERO_RAM_MB} MB nutzbar (Schätzung). WLAN, Bluetooth und Anzeige zeigt nur ein echter Zero.\n");
+    }
+    o
+}
+
 fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     let mut o = String::new();
     let zeilen: usize = berichte.iter().map(|b| b.zeilen.len()).sum();
@@ -382,6 +448,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     let _ = writeln!(o, "- Boards: {}\n", boards.iter().map(|(v, n)| format!("{v} ({n})")).collect::<Vec<_>>().join(", "));
 
     o.push_str(&poweruser(berichte));
+    o.push_str(&leistung(berichte));
 
     // Befunde mit Ablauf davor
     struct Fall<'a> {
@@ -659,6 +726,31 @@ mod tests {
         assert!(o.contains("| SPOTIFY_ABSTURZ | 1 | SPEICHER 100 %"));
         assert!(o.contains("OOM_KILL anzahl=1"));
         assert!(o.contains("Code – / Signal 9: 1"));
+    }
+
+    #[test]
+    fn leistung_im_bericht() {
+        let zeile = |frei: u32, ausgelagert: u32| {
+            format!(r#"{{"lauf":1,"t":900000,"art":"leistung","messungen":90,"wiedergabe":true,"ram_gesamt_mb":900,"ram_frei_min_mb":{frei},"ram_frei_mittel_mb":600,"swap_gesamt_mb":200,"ausgelagert_max_mb":{ausgelagert},"zram":false,"cpu_mittel":9,"cpu_max":41,"last100_max":55,"temp_max_c":52,"zepobox_max_mb":81,"spotify_max_mb":64}}"#)
+        };
+        let kopf = r#"{"lauf":1,"t":0,"art":"kopf","v":4,"version":"c392d72","board":"pi3","display":"ws-43","mupihat":true}"#;
+        let auswertung = |n: usize, frei: u32, ausgelagert: u32| {
+            let mut text = vec![kopf.to_string()];
+            text.extend((0..n).map(|_| zeile(frei, ausgelagert)));
+            let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
+            bericht(&[Bericht { name: "l.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new())
+        };
+        let o = auswertung(20, 580, 0);
+        assert!(o.contains("### pi3 – 20 Viertelstunden, davon 20 mit Wiedergabe"), "{o}");
+        assert!(o.contains("| Arbeitsspeicher belegt (MB, von 900) | 300 | 320 |") && o.contains("| ZePoBox (MB) | 81 | 81 |") && o.contains("| mpv (MB) | – | – |"), "{o}");
+        assert!(o.contains("Speicher sollte reichen"), "{o}");
+        // Ausgelagertes zählt mit; zu wenige Messwerte ergeben kein Urteil
+        assert!(auswertung(20, 580, 50).contains("wird knapp"));
+        assert!(auswertung(20, 480, 0).contains("reicht wahrscheinlich nicht"));
+        assert!(auswertung(19, 580, 0).contains("noch zu wenig Messwerte"));
+        // Ohne Messwerte (alte Berichte) kein Abschnitt; keine Texte in der Zeile
+        assert!(!auswertung(0, 0, 0).contains("## Leistung"));
+        assert!(pruefen(&zeile(1, 1).replace("\"zram\"", "\"programm\":\"Lea\",\"zram\"")).is_none());
     }
 
     #[test]

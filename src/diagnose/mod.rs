@@ -3,6 +3,7 @@
 //!
 //! - **Flugschreiber:** Ereignisse aus festen Listen (`ereignis.rs`), Zeit = ms seit Programmstart
 //! - **Zustand:** alle 10 s gemessen (Netz, Speicher, Strom, Ton), in Stufen
+//! - **Leistung:** Höchst- und Tiefstwerte je Viertelstunde, nur mitgelesen (`leistung.rs`)
 //! - **Befunde:** Regeln erkennen Fehlerbilder und vermuten die Ursache (`regeln.rs`)
 //! - **Ablage:** eine Datei je Tag, 7 Tage (`datei.rs`); Eltern-Seite zeigt und lädt sie herunter
 //! - **Senden:** verschlüsselt an die feste Empfangsstelle, wenn die Eltern es erlauben (`senden.rs`)
@@ -15,6 +16,7 @@ pub mod auswerten;
 pub mod datei;
 pub mod ereignis;
 pub mod geraet;
+pub mod leistung;
 pub mod muster;
 pub mod regeln;
 pub mod senden;
@@ -68,6 +70,7 @@ struct Inner {
     soloist_seit: Option<u64>,
     /// Letzte Messwerte für Flanken (Unterspannung, Drosselung, Speicher, OOM)
     vorher: Option<zustand::Messung>,
+    leistung: leistung::Sammler,
 }
 
 /// Beim Programmstart: Ablage öffnen, Lauf zählen, Absturz-Haken setzen
@@ -111,6 +114,7 @@ pub fn init(config: &Config) {
             meldungen: HashMap::new(),
             soloist_seit: None,
             vorher: None,
+            leistung: leistung::Sammler::default(),
         }),
     };
     if D.set(d).is_err() {
@@ -188,6 +192,21 @@ pub async fn laufen(config: Config, shared: Shared) {
             let m = zustand::messen().await;
             let snap = shared.read().map(|s| (s.ip.clone(), s.headphones.clone())).unwrap_or_default();
             d.mit(|i, t| d.messung(i, t, m, !snap.0.is_empty(), !snap.1.is_empty(), internet));
+        }
+        if n % 10 == 5 {
+            // (je Programm alle 5 Minuten, zum ersten Mal nach einer halben Minute)
+            let programme = if n % 300 == 35 { tokio::task::spawn_blocking(leistung::programme).await.ok() } else { None };
+            if let Some(p) = leistung::messen() {
+                d.mit(|i, t| {
+                    if let Some(x) = programme {
+                        i.leistung.programme(x);
+                    }
+                    let spielt = i.beob.wiedergabe().is_some();
+                    if let Some(l) = i.leistung.dazu(&p, spielt) {
+                        i.puffer.push(d.zeile(t, Inhalt::Leistung(l)));
+                    }
+                });
+            }
         }
         if n % 60 == 30 {
             if let Some(g) = geraet::messen() {
@@ -521,6 +540,10 @@ pub fn beenden(grund: Grund) {
     ereignis(Ereignis::AppEnde { grund });
     {
         let mut i = d.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = i.leistung.abschliessen() {
+            let t = d.t();
+            i.puffer.push(d.zeile(t, Inhalt::Leistung(l)));
+        }
         let z = std::mem::take(&mut i.zaehler);
         if z != Zaehler::default() {
             let t = d.t();

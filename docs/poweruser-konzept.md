@@ -32,7 +32,7 @@ Auswertung macht daraus Verbesserungen, und die Box holt sich die verbesserte Ve
 | **Angreifer** | dieselben Aufrufe ohne Anmeldung, ohne Schutzzeichen, mit Unsinn | muss 401, 403 bzw. 4xx geben |
 | **Beide zugleich** | Finger und Handy im selben Augenblick | danach muss alles noch spielen |
 | **Wiedergabe** | „spielt“ heißt: Zustand, die Stelle rückt vor, **und** am Ausgang ist Ton zu messen | Podcast, ARD, Radio, Spotify, schneller Wechsel, Pause, Titelwechsel, Titel aus der Liste, etwas anderes mitten im Vorspulen, Aufwachen nach Stille, Dauerlauf |
-| **Box** | | wächst der Speicher? weiß sie nach dem Neustart noch, wo es weitergeht? |
+| **Box** | | wächst der Speicher in der zweiten Hälfte der Runde? weiß sie nach dem Neustart noch, wo es weitergeht? |
 
 Ein Test, der scheitert, läuft sofort ein zweites Mal: *Fehler* heißt immer kaputt, *wackelig* heißt manchmal. Endet
 das Programm mitten im Test, meldet es das beim nächsten Start (*abgebrochen*). Ohne Internet oder Spotify wird

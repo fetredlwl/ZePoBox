@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29,6 +29,7 @@ pub enum Inhalt {
     Geraet(Geraet),
     Befund(BefundZeile),
     Zaehler(Zaehler),
+    Leistung(Leistung),
 }
 
 /// Steht am Anfang jedes Tages und jedes Programmstarts
@@ -839,6 +840,39 @@ pub struct Zaehler {
     pub wiederholt: u32,
     /// Meldungen von Soloist/mpv, die nicht gespeichert wurden (gleich wie kurz davor)
     pub meldungen_wiederholt: u32,
+}
+
+/// Höchst- und Tiefstwerte einer Viertelstunde (leistung.rs)
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Leistung {
+    /// So viele Messungen stecken darin (alle 10 s eine)
+    pub messungen: u32,
+    /// In dieser Zeit wurde etwas abgespielt (nur ja/nein)
+    pub wiedergabe: bool,
+    pub ram_gesamt_mb: u32,
+    pub ram_frei_min_mb: u32,
+    pub ram_frei_mittel_mb: u32,
+    pub swap_gesamt_mb: u32,
+    pub ausgelagert_max_mb: u32,
+    /// Ausgelagert wird in gepackten Arbeitsspeicher, nicht auf die SD-Karte
+    pub zram: bool,
+    /// Prozessor in Prozent, alle Kerne zusammen = 100
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_mittel: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_max: Option<u32>,
+    /// Last der letzten Minute × 100
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last100_max: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_max_c: Option<u32>,
+    /// Verbrauch der eigenen Programme (alle 5 Minuten gemessen)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zepobox_max_mb: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spotify_max_mb: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mpv_max_mb: Option<u32>,
 }
 
 /// Version für den Kopf: nur 0-9a-f, sonst "entwicklung"
