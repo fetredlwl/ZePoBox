@@ -926,7 +926,7 @@ impl App {
             Command::BtScan => self.bt_scan(),
             Command::BtPair(i) => self.bt_pair(i),
             Command::BtRemove(mac) => self.bt_remove(&mac),
-            Command::OutputToggle => self.output_toggle(),
+            Command::OutputOpen => self.output_open(),
             Command::BtChoose(mac) => self.bt_choose(&mac, false),
             Command::OutputPick(mac) => self.bt_choose(&mac, true),
             Command::ParentsClose => self.close_parents(),

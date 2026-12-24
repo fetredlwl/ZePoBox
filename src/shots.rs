@@ -176,7 +176,19 @@ fn wifi() -> WifiData {
 }
 
 fn headphones(connected: bool) -> Vec<BtData> {
-    vec![BtData { name: "Beispiel-Kopfhörer".into(), mac: "00:11:22:33:44:55".into(), connected, busy: false }]
+    vec![BtData { name: "Beispiel-Kopfhörer".into(), mac: "00:11:22:33:44:55".into(), connected, busy: false, ..BtData::default() }]
+}
+
+/// Kacheln in „Hören mit“: die Box und ein Kopfhörer, der spielt
+fn hoeren_mit(anders: impl Fn(&mut Vec<BtData>)) -> Vec<BtData> {
+    let mut d = vec![BtData { name: "Box".into(), ..BtData::default() }, BtData { battery: Some(80), ..headphones(true).remove(0) }];
+    anders(&mut d);
+    d
+}
+
+fn fenster_hoeren_mit(state: i32, devices: Vec<BtData>) -> Vec<UiMsg> {
+    let battery = devices.iter().find_map(|d| d.battery);
+    vec![UiMsg::Output { field: true, state, choosable: true, battery, devices }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player), UiMsg::OutputWindow(true)]
 }
 
 /// Erfundener Schlüssel für die Bilder (vier Zeichen je Gruppe wie auf der Eltern-Seite)
@@ -305,7 +317,24 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("neustart", vec![UiMsg::Goodbye(true, true), picture("eisenbahn", crate::bilder::Anlass::Neustart)]),
         ("update-laeuft", vec![UiMsg::Updating(true), picture("burg", crate::bilder::Anlass::Update)]),
         ("update-laeuft-ohne-bild", vec![UiMsg::Updating(true)]),
-        ("hoeren-mit-kopfhoerer", vec![UiMsg::Output { field: true, state: 1, choosable: true, battery: Some(80), devices: vec![] }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
+        ("hoeren-mit-kopfhoerer", vec![UiMsg::Output { field: true, state: 1, choosable: true, battery: Some(80), devices: hoeren_mit(|_| {}) }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
+        ("hoeren-mit-fenster", fenster_hoeren_mit(1, hoeren_mit(|_| {}))),
+        (
+            "hoeren-mit-verbindet",
+            fenster_hoeren_mit(2, hoeren_mit(|d| {
+                d[0].connected = true;
+                d[1] = BtData { connected: false, busy: true, battery: None, ..d[1].clone() };
+            })),
+        ),
+        (
+            "hoeren-mit-nicht-gefunden",
+            fenster_hoeren_mit(3, hoeren_mit(|d| {
+                d[0].connected = true;
+                d[1] = BtData { connected: false, missing: true, battery: None, ..d[1].clone() };
+                d.push(BtData { name: "Beispiel-Lautsprecher".into(), mac: "66:77:88:99:AA:BB".into(), ..BtData::default() });
+                d.push(BtData { name: "Noch ein Kopfhörer".into(), mac: "66:77:88:99:AA:CC".into(), ..BtData::default() });
+            })),
+        ),
         (
             "player-zufall",
             vec![
@@ -373,7 +402,7 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("wlan-neu", vec![UiMsg::WifiForm { title: "WLAN hinzufügen".into(), ssid: String::new(), ask_ssid: true, secured: true }, UiMsg::Screen(Screen::WifiForm)]),
         ("wlan-verbinde", vec![UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi), UiMsg::Busy("Verbinde mit „Nachbar-WLAN“ …".into())]),
         ("bluetooth", vec![UiMsg::Bt { powered: true, paired: headphones(true), found: vec![], scanning: false }, UiMsg::Screen(Screen::Bluetooth)]),
-        ("bluetooth-suche", vec![UiMsg::Bt { powered: true, paired: headphones(false), found: vec![BtData { name: "Kopfhörer im Kopplungsmodus".into(), mac: "66:77:88:99:AA:BB".into(), connected: false, busy: false }], scanning: true }, UiMsg::Screen(Screen::Bluetooth)]),
+        ("bluetooth-suche", vec![UiMsg::Bt { powered: true, paired: headphones(false), found: vec![BtData { name: "Kopfhörer im Kopplungsmodus".into(), mac: "66:77:88:99:AA:BB".into(), connected: false, busy: false, ..BtData::default() }], scanning: true }, UiMsg::Screen(Screen::Bluetooth)]),
         ("bluetooth-aus", vec![UiMsg::Bt { powered: false, paired: vec![], found: vec![], scanning: false }, UiMsg::Screen(Screen::Bluetooth)]),
     ]
     .into_iter()
@@ -668,27 +697,10 @@ mod tests {
         assert_eq!(gesendet.as_deref(), Some("Erfundenes-WLAN"), "„Verbinden“ über der Tastatur nicht erreichbar");
     }
 
-    /// Jede Stelle des Bildschirms (Raster) einmal antippen, bis `fertig` gilt; danach die Befehle bis dahin
-    fn tippe_bis(window: &MinimalSoftwareWindow, rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::ui::Command>, ys: std::ops::Range<i32>, mut fertig: impl FnMut(&[crate::ui::Command]) -> bool) -> Vec<crate::ui::Command> {
-        let mut befehle = Vec::new();
-        for y in ys.step_by(6) {
-            for x in (4..800).step_by(8) {
-                tipp(window, x, y);
-                while let Ok(c) = rx.try_recv() {
-                    befehle.push(c);
-                }
-                if fertig(&befehle) {
-                    return befehle;
-                }
-            }
-        }
-        befehle
-    }
-
     fn zwei_geraete() -> Vec<BtData> {
         vec![
-            BtData { name: "Beispiel-Kopfhörer".into(), mac: "00:11:22:33:44:55".into(), connected: false, busy: false },
-            BtData { name: "Beispiel-Lautsprecher".into(), mac: "66:77:88:99:AA:BB".into(), connected: true, busy: false },
+            BtData { name: "Beispiel-Kopfhörer".into(), mac: "00:11:22:33:44:55".into(), connected: false, busy: false, ..BtData::default() },
+            BtData { name: "Beispiel-Lautsprecher".into(), mac: "66:77:88:99:AA:BB".into(), connected: true, busy: false, ..BtData::default() },
         ]
     }
 
@@ -721,55 +733,63 @@ mod tests {
         assert!(verbinden > 0 && loeschen > 0, "Verbinden {verbinden}×, Löschen {loeschen}×");
     }
 
-    /// U-08: Ab zwei Kopfhörern öffnet das Zeichen im Player „Hören mit“; eine Kachel wählt das Gerät
+    /// U-08: Ein Tipp auf das Zeichen oder die Prozente öffnet immer „Hören mit“, auch bei nur einem Kopfhörer, und
+    /// wechselt nichts. Eine Kachel wählt das Gerät, das Fenster bleibt bis zum Ergebnis offen; X schließt es
     #[test]
     fn u08_hoeren_mit_auswahl() {
+        use crate::ui::Command;
         let (window, ui, mut rx) = fenster();
-        let output = |devices| UiMsg::Output { field: true, state: 1, choosable: true, battery: None, devices };
-        for m in base().into_iter().chain([output(zwei_geraete()), UiMsg::Screen(Screen::Player)]) {
+        let output = |state, choosable, devices| UiMsg::Output { field: true, state, choosable, battery: Some(80), devices };
+        for m in base().into_iter().chain([output(1, true, hoeren_mit(|_| {})), UiMsg::Screen(Screen::Player)]) {
             apply_now(&ui, m);
         }
         let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
         frames(&window, &mut buffer, 60);
-        for y in (0..100).step_by(6) {
-            for x in (4..800).step_by(8) {
-                tipp(&window, x, y);
+        // wo öffnet ein Tipp das Fenster? Über Zeichen und Prozent hinweg ohne Lücke
+        let oeffnet = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
+            let mut xs = Vec::new();
+            for x in (300..800).step_by(4) {
+                tipp(&window, x, 36);
                 if ui.get_out_pick_open() {
-                    break;
+                    xs.push(x);
+                    ui.set_out_pick_open(false);
                 }
-            }
-            if ui.get_out_pick_open() {
-                break;
-            }
-        }
-        assert!(ui.get_out_pick_open(), "„Hören mit“ geht nicht auf");
-        while let Ok(c) = rx.try_recv() {
-            assert!(!matches!(c, crate::ui::Command::OutputToggle), "wechselt direkt statt zu fragen");
-        }
-        // (ein Tipp neben die Karte schließt sie: dann wieder öffnen und weitersuchen)
-        let mut gewaehlt = Vec::new();
-        'suche: for y in (100..400).step_by(6) {
-            for x in (4..800).step_by(8) {
-                ui.set_out_pick_open(true);
-                tipp(&window, x, y);
                 while let Ok(c) = rx.try_recv() {
-                    if let crate::ui::Command::OutputPick(m) = c {
-                        gewaehlt.push(m);
-                    }
-                }
-                if gewaehlt.iter().any(|m| m == "00:11:22:33:44:55") {
-                    break 'suche;
+                    assert!(!matches!(c, Command::OutputPick(_)), "wechselt direkt statt zu fragen");
                 }
             }
+            xs
+        };
+        let xs = oeffnet(&mut rx);
+        assert!(xs.len() >= 34, "Zeichen und Prozent (147 px breit) öffnen: {xs:?}");
+        assert!(xs.windows(2).all(|w| w[1] - w[0] == 4), "Lücke: {xs:?}");
+        let mut tippen = |x, y| {
+            ui.set_out_pick_open(true);
+            frames(&window, &mut buffer, 2);
+            tipp(&window, x, y);
+            let mut wahl = None;
+            while let Ok(c) = rx.try_recv() {
+                if let Command::OutputPick(m) = c {
+                    wahl = Some(m);
+                }
+            }
+            (wahl, ui.get_out_pick_open())
+        };
+        // links die Box, rechts der Kopfhörer, der schon spielt (nur schließen), oben rechts X, daneben zu
+        assert_eq!(tippen(250, 260), (Some(String::new()), true), "Box: Das Fenster wartet auf das Ergebnis");
+        assert_eq!(tippen(550, 260), (None, false), "spielt schon");
+        assert_eq!(tippen(656, 127), (None, false), "X");
+        assert_eq!(tippen(40, 400), (None, false), "daneben");
+        assert_eq!(tippen(400, 110), (None, true), "Überschrift");
+        // hat es geklappt, schließt die Box das Fenster; auch ein Seitenwechsel schließt es
+        for zu in [UiMsg::OutputWindow(false), UiMsg::Screen(Screen::Player), output(0, false, vec![])] {
+            ui.set_out_pick_open(true);
+            apply_now(&ui, zu);
+            assert!(!ui.get_out_pick_open());
         }
-        // (links neben dem Kopfhörer liegt die Kachel „Box“: leer heißt Lautsprecher der Box)
-        assert!(gewaehlt.iter().all(|m| m.is_empty() || m == "00:11:22:33:44:55"), "{gewaehlt:?}");
-        assert!(gewaehlt.iter().any(|m| m.is_empty()) && gewaehlt.last().is_some_and(|m| m == "00:11:22:33:44:55"), "Kacheln Box und Kopfhörer: {gewaehlt:?}");
-        assert!(!ui.get_out_pick_open(), "nach der Wahl schließt die Karte");
-        // mit einem Kopfhörer wie bisher: ein Tipp wechselt
-        apply_now(&ui, output(vec![]));
-        let befehle = tippe_bis(&window, &mut rx, 0..100, |b| b.iter().any(|c| matches!(c, crate::ui::Command::OutputToggle)));
-        assert!(befehle.iter().any(|c| matches!(c, crate::ui::Command::OutputToggle)) && !ui.get_out_pick_open());
+        // dürfen die Kinder nicht wechseln, öffnet sich nichts
+        frames(&window, &mut buffer, 2);
+        assert!(oeffnet(&mut rx).is_empty());
     }
 
     /// U-03: Ab dem zweiten Schritt der Einrichtung führt ein Pfeil oben links zurück, auch beim Namen
@@ -865,7 +885,7 @@ mod tests {
                 ],
             ),
             ("player-zufall", vec![("Zufall", |c| matches!(c, Command::Shuffle))]),
-            ("hoeren-mit-kopfhoerer", vec![("Hören mit", |c| matches!(c, Command::OutputToggle))]),
+            ("hoeren-mit-kopfhoerer", vec![("Hören mit", |c| matches!(c, Command::OutputOpen))]),
             ("hinweis", vec![("OK", |c| matches!(c, Command::PopupOk))]),
             (
                 "einstellungen",

@@ -65,11 +65,11 @@ pub enum Command {
     BtPair(usize),
     /// Bluetooth-Adresse aus der Nachfrage
     BtRemove(String),
-    /// „Hören mit“: Lautsprecher ↔ Kopfhörer
-    OutputToggle,
+    /// Das Fenster „Hören mit“ ist aufgegangen
+    OutputOpen,
     /// Bluetooth-Seite: diesen gekoppelten Kopfhörer verbinden, ist er schon verbunden: trennen
     BtChoose(String),
-    /// „Hören mit“ (ab zwei Kopfhörern): über diesen hören; leer: Lautsprecher der Box
+    /// „Hören mit“ im Player: über diesen hören; leer: Lautsprecher der Box
     OutputPick(String),
     /// Zufall-Knopf im Player
     Shuffle,
@@ -269,6 +269,14 @@ pub struct BtData {
     pub mac: String,
     pub connected: bool,
     pub busy: bool,
+    /// Akku in Prozent, wenn das Gerät ihn meldet
+    pub battery: Option<u8>,
+    /// beim letzten Versuch nicht gefunden
+    pub missing: bool,
+}
+
+fn bt_row(d: BtData) -> BtRow {
+    BtRow { name: d.name.into(), mac: d.mac.into(), connected: d.connected, busy: d.busy, battery: d.battery.map_or(-1, i32::from), missing: d.missing }
 }
 
 /// Ein Schritt des Einrichtungsassistenten
@@ -346,6 +354,8 @@ pub enum UiMsg {
     /// „Hören mit“: Feld zeigen? 0 Lautsprecher, 1 Kopfhörer, 2 verbindet, 3 nicht gefunden
     /// `choosable`: das Kind darf wechseln; `battery`: Akku der Kopfhörer (None: unbekannt)
     Output { field: bool, state: i32, choosable: bool, battery: Option<u8>, devices: Vec<BtData> },
+    /// Fenster „Hören mit“ auf oder zu
+    OutputWindow(bool),
     /// QR-Code mit Einmal-Link (None: zu)
     Parents(Option<LoginLink>),
     /// „Bitte warten“ (leer: weg)
@@ -921,6 +931,7 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
         }
         UiMsg::Screen(s) => {
             w.set_track_list_open(false);
+            w.set_out_pick_open(false);
             w.set_screen(s as i32);
             bilder_nachladen(w);
         }
@@ -962,21 +973,23 @@ pub fn apply_now(w: &AppWindow, msg: UiMsg) {
             w.set_form_focus(if ask_ssid { 0 } else { 1 });
         }
         UiMsg::Bt { powered, paired, found, scanning } => {
-            let rows = |list: Vec<BtData>| {
-                model(list.into_iter().map(|d| BtRow { name: d.name.into(), mac: d.mac.into(), connected: d.connected, busy: d.busy }).collect())
-            };
+            let rows = |list: Vec<BtData>| model(list.into_iter().map(bt_row).collect());
             w.set_bt_powered(powered);
             w.set_bt_paired(rows(paired));
             w.set_bt_found(rows(found));
             w.set_bt_scanning(scanning);
         }
         UiMsg::Output { field, state, choosable, battery, devices } => {
-            w.set_out_devices(model(devices.into_iter().map(|d| BtRow { name: d.name.into(), mac: d.mac.into(), connected: d.connected, busy: d.busy }).collect()));
+            if devices.is_empty() {
+                w.set_out_pick_open(false);
+            }
+            w.set_out_devices(model(devices.into_iter().map(bt_row).collect()));
             w.set_out_field(field);
             w.set_out_state(state);
             w.set_out_choosable(choosable);
             w.set_out_battery(battery.map_or(-1, i32::from));
         }
+        UiMsg::OutputWindow(open) => w.set_out_pick_open(open),
         UiMsg::Parents(link) => match link {
             Some(link) => {
                 w.set_parents_qr(qr_image(&link.url));
@@ -1231,7 +1244,7 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_bt_scan, | | Command::BtScan);
     on!(on_bt_pair, |i| Command::BtPair(i.max(0) as usize));
     on!(on_bt_remove, |id| Command::BtRemove(id.to_string()));
-    on!(on_output_toggle, | | Command::OutputToggle);
+    on!(on_output_open, | | Command::OutputOpen);
     on!(on_bt_choose, |mac| Command::BtChoose(mac.to_string()));
     on!(on_output_pick, |mac| Command::OutputPick(mac.to_string()));
     on!(on_shuffle, | | Command::Shuffle);

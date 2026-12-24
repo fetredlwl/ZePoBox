@@ -44,7 +44,8 @@ pub fn gesperrt(c: &Command) -> bool {
             | Command::BtPower(_)
             | Command::BtPair(_)
             | Command::BtRemove(_)
-            | Command::OutputToggle
+            | Command::BtChoose(_)
+            | Command::OutputPick(_)
             | Command::HaDecide(_)
             | Command::HaCancel
             | Command::SetupNext

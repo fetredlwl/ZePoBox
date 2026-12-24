@@ -1192,6 +1192,10 @@ export struct BtRow {
     mac: string,
     connected: bool,
     busy: bool,
+    // Akku in Prozent (-1: unbekannt)
+    battery: int,
+    // beim letzten Versuch nicht gefunden
+    missing: bool,
 }
 
 export struct Key {
@@ -1453,7 +1457,8 @@ component Keyboard inherits Rectangle {
 }
 
 // „Hören mit“ und Lautstärke im Kopf des Players (output-switch des Forks): Feld für den Ausgang, sobald ein
-// Kopfhörer gekoppelt ist (Tipp wechselt Lautsprecher ↔ Kopfhörer), daneben die Lautstärke
+// Kopfhörer gekoppelt ist, daneben die Lautstärke. Ein Tipp auf beides öffnet immer das Fenster „Hören mit“ (der Fork
+// wechselt bei einem Kopfhörer sofort: Dann trennt sich der Kopfhörer, ohne dass man es wollte)
 component OutputCapsule inherits Rectangle {
     in property <int> volume;
     in property <bool> field;
@@ -1463,7 +1468,7 @@ component OutputCapsule inherits Rectangle {
     in property <bool> choosable: true;
     // Akku der Kopfhörer in Prozent (-1: unbekannt)
     in property <int> battery: -1;
-    callback toggle;
+    callback open;
     height: 64px;
     width: root.field ? 4px + 56px + 2px + 1px + 2px + 82px : 98px;
     border-radius: 32px;
@@ -1549,13 +1554,6 @@ component OutputCapsule inherits Rectangle {
                 background: root.battery <= 20 ? parent.line : T.on-pill;
             }
         }
-        otouch := TouchArea {
-            clicked => {
-                if (root.choosable) {
-                    root.toggle();
-                }
-            }
-        }
     }
     if root.field: Rectangle {
         x: 62px;
@@ -1582,6 +1580,106 @@ component OutputCapsule inherits Rectangle {
             font-weight: 600;
             color: T.on-pill;
             vertical-alignment: center;
+        }
+    }
+    // (über allem: Zeichen und Prozent sind ein Knopf)
+    otouch := TouchArea {
+        enabled: root.choosable;
+        clicked => {
+            root.open();
+        }
+    }
+}
+
+// Eine Kachel in „Hören mit“ (out-tile des Forks): Zeichen, Name, Zustand und Akku; ohne Adresse ist es die Box
+component OutputTile inherits PressButton {
+    in property <BtRow> device;
+    property <bool> on: root.device.connected && !root.device.busy;
+    property <color> ink: root.on ? T.ink : T.on-band;
+    height: 190px;
+    radius: 26px;
+    shadow: 5px;
+    pressed-scale: 0.96;
+    fill: root.on ? T.apricot : T.night;
+    shadow-color: root.on ? T.apricot-shadow : T.shadow;
+    if root.device.missing: Rectangle {
+        border-radius: 26px;
+        border-width: 3px;
+        border-color: #e5484d;
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 5px;
+        padding-left: 10px;
+        padding-right: 10px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 60px;
+                height: 60px;
+                Glyph {
+                    // (der Lautsprecher füllt nur die linke Hälfte seines Feldes: in die Mitte rücken)
+                    x: root.device.mac == "" ? 12px : 0px;
+                    y: 0px;
+                    d: root.device.mac == "" ? Icons.speaker : DIcons.headphones;
+                    ink: root.ink;
+                    size: 60px;
+                    solid: root.device.mac == "";
+                    line: 2.2;
+                }
+            }
+        }
+        Text {
+            text: root.device.name;
+            font-size: 20px;
+            font-weight: 700;
+            color: root.ink;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.device.busy ? (root.device.mac == "" ? "wechselt …" : "verbindet …") : root.device.missing ? "nicht gefunden" : root.device.connected ? "● spielt" : root.device.mac == "" ? "Lautsprecher" : "aus";
+            font-size: 16px;
+            font-weight: 600;
+            color: root.ink;
+            horizontal-alignment: center;
+        }
+        if root.device.battery >= 0: HorizontalLayout {
+            alignment: center;
+            spacing: 6px;
+            Rectangle {
+                width: 28px;
+                Rectangle {
+                    x: 0px;
+                    y: (parent.height - self.height) / 2;
+                    width: 25px;
+                    height: 14px;
+                    border-radius: 3px;
+                    border-width: 1.6px;
+                    border-color: root.ink;
+                    Rectangle {
+                        x: 3px;
+                        y: 3px;
+                        width: 19px * Math.max(10, Math.min(100, root.device.battery)) / 100;
+                        height: 8px;
+                        border-radius: 1px;
+                        background: root.device.battery <= 20 ? #c62828 : root.ink;
+                    }
+                }
+                Rectangle {
+                    x: 26px;
+                    y: (parent.height - self.height) / 2;
+                    width: 2px;
+                    height: 6px;
+                    background: root.ink;
+                }
+            }
+            Text {
+                text: root.device.battery + " %";
+                font-size: 16px;
+                font-weight: 600;
+                color: root.ink;
+            }
         }
     }
 }
@@ -1802,7 +1900,7 @@ export component AppWindow inherits Window {
     in property <bool> out-field;
     in property <int> out-state;
     in property <bool> out-choosable;
-    // „Hören mit“ ab zwei gekoppelten Kopfhörern (leer: das Feld wechselt wie bisher direkt)
+    // Kacheln in „Hören mit“: zuerst die Box, dann die gekoppelten Geräte (leer: nichts zu wählen)
     in property <[BtRow]> out-devices;
     in-out property <bool> out-pick-open;
     in property <int> out-battery: -1;
@@ -1857,7 +1955,7 @@ export component AppWindow inherits Window {
     callback bt-scan;
     callback bt-pair(int);
     callback bt-remove(string);
-    callback output-toggle;
+    callback output-open;
     callback output-pick(string);
     callback bt-choose(string);
     callback shuffle;
@@ -2409,12 +2507,9 @@ export component AppWindow inherits Window {
                 state: root.out-state;
                 choosable: root.out-choosable;
                 battery: root.out-battery;
-                toggle => {
-                    if (root.out-devices.length >= 2) {
-                        root.out-pick-open = true;
-                    } else {
-                        root.output-toggle();
-                    }
+                open => {
+                    root.out-pick-open = true;
+                    root.output-open();
                 }
             }
             StatusGroup {
@@ -2887,102 +2982,87 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ---------- „Hören mit“ (ab zwei Kopfhörern; output-switch des Forks: eine Kachel je Gerät) ----------
-    if root.screen == 2 && root.out-pick-open && root.out-devices.length >= 2: Rectangle {
+    // ---------- „Hören mit“ (Fenster des Forks: eine Kachel für die Box, eine je Gerät) ----------
+    if root.screen == 2 && root.out-pick-open && root.out-devices.length > 0: Rectangle {
         background: #0a081499;
         TouchArea {
             clicked => {
                 root.out-pick-open = false;
             }
         }
-        Rectangle {
+        pick := Rectangle {
+            // (zwei oder drei Kacheln passen nebeneinander, mehr lassen sich schieben)
+            property <int> cols: Math.min(3, Math.max(2, root.out-devices.length));
+            property <length> tile: (self.width - 56px - (self.cols - 1) * 16px) / self.cols;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: min(parent.width - 40px, pick-row.preferred-width + 48px);
-            height: 250px;
-            border-radius: 32px;
+            width: Math.min(600px, parent.width - 40px);
+            height: root.out-state == 3 ? 366px : 310px;
+            border-radius: 30px;
             background: T.night-2;
             TouchArea { }
             Text {
-                y: 18px;
+                y: 24px;
                 width: parent.width;
                 text: "Hören mit";
-                font-size: 24px;
-                font-weight: 700;
+                font-size: 28px;
+                font-weight: 600;
                 color: T.on-band;
                 horizontal-alignment: center;
             }
-            pick-row := HorizontalLayout {
-                x: 24px;
-                y: 70px;
-                height: 150px;
-                spacing: 16px;
-                alignment: center;
-                // der Lautsprecher der Box
-                PressButton {
-                    width: 150px;
-                    height: 150px;
-                    fill: root.out-state == 0 ? T.apricot : T.night;
-                    shadow: 5px;
-                    shadow-color: root.out-state == 0 ? T.apricot-shadow : T.shadow;
+            PressButton {
+                x: parent.width - self.width - 16px;
+                y: 14px;
+                width: 56px;
+                height: 56px;
+                fill: T.night;
+                shadow: 0px;
+                clicked => {
+                    root.out-pick-open = false;
+                }
+                Glyph {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    d: Icons.close;
+                    ink: T.on-band;
+                    size: 26px;
+                    line: 2.4;
+                }
+            }
+            Flickable {
+                x: 28px;
+                y: 84px;
+                width: parent.width - 56px;
+                height: 198px;
+                interactive: root.out-devices.length > 3;
+                content-width: root.out-devices.length * (pick.tile + 16px) - 16px;
+                content-height: self.height;
+                for d[i] in root.out-devices: OutputTile {
+                    x: i * (pick.tile + 16px);
+                    width: pick.tile;
+                    device: d;
                     clicked => {
-                        root.out-pick-open = false;
-                        root.output-pick("");
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 10px;
-                        HorizontalLayout {
-                            alignment: center;
-                            Glyph {
-                                d: Icons.speaker;
-                                ink: T.ink;
-                                size: 56px;
-                                solid: true;
-                            }
-                        }
-                        Text {
-                            text: "Box";
-                            font-size: 20px;
-                            font-weight: 700;
-                            color: T.ink;
-                            horizontal-alignment: center;
+                        // (die Kachel, die schon spielt: nur schließen; sonst schließt die Box, sobald es geklappt hat)
+                        if (d.connected && root.out-state != 2) {
+                            root.out-pick-open = false;
+                        } else {
+                            root.output-pick(d.mac);
                         }
                     }
                 }
-                for d in root.out-devices: PressButton {
-                    width: 150px;
-                    height: 150px;
-                    fill: d.connected ? T.apricot : T.night;
-                    shadow: 5px;
-                    shadow-color: d.connected ? T.apricot-shadow : T.shadow;
-                    clicked => {
-                        root.out-pick-open = false;
-                        root.output-pick(d.mac);
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 10px;
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        HorizontalLayout {
-                            alignment: center;
-                            Glyph {
-                                d: DIcons.headphones;
-                                ink: T.ink;
-                                size: 56px;
-                                line: 2.2;
-                            }
-                        }
-                        Text {
-                            text: d.busy ? "…" : d.name;
-                            font-size: 18px;
-                            font-weight: 700;
-                            color: T.ink;
-                            horizontal-alignment: center;
-                            overflow: elide;
-                        }
-                    }
+            }
+            if root.out-state == 3: Rectangle {
+                x: 28px;
+                y: 292px;
+                width: parent.width - 56px;
+                height: 50px;
+                border-radius: 18px;
+                background: T.on-band;
+                Text {
+                    text: "Nicht gefunden. Ist er an und in der Nähe?";
+                    font-size: 18px;
+                    font-weight: 600;
+                    color: T.night-2;
                 }
             }
         }

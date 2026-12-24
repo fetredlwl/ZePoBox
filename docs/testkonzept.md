@@ -220,7 +220,7 @@ zurücknimmt (Gegenprobe vom 23.12.2026).
 | U-03 Zurück in der Einrichtung | usability.rs u03_*, shots.rs u03_einrichtung_hat_einen_zurueck_pfeil |
 | U-04 Einheitliche Wörter | usability.rs u04_einheitliche_woerter (Wache über Display und Eltern-Seite) |
 | U-07 Hinweis mit Bild und Satz | usability.rs u07_*, `src/web.rs` u07_satz_zum_hinweis_im_backup, usability.mjs |
-| U-08 „Hören mit“ ab zwei Kopfhörern | usability.rs u08_*, shots.rs u08_hoeren_mit_auswahl |
+| U-08 „Hören mit“: Tipp öffnet immer das Fenster | usability.rs u08_*, shots.rs u08_hoeren_mit_auswahl |
 | U-12 Tageslimit wieder freigeben | usability.mjs (2 Prüfungen) |
 | U-13 „Weiterhören“ an der Stelle | usability.rs u13_*, usability.mjs |
 | U-14 Anderes WLAN, WPS am Handy | web.rs u14_wps_vom_handy, usability.mjs (2 Prüfungen) |

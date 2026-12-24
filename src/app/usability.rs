@@ -69,6 +69,31 @@ async fn u08_hoeren_mit_waehlt_unter_mehreren_kopfhoerern() {
     assert!(!p.app.settings.switching);
 }
 
+/// U-08: Das Fenster zu öffnen trennt nichts; meldet sich der Kopfhörer nicht, steht es an seiner Kachel, bis man es
+/// neu öffnet oder noch einmal versucht
+#[tokio::test]
+async fn u08_hoeren_mit_oeffnen_trennt_nicht() {
+    let mut p = play("u08b", SearchConfig::default());
+    p.app.config.display.output_picker = true;
+    p.app.bt.connect(KOPFHOERER).await.unwrap();
+    p.app.settings.bt = p.app.bt.status().await;
+    p.app.screen = Screen::Player;
+    p.app.on_command(Command::OutputOpen).await;
+    assert!(!p.app.settings.switching);
+    einstellungen(&mut p).await;
+    assert_eq!(verbunden(&p), [KOPFHOERER]);
+    // nicht gefunden
+    p.app.bt.disconnect(KOPFHOERER).await.unwrap();
+    p.app.settings.bt = p.app.bt.status().await;
+    p.app.settings.switching = true;
+    p.app.settings.switching_mac = KOPFHOERER.into();
+    p.app.on_settings(SettingsMsg::Output(Err("aus".into()))).await;
+    assert_eq!(p.app.settings.missing_mac, KOPFHOERER);
+    assert!(!p.app.settings.switching);
+    p.app.on_command(Command::OutputOpen).await;
+    assert!(p.app.settings.missing_mac.is_empty(), "alte Meldung ist weg");
+}
+
 /// U-03: In der Einrichtung geht es ab dem zweiten Schritt einen Schritt zurück (nicht während ein Update lädt)
 #[tokio::test]
 async fn u03_einrichtung_einen_schritt_zurueck() {

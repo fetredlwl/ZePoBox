@@ -57,8 +57,8 @@ pub struct SettingsState {
     pub switching: bool,
     /// … zu diesem Kopfhörer (leer: zum Lautsprecher der Box)
     pub switching_mac: String,
-    /// Kopfhörer sollte verbunden werden, ging aber nicht
-    pub not_found: bool,
+    /// Dieser Kopfhörer hat sich beim letzten Versuch nicht gemeldet (leer: keiner)
+    pub missing_mac: String,
     pub last_net_check: Option<Instant>,
     pub last_bt_check: Option<Instant>,
     /// Bluetooth von selbst verbinden: letzter Versuch, und ob einer läuft
@@ -340,11 +340,11 @@ impl App {
 
     fn push_bt(&self) {
         let s = &self.settings;
-        let paired = s.bt.paired.iter().map(|d| BtData { name: d.name.clone(), mac: d.mac.clone(), connected: d.connected, busy: s.switching && s.switching_mac == d.mac }).collect();
+        let paired = s.bt.paired.iter().map(|d| BtData { name: d.name.clone(), mac: d.mac.clone(), connected: d.connected, busy: s.switching && s.switching_mac == d.mac, ..BtData::default() }).collect();
         let found = s
             .found
             .iter()
-            .map(|d| BtData { name: d.name.clone(), mac: d.mac.clone(), connected: false, busy: s.pairing.as_deref() == Some(d.mac.as_str()) })
+            .map(|d| BtData { name: d.name.clone(), mac: d.mac.clone(), connected: false, busy: s.pairing.as_deref() == Some(d.mac.as_str()), ..BtData::default() })
             .collect();
         self.ui.send(UiMsg::Bt { powered: s.bt.powered, paired, found, scanning: s.scanning });
     }
@@ -358,16 +358,26 @@ impl App {
             2
         } else if playing.is_some() {
             1
-        } else if s.not_found {
+        } else if !s.missing_mac.is_empty() {
             3
         } else {
             0
         };
         // (dürfen die Kinder nicht wechseln, zeigt das Feld nur noch, dass über Kopfhörer gespielt wird)
         let battery = playing.and_then(|d| d.battery).filter(|_| state == 1);
-        // ab zwei Kopfhörern: Auswahl „Hören mit“ (wie im Fork eine Kachel je Gerät); bei einem wie bisher
-        let devices = if choosable && s.bt.paired.len() >= 2 {
-            s.bt.paired.iter().map(|d| BtData { name: d.name.clone(), mac: d.mac.clone(), connected: d.connected, busy: s.switching && s.switching_mac == d.mac }).collect()
+        // Fenster „Hören mit“ wie im Fork: eine Kachel für die Box (ohne Adresse), dann eine je Gerät
+        let devices = if choosable {
+            let busy = |mac: &str| s.switching && s.switching_mac == mac;
+            let own = BtData { name: "Box".into(), connected: playing.is_none(), busy: busy(""), ..BtData::default() };
+            let paired = s.bt.paired.iter().map(|d| BtData {
+                name: d.name.clone(),
+                mac: d.mac.clone(),
+                connected: d.connected,
+                busy: busy(&d.mac),
+                battery: d.battery.filter(|_| d.connected),
+                missing: s.missing_mac == d.mac,
+            });
+            std::iter::once(own).chain(paired).collect()
         } else {
             Vec::new()
         };
@@ -439,7 +449,7 @@ impl App {
         let bt = self.bt.clone();
         self.settings.switching = true;
         self.settings.switching_mac = mac.to_string();
-        self.settings.not_found = false;
+        self.settings.missing_mac.clear();
         self.push_output();
         self.push_bt();
         self.spawn_settings(async move {
@@ -460,26 +470,15 @@ impl App {
         });
     }
 
-    pub(super) fn output_toggle(&mut self) {
-        let s = &self.settings;
-        if s.switching || !s.bt.powered || !self.config.display.output_picker {
+    /// Das Fenster „Hören mit“ geht auf: frischer Zustand, und eine alte Meldung „nicht gefunden“ ist weg
+    pub(super) fn output_open(&mut self) {
+        if self.settings.switching {
             return;
         }
-        let connected = s.bt.paired.iter().find(|d| d.connected).cloned();
-        // der zuletzt gekoppelte Kopfhörer zuerst
-        let target = s.bt.paired.last().cloned();
-        let bt = self.bt.clone();
-        self.settings.switching = true;
-        self.settings.not_found = false;
+        self.settings.missing_mac.clear();
         self.push_output();
-        self.spawn_settings(async move {
-            let result = match (connected, target) {
-                (Some(d), _) => bt.disconnect(&d.mac).await.map(|_| false),
-                (None, Some(d)) => bt.connect(&d.mac).await.map(|_| true),
-                (None, None) => Ok(false),
-            };
-            SettingsMsg::Output(result.map_err(|e| format!("{e:#}")))
-        });
+        let bt = self.bt.clone();
+        self.spawn_settings(async move { SettingsMsg::Bt(bt.status().await) });
     }
 
     // ---------- Ergebnisse ----------
@@ -570,7 +569,7 @@ impl App {
                 let connected = status.paired.iter().any(|d| d.connected);
                 self.settings.bt = status;
                 if connected {
-                    self.settings.not_found = false;
+                    self.settings.missing_mac.clear();
                 }
                 if connected != was_connected {
                     // Neuer Ausgang: Lautstärke dort setzen (Hörschutz gilt auch für Kopfhörer)
@@ -609,10 +608,14 @@ impl App {
             }
             SettingsMsg::Output(result) => {
                 self.settings.switching = false;
-                self.settings.switching_mac.clear();
+                let mac = std::mem::take(&mut self.settings.switching_mac);
+                if result.is_ok() {
+                    self.ui.send(UiMsg::OutputWindow(false));
+                }
                 if let Err(e) = result {
                     log::info!("Hören mit: {e}");
-                    self.settings.not_found = true;
+                    // (das Fenster bleibt offen und sagt es auf der Kachel)
+                    self.settings.missing_mac = mac;
                     if self.screen == Screen::Bluetooth {
                         self.popup("Der Kopfhörer hat sich nicht verbunden.\nIst er an und in der Nähe?");
                     }

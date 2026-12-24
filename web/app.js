@@ -2069,7 +2069,7 @@ async function pageDisplay(main) {
     card('Haltezeiten & Fortsetzen', `${slider('resume', 'Einträge unter „Weiterhören“', d.resume_count, 1, 99, 1, (v) => String(v))}
       ${slider('listHold', 'Haltezeit für die Titelliste', d.list_hold, 5, 50, 5, tenths)}<small class="help">So lange das Cover im Player gedrückt halten, bis die Titelliste aufgeht.</small>
       ${slider('setHold', 'Haltezeit für den Einstellungszugang', d.settings_hold, 10, 100, 10, tenths)}<small class="help">So lange das WLAN-Zeichen oben rechts drücken, bis die Einstellungen aufgehen.</small>`) +
-    card('Kopfhörer', mehr.sw('out-pick', 'Box oder Kopfhörer am Display wählen', 'Ein Tipp auf das Zeichen neben der Lautstärke im Player wechselt zwischen Lautsprecher und Kopfhörer, wenn ein Bluetooth-Gerät gekoppelt ist. Hier in der App geht es immer.', d.output_picker)) +
+    card('Kopfhörer', mehr.sw('out-pick', 'Box oder Kopfhörer am Display wählen', 'Ein Tipp auf die Lautstärke oben im Player öffnet „Hören mit“, wenn ein Bluetooth-Gerät gekoppelt ist. Dort wählt das Kind Box oder Kopfhörer. Hier in der App geht es immer.', d.output_picker)) +
     card('Podcasts', `<p class="help">Wo eine Folge aufgehört wurde, was neu ist und wie weit gehört.</p>
       ${mehr.sw('ep-resume', 'An der letzten Stelle weiterhören', 'Gilt für die Folgenliste. Unter „Weiterhören“ am Display geht es immer an der gemerkten Stelle weiter.', d.episode_resume)}
       <div class="field"><label for="ep-days">Stelle merken für</label><select class="input" id="ep-days">${EP_DAYS.map(([l, v]) => `<option value="${v}" ${v === d.episode_days ? 'selected' : ''}>${l}</option>`).join('')}</select></div>

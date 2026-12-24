@@ -590,7 +590,7 @@ async fn bluetooth_koppeln_und_umschalten() {
     let mut p = play("btweg", SearchConfig::default());
     p.app.on_command(Command::BtPower(false)).await;
     bis(&mut p, "Bluetooth aus", |a| !a.settings.bt.powered).await;
-    p.app.on_command(Command::OutputToggle).await;
+    p.app.on_command(Command::OutputPick(String::new())).await;
     assert!(!p.app.settings.switching, "ohne Bluetooth gibt es nichts umzuschalten");
     p.app.on_command(Command::BtPower(true)).await;
     bis(&mut p, "Bluetooth an", |a| a.settings.bt.powered && a.settings.bt.paired.len() == 1).await;
@@ -608,9 +608,9 @@ async fn bluetooth_koppeln_und_umschalten() {
     bis(&mut p, "gekoppelt", |a| a.settings.pairing.is_none() && verbunden(a).as_ref() == Some(&neu)).await;
     assert!(p.app.settings.found.is_empty(), "gekoppelt steht nicht mehr unter „gefunden“");
     // „Hören mit“: Kopfhörer → Lautsprecher → Kopfhörer
-    p.app.on_command(Command::OutputToggle).await;
+    p.app.on_command(Command::OutputPick(String::new())).await;
     bis(&mut p, "Lautsprecher", |a| !a.settings.switching && verbunden(a).is_none()).await;
-    p.app.on_command(Command::OutputToggle).await;
+    p.app.on_command(Command::OutputPick(neu.clone())).await;
     bis(&mut p, "Kopfhörer", |a| !a.settings.switching && verbunden(a).as_ref() == Some(&neu)).await;
 }
 

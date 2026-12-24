@@ -50,7 +50,7 @@ export const KAPITEL = [
         'In der Mitte Pause und Weiter, daneben Titel zurück und vor, 30 Sekunden spulen und leiser oder lauter.',
         '<b>Titelliste</b>: ein Tipp auf „3 / 8“ oder langes Drücken auf das Cover.',
         '<b>Zufall</b> (gekreuzte Pfeile): mischt die Titel. Zu sehen bei Spotify in Musik und Radio & Podcasts, nicht bei Hörspielen.',
-        '<b>Hören mit</b>: wechselt zwischen Lautsprecher und Bluetooth-Kopfhörer. Daneben steht der Akkustand, wenn der Kopfhörer ihn meldet.',
+        '<b>Hören mit</b>: Ein Tipp auf das Zeichen oder die Prozente oben rechts öffnet die Auswahl zwischen Box und Bluetooth-Kopfhörern, mit Zustand und Akkustand (wenn der Kopfhörer ihn meldet). Dafür muss ein Gerät gekoppelt sein.',
         '<b>Zurück</b>: Ob die Musik dabei weiterläuft oder aufhört, stellst du unter Einstellungen › Lautstärke ein.',
       ) +
       h('Zeichen und Sperren') +
