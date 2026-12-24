@@ -74,11 +74,56 @@ pub fn blocked() -> Option<u64> {
 
 fn block(seconds: u64) {
     let mut b = BLOCK.lock().expect("sperre");
-    b.until = now_secs() + seconds;
+    // (eine kürzere Sperre hebt eine längere nicht auf)
+    b.until = b.until.max(now_secs() + seconds);
     if let Some(file) = &b.file {
         let _ = crate::state::write_atomic(file, json!({ "until": b.until }).to_string().as_bytes());
     }
-    log::warn!("Spotify bremst die Box für {seconds} s");
+    log::warn!("Spotify bremst die Box für {seconds} s. Anfragen seit dem Start: {}", gezaehlt());
+}
+
+/// Abstand zwischen zwei Anfragen, egal wer in der Box fragt (wie im Fork)
+const ABSTAND: Duration = Duration::from_millis(300);
+static LETZTE: tokio::sync::Mutex<Option<tokio::time::Instant>> = tokio::sync::Mutex::const_new(None);
+static ZAEHLER: Mutex<std::collections::BTreeMap<String, u32>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// Art einer Anfrage fürs Protokoll, z. B. „artists/albums“: nie Nummern, Namen oder Suchwörter
+fn art(url: &str) -> String {
+    const WORTE: [&str; 11] = ["search", "artists", "albums", "tracks", "playlists", "items", "shows", "episodes", "me", "library", "images"];
+    let pfad = url.strip_prefix(API).unwrap_or(url).split('?').next().unwrap_or_default();
+    pfad.split('/').filter(|t| WORTE.contains(t)).collect::<Vec<_>>().join("/")
+}
+
+fn gezaehlt() -> String {
+    ZAEHLER.lock().expect("zaehler").iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
+}
+
+fn zaehlen(url: &str) {
+    let summe = {
+        let mut z = ZAEHLER.lock().expect("zaehler");
+        *z.entry(art(url)).or_insert(0) += 1;
+        z.values().sum::<u32>()
+    };
+    if summe.is_multiple_of(100) {
+        log::info!("Spotify-Anfragen seit dem Start: {summe} ({})", gezaehlt());
+    }
+}
+
+/// Alle Anfragen nacheinander, jede mit Abstand zur vorigen
+async fn an_der_reihe() {
+    let mut letzte = LETZTE.lock().await;
+    if let Some(t) = *letzte {
+        tokio::time::sleep_until(t + ABSTAND).await;
+    }
+    *letzte = Some(tokio::time::Instant::now());
+}
+
+#[cfg(test)]
+static GEFRAGT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Wie viele Anfragen mit diesem Teil in der Adresse gab es? (Tests)
+#[cfg(test)]
+pub fn gefragt(teil: &str) -> usize {
+    GEFRAGT.lock().unwrap().iter().filter(|u| u.contains(teil)).count()
 }
 
 /// Eine Anfrage. `path`: hinter `/v1` (oder eine ganze Adresse der Schnittstelle, z. B. `next`)
@@ -91,8 +136,16 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
         return Err(ApiError::Other("Unbekannte Adresse".into()));
     }
     if simulated() {
+        #[cfg(test)]
+        GEFRAGT.lock().unwrap().push(url.clone());
         return erfunden::answer(method.as_str(), &url, body);
     }
+    an_der_reihe().await;
+    // (während des Wartens kann Spotify gebremst haben)
+    if let Some(left) = blocked() {
+        return Err(ApiError::Blocked(left));
+    }
+    zaehlen(&url);
     let mut req = http.request(method, &url).bearer_auth(token).timeout(Duration::from_secs(15));
     if let Some(b) = body {
         req = req.json(&b);
@@ -199,7 +252,7 @@ mod erfunden {
         let path = u.path().trim_start_matches("/v1/").to_string();
         let parts: Vec<&str> = path.split('/').collect();
         let mut lists = LISTEN.lock().expect("listen");
-        let list_json = |l: &Liste| json!({"id":l.id,"uri":format!("spotify:playlist:{}", l.id),"name":l.name,"description":"","collaborative":false,"owner":{"id":"erfunden","display_name":"Erfunden"},"images":[]});
+        let list_json = |l: &Liste| json!({"id":l.id,"uri":format!("spotify:playlist:{}", l.id),"name":l.name,"snapshot_id":format!("{}-{}", l.id, l.songs.len()),"description":"","collaborative":false,"owner":{"id":"erfunden","display_name":"Erfunden"},"images":[]});
         Ok(match (method, parts.as_slice()) {
             ("GET", ["search"]) => {
                 if q.get("q").is_some_and(|t| t.contains("nichts")) {
@@ -294,6 +347,17 @@ mod erfunden {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn anfragen_halten_abstand() {
+        let start = tokio::time::Instant::now();
+        an_der_reihe().await;
+        tokio::join!(an_der_reihe(), an_der_reihe(), an_der_reihe());
+        assert!(start.elapsed() >= ABSTAND * 3, "gleichzeitige Anfragen gehen nacheinander hinaus");
+        // im Protokoll stehen nie Nummern oder Suchwörter
+        assert_eq!(art(&format!("{API}/artists/4aawyAB9/albums?limit=10")), "artists/albums");
+        assert_eq!(art(&format!("{API}/search?q=geheim")), "search");
+    }
 
     #[test]
     fn invented_answers_page_like_spotify() {

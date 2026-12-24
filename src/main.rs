@@ -52,6 +52,7 @@ mod suche;
 mod system;
 mod system_update;
 mod themes;
+mod titel;
 mod ui;
 mod web;
 mod wps;

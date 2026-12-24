@@ -4,6 +4,7 @@
 //! Ein großer Künstler hat Hunderte Alben, also Dutzende Seiten; immer wieder alle zu holen, bremst Spotify aus.
 //! Darum fragt die Box höchstens alle 6 Stunden nach, und dann nur die erste Seite: passt die Gesamtzahl zu den
 //! gemerkten und den neuen Alben, ist das alles. Sonst (und alle 3 bis 5 Wochen) holt sie die ganze Liste.
+//! Dieselben Listen nutzen die Künstler-Abos (`spotify_sync.rs`) und die freigegebenen Künstler der Suche.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -62,6 +63,12 @@ struct Gemerkt {
     gesamt: usize,
     /// Wann die ganze Liste geholt wurde
     alles: u64,
+    /// Name des Künstlers
+    #[serde(default)]
+    name: String,
+    /// Zusammenstellungen sind gekennzeichnet (fehlt in Listen älterer Versionen)
+    #[serde(default)]
+    arten: bool,
     /// Wann zuletzt nachgesehen (nur im Speicher)
     #[serde(skip)]
     gesehen: u64,
@@ -70,6 +77,10 @@ struct Gemerkt {
 static SPEICHER: Mutex<Option<HashMap<PathBuf, Gemerkt>>> = Mutex::new(None);
 /// Immer nur ein Künstler auf einmal: viele Seiten gleichzeitig beantwortet Spotify mit einer Sperre
 static NACHEINANDER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Dasselbe für den Hintergrund: Der lässt sich viel Zeit, und darauf soll am Display niemand warten
+static HINTERGRUND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Ging das Nachsehen nicht, gelten die gemerkten Alben so lange weiter
+const NOCHMAL: u64 = 1800;
 
 fn datei(cache_dir: &Path, woher: &Woher) -> PathBuf {
     cache_dir.join("kuenstler").join(format!("{}.json", woher.name()))
@@ -111,10 +122,10 @@ pub fn gemerkt(cache_dir: &Path, woher: &Woher) -> Option<Vec<Album>> {
     woher.gueltig().then(|| lesen(&datei(cache_dir, woher))).flatten().map(|g| sortiert(g.alben))
 }
 
-fn album(v: &Value) -> Option<Album> {
+pub fn album(v: &Value) -> Option<Album> {
     let id = v["id"].as_str().filter(|i| crate::spotify_sync::valid_spotify_id(i))?;
     let text = |k: &str, max: usize| v[k].as_str().unwrap_or_default().trim().chars().take(max).collect::<String>();
-    Some(Album { id: id.into(), name: text("name", 200), cover: spotify_search::cover(&v["images"]), release: text("release_date", 10), single: v["album_type"] == "single", tracks: v["total_tracks"].as_u64().unwrap_or(0) as u32 })
+    Some(Album { id: id.into(), name: text("name", 200), cover: spotify_search::cover(&v["images"]), release: text("release_date", 10), single: v["album_type"] == "single", compilation: v["album_type"] == "compilation", tracks: v["total_tracks"].as_u64().unwrap_or(0) as u32 })
 }
 
 struct Seite {
@@ -122,6 +133,18 @@ struct Seite {
     zahl: usize,
     gesamt: Option<usize>,
     mehr: bool,
+    name: String,
+}
+
+/// Name des Künstlers aus einer Seite seiner Alben (bei gemeinsamen Alben steht er nicht immer vorn)
+fn name_aus(items: &[Value], id: &str) -> String {
+    items
+        .iter()
+        .flat_map(|a| a["artists"].as_array().into_iter().flatten())
+        .find(|k| k["id"] == id)
+        .and_then(|k| k["name"].as_str())
+        .map(|n| n.trim().chars().filter(|c| !c.is_control()).take(120).collect())
+        .unwrap_or_default()
 }
 
 async fn seite(http: &reqwest::Client, keys: &Keys, woher: &Woher, offset: usize) -> Result<Seite, ApiError> {
@@ -138,6 +161,7 @@ async fn seite(http: &reqwest::Client, keys: &Keys, woher: &Woher, offset: usize
         zahl: items.len(),
         gesamt: v["total"].as_u64().map(|n| n as usize),
         mehr: v["next"].is_string() && !items.is_empty(),
+        name: if let Woher::Kuenstler(id) = woher { name_aus(&items, id) } else { String::new() },
     })
 }
 
@@ -159,29 +183,67 @@ pub async fn seite_ab(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, id:
 /// Alle Alben, neueste zuerst: gemerkt, mit einer Seite aufgefrischt oder ganz geholt. Geht es gerade nicht,
 /// gelten die gemerkten.
 pub async fn alben(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, woher: &Woher) -> Result<Vec<Album>, ApiError> {
+    let _einer = NACHEINANDER.lock().await;
+    besorgen(http, keys, cache_dir, woher, false, PAUSE).await.map(|g| sortiert(g.alben))
+}
+
+/// Hat die Box die ganze Liste dieses Künstlers schon?
+pub fn kennt(cache_dir: &Path, id: &str) -> bool {
+    crate::spotify_sync::valid_spotify_id(id) && lesen(&datei(cache_dir, &Woher::Kuenstler(id.into()))).is_some_and(|g| g.arten)
+}
+
+/// Die ganze Liste wurde anderswo Seite für Seite gelesen: merken (`letzte`: die letzte Antwort von Spotify)
+pub fn ganz_gelesen(cache_dir: &Path, id: &str, alben: &[Album], letzte: &Value) {
+    if !crate::spotify_sync::valid_spotify_id(id) {
+        return;
+    }
+    let mut da = HashSet::new();
+    let alben: Vec<Album> = alben.iter().filter(|a| da.insert(a.id.clone())).cloned().collect();
+    let name = name_aus(letzte["items"].as_array().map_or(&[], Vec::as_slice), id);
+    let (gesamt, jetzt) = (letzte["total"].as_u64().map_or(alben.len(), |n| n as usize), now_secs());
+    merken(&datei(cache_dir, &Woher::Kuenstler(id.into())), Gemerkt { alben, gesamt, alles: jetzt, name, arten: true, gesehen: jetzt }, true);
+}
+
+/// Für Künstler-Abos und den Vorrat der Suche: alle Alben, neueste zuerst, und der Name des Künstlers. Muss die Box
+/// die ganze Liste holen, wartet sie vor jeder weiteren Seite so lange wie `pause`.
+pub async fn im_hintergrund(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, id: &str, pause: Duration) -> Result<(Vec<Album>, String), ApiError> {
+    let _einer = HINTERGRUND.lock().await;
+    besorgen(http, keys, cache_dir, &Woher::Kuenstler(id.into()), true, pause.max(PAUSE)).await.map(|g| (sortiert(g.alben), g.name))
+}
+
+/// Dasselbe, während jemand auf der Eltern-Seite darauf wartet
+pub async fn fuer_die_eltern(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, id: &str) -> Result<(Vec<Album>, String), ApiError> {
+    let _einer = NACHEINANDER.lock().await;
+    besorgen(http, keys, cache_dir, &Woher::Kuenstler(id.into()), true, PAUSE).await.map(|g| (sortiert(g.alben), g.name))
+}
+
+/// `arten`: Zusammenstellungen müssen gekennzeichnet sein
+async fn besorgen(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, woher: &Woher, arten: bool, pause: Duration) -> Result<Gemerkt, ApiError> {
     if !woher.gueltig() {
         return Err(ApiError::NotFound);
     }
     let datei = datei(cache_dir, woher);
     let nachsehen = if matches!(woher, Woher::Suche(_)) { TAG } else { NACHSEHEN };
-    let _einer = NACHEINANDER.lock().await;
-    let alt = lesen(&datei);
+    let alt = lesen(&datei).filter(|g| g.arten || !arten);
     if let Some(g) = alt.as_ref().filter(|g| now_secs().saturating_sub(g.gesehen) < nachsehen) {
-        return Ok(sortiert(g.alben.clone()));
+        return Ok(g.clone());
     }
-    match holen(http, keys, &datei, woher, alt.as_ref()).await {
-        Ok(alben) => Ok(sortiert(alben)),
+    match holen(http, keys, &datei, woher, alt.as_ref(), pause).await {
+        Ok(g) => Ok(g),
         Err(e) => match alt {
-            Some(g) => {
+            Some(mut g) => {
+                // (nicht bei jedem Öffnen wieder fragen)
+                g.gesehen = (now_secs() + NOCHMAL).saturating_sub(nachsehen);
+                merken(&datei, g.clone(), false);
                 log::info!("Alben eines Künstlers nicht aufgefrischt ({}), nehme die gemerkten", e.text());
-                Ok(sortiert(g.alben))
+                Ok(g)
             }
             None => Err(e),
         },
     }
 }
 
-async fn holen(http: &reqwest::Client, keys: &Keys, datei: &Path, woher: &Woher, alt: Option<&Gemerkt>) -> Result<Vec<Album>, ApiError> {
+async fn holen(http: &reqwest::Client, keys: &Keys, datei: &Path, woher: &Woher, alt: Option<&Gemerkt>, pause: Duration) -> Result<Gemerkt, ApiError> {
     let jetzt = now_secs();
     let mut erste = seite(http, keys, woher, 0).await?;
     // (0,75- bis 1,25-mal so lange, bei jedem Künstler anders: nicht alle in derselben Woche)
@@ -192,11 +254,13 @@ async fn holen(http: &reqwest::Client, keys: &Keys, datei: &Path, woher: &Woher,
         if erste.gesamt == Some(g.gesamt + neu.len()) {
             let dazu = !neu.is_empty();
             neu.extend(g.alben.iter().cloned());
-            merken(datei, Gemerkt { alben: neu.clone(), gesamt: g.gesamt + neu.len() - g.alben.len(), alles: g.alles, gesehen: jetzt }, dazu);
-            return Ok(neu);
+            let gesamt = g.gesamt + neu.len() - g.alben.len();
+            let g = Gemerkt { alben: neu, gesamt, alles: g.alles, name: g.name.clone(), arten: g.arten, gesehen: jetzt };
+            merken(datei, g.clone(), dazu);
+            return Ok(g);
         }
     }
-    let gesamt = erste.gesamt;
+    let (gesamt, name) = (erste.gesamt, std::mem::take(&mut erste.name));
     let max = if matches!(woher, Woher::Suche(_)) { MAX_TREFFER } else { MAX_ALBEN };
     let (mut alben, mut da, mut offset) = (Vec::new(), HashSet::new(), 0);
     loop {
@@ -206,12 +270,13 @@ async fn holen(http: &reqwest::Client, keys: &Keys, datei: &Path, woher: &Woher,
             break;
         }
         if !crate::spotify_api::simulated() {
-            tokio::time::sleep(PAUSE).await;
+            tokio::time::sleep(pause).await;
         }
         erste = seite(http, keys, woher, offset).await?;
     }
-    merken(datei, Gemerkt { gesamt: gesamt.unwrap_or(alben.len()), alben: alben.clone(), alles: jetzt, gesehen: jetzt }, true);
-    Ok(alben)
+    let g = Gemerkt { gesamt: gesamt.unwrap_or(alben.len()), alben, alles: jetzt, name, arten: true, gesehen: now_secs() };
+    merken(datei, g.clone(), true);
+    Ok(g)
 }
 
 #[cfg(test)]
@@ -253,6 +318,14 @@ mod tests {
         assert_eq!(gemerkt(&dir, &k1).unwrap().len(), 13);
         assert_eq!(alben(&http, &keys, &dir, &k1).await.unwrap().len(), 14);
         assert_eq!(lesen(&datei(&dir, &k1)).unwrap().alles, vorher, "nicht die ganze Liste geholt");
+
+        // Liste einer älteren Version (Zusammenstellungen nicht gekennzeichnet): für die Kachel gut, für ein Abo nicht
+        stelle(&|g| (g.arten, g.gesehen) = (false, now_secs()));
+        assert!(!kennt(&dir, "Artist1") && gemerkt(&dir, &k1).is_some());
+        let (abo, name) = im_hintergrund(&http, &keys, &dir, "Artist1", Duration::ZERO).await.unwrap();
+        assert_eq!((abo.len(), name.as_str(), kennt(&dir, "Artist1")), (14, "Erfundene Bande", true));
+        let vorher = lesen(&datei(&dir, &k1)).unwrap().alles.min(vorher);
+        stelle(&|g| g.alles = vorher);
 
         // Fehlt eins weiter hinten, passt die Zahl nicht: alles neu
         stelle(&|g| {

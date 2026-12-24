@@ -117,15 +117,24 @@ async fn fetch_spotify(client: &reqwest::Client, keys: &crate::spotify_search::K
     };
     let mut episodes: Vec<Episode> = Vec::new();
     // (50 auf einmal, wo Spotify das noch erlaubt)
-    let (mut size, mut offset) = (50, 0);
+    // (einmal abgelehnt, fragt die Box bis zum Neustart gleich nach 10: Auch eine abgelehnte Anfrage zählt)
+    static NUR_ZEHN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::Relaxed;
+    let (mut size, mut offset) = (if NUR_ZEHN.load(Relaxed) { PAGE } else { 50 }, 0);
+    let mut klein = false;
     loop {
         let v = match catalog(client, keys, &format!("/shows/{id}/episodes?market=DE&limit={size}&offset={offset}")).await {
             Err(ApiError::Other(_)) if size > PAGE => {
                 size = PAGE;
+                klein = true;
                 continue;
             }
             r => r?,
         };
+        // (erst wenn es mit 10 wirklich ging: es war nicht nur eine Störung)
+        if klein {
+            NUR_ZEHN.store(true, Relaxed);
+        }
         let nodes = v["items"].as_array().cloned().unwrap_or_default();
         offset += nodes.len();
         for e in nodes.iter().filter_map(|e| spotify_episode(e, &image)) {

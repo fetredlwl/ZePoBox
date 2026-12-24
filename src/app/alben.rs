@@ -198,6 +198,9 @@ mod tests {
         let c = p.app.current.clone().expect("spielt");
         assert_eq!((c.item.as_str(), c.list, p.app.screen), ("k1~Artist1Album4", true, Screen::Player));
         assert!(p.app.now.tracks.len() > 2, "Titel zum Aussuchen");
+        // (und die ganze Liste des Albums ist geholt und gemerkt: das nächste Mal ohne Anfrage)
+        assert_eq!((p.app.titel.alle.len(), p.app.titel.laedt), (8, false));
+        assert_eq!(crate::titel::gemerkt(&p.app.config.cache_dir, "Artist1Album4").map(|t| t.len()), Some(8));
         p.app.on_command(Command::Track(2)).await;
         settle(&mut p).await;
         assert_eq!(p.app.now.track_index, Some(2));

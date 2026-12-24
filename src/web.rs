@@ -1010,7 +1010,7 @@ async fn spotify_artist(State(web): Ctx, headers: HeaderMap, Json(b): Json<Artis
             Err(e) => bad(&e.text()),
         };
     }
-    match crate::spotify_sync::artist_albums(&web.http, &keys, &b.id, b.singles).await {
+    match crate::spotify_sync::artist_albums(&web.http, &keys, &web.config.cache_dir, &b.id, b.singles).await {
         Ok(list) => Json(json!({ "albums": list })).into_response(),
         Err(e) => bad(&e),
     }

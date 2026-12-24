@@ -130,6 +130,9 @@ pub struct Album {
     /// EP oder Single
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single: bool,
+    /// Zusammenstellung (ein Abo nur für Alben lässt sie weg)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compilation: bool,
     /// Anzahl der Titel (0: unbekannt)
     #[serde(default)]
     pub tracks: u32,
@@ -1585,6 +1588,18 @@ impl Suche {
         .await
     }
 
+    /// Alben eines Künstlers, den die Box schon ganz gelesen hat
+    async fn albums_from_cache(&self, artist: &str, seconds: u64) {
+        let Ok(keys) = self.keys() else { return };
+        match crate::kuenstler::im_hintergrund(&self.http, &keys, &self.config.cache_dir, artist, Duration::from_secs(seconds)).await {
+            Ok((mut albums, _)) => {
+                albums.truncate(MAX_ALBUMS);
+                self.keep_albums(artist, albums, true);
+            }
+            Err(e) => log::info!("Alben eines Künstlers: {}", e.text()),
+        }
+    }
+
     /// Läuft die ganze Zeit: Alben der freigegebenen Künstler lesen, aufräumen
     pub async fn run(self: Arc<Self>) {
         let mut reading: Option<(String, Vec<Album>)> = None;
@@ -1613,16 +1628,25 @@ impl Suche {
             if spotify_api::blocked().is_none() && spotify_search::load(&self.config.spotify.search_file).is_some() {
                 let (artist, mut albums) = match reading.take() {
                     Some(r) => r,
-                    None => (self.next_artist().unwrap_or_default(), Vec::new()),
+                    None => {
+                        let next = self.next_artist().unwrap_or_default();
+                        if crate::kuenstler::kennt(&self.config.cache_dir, &next) {
+                            // schon einmal ganz gelesen: Nachsehen kostet höchstens eine Anfrage statt aller Seiten
+                            self.albums_from_cache(&next, u64::from(settings.background_seconds)).await;
+                            (String::new(), Vec::new())
+                        } else {
+                            (next, Vec::new())
+                        }
+                    }
                 };
                 if !artist.is_empty() {
                     match self.catalog(&format!("/artists/{artist}/albums?include_groups={}&market=DE&limit={PAGE}&offset={}", crate::spotify_sync::ALLES, albums.len())).await {
                         Ok(v) => {
                             let page = v["items"].as_array().cloned().unwrap_or_default();
-                            albums.extend(page.iter().filter_map(|a| {
-                                let x = ding(a, Art::Album)?;
-                                Some(Album { id: x.key, name: x.name, cover: x.cover, release: text(&a["release_date"], 10), single: a["album_type"] == "single", tracks: a["total_tracks"].as_u64().unwrap_or(0) as u32 })
-                            }));
+                            albums.extend(page.iter().filter_map(crate::kuenstler::album));
+                            if !v["next"].is_string() {
+                                crate::kuenstler::ganz_gelesen(&self.config.cache_dir, &artist, &albums, &v);
+                            }
                             let more = v["next"].is_string() && !page.is_empty() && albums.len() < MAX_ALBUMS;
                             self.keep_albums(&artist, albums.clone(), !more);
                             if more {

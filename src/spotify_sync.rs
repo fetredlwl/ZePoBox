@@ -26,7 +26,6 @@ pub const MARK: &str = "spotify";
 /// So viele Playlists, Einträge je Playlist und Alben je Künstler liest die Box höchstens
 const MAX_PLAYLISTS: usize = 200;
 const MAX_TRACKS: usize = 1000;
-const MAX_ALBUMS: usize = 400;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -131,7 +130,7 @@ pub fn valid_spotify_id(id: &str) -> bool {
 }
 
 /// Ein Eintrag, den der Abgleich auf der Box haben möchte
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Wanted {
     pub uri: String,
     pub artist: String,
@@ -391,6 +390,45 @@ pub struct Files {
     pub konto: PathBuf,
     pub keys: PathBuf,
     pub media: PathBuf,
+    /// Zwischenspeicher: Alben der Künstler und gelesene Playlists
+    pub cache: PathBuf,
+}
+
+/// Zuletzt gelesene Playlists: Ändert sich eine nicht (gleicher `snapshot_id`), liest die Box ihre Seiten nicht noch einmal
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Gelesen(std::collections::BTreeMap<String, (String, Vec<Wanted>)>);
+
+impl Gelesen {
+    fn datei(cache: &Path) -> PathBuf {
+        cache.join("playlists-abgleich.json")
+    }
+
+    fn load(cache: &Path) -> Gelesen {
+        std::fs::read(Self::datei(cache)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn save(&self, cache: &Path) {
+        let _ = std::fs::create_dir_all(cache);
+        if let Err(e) = crate::state::write_atomic(&Self::datei(cache), &serde_json::to_vec(self).unwrap_or_default()) {
+            log::warn!("Gelesene Playlists nicht gemerkt: {e}");
+        }
+    }
+
+    /// Die Einträge, wenn die Playlist noch dieselbe ist (die Rubrik kommt immer frisch aus ihrem Namen)
+    fn holen(&self, id: &str, stand: &str, category: &str) -> Option<Vec<Wanted>> {
+        let (alt, list) = self.0.get(id)?;
+        (!stand.is_empty() && alt == stand).then(|| list.iter().cloned().map(|w| Wanted { category: category.into(), ..w }).collect())
+    }
+}
+
+/// Gemerkte Alben eines Künstlers in der Form von Spotify, nur die Arten des Abos
+fn als_antwort(alben: &[crate::suche::Album], name: &str, gruppen: &str) -> Vec<Value> {
+    alben
+        .iter()
+        .filter(|a| gruppen == ALLES || !(a.single || a.compilation))
+        .map(|a| serde_json::json!({ "uri": format!("spotify:album:{}", a.id), "name": a.name, "release_date": a.release, "artists": [{ "name": name }], "images": [{ "url": a.cover }] }))
+        .collect()
 }
 
 impl Files {
@@ -400,6 +438,7 @@ impl Files {
             konto: config.spotify.konto_file.clone(),
             keys: config.spotify.search_file.clone(),
             media: config.media_file(),
+            cache: config.cache_dir.clone(),
         }
     }
 }
@@ -442,7 +481,7 @@ async fn all_pages(http: &reqwest::Client, token: &str, first: String, max: usiz
 }
 
 /// Ein Abgleich. Ok: Satz für die Eltern; Err(Fail)
-async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::sync::Mutex<()>) -> Result<(String, Vec<(String, String, usize)>, bool), Fail> {
+async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::sync::Mutex<()>, pause: Duration) -> Result<(String, Vec<(String, String, usize)>, bool), Fail> {
     let mut settings = SyncSettings::load(&files.settings).clamped();
     let Some(keys) = crate::spotify_search::load(&files.keys) else {
         return Err(Fail::Other("Für Spotify fehlen Client ID und Secret (Spotify-Seite › Suchen).".into()));
@@ -467,7 +506,7 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
         } else {
             let mut out = Vec::new();
             for id in &settings.playlists {
-                match get_json(http, &token, &format!("https://api.spotify.com/v1/playlists/{id}?fields=id,name,description")).await {
+                match get_json(http, &token, &format!("https://api.spotify.com/v1/playlists/{id}?fields=id,name,description,snapshot_id")).await {
                     Ok(p) => out.push(p),
                     Err(Fail::Slow(s)) => return Err(Fail::Slow(s)),
                     Err(Fail::Other(e)) => {
@@ -481,13 +520,22 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
         if lists.is_empty() && complete {
             notes.push(format!("keine Playlist beginnt mit „{}“", settings.prefix));
         }
+        let alt = Gelesen::load(&files.cache);
+        let mut neu = Gelesen::default();
         for pl in &lists {
             let (Some(id), name) = (pl["id"].as_str().filter(|i| valid_spotify_id(i)), text(&pl["name"], 120)) else { continue };
             let category = category_of(&name, pl["description"].as_str().unwrap_or_default());
             let url = format!("https://api.spotify.com/v1/playlists/{id}/items?limit=50&market=DE");
-            match all_pages(http, &token, url, MAX_TRACKS).await {
-                Ok(items) => {
-                    let found = wanted_from_items(&Value::Array(items), category);
+            let stand = text(&pl["snapshot_id"], 200);
+            let read = match alt.holen(id, &stand, category) {
+                Some(found) => Ok(found),
+                None => all_pages(http, &token, url, MAX_TRACKS).await.map(|items| wanted_from_items(&Value::Array(items), category)),
+            };
+            match read {
+                Ok(found) => {
+                    if !stand.is_empty() && !found.is_empty() {
+                        neu.0.insert(id.to_string(), (stand, found.clone()));
+                    }
                     herkunft.extend(found.iter().map(|w| (w.uri.clone(), name.clone())));
                     playlists.push((name, category.to_string(), found.len()));
                     from_playlists.extend(found.iter().map(|w| w.uri.clone()));
@@ -501,34 +549,27 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
                 }
             }
         }
+        if neu != alt {
+            neu.save(&files.cache);
+        }
     }
 
-    // Künstler-Abos (Zugang der Suche genügt)
-    if !settings.abos.is_empty() {
-        let token = crate::spotify_search::token(http, &keys).await.map_err(Fail::Other)?;
-        for abo in settings.abos.clone() {
-            let url = format!("https://api.spotify.com/v1/artists/{}/albums?include_groups={}&market=DE&limit=50", abo.id, abo.gruppen());
-            let albums = match all_pages(http, &token, url, MAX_ALBUMS).await {
-                Ok(a) => a,
-                // (manche Zugänge erlauben nur 10 je Seite)
-                Err(Fail::Other(_)) => {
-                    match all_pages(http, &token, format!("https://api.spotify.com/v1/artists/{}/albums?include_groups={}&market=DE&limit=10", abo.id, abo.gruppen()), MAX_ALBUMS).await {
-                        Ok(a) => a,
-                        Err(Fail::Slow(s)) => return Err(Fail::Slow(s)),
-                        Err(Fail::Other(e)) => {
-                            log::warn!("Künstler-Abo nicht lesbar: {e}");
-                            complete = false;
-                            notes.push(format!("„{}“ ließ sich nicht lesen", abo.name));
-                            continue;
-                        }
-                    }
-                }
-                Err(Fail::Slow(s)) => return Err(Fail::Slow(s)),
-            };
-            for w in wanted_from_albums(&albums, &abo) {
-                if !wanted.iter().any(|x| x.uri == w.uri) {
-                    wanted.push(w);
-                }
+    // Künstler-Abos (Zugang der Suche genügt). Die Alben sind gemerkt: Nachsehen kostet höchstens alle 6 Stunden eine
+    // Anfrage je Künstler, nur beim ersten Mal kommen alle Seiten, mit Pausen dazwischen
+    for abo in settings.abos.clone() {
+        let (alben, name) = match crate::kuenstler::im_hintergrund(http, &keys, &files.cache, &abo.id, pause).await {
+            Ok(a) => a,
+            Err(ApiError::Blocked(s)) => return Err(Fail::Slow(s)),
+            Err(e) => {
+                log::warn!("Künstler-Abo nicht lesbar: {}", e.text());
+                complete = false;
+                notes.push(format!("„{}“ ließ sich nicht lesen", abo.name));
+                continue;
+            }
+        };
+        for w in wanted_from_albums(&als_antwort(&alben, &name, abo.gruppen()), &abo) {
+            if !wanted.iter().any(|x| x.uri == w.uri) {
+                wanted.push(w);
             }
         }
     }
@@ -594,7 +635,7 @@ pub async fn run(web: std::sync::Arc<crate::web::Web>) {
             continue;
         }
         set_status(|s| s.running = true);
-        let result = run_once(&http, &files, &web.media_lock).await;
+        let result = run_once(&http, &files, &web.media_lock, Duration::from_secs(u64::from(web.suche.settings().background_seconds))).await;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
         match result {
             Ok((text, playlists, changed)) => {
@@ -626,17 +667,13 @@ pub async fn run(web: std::sync::Arc<crate::web::Web>) {
 }
 
 /// Für die Eltern-Seite: die Alben eines Künstlers mit ihrer Nummer, älteste zuerst (zum Wählen von–bis)
-pub async fn artist_albums(http: &reqwest::Client, keys: &crate::spotify_search::Keys, id: &str, singles: bool) -> Result<Vec<(u32, String, String)>, String> {
+pub async fn artist_albums(http: &reqwest::Client, keys: &crate::spotify_search::Keys, cache: &Path, id: &str, singles: bool) -> Result<Vec<(u32, String, String)>, String> {
     if !valid_spotify_id(id) {
         return Err("Unbekannter Künstler".into());
     }
-    let token = crate::spotify_search::token(http, keys).await?;
     let abo = Abo { id: id.into(), singles, ..Abo::default() };
-    let url = format!("https://api.spotify.com/v1/artists/{id}/albums?include_groups={}&market=DE&limit=10", abo.gruppen());
-    let albums = all_pages(http, &token, url, MAX_ALBUMS).await.map_err(|e| match e {
-        Fail::Slow(_) => "Spotify bremst gerade. Bitte in ein paar Minuten noch einmal.".to_string(),
-        Fail::Other(t) => t,
-    })?;
+    let (alben, name) = crate::kuenstler::fuer_die_eltern(http, keys, cache, id).await.map_err(|e| e.text())?;
+    let albums = als_antwort(&alben, &name, abo.gruppen());
     Ok(wanted_from_albums(&albums, &abo).into_iter().enumerate().map(|(i, w)| (i as u32 + 1, w.title, w.uri.rsplit(':').next().unwrap_or_default().to_string())).collect())
 }
 
@@ -694,6 +731,60 @@ mod tests {
         assert_eq!(eltern.gruppen(), "album", "bestehende Abos zählen weiter wie bisher");
         assert_eq!(Abo { singles: true, ..eltern.clone() }.gruppen(), ALLES);
         assert_eq!(Abo { kid: Some(Kid { at: 1, pool: String::new(), own: false }), ..eltern }.gruppen(), ALLES);
+    }
+
+    /// Der Abgleich läuft alle paar Minuten: Ohne Änderung darf er Spotify fast nichts fragen
+    #[tokio::test]
+    async fn zweiter_abgleich_fragt_fast_nichts() {
+        let dir = std::env::temp_dir().join(format!("zepobox-sync-sparsam-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        spotify_api::init(dir.join("sperre.json"), true);
+        let files = Files { settings: dir.join("sync.json"), konto: dir.join("konto.json"), keys: dir.join("suche.json"), media: dir.join("media.json"), cache: dir.join("cache") };
+        std::fs::write(&files.keys, json!({ "client_id": "0".repeat(32), "client_secret": "0".repeat(32) }).to_string()).unwrap();
+        std::fs::write(&files.media, r#"{"items":[]}"#).unwrap();
+        let abo = |id: &str, singles| Abo { id: id.into(), name: "Sparsam".into(), singles, ..Abo::default() };
+        SyncSettings { enabled: false, abos: vec![abo("SparsamA", false), abo("SparsamB", true)], ..SyncSettings::default() }.save(&files.settings).unwrap();
+        let (http, lock) = (reqwest::Client::new(), tokio::sync::Mutex::new(()));
+        let lauf = || run_once(&http, &files, &lock, Duration::ZERO);
+        assert!(lauf().await.is_ok_and(|(_, _, changed)| changed));
+        let zahl = |list: &MediaList, id: &str| list.items.iter().filter(|i| uri_of(i).unwrap().contains(id)).count();
+        let list = MediaList::load(&files.media).unwrap();
+        assert_eq!((zahl(&list, "SparsamA"), zahl(&list, "SparsamB")), (13, 14), "ohne und mit Single");
+        let vorher = spotify_api::gefragt("/artists/Sparsam");
+        assert_eq!(vorher, 4, "zwei Künstler mit je zwei Seiten");
+        for _ in 0..5 {
+            assert!(lauf().await.is_ok_and(|(_, _, changed)| !changed));
+        }
+        assert_eq!(spotify_api::gefragt("/artists/Sparsam"), vorher, "die Alben sind gemerkt");
+        // auch die Eltern-Seite nimmt die gemerkten
+        let keys = crate::spotify_search::load(&files.keys).unwrap();
+        assert_eq!(artist_albums(&http, &keys, &files.cache, "SparsamA", false).await.unwrap().len(), 13);
+        assert_eq!(spotify_api::gefragt("/artists/Sparsam"), vorher);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unveraenderte_playlist_wird_nicht_neu_gelesen() {
+        let dir = std::env::temp_dir().join(format!("zepobox-sync-listen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut g = Gelesen::default();
+        g.0.insert("P1".into(), ("v1".into(), vec![want("spotify:album:A")]));
+        g.save(&dir);
+        let g = Gelesen::load(&dir);
+        let da = g.holen("P1", "v1", "music").expect("gleicher Stand");
+        assert_eq!((da.len(), da[0].category.as_str()), (1, "music"), "umbenannt: neue Rubrik ohne neue Anfrage");
+        assert!(g.holen("P1", "v2", "music").is_none(), "geändert");
+        assert!(g.holen("P1", "", "music").is_none() && g.holen("P2", "v1", "music").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn abo_nur_alben_laesst_zusammenstellungen_weg() {
+        let a = |id: &str, single, compilation| crate::suche::Album { id: id.into(), name: id.into(), single, compilation, ..Default::default() };
+        let alle = [a("A", false, false), a("S", true, false), a("C", false, true)];
+        assert_eq!(als_antwort(&alle, "X", "album").len(), 1);
+        assert_eq!(als_antwort(&alle, "X", ALLES).len(), 3);
     }
 
     fn manual(id: &str, uri: &str) -> MediaItem {

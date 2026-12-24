@@ -31,6 +31,8 @@ const WEITER_ABSTAND: Duration = Duration::from_secs(300);
 const STILL_SPIELT: Duration = Duration::from_secs(10);
 const STILL_SONST: Duration = Duration::from_secs(60);
 const STUMM_MAX: Duration = Duration::from_secs(20);
+/// Die Warteschlange füllt sich erst nach dem Start: so lange nach „play“ fragt die Box noch einmal nach allen Titeln
+const LISTE_FRAGEN_MS: [u64; 4] = [2_000, 5_000, 12_000, 30_000];
 /// Rückgabe von `run_once`: die Box hat Soloist selbst beendet, gleich wieder starten
 const EXIT_GEWOLLT: i32 = -1;
 /// Lief Soloist so lange, zählt der nächste Absturz wieder als der erste
@@ -529,6 +531,8 @@ struct Session {
     sprung: Option<Sprung>,
     /// Die nächste Warteschlange ist erfragt (ganz, nicht auf 10 gekürzt)
     queue_requested: bool,
+    /// Wieder nach der ganzen Titelliste fragen: (abgespielt seit, wie oft schon)
+    liste_fragen: Option<(u64, usize)>,
     /// Was zuletzt gestartet wurde (Album / Playlist), für „Titel n“
     context_uri: Option<String>,
     /// „play“ gesendet, Antwort steht aus: (seit, Befehl, Versuch)
@@ -592,6 +596,7 @@ impl Session {
             resume: None,
             sprung: None,
             queue_requested: false,
+            liste_fragen: None,
             context_uri: None,
             warte: None,
             neustart: None,
@@ -660,6 +665,22 @@ impl Session {
             return vec![];
         }
         s.gefragt = true;
+        self.queue_requested = true;
+        vec![cmd_with("get_queue", "limit", json!(0))]
+    }
+
+    /// Kurz nach dem Start kennt Soloist oft nur die nächsten paar Titel: noch ein paar Mal nachfragen
+    fn liste_tick(&mut self) -> Vec<Value> {
+        let Some((seit, mal)) = self.liste_fragen else { return vec![] };
+        let Some(&nach) = LISTE_FRAGEN_MS.get(mal) else {
+            self.liste_fragen = None;
+            return vec![];
+        };
+        // (beim stummen Vorspulen nicht dazwischenfragen)
+        if now_ms().saturating_sub(seit) < nach || self.stumm() || self.warte.is_some() {
+            return vec![];
+        }
+        self.liste_fragen = Some((seit, mal + 1));
         self.queue_requested = true;
         vec![cmd_with("get_queue", "limit", json!(0))]
     }
@@ -865,6 +886,7 @@ impl Session {
                     }
                 }
                 self.context_uri = Some(uri.clone());
+                self.liste_fragen = is_list.then(|| (now_ms(), 0));
                 self.now = NowPlaying { status: Status::Loading, track_index: Some(0), ..NowPlaying::default() };
                 self.emit();
                 out.push(cmd_with("play", "uri", json!(uri)));
@@ -943,6 +965,7 @@ impl Session {
             _ => vec![],
         };
         out.extend(self.sprung_tick());
+        out.extend(self.liste_tick());
         // Selbstheilung: „play“ ohne Antwort → einmal wiederholen, dann Soloist neu starten
         if let Some((seit, befehl, versuch)) = self.warte.take() {
             if now_ms().saturating_sub(seit) < ANTWORT_MAX_MS {
@@ -1347,6 +1370,26 @@ mod tests {
     }
 
     /// Runde 1 auf der Box: Nach Sprüngen stand das Album nicht mehr in seiner Reihenfolge da
+    #[test]
+    fn titelliste_waechst_nach_dem_start() {
+        let (mut s, _rx) = album(0);
+        s.now.title = "Titel 0".into();
+        s.warte = None;
+        s.now.tracks.clear();
+        s.on_message(&schlange(0, 4));
+        assert_eq!(s.now.tracks.len(), 4);
+        assert!(!names(&s.on_tick()).contains(&"get_queue".into()), "nicht sofort");
+        s.liste_fragen.as_mut().unwrap().0 -= LISTE_FRAGEN_MS[0];
+        assert_eq!(names(&s.on_tick()), ["get_queue"]);
+        s.on_message(&schlange(0, 24));
+        assert_eq!(s.now.tracks.len(), 24);
+        // und hört wieder auf
+        s.liste_fragen.as_mut().unwrap().0 -= 60_000;
+        let gefragt = (0..10).filter(|_| names(&s.on_tick()).contains(&"get_queue".into())).count();
+        assert_eq!(gefragt, 3);
+        assert!(s.liste_fragen.is_none());
+    }
+
     #[test]
     fn titelliste_bleibt_nach_spruengen_wie_das_album() {
         let (mut s, _rx) = album(0);

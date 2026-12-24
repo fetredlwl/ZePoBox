@@ -2937,7 +2937,7 @@ export component AppWindow inherits Window {
                 Text {
                     x: 200px;
                     y: 14px;
-                    text: "Titel " + (root.track-index + 1) + " von " + root.tracks.length;
+                    text: "Titel " + (root.track-index + 1) + (root.tracks.length > 0 ? " von " + root.tracks.length : "");
                     font-size: 15px;
                     font-weight: 600;
                     color: T.legacy ? T.on-bg : T.on-band-2;
