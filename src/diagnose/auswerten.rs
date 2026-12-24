@@ -227,6 +227,9 @@ fn alter_aus_git(berichte: &[Bericht]) -> Alter {
     alter
 }
 
+/// So viele Abläufe zeigt der Bericht je Befund
+const BEISPIELE: usize = 5;
+
 /// Wie viele Änderungen ist die Version zurück? (auch „c392d72 (Poweruser)“)
 fn zurueck(alter: &Alter, version: &str) -> Option<usize> {
     alter.get(version.split(' ').next().unwrap_or_default()).map(|(_, n)| *n)
@@ -658,7 +661,10 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
         let mut h: Vec<_> = haeufig.into_iter().collect();
         h.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         let _ = writeln!(o, "In der Minute davor: {}\n", h.iter().take(8).map(|(k, n)| format!("{k} ({})", prozent(*n, f.len()))).collect::<Vec<_>>().join(", "));
-        for (i, x) in f.iter().take(3).enumerate() {
+        // (ohne erkannte Ursache zuerst, dann die neueste Version: dort gibt es am meisten zu lernen)
+        let mut beispiele: Vec<_> = f.iter().collect();
+        beispiele.sort_by_key(|x| (x.ursache != Ursache::Unklar, zurueck(alter, &x.version).unwrap_or(usize::MAX)));
+        for (i, x) in beispiele.into_iter().take(BEISPIELE).enumerate() {
             let _ = writeln!(o, "Beispiel {} – {} · Lauf {} · Version {} · Ursache {} ({})\n", i + 1, x.bericht, x.lauf, x.version, name(&x.ursache), name(&x.sicher));
             let _ = writeln!(o, "```");
             for (t, e) in &x.vorher {
@@ -780,6 +786,24 @@ mod tests {
         let alt = o.split("### Vielleicht schon behoben").nth(1).and_then(|t| t.split("\n## ").next()).expect("Abschnitt fehlt");
         assert!(alt.contains("- UI_HAENGT: zuletzt in aaaaaa1 (2026-01-02, 40 Änderungen zurück), seither 2 Starts/Tage ohne"), "{alt}");
         assert!(!alt.contains("MPV_ABSTURZ") && !alt.contains("TON_STUMM"));
+        // das erste Beispiel stammt aus der neuesten Version
+        let ablauf = o.split("### MPV_ABSTURZ (2)").nth(1).expect("Abschnitt fehlt");
+        assert!(ablauf.find("Version bbbbbb2") < ablauf.find("Version aaaaaa1"), "{ablauf}");
+    }
+
+    #[test]
+    fn unklare_befunde_stehen_vorn() {
+        let kopf = r#"{"lauf":1,"t":0,"art":"kopf","v":4,"version":"bbbbbb2","board":"pi3","display":"ws-43","mupihat":true}"#.to_string();
+        let stopp = |t: u64, ursache: &str| {
+            format!(r#"{{"lauf":1,"t":{t},"art":"befund","b":"STOPP_UNERWARTET","ursache":"{ursache}","sicher":"mittel","vorher_ab_t":0,"zustand":{{"netz":{{"wlan":true}},"system":{{}},"ton":{{"ausgang":"lautsprecher"}},"spotify":{{"zustand":"bereit"}}}}}}"#)
+        };
+        let mut text = vec![kopf];
+        text.extend((1..=6).map(|n| stopp(n * 100_000, "KEIN_INTERNET")));
+        text.push(stopp(900_000, "UNKLAR"));
+        let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
+        let o = bericht(&[Bericht { name: "u.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new());
+        assert!(o.contains("Beispiel 1 – u.age · Lauf 1 · Version bbbbbb2 · Ursache UNKLAR"), "{o}");
+        assert!(o.contains("Beispiel 5 –") && !o.contains("Beispiel 6 –"), "{o}");
     }
 
     #[test]

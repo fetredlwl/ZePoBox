@@ -32,7 +32,7 @@ use crate::player::{EngineKind, SpotifyState};
 use crate::remote::Shared;
 use datei::Ablage;
 use ereignis::{
-    Ausgang, Befund, BefundZeile, DateiArt, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Herkunft, Inhalt, Kopf, Muster, Quelle, SpotifyZ, Vorher, Zaehler, Zeile, Zustand,
+    Ausgang, Befund, BefundZeile, DateiArt, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Herkunft, Inhalt, Kopf, Muster, Quelle, SpotifyZ, UiArbeit, Vorher, Zaehler, Zeile, Zustand,
 };
 use regeln::{Beobachter, Ergebnis, Signal};
 
@@ -86,7 +86,10 @@ pub fn init(config: &Config) {
     };
     stand.lauf += 1;
     ablage.stand_speichern(&stand);
-    let _ = std::fs::write(ablage.marke(), b"");
+    // (die Kennung des Hochfahrens bleibt in der Marke auf der Box; gesendet wird nur gleich oder nicht)
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    let hochgefahren = if vorher == Vorher::Unsauber { neu_hochgefahren(&std::fs::read_to_string(ablage.marke()).unwrap_or_default(), &boot) } else { None };
+    let _ = std::fs::write(ablage.marke(), boot.trim());
     let (display, mupihat) = zustand::hardware();
     let kopf = Kopf {
         v: ereignis::FORMAT,
@@ -121,7 +124,7 @@ pub fn init(config: &Config) {
         return;
     }
     waechter();
-    ereignis(Ereignis::AppStart { vorher });
+    ereignis(Ereignis::AppStart { vorher, hochgefahren });
     // (der Tag von heute: beim ersten Schreiben)
     schreiben();
     let alt = std::panic::take_hook();
@@ -133,15 +136,45 @@ pub fn init(config: &Config) {
     }));
 }
 
+/// Hat das System seit der Marke neu gestartet? (None: unbekannt, z. B. Marke aus einer älteren Version)
+fn neu_hochgefahren(marke: &str, jetzt: &str) -> Option<bool> {
+    let (marke, jetzt) = (marke.trim(), jetzt.trim());
+    (!marke.is_empty() && !jetzt.is_empty()).then(|| marke != jetzt)
+}
+
 /// Letzter Herzschlag der Oberfläche (ms seit Start; 0 = noch keiner)
 static HERZ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// So lange ohne Herzschlag gilt die Oberfläche als hängend
 const UI_HAENGT_MS: u64 = 3_000;
 
+/// Längste Arbeit der Oberfläche seit dem letzten Herzschlag, und die aus dem letzten Hänger
+static ARBEIT: Mutex<Option<(UiArbeit, u64)>> = Mutex::new(None);
+static BEIM_HAENGEN: Mutex<Option<(UiArbeit, u64)>> = Mutex::new(None);
+/// Kürzere Arbeiten erklären keinen Hänger
+const ARBEIT_MIN_MS: u64 = 100;
+
+/// Die Oberfläche hat eine Meldung angezeigt: wie lange dauerte das?
+pub fn ui_arbeit(art: UiArbeit, dauer: Duration) {
+    let ms = dauer.as_millis() as u64;
+    if ms >= ARBEIT_MIN_MS {
+        let mut a = ARBEIT.lock().unwrap_or_else(|e| e.into_inner());
+        if a.is_none_or(|(_, bisher)| ms > bisher) {
+            *a = Some((art, ms));
+        }
+    }
+}
+
 /// Aus dem Slint-Timer: Die Oberfläche lebt
 pub fn herzschlag() {
     if let Some(d) = D.get() {
-        HERZ.store(d.t().max(1), std::sync::atomic::Ordering::Relaxed);
+        let arbeit = ARBEIT.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let t = d.t().max(1);
+        let letzt = HERZ.load(std::sync::atomic::Ordering::Relaxed);
+        if letzt > 0 && t.saturating_sub(letzt) > UI_HAENGT_MS {
+            *BEIM_HAENGEN.lock().unwrap_or_else(|e| e.into_inner()) = arbeit;
+        }
+        // (erst danach: Der Wächter liest die Arbeit, sobald er den neuen Herzschlag sieht)
+        HERZ.store(t, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -152,7 +185,7 @@ fn waechter() {
         loop {
             std::thread::sleep(Duration::from_millis(500));
             let Some(d) = D.get() else { continue };
-            let letzt = HERZ.load(std::sync::atomic::Ordering::Relaxed);
+            let letzt = HERZ.load(std::sync::atomic::Ordering::Acquire);
             if letzt == 0 {
                 continue;
             }
@@ -161,7 +194,8 @@ fn waechter() {
                 None if jetzt.saturating_sub(letzt) > UI_HAENGT_MS => haengt_seit = Some(letzt),
                 Some(seit) if letzt > seit => {
                     haengt_seit = None;
-                    ereignis(Ereignis::UiHaengt { ms: letzt - seit });
+                    let arbeit = BEIM_HAENGEN.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    ereignis(Ereignis::UiHaengt { ms: letzt - seit, bei: arbeit.map(|a| a.0), bei_ms: arbeit.map(|a| a.1) });
                 }
                 _ => {}
             }
@@ -657,6 +691,14 @@ pub fn quelle_von(source: &crate::media::Source) -> Quelle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neu_hochgefahren_nur_bei_anderer_kennung() {
+        assert_eq!(neu_hochgefahren("aaaa-1", "aaaa-1\n"), Some(false));
+        assert_eq!(neu_hochgefahren("aaaa-1", "bbbb-2\n"), Some(true));
+        assert_eq!(neu_hochgefahren("", "bbbb-2"), None, "Marke aus einer älteren Version");
+        assert_eq!(neu_hochgefahren("aaaa-1", ""), None);
+    }
 
     /// Lockvögel: erfundene Namen, Titel, WLAN, Adressen und Kennungen gehen durch alle Text-Eingänge der Diagnose.
     /// Nichts davon darf in der Diagnose-Datei (= das, was gesendet würde) wieder auftauchen.

@@ -62,6 +62,7 @@ pub fn ursache_text(u: Ursache) -> &'static str {
         Ursache::KeinEmpfaenger => "Kein WLAN-Empfänger bereit. Steckt der WLAN-Stick fest?",
         Ursache::Gegenstelle => "Der Dienst hat Fehler geschickt.",
         Ursache::AnzeigeTreiber => "Der Treiber des Displays meldet Fehler.",
+        Ursache::StromWeg => "Die Box ging aus, ohne herunterzufahren (Stecker gezogen oder Akku leer).",
         Ursache::Unklar => "Ursache noch unbekannt.",
     }
 }

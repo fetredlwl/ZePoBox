@@ -22,7 +22,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Funktion (Fork) | ZePoBox | Bemerkung | Geprüft durch |
 |---|---|---|---|
 | Startseite: Reiter Hörspiele/Musik/Sonstiges, Bühne, Name vorlesen, Leiste | ✅ | Bilder wie Handbuch | Selbsttest: reiter, kachel_oeffnen · Test: namen_vorlesen_nur_wenn_erlaubt · Bild: start, start-vorlesen, start-breite-leiste |
-| „Weiterhören“ (Verlauf-Knopf) | ✅ | | Selbsttest: weiterhoeren · Test: weiterhoeren_antippen, b03_zurueck_merkt_die_stelle |
+| „Weiterhören“ (Verlauf-Knopf) | ✅ | | Selbsttest: weiterhoeren · Test: weiterhoeren_antippen, b03_zurueck_merkt_die_stelle, b30_ausgehoertes_album_beginnt_von_vorn |
 | Albumliste eines Künstlers, Folgen eines Podcasts mit Fortschritt | ✅ | auch für einen ganzen Spotify-Künstler als eine Kachel: seine Alben von A bis Z, gemerkt auf der Karte, höchstens alle 6 Stunden aufgefrischt (braucht die Spotify-Suche; ohne sie spielt die Kachel gleich los) | Test: artist_opens_albums_and_songs, episodes_marks_and_choice · Selbsttest: folgen · Bild: albumliste, folgen |
 | Cover | ✅ | bis zu 2000 auf der SD-Karte wie im Fork, bleiben über Neustart und Update; Laden, Verkleinern und Auspacken laufen neben der Bedienung, zuerst die sichtbaren | Test: big_covers_get_small, pictures_survive_a_restart, visible_pictures_first, old_pictures_go_first, usable_while_pictures_load |
 | Player: Cover, Zeit, leiser/Pause/lauter, Titel zurück/vor, spulen | ✅ | spulen ±30 s | Selbsttest: player_knoepfe, titel_wechsel, vorspulen · Test: spulen_und_zurueck_bei_spotify, spulen_bei_folge_und_radio, knoepfe_am_display · Bild: player |

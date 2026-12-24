@@ -10,6 +10,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::diagnose::ereignis::UiArbeit;
 use crate::{AppWindow, BtRow, Key, KeyRow, NetRow, Opt, StageItem, T, TrackRow};
 
 /// Was die Oberfläche dem Kern meldet
@@ -854,6 +855,28 @@ fn apply_theme(w: &AppWindow, id: &str) {
 
 /// Zeigt eine Meldung an (nur im Oberflächen-Thread)
 pub fn apply_now(w: &AppWindow, msg: UiMsg) {
+    let (art, seit) = (arbeit(&msg), std::time::Instant::now());
+    anzeigen(w, msg);
+    crate::diagnose::ui_arbeit(art, seit.elapsed());
+}
+
+/// Für die Diagnose: welche Art Arbeit eine Meldung macht
+fn arbeit(msg: &UiMsg) -> UiArbeit {
+    match msg {
+        UiMsg::Home { .. } | UiMsg::Categories { .. } => UiArbeit::Start,
+        UiMsg::List { .. } => UiArbeit::Liste,
+        UiMsg::Resume(_) => UiArbeit::Weiterhoeren,
+        UiMsg::Search(_) => UiArbeit::Suche,
+        UiMsg::Now(_) => UiArbeit::Player,
+        UiMsg::Cover(..) | UiMsg::Covers(_) => UiArbeit::Cover,
+        UiMsg::Picture(_) => UiArbeit::Vollbild,
+        UiMsg::Theme(_) | UiMsg::Look(_) => UiArbeit::Thema,
+        UiMsg::Screen(_) => UiArbeit::Seite,
+        _ => UiArbeit::Sonstiges,
+    }
+}
+
+fn anzeigen(w: &AppWindow, msg: UiMsg) {
     match msg {
         UiMsg::Categories { icons, active } => {
             w.set_categories(model(icons));

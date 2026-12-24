@@ -398,6 +398,8 @@ fn fmt_time(ms: u64) -> String {
 const ABRISS: Duration = Duration::from_secs(60);
 /// So lange bleibt es nach dem Ausblenden leise
 const NACHKLANG: Duration = Duration::from_millis(1500);
+/// So kurz vor dem Schluss gilt der letzte Titel als ausgehört
+const AUSGEHOERT_MS: u64 = 1_500;
 
 /// Der Ausgang soll genau so laut sein, wie die Box es anzeigt. Weicht er ab (auch nach unten), auf welche Lautstärke?
 /// Früher griff die Box nur über der Grenze ein: War der Ausgang heimlich leiser, tat ein Tipp auf „lauter“ scheinbar
@@ -1746,6 +1748,20 @@ impl App {
                     if stops {
                         // mit der letzten Stelle sichern: danach kann sie weg sein (Idle, z. B. nach einem Absturz von mpv)
                         self.save_progress(true);
+                        // (Soloist meldet kein Ende: Ohne diesen Vermerk sähe ein ausgehörtes Album wie ein Abbruch aus)
+                        if now.status != Status::Loading && self.spotify_ausgehoert() {
+                            diagnose::bedient(Grund::Ende);
+                        }
+                        if kind == EngineKind::Spotify {
+                            use diagnose::ereignis::{Ereignis, SoloistStatus};
+                            let status = match now.status {
+                                Status::Loading => SoloistStatus::Puffert,
+                                Status::Paused => SoloistStatus::Angehalten,
+                                Status::Idle | Status::Playing => SoloistStatus::Aus,
+                            };
+                            let am_ende = self.now.duration_ms > 0 && self.position_now() + 5_000 >= self.now.duration_ms;
+                            diagnose::ereignis(Ereignis::SoloistStopp { status, letzter_titel: self.letzter_titel(), am_ende });
+                        }
                     }
                     self.now = now;
                     self.now_at = Instant::now();
@@ -1911,9 +1927,34 @@ impl App {
 
     // ---------- Merken ----------
 
+    /// Der letzte Titel des Albums, der Playlist oder die Spotify-Folge ist bis zum Schluss gespielt
+    fn spotify_ausgehoert(&self) -> bool {
+        let spotify = self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify);
+        spotify && self.letzter_titel() && self.now.duration_ms > 0 && self.position_now() + AUSGEHOERT_MS >= self.now.duration_ms
+    }
+
+    fn letzter_titel(&self) -> bool {
+        // (Soloist kennt anfangs nur die nächsten Titel: Ist die ganze Liste des Albums da, zählt sie)
+        let anzahl = self.now.tracks.len().max(self.titel.alle.len());
+        let liste = self.current.as_ref().is_some_and(|c| c.list);
+        !liste || !self.titel.laedt && self.now.track_index.is_some_and(|i| i as usize + 1 == anzahl)
+    }
+
     fn save_progress(&mut self, write: bool) {
         let Some(c) = &self.current else { return };
         if c.live || !matches!(self.now.status, Status::Playing | Status::Paused) {
+            return;
+        }
+        if self.spotify_ausgehoert() {
+            // Zu Ende gehört: beim nächsten Mal von vorn (wie EngineEvent::Ended bei mpv)
+            let (item, folge) = (c.item.clone(), c.episode.as_ref().map(|e| e.id.clone()));
+            self.state.resume.remove(&item);
+            if let Some(id) = folge {
+                self.mark_episode(&item, &id, 0, self.now.duration_ms, true);
+            }
+            if write {
+                self.save_state();
+            }
             return;
         }
         let episode = c.episode.clone();

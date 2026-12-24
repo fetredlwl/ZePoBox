@@ -165,7 +165,7 @@ fn testbericht_text() -> String {
     let kopf = Kopf { v: FORMAT, version: kopf_version(""), board: Board::Pc, display: Display::Keins, mupihat: false, soloist_alter_tage: None, poweruser: false };
     let zeilen = [
         Zeile { lauf: 1, t: 0, inhalt: Inhalt::Kopf(kopf) },
-        Zeile { lauf: 1, t: 5, inhalt: Inhalt::Ereignis(Ereignis::AppStart { vorher: Vorher::Erst }) },
+        Zeile { lauf: 1, t: 5, inhalt: Inhalt::Ereignis(Ereignis::AppStart { vorher: Vorher::Erst, hochgefahren: None }) },
         Zeile { lauf: 1, t: 900, inhalt: Inhalt::Ereignis(Ereignis::SoloistStart) },
         Zeile { lauf: 1, t: 4_200, inhalt: Inhalt::Ereignis(Ereignis::SoloistWsAdresse { ms: 3_300 }) },
         Zeile {

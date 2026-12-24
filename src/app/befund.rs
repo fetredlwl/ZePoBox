@@ -669,3 +669,41 @@ async fn einrichtung_schritt_fuer_schritt() {
     // (nach einem Neustart beginnt sie nicht von vorn)
     assert!(Setup::load(&p.app.config).done);
 }
+
+/// Soloist meldet nie „zu Ende“: Ein ausgehörtes Album blieb mit der letzten Sekunde unter „Weiterhören“
+#[tokio::test]
+async fn b30_ausgehoertes_album_beginnt_von_vorn() {
+    let mut p = play("b30", SearchConfig::default());
+    p.app.spotify_state = SpotifyState::Ready;
+    let stand = |status, index, position_ms| NowPlaying {
+        status,
+        position_ms,
+        duration_ms: 180_000,
+        track_index: Some(index),
+        tracks: vec!["Eins".into(), "Zwei".into(), "Drei".into()],
+        ..NowPlaying::default()
+    };
+    p.app.play_item("a1", false, Screen::Home);
+    assert!(p.app.current.is_some());
+    // (die Abfrage der ganzen Titelliste ist beantwortet, hier leer; vorher entscheidet die Box nichts)
+    p.app.titel.laedt = false;
+    // mitten im letzten Titel angehalten: die Stelle bleibt
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand(Status::Playing, 2, 90_000)));
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand(Status::Paused, 2, 90_000)));
+    assert_eq!(p.app.state.resume.get("a1").map(|r| (r.track, r.position_ms)), Some((2, 90_000)));
+    // das Ende eines Titels mittendrin ist nicht das Ende des Albums
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand(Status::Playing, 1, 179_500)));
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand(Status::Paused, 1, 179_500)));
+    assert_eq!(p.app.state.resume.get("a1").map(|r| r.track), Some(1));
+    // Soloist kennt erst drei Titel, das Album hat vier
+    p.app.titel.alle = vec!["Eins".into(), "Zwei".into(), "Drei".into(), "Vier".into()];
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand(Status::Playing, 2, 179_500)));
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand(Status::Paused, 2, 179_500)));
+    assert!(p.app.state.resume.contains_key("a1"), "der vierte Titel fehlt noch");
+    p.app.titel.alle.clear();
+    // der letzte Titel ist aus: beim nächsten Mal von vorn, auch wenn Soloist danach „angehalten“ meldet
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand(Status::Playing, 2, 179_500)));
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand(Status::Paused, 2, 180_000)));
+    p.app.on_command(Command::Back).await;
+    assert!(!p.app.state.resume.contains_key("a1"), "„Weiterhören“ spielt nur noch die letzte Sekunde");
+}

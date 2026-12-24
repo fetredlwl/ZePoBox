@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120,6 +120,31 @@ pub enum Grund {
     System,
     /// Neustart für einen neuen Namen oder ein Update
     Neustart,
+    /// Angehalten, solange die Box etwas ansagt
+    Ansage,
+}
+
+/// Womit die Oberfläche beschäftigt war, als sie hing (Art der Meldung, nie ihr Inhalt)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiArbeit {
+    /// Bühne der Startseite
+    Start,
+    /// Folgen oder Alben
+    Liste,
+    Weiterhoeren,
+    Suche,
+    /// Was gerade läuft, mit der Titelliste
+    Player,
+    /// Ein Cover ist da
+    Cover,
+    /// Bild über allem (Ausschalten, Update)
+    Vollbild,
+    /// Theme und Aussehen
+    Thema,
+    /// Seite wechseln
+    Seite,
+    Sonstiges,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -438,14 +463,26 @@ pub struct Geraet {
 #[serde(tag = "e", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Ereignis {
     // ----- Programm -----
-    AppStart { vorher: Vorher },
+    AppStart {
+        vorher: Vorher,
+        /// Nach „unsauber“: Wurde auch das System neu hochgefahren (Strom weg)? Nein: Nur das Programm war weg
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hochgefahren: Option<bool>,
+    },
     AppEnde { grund: Grund },
     Panik {
         /// Stelle im Quellcode, z. B. "src/soloist.rs" (Code außerhalb: "extern")
         datei: String, // geprüft: nur "src/….rs" oder "extern" (siehe panik_datei)
         zeile: u32,
     },
-    UiHaengt { ms: u64 },
+    UiHaengt {
+        ms: u64,
+        /// Längste einzelne Arbeit in dieser Zeit und ihre Dauer (fehlt: keine; dann hing das Zeichnen oder das System)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bei: Option<UiArbeit>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bei_ms: Option<u64>,
+    },
     SdFehler { datei: DateiArt },
 
     // ----- Bedienung und Wiedergabe -----
@@ -477,6 +514,8 @@ pub enum Ereignis {
     SoloistKeinSchluessel,
     SoloistAnderesGeraet,
     SoloistKeineAntwort { versuch: u8 },
+    /// Spotify hielt an: gemeldeter Status, beim letzten Titel, höchstens 5 s vor dem Ende des Titels
+    SoloistStopp { status: SoloistStatus, letzter_titel: bool, am_ende: bool },
     SoloistWeiterhoerenHing,
     /// 14 s nach „play“ ist noch nichts zu hören: Was hat Soloist seither gemeldet?
     SoloistStartHaengt {
@@ -747,6 +786,8 @@ pub enum Ursache {
     KeinEmpfaenger,
     Gegenstelle,
     AnzeigeTreiber,
+    /// Ausgegangen, ohne herunterzufahren (Stecker, Akku)
+    StromWeg,
     Unklar,
 }
 

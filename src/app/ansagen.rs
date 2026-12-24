@@ -102,6 +102,7 @@ impl App {
     }
 
     fn pause_engine(&mut self) {
+        diagnose::bedient(Grund::Ansage);
         match self.current.as_ref().map(|c| c.engine) {
             Some(EngineKind::Spotify) => self.spotify.send(SpotifyCmd::Pause),
             Some(EngineKind::Mpv) => self.mpv.send(MpvCmd::Pause),

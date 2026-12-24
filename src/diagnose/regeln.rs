@@ -180,7 +180,13 @@ impl Beobachter {
                 self.melde(&mut r, Befund::MpvAbsturz, q, t, z);
             }
             Ereignis::Panik { .. } => self.melde(&mut r, Befund::Panik, None, t, z),
-            Ereignis::AppStart { vorher: super::ereignis::Vorher::Unsauber } => self.melde(&mut r, Befund::UnsauberBeendet, None, t, z),
+            Ereignis::AppStart { vorher: super::ereignis::Vorher::Unsauber, hochgefahren } => {
+                self.melde(&mut r, Befund::UnsauberBeendet, None, t, z);
+                // (lief das System durch, war nur das Programm weg: Absturz oder vom System beendet)
+                if let (Some(neu), Some(b)) = (hochgefahren, r.befunde.last_mut()) {
+                    (b.ursache, b.sicher) = (if *neu { Ursache::StromWeg } else { Ursache::Programmfehler }, Sicher::Mittel);
+                }
+            }
             Ereignis::UiHaengt { .. } => self.melde(&mut r, Befund::UiHaengt, None, t, z),
             Ereignis::SdFehler { .. } => self.melde(&mut r, Befund::SdFehler, None, t, z),
             Ereignis::WlanVerbinden { ergebnis, .. } => {
@@ -505,6 +511,31 @@ mod tests {
         let r = b.signal(90_200, Signal::Bedient(Grund::Ende), &z);
         assert_eq!(r.ereignisse, vec![Ereignis::WiedergabeEnde { quelle: Quelle::Podcast, grund: Grund::Ende }]);
         assert!(b.tick(95_000, &z).befunde.is_empty());
+    }
+
+    #[test]
+    fn pause_fuer_eine_ansage_ist_kein_befund() {
+        let (mut b, z) = (Beobachter::default(), z());
+        b.signal(0, Signal::Status { laeuft: true, quelle: Some(Quelle::SpotifyAlbum) }, &z);
+        b.signal(60_000, Signal::Bedient(Grund::Ansage), &z);
+        let r = b.signal(60_200, Signal::Status { laeuft: false, quelle: None }, &z);
+        assert_eq!(r.ereignisse, vec![Ereignis::WiedergabeEnde { quelle: Quelle::SpotifyAlbum, grund: Grund::Ansage }]);
+        assert!(b.tick(70_000, &z).befunde.is_empty());
+    }
+
+    #[test]
+    fn unsauber_beendet_strom_oder_programm() {
+        use crate::diagnose::ereignis::Vorher;
+        let start = |hochgefahren| {
+            let r = Beobachter::default().ereignis(0, &Ereignis::AppStart { vorher: Vorher::Unsauber, hochgefahren }, &z());
+            assert_eq!(befunde(&r), [Befund::UnsauberBeendet]);
+            r.befunde[0].ursache
+        };
+        assert_eq!(start(Some(true)), Ursache::StromWeg);
+        assert_eq!(start(Some(false)), Ursache::Programmfehler);
+        assert_eq!(start(None), Ursache::Unklar);
+        let r = Beobachter::default().ereignis(0, &Ereignis::AppStart { vorher: Vorher::Sauber, hochgefahren: None }, &z());
+        assert!(r.befunde.is_empty());
     }
 
     #[test]
