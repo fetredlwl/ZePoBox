@@ -241,7 +241,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     id: a.id,
     title: a.name,
     row: a.name,
-    sub: [a.artists, (a.release || '').slice(0, 4), a.tracks ? `${a.tracks} Titel` : ''].filter(Boolean).join(' · '),
+    sub: [a.artists, (a.release || '').slice(0, 4), a.tracks === 1 ? 'Song' : a.tracks ? `Album, ${a.tracks} Titel` : 'Album'].filter(Boolean).join(' · '),
     artist: a.artist || a.artists || '',
     cover: a.cover,
     date: a.release || '',
@@ -329,7 +329,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     const lists = {
       artists: d.artists.map((a) => ({ kind: 'artist', id: a.id, title: a.name, sub: 'Künstler', cover: a.cover, source: { kind: 'spotify', uri: `spotify:artist:${a.id}` } })),
       albums: d.albums.map(album),
-      tracks: d.tracks.map((t) => ({ ...album(t.album), row: t.name, sub: `${t.artists} · ${t.album.name}` })),
+      tracks: d.tracks.map((t) => ({ ...album(t.album), row: t.name, sub: `${t.artists} · ${t.album.tracks === 1 ? 'Song' : `kommt mit dem ganzen Album „${t.album.name}“`}` })),
       playlists: d.playlists.map((p) => playlist(p, ['Playlist', p.owner, p.tracks ? `${p.tracks} Titel` : ''])),
     }
     const part = (key, title, foot = '') => (lists[key].length ? `<section class="card"><h2>${title}</h2><div class="rows">${lists[key].map((r, i) => row(r, i, key)).join('')}</div>${foot}</section>` : '')

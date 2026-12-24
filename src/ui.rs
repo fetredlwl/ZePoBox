@@ -105,6 +105,11 @@ pub enum Command {
     SortMove(usize, usize),
     SortDone,
     SortReset,
+    /// Titel in der Titelliste lange gedrückt: sortieren (oder sagen, warum nicht)
+    TrackHeld,
+    TrackMove(usize, usize),
+    /// Cover einer Albumliste oder Folge lange gedrückt
+    ListHeld,
 }
 
 /// Zeichen in der Ecke eines Covers
@@ -181,6 +186,8 @@ pub struct StageData {
     pub fresh: bool,
     /// Zweite Zeile unter dem Namen (Suche)
     pub sub: String,
+    /// Suche: Schild auf dem Cover („Song“, „Album“ …)
+    pub kind: &'static str,
     pub mark: Mark,
     /// grau: geht gerade nicht
     pub dim: bool,
@@ -220,6 +227,8 @@ pub struct NowData {
     pub live: bool,
     /// „3 / 8“ (leer: kein Titelknopf)
     pub counter: String,
+    /// Die Titelliste ist vielleicht nicht vollständig: keine Gesamtzahl zeigen
+    pub total_unknown: bool,
     pub tracks: Vec<String>,
     pub track_index: usize,
     pub can_skip: bool,
@@ -378,6 +387,10 @@ pub enum UiMsg {
     Search(Box<SearchView>),
     /// Sortieren: Leiste über der Kopfzeile, Pfeile am Cover
     Sorting(bool),
+    /// Darf das Kind Titel einer eigenen Playlist umsortieren? (sonst tut langes Drücken nichts)
+    TrackSortable(bool),
+    /// Titelliste: Die Titel lassen sich jetzt ziehen
+    TrackSorting(bool),
     /// Kurzer Satz oben (leer: weg)
     Toast(String),
 }
@@ -777,6 +790,7 @@ fn stage_item(d: &StageData) -> StageItem {
         done: d.done,
         fresh: d.fresh,
         sub: d.sub.as_str().into(),
+        kind: d.kind.into(),
         mark: d.mark as i32,
         dim: d.dim,
         icon: tile.icon.into(),
@@ -846,6 +860,8 @@ fn apply_theme(w: &AppWindow, id: &str) {
     t.set_on_seek(col(c.on_seek));
     t.set_lock_bg(col(c.lock_bg));
     t.set_lock_shade(col(c.lock_shade));
+    t.set_lock_ink(col(crate::themes::lock_ink(c)));
+    t.set_accent_edge(col(crate::themes::accent_edge(c)));
     t.set_legacy(theme.legacy);
     let svg = |data: &[u8]| Image::load_from_svg_data(data).unwrap_or_default();
     t.set_background(crate::themes::background(theme.id).map(svg).unwrap_or_default());
@@ -930,6 +946,7 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
             w.set_now_duration(n.duration.into());
             w.set_now_live(n.live);
             w.set_now_counter(n.counter.into());
+            w.set_tracks_total_unknown(n.total_unknown);
             w.set_now_can_skip(n.can_skip);
             w.set_now_shuffle(match n.shuffle {
                 None => 0,
@@ -954,6 +971,7 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
         }
         UiMsg::Screen(s) => {
             w.set_track_list_open(false);
+            w.set_track_sorting(false);
             w.set_out_pick_open(false);
             w.set_screen(s as i32);
             bilder_nachladen(w);
@@ -1102,6 +1120,8 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
             o.set_parents_close(l.parents_close.into());
             apply_band(w);
         }
+        UiMsg::TrackSortable(an) => w.set_track_sortable(an),
+        UiMsg::TrackSorting(an) => w.set_track_sorting(an),
         UiMsg::SearchOn { search, sort } => {
             w.set_search_on(search);
             w.set_sort_on(sort);
@@ -1288,6 +1308,24 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_sort_move, |a, b| Command::SortMove(a.max(0) as usize, b.max(0) as usize));
     on!(on_sort_done, | | Command::SortDone);
     on!(on_sort_reset, | | Command::SortReset);
+    on!(on_track_held, | | Command::TrackHeld);
+    on!(on_list_held, | | Command::ListHeld);
+    {
+        let (send, weak) = (send.clone(), w.as_weak());
+        w.on_track_move(move |von, nach| {
+            let (von, nach) = (von.max(0) as usize, nach.max(0) as usize);
+            // (gleich hier umstellen: Bis die Box antwortet, spränge die Zeile sonst kurz zurück)
+            if let Some(w) = weak.upgrade() {
+                let mut zeilen: Vec<TrackRow> = w.get_tracks().iter().collect();
+                if von < zeilen.len() && nach < zeilen.len() {
+                    let z = zeilen.remove(von);
+                    zeilen.insert(nach, z);
+                    zeilen_angleichen(&w.get_tracks(), zeilen);
+                }
+            }
+            send(Command::TrackMove(von, nach));
+        });
+    }
     {
         let send = send.clone();
         let weak = w.as_weak();

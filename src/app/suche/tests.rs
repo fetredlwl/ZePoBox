@@ -329,3 +329,51 @@ async fn b11_zurueck_waehrend_eine_aktion_laeuft() {
     p.cmd(Command::Wake).await;
     assert_eq!(p.app.search.pages.len(), 1, "die Seite von Folge 4 ist von selbst zugegangen");
 }
+
+/// Eine Single ist bei Spotify ein „Album“ mit einem Titel. Für das Kind bleibt es ein Song: vor und nach der Freigabe
+/// des Künstlers, nur einmal in der Reihe, und ohne ihn in einem „Album“ aussuchen zu müssen
+#[tokio::test]
+async fn single_bleibt_ein_song() {
+    let mut p = play("single", all_on());
+    // (die erfundene Playlist gibt es, sobald jemand nach ihr fragt)
+    p.app.suche.songs("EigeneSingles").await.unwrap();
+    let was = |p: &Play| p.rows().into_iter().filter(|r| r.tile.is_none()).map(|r| (r.name, r.kind, r.sub)).collect::<Vec<_>>();
+    p.cmd(Command::Search).await;
+    p.write("solo").await;
+    p.tap("Bei Spotify suchen").await;
+    let song = ("Regenlied".to_string(), "Song", "Song · Tina Solo".to_string());
+    let vorher = was(&p);
+    assert_eq!(vorher.iter().filter(|r| r.0 == "Regenlied").collect::<Vec<_>>(), [&song], "{vorher:?}");
+    assert!(vorher.contains(&("Folge 2: Der Test".into(), "Album", "Album · Tina Solo".into())), "{vorher:?}");
+    assert!(vorher.contains(&("Tina Solo".into(), "", "Künstler".into())), "Künstler: rund, ohne Schild");
+    // noch nicht freigegeben: wünschen, für die Startseite oder eine Playlist
+    p.tap("Regenlied").await;
+    assert_eq!(p.names(), ["Regenlied", "Wünschen", "In eine Playlist"], "kein „Songs“ mit einem einzigen Titel");
+    p.tap("In eine Playlist").await;
+    assert_eq!(p.names().len(), 3, "ohne Playlist auf der Startseite nur ein Hinweis");
+    p.cmd(Command::Back).await;
+
+    // der Künstler ist freigegeben: Der Song bleibt ein Song und steht nicht doppelt da
+    p.app.suche.pool_add(Ding::new(Art::Artist, "Solo", "Tina Solo", "", "")).unwrap();
+    let single = Album { id: "SoloAlbum1".into(), name: "Regenlied".into(), single: true, tracks: 1, ..Album::default() };
+    p.app.suche.keep_albums("Solo", vec![single], true);
+    let playlist = Ding::new(Art::Playlist, "EigeneSingles", "Meine Lieder", "", "");
+    p.app.suche.pool_add(playlist).unwrap();
+    let id = p.app.suche.pool().iter().find(|e| e.ding.art == Art::Playlist).unwrap().id.clone();
+    p.app.suche.add_from_pool(&id, None, "music").await.unwrap();
+    p.app.on_remote(Remote::Reload).await;
+    p.app.search.info = p.app.suche.info().await;
+    p.cmd(Command::Back).await;
+    p.cmd(Command::Back).await;
+    p.cmd(Command::Search).await;
+    p.write("regen solo").await;
+    p.tap("Bei Spotify suchen").await;
+    let nachher = was(&p);
+    assert_eq!(nachher.iter().filter(|r| r.0 == "Regenlied").collect::<Vec<_>>(), [&song], "{nachher:?}");
+    p.tap("Regenlied").await;
+    assert_eq!(p.names(), ["Regenlied", "Abspielen", "Auf die Startseite", "In eine Playlist"]);
+    p.tap("In eine Playlist").await;
+    assert_eq!(p.names(), ["Meine Lieder"], "gleich die Playlist aussuchen, nicht erst den Titel");
+    p.tap("Meine Lieder").await;
+    assert!(p.app.suche.containing("SoloAlbum1Lied1").await.contains("EigeneSingles"));
+}

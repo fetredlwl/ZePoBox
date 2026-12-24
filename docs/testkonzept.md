@@ -49,7 +49,8 @@ einer echten Box prüfen lässt, steht in einer festen Liste (Ebene 7).
 | Konfiguration | Teil-Dateien behalten Vorgaben, eigener Datenordner nimmt die Spotify-Dateien mit, Anzeige-Schalter nur erlaubte Schlüssel |
 | Cover | große Bilder werden klein gerechnet, eigene Cover nur mit gültigem Namen; Bilder überstehen einen Neustart, sichtbare zuerst, die ältesten gehen zuerst; Bedienung mit 300 Einträgen, während ständig Bilder ankommen (jeder Tipp zählt, auch „Zurück“) |
 | Künstler-Kachel | öffnet die Alben statt loszuspielen, Titel wählen, Weiterhören je Album (auch nach Neustart), Auswahl der Eltern, gemerkte Liste wird mit einer Anfrage aufgefrischt |
-| Suche am Display | Wünsche brauchen eine Freigabe, Vorrat, Playlists und Songs, Sortieren, ausgeschaltet heißt aus |
+| Suche am Display | Song und Album sind zu unterscheiden, eine Single mit einem Titel bleibt vor und nach der Freigabe ein Song und steht nur einmal da, Wünsche brauchen eine Freigabe, Vorrat, Playlists und Songs, Sortieren, ausgeschaltet heißt aus |
+| Eigene Playlists sortieren | Finger zieht ein Lied (auch am Rand), Spotify bekommt dieselbe Stelle, das laufende Lied spielt zu Ende und danach gilt die neue Reihenfolge, misslungen heißt zurück, Hinweis bei Podcasts, Alben, fremden Playlists und Zufall |
 | Ansagen | Musik leiser/angehalten/unverändert, mehrere Ansagen nacheinander, nichts startet gegen den Willen des Kindes |
 | Podcasts | neue Folgen, Stelle merken mit Frist, Hörstand, Auswahl und Reihenfolge |
 | Bluetooth | verbindet von selbst, aber nicht nach Trennen von Hand |

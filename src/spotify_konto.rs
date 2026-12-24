@@ -22,14 +22,19 @@ use crate::spotify_search::Keys;
 pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-read-private";
 /// Playlists anlegen und Songs hineintun (nur mit „Kind darf Playlists anlegen“ bzw. „Einzelne Songs“)
 pub const SCOPE_WRITE: &str = "playlist-modify-private";
+/// … auch in öffentlichen (in der Spotify-App angelegte sind das meist): Umsortieren der eigenen Playlists
+pub const SCOPE_WRITE_PUBLIC: &str = "playlist-modify-public";
 /// Eigene Playlists wieder löschen (nur mit „Kind darf eigene Playlists löschen“)
 pub const SCOPE_LIBRARY: &str = "user-library-modify";
 
 /// Rechte, die die Box mit diesen Schaltern der Suche braucht
 pub fn scopes_for(s: &crate::config::SearchConfig) -> String {
     let mut out = SCOPES.to_string();
-    if s.playlist_create || s.tracks {
+    if s.playlist_create || s.tracks || s.playlist_sort {
         out.push_str(&format!(" {SCOPE_WRITE}"));
+    }
+    if s.playlist_sort {
+        out.push_str(&format!(" {SCOPE_WRITE_PUBLIC}"));
     }
     if s.playlist_delete {
         out.push_str(&format!(" {SCOPE_LIBRARY}"));
@@ -173,7 +178,7 @@ struct TokenAnswer {
 
 async fn token_request(http: &reqwest::Client, keys: &Keys, body: String) -> Result<TokenAnswer, String> {
     if crate::spotify_api::simulated() {
-        let all = format!("{SCOPES} {SCOPE_WRITE} {SCOPE_LIBRARY}");
+        let all = format!("{SCOPES} {SCOPE_WRITE} {SCOPE_WRITE_PUBLIC} {SCOPE_LIBRARY}");
         return Ok(TokenAnswer { access_token: "erfunden".into(), refresh_token: Some("erfunden".into()), expires_in: None, scope: Some(all) });
     }
     let res = http
@@ -307,6 +312,18 @@ mod tests {
         assert_eq!(anmeldung(&Konto { verbunden: 0, ..k }, 5_000 * TAG).state, "ok", "ohne Datum: erst wenn Spotify ablehnt");
         // (gespeicherte Konten von früher kennen das Feld nicht)
         assert!(!serde_json::from_str::<Konto>(r#"{"refresh_token":"x"}"#).unwrap().abgelehnt);
+    }
+
+    /// Sortieren braucht auch das Recht für öffentliche Playlists; ohne den Schalter fragt die Box nicht danach
+    #[test]
+    fn sortieren_braucht_eigenes_recht() {
+        use crate::config::SearchConfig;
+        let aus = SearchConfig { tracks: true, ..SearchConfig::default() };
+        let an = SearchConfig { playlist_sort: true, ..SearchConfig::default() };
+        assert!(!scopes_for(&aus).contains(SCOPE_WRITE_PUBLIC));
+        let alt = Konto { scopes: scopes_for(&aus), ..Konto::default() };
+        assert!(!missing(&alt, &aus) && missing(&alt, &an));
+        assert!(!missing(&Konto { scopes: scopes_for(&an), ..Konto::default() }, &an));
     }
 
     #[test]

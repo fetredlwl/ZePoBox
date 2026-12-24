@@ -27,9 +27,146 @@ struct Gemerkt {
     titel: Vec<String>,
 }
 
+/// Ein Titel einer Playlist: `platz` ist seine Stelle bei Spotify. Dort zählen auch Einträge mit, die die Box nicht
+/// zeigt (gesperrte Titel, eigene Dateien am PC)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lied {
+    pub name: String,
+    pub platz: u32,
+}
+
+/// Eine Playlist, auf der Karte gemerkt. Anders als ein Album ändert sie sich: Die Box zeigt die gemerkte gleich und
+/// sieht nebenbei nach, ob sie noch stimmt
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Playlist {
+    pub lieder: Vec<Lied>,
+    /// Gehört dem Konto der Box: nur dann lässt sie sich umsortieren
+    #[serde(default)]
+    pub eigen: bool,
+    /// Stand bei Spotify (leer: von der öffentlichen Seite)
+    #[serde(default)]
+    pub stand: String,
+    /// zuletzt nachgesehen (Sekunden seit 1970)
+    #[serde(default)]
+    pub geprueft: u64,
+}
+
+impl Playlist {
+    pub fn namen(&self) -> Vec<String> {
+        self.lieder.iter().map(|l| l.name.clone()).collect()
+    }
+
+    /// Von Stelle `von` an Stelle `nach` (beide in der gezeigten Liste). Ergebnis: dasselbe für Spotify
+    /// (`range_start`, `insert_before`; beide zählen vor dem Verschieben)
+    pub fn verschieben(&mut self, von: usize, nach: usize) -> Option<(u32, u32)> {
+        if von == nach || von >= self.lieder.len() || nach >= self.lieder.len() {
+            return None;
+        }
+        let start = self.lieder[von].platz;
+        let vor = if nach > von { self.lieder[nach].platz + 1 } else { self.lieder[nach].platz };
+        let lied = self.lieder.remove(von);
+        for l in &mut self.lieder {
+            if l.platz > start && l.platz < vor {
+                l.platz -= 1;
+            } else if l.platz >= vor && l.platz < start {
+                l.platz += 1;
+            }
+        }
+        self.lieder.insert(nach, Lied { platz: if vor > start { vor - 1 } else { vor }, ..lied });
+        Some((start, vor))
+    }
+}
+
+impl Playlist {
+    /// Dieselbe Verschiebung, wie Spotify sie bekommen hat
+    pub fn nachziehen(&mut self, start: u32, vor: u32) {
+        let Some(von) = self.lieder.iter().position(|l| l.platz == start) else { return };
+        let nach = if vor > start { self.lieder.iter().rposition(|l| l.platz < vor) } else { self.lieder.iter().position(|l| l.platz >= vor) };
+        if let Some(nach) = nach {
+            self.verschieben(von, nach);
+        }
+    }
+}
+
+/// So lange gilt eine gemerkte Playlist, ohne nachzusehen: eigene, fremde
+const FRISCH_EIGENE: u64 = 10 * 60;
+const FRISCH_FREMDE: u64 = 6 * 3600;
+
+impl Playlist {
+    pub fn frisch(&self, jetzt: u64) -> bool {
+        // (geht die Uhr nach dem Start noch falsch, lieber nachsehen)
+        jetzt.checked_sub(self.geprueft).is_some_and(|s| s < if self.eigen { FRISCH_EIGENE } else { FRISCH_FREMDE })
+    }
+}
+
+/// Nummer der Playlist, wenn die Adresse eine ist
+pub fn playlist_id(uri: &str) -> Option<&str> {
+    uri.strip_prefix("spotify:playlist:").filter(|id| crate::spotify_sync::valid_spotify_id(id))
+}
+
+pub fn playlist_gemerkt(cache_dir: &Path, id: &str) -> Option<Playlist> {
+    let p: Playlist = serde_json::from_slice(&std::fs::read(datei(cache_dir, &format!("playlist-{id}"))).ok()?).ok()?;
+    (!p.lieder.is_empty()).then_some(p)
+}
+
+pub fn playlist_merken(cache_dir: &Path, id: &str, p: &Playlist) {
+    schreiben(&datei(cache_dir, &format!("playlist-{id}")), p);
+}
+
+/// Eine Playlist aus den Seiten der Schnittstelle: `items` mit allen Einträgen in ihrer Reihenfolge
+pub fn lieder(eintraege: &[Value]) -> Vec<Lied> {
+    eintraege
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e["is_local"].as_bool() != Some(true) && e["item"].is_object() && e["item"]["is_playable"].as_bool() != Some(false))
+        .map(|(n, e)| Lied { name: e["item"]["name"].as_str().unwrap_or_default().trim().chars().take(200).collect(), platz: n as u32 })
+        .collect()
+}
+
+/// Titel einer fremden Playlist: Die Schnittstelle verrät sie nur dem Besitzer, die öffentliche Seite jedem
+pub async fn fremde_playlist(http: &reqwest::Client, id: &str) -> Option<Playlist> {
+    if crate::spotify_api::simulated() || cfg!(test) {
+        return None;
+    }
+    let namen = oeffentlich(http, "playlist", id).await?;
+    let lieder = namen.into_iter().enumerate().map(|(n, name)| Lied { name, platz: n as u32 }).collect();
+    Some(Playlist { lieder, geprueft: crate::state::now_secs(), ..Playlist::default() })
+}
+
+/// „Sortiert, aber Soloist spielt noch in der alten Reihenfolge“: Der laufende Titel spielt ungestört zu Ende, erst
+/// danach beginnt die neue Reihenfolge
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sortiert {
+    /// Wo der laufende Titel in der neuen Reihenfolge steht
+    pub stelle: usize,
+    /// Sein Name: Wechselt er, ist der Titel zu Ende
+    pub titel: String,
+}
+
+impl Sortiert {
+    /// Ein Titel ist von `von` nach `nach` gewandert: Wo steht der laufende jetzt?
+    pub fn mitgehen(&mut self, von: usize, nach: usize) {
+        self.stelle = if self.stelle == von {
+            nach
+        } else if von < self.stelle && nach >= self.stelle {
+            self.stelle - 1
+        } else if von > self.stelle && nach <= self.stelle {
+            self.stelle + 1
+        } else {
+            self.stelle
+        };
+    }
+}
+
 /// Titel des laufenden Albums
 #[derive(Debug, Default)]
 pub struct Titel {
+    /// Die Playlist dazu (None: ein Album, oder noch unbekannt)
+    pub playlist: Option<Playlist>,
+    /// Umsortiert, während sie läuft
+    pub sortiert: Option<Sortiert>,
+    /// Die ganze Liste war nicht zu bekommen: Titel zeigen, aber keine Gesamtzahl (es ständen die ersten 4 da)
+    pub unklar: bool,
     pub uri: String,
     /// Die Antwort steht noch aus: so lange keine Gesamtzahl zeigen (sie wäre zu klein)
     pub laedt: bool,
@@ -77,9 +214,9 @@ fn aus_seite(html: &str) -> Option<Vec<String>> {
 }
 
 /// Titel eines Albums von der öffentlichen Seite (ohne Zugang, zählt nicht zu den Anfragen, die Spotify bremst)
-async fn oeffentlich(http: &reqwest::Client, id: &str) -> Option<Vec<String>> {
+async fn oeffentlich(http: &reqwest::Client, art: &str, id: &str) -> Option<Vec<String>> {
     let seite = async {
-        let antwort = http.get(format!("https://open.spotify.com/embed/album/{id}")).send().await.ok()?.error_for_status().ok()?;
+        let antwort = http.get(format!("https://open.spotify.com/embed/{art}/{id}")).send().await.ok()?.error_for_status().ok()?;
         crate::episodes::read_limited(antwort, 4 * 1024 * 1024).await.ok()
     };
     let bytes = tokio::time::timeout(WARTEN_SEITE, seite).await.ok()??;
@@ -89,7 +226,7 @@ async fn oeffentlich(http: &reqwest::Client, id: &str) -> Option<Vec<String>> {
 /// Alle Titel holen und merken
 pub async fn holen(http: &reqwest::Client, keys: Option<&Keys>, cache_dir: &Path, id: &str) -> Result<Vec<String>, ApiError> {
     // (am PC wird nur so getan: nichts ins Internet)
-    let titel = match if crate::spotify_api::simulated() || cfg!(test) { None } else { oeffentlich(http, id).await } {
+    let titel = match if crate::spotify_api::simulated() || cfg!(test) { None } else { oeffentlich(http, "album", id).await } {
         Some(titel) => titel,
         None => mit_zugang(http, keys.ok_or(ApiError::Offline)?, id).await?,
     };
@@ -103,7 +240,7 @@ pub async fn vorrat(http: &reqwest::Client, cache_dir: &Path, ids: Vec<String>) 
         if gemerkt(cache_dir, &id).is_some() {
             continue;
         }
-        if let Some(titel) = oeffentlich(http, &id).await {
+        if let Some(titel) = oeffentlich(http, "album", &id).await {
             merken(cache_dir, &id, &titel);
         }
         // (langsam: Es eilt nicht, und die Box hat anderes zu tun)
@@ -115,12 +252,16 @@ fn merken(cache_dir: &Path, id: &str, titel: &[String]) {
     if titel.is_empty() {
         return;
     }
-    if let Ok(json) = serde_json::to_vec(&Gemerkt { titel: titel.to_vec() }) {
-        let datei = datei(cache_dir, id);
-        let _ = std::fs::create_dir_all(datei.parent().unwrap_or(cache_dir));
-        if let Err(e) = crate::state::write_atomic(&datei, &json) {
-            log::warn!("Titel eines Albums nicht gemerkt: {e}");
-        }
+    schreiben(&datei(cache_dir, id), &Gemerkt { titel: titel.to_vec() });
+}
+
+fn schreiben(datei: &Path, was: &impl Serialize) {
+    let Ok(json) = serde_json::to_vec(was) else { return };
+    if let Some(ordner) = datei.parent() {
+        let _ = std::fs::create_dir_all(ordner);
+    }
+    if let Err(e) = crate::state::write_atomic(datei, &json) {
+        log::warn!("Titelliste nicht gemerkt: {e}");
     }
 }
 
@@ -199,6 +340,58 @@ mod tests {
         assert_eq!(aus_seite(&seite(serde_json::json!([]))), None);
         let viele: Vec<Value> = (0..100).map(|n| serde_json::json!({"title":format!("Titel {n}")})).collect();
         assert_eq!(aus_seite(&seite(viele.into())), None);
+    }
+
+    /// Verschoben wird die gezeigte Liste und dasselbe bei Spotify, auch wenn dort Einträge dazwischen stehen, die die
+    /// Box nicht zeigt
+    #[test]
+    fn lied_verschieben_trifft_dieselbe_stelle_bei_spotify() {
+        let eintraege = serde_json::json!([
+            {"item":{"name":"A"}}, {"item":null}, {"item":{"name":"B"}}, {"is_local":true,"item":{"name":"PC"}},
+            {"item":{"name":"C"}}, {"item":{"name":"weg","is_playable":false}}, {"item":{"name":"D"}}]);
+        let roh = ["A", "-", "B", "PC", "C", "weg", "D"];
+        let start = Playlist { lieder: lieder(eintraege.as_array().unwrap()), ..Playlist::default() };
+        assert_eq!(start.namen(), ["A", "B", "C", "D"]);
+        for von in 0..4 {
+            for nach in 0..4 {
+                let mut p = start.clone();
+                let mut soll = start.namen();
+                let n = soll.remove(von);
+                soll.insert(nach, n);
+                let Some((s, vor)) = p.verschieben(von, nach) else {
+                    assert_eq!(von, nach);
+                    continue;
+                };
+                assert_eq!(p.namen(), soll);
+                let mut q = start.clone();
+                q.nachziehen(s, vor);
+                assert_eq!(q, p);
+                // (so rechnet Spotify)
+                let mut dort = roh.to_vec();
+                let x = dort.remove(s as usize);
+                dort.insert(if vor > s { vor - 1 } else { vor } as usize, x);
+                for l in &p.lieder {
+                    assert_eq!(dort[l.platz as usize], l.name, "{von} nach {nach}");
+                }
+            }
+        }
+        assert!(start.clone().verschieben(0, 4).is_none());
+    }
+
+    #[test]
+    fn laufender_titel_geht_beim_sortieren_mit() {
+        for stelle in 0..5 {
+            for von in 0..5 {
+                for nach in 0..5 {
+                    let mut l: Vec<usize> = (0..5).collect();
+                    let x = l.remove(von);
+                    l.insert(nach, x);
+                    let mut s = Sortiert { stelle, titel: String::new() };
+                    s.mitgehen(von, nach);
+                    assert_eq!(l[s.stelle], stelle, "{stelle}: {von} nach {nach}");
+                }
+            }
+        }
     }
 
     #[test]

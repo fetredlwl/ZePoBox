@@ -117,7 +117,7 @@ export const KAPITEL = [
       h('Freigaben: „Nur in der Suche“') +
       p('Beim Hinzufügen eines Albums, Künstlers, Podcasts oder einer Playlist gibt es dann den Knopf „Nur in der Suche“. Der Eintrag steht nicht auf der Startseite; das Kind findet ihn mit der Lupe und holt ihn sich selbst. Schaltest du den Knopf wieder aus, bleiben die Freigaben erhalten, und die Suche findet sie weiter. Ansehen und entfernen: Bibliothek › Freigaben.') +
       h('Wünsche aus Spotify') +
-      p('Eine Kachel „Bei Spotify suchen“ in der Suche findet Alben, Künstler und Podcasts. Das Kind wünscht sich etwas und wählt die Rubrik. Auf die Box kommt es erst, wenn du es unter Bibliothek › Wünsche freigibst. Spotify wird erst beim Tippen auf die Kachel gefragt, jeweils 10 Treffer; jede Seite merkt sich die Box einen Tag.') +
+      p('Eine Kachel „Bei Spotify suchen“ in der Suche findet Alben, Künstler und Podcasts. Das Kind wünscht sich etwas und wählt die Rubrik. Auf die Box kommt es erst, wenn du es unter Bibliothek › Wünsche freigibst: auf die Startseite, in die Rubrik, die das Kind gewählt hat. Die Freigabe bleibt: Das Kind kann es selbst entfernen und über die Suche wieder holen, bis du sie widerrufst. Auf jedem Cover steht, was es ist: „Song“, „Album“, „Playlist“ oder „Podcast“; Künstler sind rund. Eine Single mit nur einem Titel führt Spotify als Album, die Box zeigt sie als Song. Spotify wird erst beim Tippen auf die Kachel gefragt, jeweils 10 Treffer; jede Seite merkt sich die Box einen Tag.') +
       h('Einzelne Songs und Playlists') +
       li(
         '<b>Einzelne Songs aus Spotify</b>: Die Suche findet auch Songs, nie solche mit anstößigem Text. Kann das Kind den Song schon hören, legt es ihn gleich in eine seiner Playlists auf der Startseite; sonst wünscht es ihn sich für eine davon. Braucht „Wünsche aus Spotify“.',
@@ -127,6 +127,8 @@ export const KAPITEL = [
       ) +
       h('Podcasts und Radio für Kinder') +
       li('<b>Podcasts</b>: Eine Kachel sucht nur in den Rubriken für Kinder (Apples Podcast-Verzeichnis und ARD Audiothek).', '<b>Radio</b>: nur Sender, die als Kinderradio eingetragen sind (radio-browser.info).', 'Was das Kind hier findet, holt es <b>ohne deine Freigabe</b> selbst auf die Startseite.') +
+      h('Eigene Playlists sortieren') +
+      li('<b>Kind darf eigene Playlists sortieren</b>: Das Kind öffnet im Player die Titelliste, drückt lange auf ein Lied und zieht es an seinen Platz. „Fertig“ beendet das Sortieren. Die neue Reihenfolge gilt auch bei Spotify, das laufende Lied spielt zu Ende.', 'Das geht nur mit Playlists, die dem Spotify-Konto der Box gehören. Bei Podcasts, Alben, fremden Playlists und bei „Zufall“ sagt die Box dem Kind freundlich, warum nicht.', 'Beim ersten Einschalten fragt die Eltern-App nach einer neuen Anmeldung bei Spotify: Die Box braucht das Recht, Playlists zu ändern.') +
       h('Startseite sortieren') +
       p('Lange auf ein Cover drücken, dann an seinen Platz ziehen. „A–Z“ sortiert wieder alphabetisch. Neues kommt nach vorne.'),
   ],

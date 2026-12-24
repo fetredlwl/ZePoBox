@@ -601,7 +601,7 @@ impl App {
                     }
                     Err(e) => {
                         log::warn!("Bluetooth koppeln: {e}");
-                        self.popup("Koppeln hat nicht geklappt.\nIst der Kopfhörer im Kopplungsmodus?");
+                        self.popup("Koppeln hat nicht geklappt.\nBlinkt der Kopfhörer?");
                     }
                 }
                 self.refresh_bt();

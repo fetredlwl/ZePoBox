@@ -235,12 +235,24 @@ mod erfunden {
 
     static LISTEN: Mutex<Vec<Liste>> = Mutex::new(Vec::new());
 
+    /// Playlists, deren Nummer mit „Eigene“ beginnt, gehören dem erfundenen Konto und haben sechs Lieder
+    fn eigene(lists: &mut Vec<Liste>, id: &str) {
+        if id.starts_with("Eigene") && !lists.iter().any(|l| l.id == id) {
+            lists.push(Liste { id: id.into(), name: "Eigene Lieder".into(), songs: (1..=6).map(|n| format!("Artist2Album1Lied{n}")).collect() });
+        }
+    }
+
     fn artist(id: &str) -> Value {
-        let name = if id == "Artist2" { "Die Probesinger" } else { "Erfundene Bande" };
+        let name = if id == "Solo" { "Tina Solo" } else if id == "Artist2" { "Die Probesinger" } else { "Erfundene Bande" };
         json!({"type":"artist","id":id,"uri":format!("spotify:artist:{id}"),"name":name,"images":[]})
     }
 
     fn album(artist_id: &str, n: usize) -> Value {
+        // (eine Single mit einem Titel: bei Spotify ein „Album“)
+        if (artist_id, n) == ("Solo", 1) {
+            return json!({"type":"album","id":"SoloAlbum1","uri":"spotify:album:SoloAlbum1","name":"Regenlied","release_date":"2024-05-01","album_type":"single","total_tracks":1,
+                          "artists":[artist(artist_id)],"images":[]});
+        }
         json!({"type":"album","id":format!("{artist_id}Album{n}"),"uri":format!("spotify:album:{artist_id}Album{n}"),
                "name":format!("Folge {n}: Der Test"),"release_date":format!("20{:02}-01-01", n % 100),"album_type": if n == 13 { "single" } else { "album" },"total_tracks":8,
                "artists":[artist(artist_id)],"images":[]})
@@ -250,7 +262,7 @@ mod erfunden {
         let artist_id = album_id.split("Album").next().unwrap_or("Artist1");
         let number = album_id.split("Album").nth(1).and_then(|x| x.parse().ok()).unwrap_or(1);
         json!({"type":"track","id":format!("{album_id}Lied{n}"),"uri":format!("spotify:track:{album_id}Lied{n}"),
-               "name":format!("Lied {n}"),"explicit": number == 13,"artists":[artist(artist_id)],"album":album(artist_id, number)})
+               "name": if album_id == "SoloAlbum1" { "Regenlied".to_string() } else { format!("Lied {n}") },"explicit": number == 13,"artists":[artist(artist_id)],"album":album(artist_id, number)})
     }
 
     fn page(items: Vec<Value>, offset: usize, limit: usize) -> Value {
@@ -282,12 +294,22 @@ mod erfunden {
         let path = u.path().trim_start_matches("/v1/").to_string();
         let parts: Vec<&str> = path.split('/').collect();
         let mut lists = LISTEN.lock().expect("listen");
-        let list_json = |l: &Liste| json!({"id":l.id,"uri":format!("spotify:playlist:{}", l.id),"name":l.name,"snapshot_id":format!("{}-{}", l.id, l.songs.len()),"description":"","collaborative":false,"owner":{"id":"erfunden","display_name":"Erfunden"},"images":[]});
+        if let ["playlists", id, ..] = parts.as_slice() {
+            eigene(&mut lists, id);
+        }
+        // (der Stand ändert sich mit jeder Änderung, auch mit der Reihenfolge)
+        let stand = |l: &Liste| format!("{}-{}", l.id, l.songs.iter().map(|s| s.rsplit("Lied").next().unwrap_or_default()).collect::<Vec<_>>().join("."));
+        let list_json = |l: &Liste| json!({"id":l.id,"uri":format!("spotify:playlist:{}", l.id),"name":l.name,"snapshot_id":stand(l),"description":"","collaborative":false,"owner":{"id":"erfunden","display_name":"Erfunden"},"images":[]});
         Ok(match (method, parts.as_slice()) {
             ("GET", ["search"]) => {
                 if q.get("q").is_some_and(|t| t.contains("nichts")) {
                     let empty = page(Vec::new(), 0, limit);
                     return Ok(json!({"artists":empty,"albums":empty,"tracks":empty,"shows":empty,"playlists":empty}));
+                }
+                if q.get("q").is_some_and(|t| t.contains("solo")) {
+                    let empty = page(Vec::new(), 0, limit);
+                    return Ok(json!({"artists":page(vec![artist("Solo")], offset, limit),"albums":page(vec![album("Solo", 1), album("Solo", 2)], offset, limit),
+                                     "tracks":page(vec![track("SoloAlbum1", 1), track("SoloAlbum2", 3)], offset, limit),"shows":empty,"playlists":empty}));
                 }
                 json!({
                     "artists": page(vec![artist("Artist1"), artist("Artist2")], offset, limit),
@@ -316,7 +338,7 @@ mod erfunden {
             ("GET", ["albums", id]) => {
                 let (a, n) = id.split_once("Album").unwrap_or((id, "1"));
                 let mut v = album(a, n.parse().unwrap_or(1));
-                v["tracks"] = page((1..=8).map(|n| track(id, n)).collect(), 0, 50);
+                v["tracks"] = page((1..=v["total_tracks"].as_u64().unwrap_or(8) as usize).map(|n| track(id, n)).collect(), 0, 50);
                 v
             }
             ("GET", ["albums", id, "tracks"]) => page((1..=8).map(|n| track(id, n)).collect(), offset, limit),
@@ -340,7 +362,7 @@ mod erfunden {
                 lists.retain(|l| !uri.ends_with(&l.id));
                 Value::Null
             }
-            ("GET", ["playlists", id]) => lists.iter().find(|l| l.id == *id).map(list_json).unwrap_or(json!({"id":id,"images":[]})),
+            ("GET", ["playlists", id]) => lists.iter().find(|l| l.id == *id).map(list_json).unwrap_or(json!({"id":id,"snapshot_id":"fremd","owner":{"id":"jemand"},"images":[]})),
             ("GET", ["playlists", id, "items"]) => {
                 let songs = lists.iter().find(|l| l.id == *id).map(|l| l.songs.clone()).unwrap_or_default();
                 page(
@@ -354,6 +376,17 @@ mod erfunden {
                     offset,
                     limit,
                 )
+            }
+            ("PUT", ["playlists", id, "items"]) => {
+                let l = lists.iter_mut().find(|l| l.id == *id).ok_or(ApiError::NotFound)?;
+                let zahl = |k: &str| body.as_ref().and_then(|b| b[k].as_u64()).map(|n| n as usize);
+                let (Some(von), Some(vor)) = (zahl("range_start"), zahl("insert_before")) else { return Err(ApiError::Other("unvollständig".into())) };
+                if von >= l.songs.len() || vor > l.songs.len() {
+                    return Err(ApiError::Other("Spotify antwortet mit Fehler 400.".into()));
+                }
+                let lied = l.songs.remove(von);
+                l.songs.insert(if vor > von { vor - 1 } else { vor }, lied);
+                json!({"snapshot_id":stand(l)})
             }
             ("POST", ["playlists", id, "items"]) => {
                 let l = lists.iter_mut().find(|l| l.id == *id).ok_or(ApiError::NotFound)?;

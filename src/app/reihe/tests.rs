@@ -1,0 +1,241 @@
+use super::*;
+use crate::app::suche::tests::{Play, play};
+use crate::config::SearchConfig;
+
+type Rx = UnboundedReceiver<SpotifyCmd>;
+
+fn alles(rx: &mut Rx) -> Vec<String> {
+    std::iter::from_fn(|| rx.try_recv().ok()).map(|c| format!("{c:?}")).collect()
+}
+
+fn play_cmd(id: &str, track: u32) -> String {
+    format!("Play {{ uri: \"spotify:playlist:{id}\", track: {track}, position_ms: 0, shuffle: false }}")
+}
+
+/// Eine Box mit einer Playlist (`id`), die gerade läuft: Titel 2 von 6 (die erfundene Gegenstelle nennt sie „Lied 1“ …)
+async fn spielt(id: &str) -> (Play, Rx) {
+    let mut p = play(id, SearchConfig { playlist_sort: true, ..SearchConfig::default() });
+    let (tx, mut rx) = unbounded_channel();
+    p.app.spotify = SpotifyHandle::from_sender(tx);
+    let liste = format!(r#"{{"items":[{{"id":"p1","artist":"","title":"Meine Lieder","category":"music","cover":"","source":{{"kind":"spotify","uri":"spotify:playlist:{id}"}}}}]}}"#);
+    p.app.media = serde_json::from_str(&liste).unwrap();
+    p.app.play_item("p1", false, Screen::Home);
+    // (Soloist kennt gleich nach dem Start nur vier)
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 2", 1, 4, Status::Playing)));
+    let _ = alles(&mut rx);
+    (p, rx)
+}
+
+fn stand(title: &str, index: u32, bekannt: usize, status: Status) -> NowPlaying {
+    NowPlaying { status, title: title.into(), track_index: Some(index), tracks: (1..=bekannt).map(|n| format!("Lied {n}")).collect(), position_ms: 60_000, duration_ms: 180_000, ..NowPlaying::default() }
+}
+
+/// Antworten im Hintergrund abarbeiten, bis `fertig`
+async fn bis(p: &mut Play, fertig: impl Fn(&App) -> bool) {
+    let start = Instant::now();
+    while !fertig(&p.app) {
+        assert!(start.elapsed() < Duration::from_secs(20), "kommt nicht an");
+        if let Ok(Some(m)) = tokio::time::timeout(Duration::from_millis(50), p.inbox.internal.recv()).await {
+            p.app.on_internal(m);
+        }
+    }
+}
+
+async fn geladen(p: &mut Play) {
+    bis(p, |a| !a.titel.laedt && a.titel.playlist.is_some()).await;
+}
+
+async fn uebernommen(p: &mut Play) {
+    bis(p, |a| a.umzug.offen.is_empty()).await;
+}
+
+fn nummern(app: &App) -> (Vec<u32>, usize) {
+    let (l, i) = app.titelliste(true);
+    (l.iter().map(|t| t.trim_start_matches("Lied ").parse().unwrap()).collect(), i)
+}
+
+/// Rückmeldung 24.12.2026: Beim Antippen einer Playlist standen erst nur 4 Songs da
+#[tokio::test]
+async fn playlist_zeigt_gleich_alle_titel() {
+    let (mut p, _rx) = spielt("EigeneAnzahl").await;
+    assert!(p.app.titel.laedt);
+    assert!(p.app.titelliste(true).0.is_empty(), "keine falsche Zahl, solange die ganze Liste fehlt");
+    geladen(&mut p).await;
+    assert_eq!(nummern(&p.app), (vec![1, 2, 3, 4, 5, 6], 1));
+    // das nächste Mal sofort, ohne zu fragen
+    p.app.stop_playing();
+    p.app.play_item("p1", false, Screen::Home);
+    assert!(!p.app.titel.laedt);
+    assert_eq!(p.app.titelliste(true).0.len(), 6);
+}
+
+/// Lässt sich die ganze Liste nicht holen, zeigt die Box Titel, aber keine Gesamtzahl
+#[tokio::test]
+async fn ohne_ganze_liste_keine_gesamtzahl() {
+    let (mut p, _rx) = spielt("Fremd1").await;
+    p.app.config.simulate = false;
+    let uri = p.app.titel.uri.clone();
+    p.app.playlist_geladen(&uri, None);
+    assert!(p.app.titel.unklar && !p.app.titel.laedt);
+    assert_eq!(p.app.titelliste(true).0.len(), 4);
+}
+
+#[tokio::test]
+async fn eigene_playlist_sortieren_auch_bei_spotify() {
+    let (mut p, mut rx) = spielt("EigeneSortieren").await;
+    geladen(&mut p).await;
+    p.app.on_command(Command::TrackHeld).await;
+    assert!(p.app.popups.lock().unwrap().is_empty(), "kein Hinweis: Es geht");
+    // zwei Züge kurz nacheinander: der laufende Titel spielt weiter und bleibt markiert
+    p.app.on_command(Command::TrackMove(5, 0)).await;
+    p.app.on_command(Command::TrackMove(2, 4)).await;
+    assert_eq!(nummern(&p.app), (vec![6, 1, 3, 4, 2, 5], 4));
+    assert!(alles(&mut rx).is_empty(), "die Musik läuft ungestört weiter");
+    uebernommen(&mut p).await;
+    // Spotify hat dieselbe Reihenfolge, und die Box merkt sie sich
+    let dort = p.app.suche.playlist_titel("EigeneSortieren", None).await.unwrap();
+    assert_eq!(dort.namen(), p.app.titel.alle);
+    assert_eq!(crate::titel::playlist_gemerkt(&p.app.config.cache_dir, "EigeneSortieren").unwrap().namen(), dort.namen());
+    // „Weiterhören“ merkt sich die neue Stelle
+    p.app.save_progress(true);
+    assert_eq!(p.app.state.resume["p1"].track, 4);
+    // Der Titel ist aus, Soloist geht in der alten Reihenfolge weiter: Es kommt der nächste der neuen
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 3", 2, 6, Status::Playing)));
+    assert_eq!(alles(&mut rx), [play_cmd("EigeneSortieren", 5)]);
+    assert!(p.app.titel.sortiert.is_none());
+}
+
+#[tokio::test]
+async fn nach_dem_sortieren_weiter_zurueck_und_antippen() {
+    let (mut p, mut rx) = spielt("EigeneTippen").await;
+    geladen(&mut p).await;
+    p.app.on_command(Command::TrackMove(1, 2)).await;
+    // Spotify hat noch nicht geantwortet: der gewählte Titel startet erst danach
+    p.app.on_command(Command::Next).await;
+    assert!(alles(&mut rx).is_empty());
+    uebernommen(&mut p).await;
+    assert_eq!(alles(&mut rx), [play_cmd("EigeneTippen", 3)]);
+    // danach ist alles wie immer
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 4", 3, 0, Status::Playing)));
+    p.app.on_command(Command::Next).await;
+    assert_eq!(alles(&mut rx), ["Next"]);
+    p.app.on_command(Command::TrackMove(0, 5)).await;
+    uebernommen(&mut p).await;
+    p.app.on_command(Command::Track(0)).await;
+    assert_eq!(alles(&mut rx), [play_cmd("EigeneTippen", 0)]);
+}
+
+/// Der letzte Titel der alten Reihenfolge ist aus: Soloist hält an, in der neuen kommt aber noch etwas. Und umgekehrt:
+/// Der letzte der neuen ist aus, Soloist will weiterspielen
+#[tokio::test]
+async fn ende_zaehlt_in_der_neuen_reihenfolge() {
+    let (mut p, mut rx) = spielt("EigeneEnde").await;
+    geladen(&mut p).await;
+    let ende = |status| NowPlaying { position_ms: 179_500, ..stand("Lied 6", 5, 6, status) };
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, ende(Status::Playing)));
+    p.app.on_command(Command::TrackMove(5, 0)).await;
+    uebernommen(&mut p).await;
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, ende(Status::Paused)));
+    assert_eq!(alles(&mut rx), [play_cmd("EigeneEnde", 1)]);
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { tracks: Vec::new(), ..stand("Lied 1", 1, 0, Status::Playing) }));
+    p.app.on_command(Command::TrackMove(1, 5)).await;
+    uebernommen(&mut p).await;
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 2", 2, 0, Status::Playing)));
+    assert!(p.app.current.is_none(), "die Playlist ist zu Ende");
+    assert!(!p.app.state.resume.contains_key("p1"), "beim nächsten Mal von vorn");
+}
+
+/// Klappt es bei Spotify nicht, stehen die Lieder wieder wie vorher
+#[tokio::test]
+async fn sortieren_misslingt_und_geht_zurueck() {
+    let (mut p, mut rx) = spielt("EigeneFehler").await;
+    geladen(&mut p).await;
+    p.app.on_command(Command::TrackMove(1, 4)).await;
+    assert_eq!(nummern(&p.app), (vec![1, 3, 4, 5, 2, 6], 4));
+    p.app.umzug.laeuft = false;
+    p.app.umsortiert(Err(crate::suche::Fehler::Gesperrt));
+    assert_eq!(nummern(&p.app), (vec![1, 2, 3, 4, 5, 6], 1));
+    assert_eq!(p.app.popups.lock().unwrap().last().unwrap(), MISSLUNGEN);
+    // (für den vorgelesenen Hinweis hält sie nur kurz an)
+    assert_eq!(alles(&mut rx), ["Pause"]);
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 2", 1, 4, Status::Paused)));
+    p.app.spoken();
+    assert_eq!(alles(&mut rx), ["Resume"], "die Musik läuft weiter");
+}
+
+/// Alles andere bleibt, wie es ist, und die Box sagt es kindgerecht
+#[tokio::test]
+async fn nur_eigene_playlists_sonst_ein_hinweis() {
+    let letzter = |p: &Play| p.app.popups.lock().unwrap().last().cloned().unwrap_or_default();
+    // Album
+    let mut p = play("reihe-album", SearchConfig { playlist_sort: true, ..SearchConfig::default() });
+    p.app.play_item("a1", false, Screen::Home);
+    p.app.on_command(Command::TrackHeld).await;
+    assert_eq!(letzter(&p), ALBUM);
+    p.app.on_command(Command::PopupOk).await;
+    // Folgen eines Podcasts
+    p.app.list = Some(OpenList { artist: Artist { name: "Tilo".into(), items: vec!["a1".into()], standalone: false }, entries: vec![Entry::Episode("a1".into(), 0)] });
+    p.app.on_command(Command::ListHeld).await;
+    assert_eq!(letzter(&p), FOLGEN);
+    // Playlist von jemand anderem
+    let (mut p, _rx) = spielt("Fremd2").await;
+    bis(&mut p, |a| !a.titel.laedt).await;
+    p.app.on_command(Command::TrackHeld).await;
+    assert_eq!(letzter(&p), FREMD);
+    p.app.on_command(Command::PopupOk).await;
+    p.app.on_command(Command::TrackMove(0, 2)).await;
+    assert!(p.app.umzug.offen.is_empty() && p.app.titel.sortiert.is_none());
+    // Zufall an; danach wieder aus: es geht
+    let (mut p, _rx) = spielt("EigeneZufall").await;
+    geladen(&mut p).await;
+    p.app.on_command(Command::Shuffle).await;
+    p.app.on_command(Command::TrackHeld).await;
+    assert_eq!(letzter(&p), GEMISCHT);
+    p.app.on_command(Command::PopupOk).await;
+    p.app.on_command(Command::Shuffle).await;
+    p.app.on_command(Command::TrackHeld).await;
+    assert_eq!(letzter(&p), "");
+    // Haben die Eltern es nicht erlaubt, tut langes Drücken nichts
+    p.app.config.search.playlist_sort = false;
+    p.app.on_command(Command::TrackHeld).await;
+    p.app.on_command(Command::ListHeld).await;
+    p.app.on_command(Command::TrackMove(0, 2)).await;
+    assert_eq!((letzter(&p).as_str(), nummern(&p.app).0), ("", vec![1, 2, 3, 4, 5, 6]));
+}
+
+/// Eine zweite Playlist, während Spotify die erste noch umsortiert: erst warten, nichts landet in der falschen
+#[tokio::test]
+async fn zweite_playlist_wartet_auf_die_erste() {
+    let (mut p, _rx) = spielt("EigeneErste").await;
+    geladen(&mut p).await;
+    p.app.on_command(Command::TrackMove(0, 3)).await;
+    p.app.stop_playing();
+    p.app.media.items[0].source = Source::Spotify { uri: "spotify:playlist:EigeneZweite".into() };
+    crate::titel::playlist_merken(&p.app.config.cache_dir, "EigeneZweite", &p.app.suche.playlist_titel("EigeneZweite", None).await.unwrap());
+    p.app.play_item("p1", false, Screen::Home);
+    p.app.on_command(Command::TrackHeld).await;
+    assert_eq!(p.app.popups.lock().unwrap().last().unwrap(), LAEDT);
+    p.app.on_command(Command::PopupOk).await;
+    uebernommen(&mut p).await;
+    assert_eq!(nummern(&p.app).0, [1, 2, 3, 4, 5, 6], "die zweite bleibt, wie sie ist");
+    p.app.on_command(Command::TrackHeld).await;
+    assert!(p.app.popups.lock().unwrap().is_empty());
+    let erste = p.app.suche.playlist_titel("EigeneErste", None).await.unwrap();
+    assert_eq!(erste.namen()[..4], ["Lied 2", "Lied 3", "Lied 4", "Lied 1"]);
+}
+
+/// Spielt Soloist nach dem Neustart noch in der alten Reihenfolge, bleibt die des Kindes stehen, und ein Tipp trifft
+/// trotzdem den richtigen Titel
+#[tokio::test]
+async fn soloist_kennt_noch_die_alte_reihenfolge() {
+    let (mut p, mut rx) = spielt("EigeneAlt").await;
+    geladen(&mut p).await;
+    p.app.on_command(Command::TrackMove(5, 0)).await;
+    uebernommen(&mut p).await;
+    p.app.on_command(Command::Track(3)).await;
+    assert_eq!(alles(&mut rx), [play_cmd("EigeneAlt", 3)]);
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 3", 2, 6, Status::Playing)));
+    assert_eq!(nummern(&p.app), (vec![6, 1, 2, 3, 4, 5], 3));
+    p.app.on_command(Command::Track(0)).await;
+    assert_eq!(alles(&mut rx), ["Track(5)"], "Lied 6 steht bei Soloist noch hinten");
+}

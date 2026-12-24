@@ -37,6 +37,7 @@ fn all_on() -> SearchConfig {
         podcasts: true,
         radio: true,
         sort_start: true,
+        playlist_sort: true,
         background_seconds: 15,
     }
 }
@@ -259,4 +260,45 @@ async fn everything_survives_a_restart_and_a_backup() {
     assert!(other.s.pool().is_empty());
     b.s.set_order("music", Vec::new());
     assert!(b.s.order().is_empty());
+}
+
+/// Titelliste einer Playlist: eine eigene mit allen Liedern; hat sich nichts geändert, liest die Box sie nicht noch einmal
+#[tokio::test]
+async fn playlist_titel_und_umsortieren() {
+    let b = box_with("reihe", all_on());
+    let p = b.s.playlist_titel("EigeneSuche", None).await.unwrap();
+    assert!(p.eigen && p.lieder.len() == 6);
+    let gelesen = || crate::spotify_api::gefragt("/playlists/EigeneSuche/items");
+    let vorher = gelesen();
+    assert_eq!(b.s.playlist_titel("EigeneSuche", Some(p.clone())).await.unwrap().lieder, p.lieder);
+    assert_eq!(gelesen(), vorher, "der Stand ist gleich geblieben");
+    let stand = b.s.umsortieren("EigeneSuche", 0, 3, &p.stand).await.unwrap();
+    assert_ne!(stand, p.stand);
+    let neu = b.s.playlist_titel("EigeneSuche", Some(p)).await.unwrap();
+    assert_eq!(neu.namen()[..3], ["Lied 2", "Lied 3", "Lied 1"]);
+    assert_eq!(neu.stand, stand);
+    // eine fremde lässt sich nicht lesen und nicht sortieren
+    assert!(b.s.playlist_titel("Fremd9", None).await.is_none());
+    assert!(b.s.umsortieren("Fremd9", 0, 1, "").await.is_err());
+    // ausgeschaltet heißt aus
+    let b = box_with("reihe-aus", SearchConfig::default());
+    assert!(b.s.umsortieren("EigeneSuche", 0, 1, "").await.is_err());
+}
+
+/// Eltern geben eine Single frei: Die Box zählt die Titel nach, sonst hieße das Lied am Display „Album“
+#[tokio::test]
+async fn freigegebenes_album_wird_gezaehlt() {
+    let b = box_with("zaehlen", all_on());
+    b.s.pool_add(Ding::new(Art::Album, "SoloAlbum1", "Regenlied", "Tina Solo", "")).unwrap();
+    b.s.pool_add(Ding::new(Art::Album, "SoloAlbum2", "Folge 2", "Tina Solo", "")).unwrap();
+    let mut tried = HashSet::new();
+    while let Some(id) = b.s.uncounted(&tried) {
+        b.s.count_tracks(&id).await.unwrap();
+        tried.insert(id);
+    }
+    let pool = b.s.pool();
+    assert_eq!(pool.iter().map(|p| (p.ding.tracks, p.ding.is_song())).collect::<Vec<_>>(), [(1, true), (8, false)]);
+    // Auf der Startseite und bei „Einträge verwalten“ weiß die Box es auch noch
+    b.s.add_from_pool(&pool[0].id, None, "music").await.unwrap();
+    assert!(b.s.own()[0].ding.is_song());
 }

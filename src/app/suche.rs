@@ -9,7 +9,7 @@ use std::future::Future;
 
 use super::*;
 use crate::media::CATEGORIES;
-use crate::suche::{Album, Art, Ding, Fehler, Hit, ListsInfo, OnBox, Own, PoolEntry, Put, Suche, Wished, in_order, rank};
+use crate::suche::{Album, Art, Ding, Fehler, Hit, ListsInfo, OnBox, Own, PoolEntry, Put, Suche, Wished, in_order, norm, rank};
 use crate::ui::{Mark, SearchView, Tile};
 
 const MAX_HITS: usize = 40;
@@ -103,6 +103,8 @@ enum Tap {
     Tabs,
     Targets,
     Songs,
+    /// Single mit einem Titel: gleich das Lied nehmen, statt es in einem „Album“ auszusuchen
+    OnlySong,
     Song(Ding),
     Remove,
     Delete,
@@ -114,6 +116,8 @@ enum Tap {
 struct Row {
     name: String,
     sub: String,
+    /// Schild auf dem Cover: „Song“, „Album“, „Playlist“ … (Künstler sind rund)
+    kind: &'static str,
     cover: String,
     round: bool,
     mark: Mark,
@@ -124,7 +128,7 @@ struct Row {
 
 impl Row {
     fn new(name: &str, cover: &str, tap: Tap) -> Row {
-        Row { name: name.into(), sub: String::new(), cover: cover.into(), round: false, mark: Mark::None, dim: false, tile: None, tap }
+        Row { name: name.into(), sub: String::new(), kind: "", cover: cover.into(), round: false, mark: Mark::None, dim: false, tile: None, tap }
     }
 
     fn tile(name: &str, tile: Tile, tap: Tap) -> Row {
@@ -132,7 +136,7 @@ impl Row {
     }
 
     fn ding(d: &Ding, tap: Tap) -> Row {
-        Row { sub: sub_of(d), round: d.art == Art::Artist, ..Row::new(&d.name, &d.cover, tap) }
+        Row { sub: sub_of(d), kind: if d.art == Art::Artist { "" } else { kind_of(d) }, round: d.art == Art::Artist, ..Row::new(&d.name, &d.cover, tap) }
     }
 
     fn marked(mut self, mark: Mark) -> Row {
@@ -146,17 +150,40 @@ impl Row {
     }
 }
 
-/// Zweite Zeile eines Treffers
-fn sub_of(d: &Ding) -> String {
-    let kind = match d.art {
-        Art::Artist => return "Künstler".into(),
-        Art::Radio => return "Radiosender".into(),
-        Art::Album => "Album",
-        Art::Track => "Song",
+/// Was es ist
+fn kind_of(d: &Ding) -> &'static str {
+    match d.art {
+        Art::Artist => "Künstler",
+        Art::Radio => "Radiosender",
+        // (eine Single ist bei Spotify ein Album mit einem Titel, für das Kind ein Lied)
+        _ if d.is_song() => "Song",
+        Art::Album | Art::Track => "Album",
         Art::Playlist => "Playlist",
         Art::Show | Art::Podcast | Art::Ard => "Podcast",
+    }
+}
+
+/// Derselbe Song kommt oft zweimal: einzeln und als Single. Gezeigt wird er einmal, als Single: Die kann auf die
+/// Startseite und in eine Playlist. `shown`: was darüber schon aus dem Vorrat steht.
+fn merged<'a>(hits: &'a [Hit], shown: &[Ding]) -> Vec<&'a Hit> {
+    let same = |song: &Ding, single: &Ding| {
+        single.art == Art::Album && single.is_song() && (song.album == single.key || (norm(&song.name) == norm(&single.name) && norm(&song.artist) == norm(&single.artist)))
     };
-    if d.artist.is_empty() { kind.into() } else { format!("{kind} · {}", d.artist) }
+    let mut out: Vec<&Hit> = Vec::new();
+    for h in hits {
+        let shown_already = shown.iter().any(|s| s.ident() == h.ding.ident() || (h.ding.art == Art::Track && same(&h.ding, s)));
+        let h = if h.ding.art == Art::Track { hits.iter().find(|a| same(&h.ding, &a.ding)).unwrap_or(h) } else { h };
+        if !shown_already && !shown.iter().any(|s| s.ident() == h.ding.ident()) && !out.iter().any(|o| o.ding.ident() == h.ding.ident()) {
+            out.push(h);
+        }
+    }
+    out
+}
+
+/// Zweite Zeile eines Treffers
+fn sub_of(d: &Ding) -> String {
+    let kind = kind_of(d);
+    if d.artist.is_empty() || matches!(d.art, Art::Artist | Art::Radio) { kind.into() } else { format!("{kind} · {}", d.artist) }
 }
 
 /// Wie die Reiter der Startseite heißen
@@ -183,7 +210,7 @@ impl Subject {
             Subject::NewPlaylist(name) => Ding::new(Art::Playlist, "", name, "", ""),
             Subject::Own(o) => o.ding.clone(),
             Subject::Pool(p, None) => p.ding.clone(),
-            Subject::Pool(p, Some(a)) => Ding::new(Art::Album, &a.id, &a.name, &p.ding.name, &a.cover),
+            Subject::Pool(p, Some(a)) => Ding::of_album(a, &p.ding.name),
             Subject::Kids(h) | Subject::Wish(h) => h.ding.clone(),
         }
     }
@@ -232,6 +259,7 @@ pub(super) enum SearchMsg {
     Info(ListsInfo),
     Found { mode: Mode, q: String, offset: usize, result: Result<(Vec<Hit>, bool), Fehler> },
     Albums { artist: String, offset: usize, result: Result<(Vec<Hit>, bool), Fehler> },
+    OnlySong { of: String, result: Result<Vec<Hit>, Fehler> },
     Songs { of: String, result: Result<Vec<Hit>, Fehler> },
     Containing { song: String, lists: HashSet<String> },
     Explicit { album: String },
@@ -322,6 +350,7 @@ impl App {
     /// Neue Einstellungen oder Bibliothek
     pub(super) fn search_reload(&mut self) {
         self.ui.send(UiMsg::SearchOn { search: self.config.search.display, sort: self.config.search.sort_start });
+        self.ui.send(UiMsg::TrackSortable(self.config.search.playlist_sort));
         if self.search.sorting && !self.config.search.sort_start {
             self.sort_end();
         }
@@ -554,6 +583,30 @@ impl App {
                     Err(e) => (p.more, p.failed) = (false, Some(Self::error_text(&e).into())),
                 }
             }
+            SearchMsg::OnlySong { of, result } => {
+                let Some((Page::Album(p), _)) = self.search.pages.last_mut() else { return };
+                let d = p.subject.ding();
+                if d.ident() != of || !p.busy {
+                    return;
+                }
+                p.busy = false;
+                match result.map(|l| l.into_iter().next()) {
+                    Ok(Some(song)) => {
+                        let wished = self.search.wished.contains(&song.ding.ident());
+                        let at = self.search.taps.iter().position(|t| matches!(t, Tap::OnlySong)).unwrap_or(0);
+                        let choose = song.allowed || !wished;
+                        self.open_album(Subject::Wish(song), at);
+                        if choose && let Some((Page::Album(p), _)) = self.search.pages.last_mut() {
+                            p.view = View::Targets;
+                        }
+                    }
+                    Ok(None) => self.toast(&format!("{} ist nicht für Kinder.", d.name)),
+                    Err(e) => {
+                        let text = Self::error_text(&e);
+                        self.toast(text);
+                    }
+                }
+            }
             SearchMsg::Songs { of, result } => {
                 let Some((Page::Album(p), _)) = self.search.pages.last_mut() else { return };
                 if p.subject.ding().ident() != of {
@@ -630,6 +683,15 @@ impl App {
         in_order(list, order.get("search").filter(|_| s.sort_start), |m| m.key().to_string())
     }
 
+    /// Etwas aus der Bibliothek, mit dem, was es ist
+    fn lib_row(&self, item: &MediaItem, name: &str, artist: &str, cover: &str, tap: Tap) -> Row {
+        let Some(mut d) = Ding::from_source(&item.source, name, artist, cover) else { return Row::new(name, cover, tap) };
+        if d.art == Art::Album {
+            d.tracks = self.suche.track_count(&d.key);
+        }
+        Row::ding(&d, tap)
+    }
+
     /// Treffer auf der Box und im Vorrat
     fn local_rows(&self, q: &str) -> Vec<Row> {
         let mut found: Vec<(f32, Row)> = Vec::new();
@@ -639,7 +701,7 @@ impl App {
                     let cover = self.artist_cover(&a);
                     let standalone = a.standalone.then(|| a.items.first().and_then(|id| self.media.item(id))).flatten();
                     let mut row = match standalone {
-                        Some(i) => Row { sub: Ding::from_source(&i.source, "", "", "").map(|d| sub_of(&d)).unwrap_or_default(), ..Row::new(&a.name, &cover, Tap::LibArtist(a.clone())) },
+                        Some(i) => self.lib_row(i, &a.name, "", &cover, Tap::LibArtist(a.clone())),
                         None => Row { sub: "Künstler".into(), ..Row::new(&a.name, &cover, Tap::LibArtist(a.clone())) },
                     };
                     row.round = !a.standalone;
@@ -650,7 +712,7 @@ impl App {
                 }
                 for i in a.items.iter().filter_map(|id| self.media.item(id)) {
                     if let Some(r) = rank(&i.title, q) {
-                        found.push((f32::from(r) + 0.5, Row { sub: i.artist.clone(), ..Row::new(&i.title, &self.item_cover(i), Tap::LibItem(i.id.clone())) }));
+                        found.push((f32::from(r) + 0.5, self.lib_row(i, &i.title, &i.artist, &self.item_cover(i), Tap::LibItem(i.id.clone()))));
                     }
                 }
             }
@@ -668,7 +730,7 @@ impl App {
             } else if p.ding.art == Art::Artist {
                 for a in p.albums.iter().flatten().filter(|a| !self.search.there(&format!("album:{}", a.id))) {
                     if let Some(r) = rank(&a.name, q) {
-                        let row = Row { sub: format!("Album · {}", p.ding.name), ..Row::new(&a.name, &a.cover, Tap::Pool(p.clone(), Some(a.clone()))) };
+                        let row = Row::ding(&Ding::of_album(a, &p.ding.name), Tap::Pool(p.clone(), Some(a.clone())));
                         found.push((f32::from(r) + 0.8, row.marked(Mark::Plus)));
                     }
                 }
@@ -680,7 +742,7 @@ impl App {
     }
 
     /// Treffer aus dem Netz, oder die Kachel, mit der man dort nachsieht
-    fn net_rows(&self, mode: Mode, q: &str) -> (Vec<Row>, &'static str) {
+    fn net_rows(&self, mode: Mode, q: &str, shown: &[Ding]) -> (Vec<Row>, &'static str) {
         let (name, busy, none) = match mode {
             Mode::Spotify => ("Bei Spotify suchen", "Suche bei Spotify …", "Bei Spotify nichts gefunden."),
             Mode::Radio => ("Radio", "Suche …", "Keine Radiosender für Kinder gefunden."),
@@ -689,7 +751,7 @@ impl App {
         match self.search.found.get(mode.key()).filter(|f| f.q == q && !f.failed) {
             Some(f) if f.busy && f.hits.is_empty() => (vec![Row::tile(busy, mode.tile(), Tap::Nothing).dimmed(true)], ""),
             Some(f) if f.hits.is_empty() => (Vec::new(), none),
-            Some(f) => (f.hits.iter().filter(|h| mode == Mode::Spotify || !self.search.there(&h.ding.ident())).map(|h| self.hit_row(h)).collect(), ""),
+            Some(f) => (merged(&f.hits, shown).into_iter().filter(|h| mode == Mode::Spotify || !self.search.there(&h.ding.ident())).map(|h| self.hit_row(h)).collect(), ""),
             None => (vec![Row::tile(name, mode.tile(), Tap::Ask(mode))], ""),
         }
     }
@@ -739,7 +801,7 @@ impl App {
             }
             Some(Mode::Spotify) if !typed => (Vec::new(), "Tippe die ersten Buchstaben ein.".into(), false),
             Some(mode) => {
-                let (rows, hint) = self.net_rows(mode, if typed || mode == Mode::Spotify { q } else { "" });
+                let (rows, hint) = self.net_rows(mode, if typed || mode == Mode::Spotify { q } else { "" }, &[]);
                 (rows, hint.into(), !typed)
             }
             None if q.is_empty() => {
@@ -750,10 +812,11 @@ impl App {
             None if !typed => (Vec::new(), "Tippe die ersten Buchstaben ein.".into(), false),
             None => {
                 let mut rows = self.local_rows(q);
+                let shown: Vec<Ding> = rows.iter().filter_map(|r| if let Tap::Pool(p, a) = &r.tap { Some(Subject::Pool(p.clone(), a.clone()).ding()) } else { None }).collect();
                 let c = &self.config.search;
                 for (mode, on) in [(Mode::Podcasts, c.podcasts), (Mode::Radio, c.radio), (Mode::Spotify, c.wishes)] {
                     if on {
-                        rows.extend(self.net_rows(mode, q).0);
+                        rows.extend(self.net_rows(mode, q, &shown).0);
                     }
                 }
                 let hint = if rows.is_empty() { "Nichts gefunden." } else { "" };
@@ -787,7 +850,7 @@ impl App {
                 .iter()
                 .flatten()
                 .filter(|a| !self.search.there(&format!("album:{}", a.id)))
-                .map(|a| Row::new(&a.name, &a.cover, Tap::Pool(entry.clone(), Some(a.clone()))).marked(Mark::Plus))
+                .map(|a| Row::ding(&Ding::of_album(a, &entry.ding.name), Tap::Pool(entry.clone(), Some(a.clone()))).marked(Mark::Plus))
                 .collect();
             let hint = match (&entry.albums, rows.is_empty()) {
                 (_, false) => "",
@@ -884,7 +947,11 @@ impl App {
                 } else {
                     Row::tile("Wünschen", Tile::new(STAR, WISH), if track { Tap::Targets } else { Tap::Tabs })
                 });
-                if d.art == Art::Album && s.info.tracks {
+                if d.art == Art::Album && d.is_song() {
+                    if s.info.tracks && !p.explicit {
+                        rows.push(Row::tile("In eine Playlist", Tile::theme(PLUS), Tap::OnlySong));
+                    }
+                } else if d.art == Art::Album && s.info.tracks {
                     rows.push(Row::tile("Songs", Tile::theme(NOTES), Tap::Songs));
                 }
                 d.name.clone()
@@ -896,7 +963,11 @@ impl App {
                     rows.push(Row::tile("Abspielen", Tile { solid: true, ..Tile::theme(PLAY) }, Tap::Play).dimmed(off));
                 }
                 rows.push(Row::tile("Auf die Startseite", Tile::theme(PLUS), Tap::Tabs));
-                if d.art == Art::Album && s.info.tracks {
+                if d.art == Art::Album && d.is_song() {
+                    if s.info.tracks {
+                        rows.push(Row::tile("In eine Playlist", Tile::theme(NOTES), Tap::OnlySong));
+                    }
+                } else if d.art == Art::Album && s.info.tracks {
                     rows.push(Row::tile("Songs", Tile::theme(NOTES), Tap::Songs));
                 }
                 d.name.clone()
@@ -926,11 +997,11 @@ impl App {
                     (v.button, v.button_on) = if self.search.there(&ident) {
                         ("Schon auf der Box".into(), false)
                     } else if p.pool.is_some() {
-                        (format!("Alles von {} holen", p.ding.name), !p.busy)
+                        ("Alles holen".into(), !p.busy)
                     } else if self.search.wished.contains(&ident) {
                         ("Gewünscht".into(), false)
                     } else {
-                        (format!("Alles von {} wünschen", p.ding.name), !p.busy)
+                        ("Alles wünschen".into(), !p.busy)
                     };
                 }
                 rows
@@ -959,7 +1030,7 @@ impl App {
         self.search.taps = rows.iter().map(|r| r.tap.clone()).collect();
         v.items = rows
             .into_iter()
-            .map(|r| StageData { cover: r.cover, name: r.name, sub: r.sub, round: r.round, mark: r.mark, dim: r.dim, tile: r.tile, ..StageData::default() })
+            .map(|r| StageData { cover: r.cover, name: r.name, sub: r.sub, kind: r.kind, round: r.round, mark: r.mark, dim: r.dim, tile: r.tile, ..StageData::default() })
             .collect();
         self.ui.send(UiMsg::Search(Box::new(v)));
     }
@@ -1066,7 +1137,7 @@ impl App {
         }
     }
 
-    /// Knopf oben auf der Künstlerseite („Alles von … holen“)
+    /// Knopf oben auf der Künstlerseite („Alles holen“, „Alles wünschen“)
     pub(super) fn search_button(&mut self) {
         let tabs = self.visible_tabs();
         let Some((Page::Artist(p), _)) = self.search.pages.last_mut() else { return };
@@ -1111,11 +1182,19 @@ impl App {
                     return self.page_tap(Tap::Tab(tabs[0]));
                 }
             }
-            Tap::Targets if no_targets => return self.toast("Hol dir zuerst eine Playlist auf die Startseite."),
+            Tap::Targets | Tap::OnlySong if no_targets => return self.toast("Hol dir zuerst eine Playlist auf die Startseite."),
             Tap::Targets => p.view = View::Targets,
             Tap::Remove => p.view = View::Remove,
             Tap::Delete => p.view = View::Delete,
             Tap::Song(song) => p.view = View::Song(song),
+            Tap::OnlySong => {
+                p.busy = true;
+                let (suche, send) = (self.suche.clone(), self.search_msg());
+                tokio::spawn(async move {
+                    let result = suche.album_songs(&d.key).await;
+                    send(SearchMsg::OnlySong { of: d.ident(), result });
+                });
+            }
             Tap::Songs => {
                 p.view = View::Songs;
                 p.songs = None;

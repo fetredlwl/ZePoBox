@@ -450,9 +450,12 @@ try {
     await warte(900)
   }
   pruefe(await page.locator('[data-s="tracks"]').isDisabled(), 'Songs erst nach „Wünsche aus Spotify“')
-  for (const key of ['display', 'pool', 'wishes', 'podcasts', 'sort_start']) await schalter(key)
+  for (const key of ['display', 'pool', 'wishes', 'podcasts', 'sort_start', 'playlist_sort']) await schalter(key)
+  // (Sortieren braucht ein Recht, das dem erfundenen Konto fehlt: Die Seite bietet die neue Anmeldung an)
+  pruefe((await page.locator('#c-yes').textContent()) === 'Bei Spotify anmelden', 'Playlists sortieren: fragt nach dem fehlenden Recht')
+  await page.click('#c-no')
   const gesetzt = await page.evaluate(async () => (await (await fetch('/api/suche')).json()).settings)
-  pruefe(gesetzt.display && gesetzt.pool && gesetzt.wishes && gesetzt.podcasts && gesetzt.sort_start && !gesetzt.radio, 'Suche am Display: Schalter gespeichert')
+  pruefe(gesetzt.display && gesetzt.pool && gesetzt.wishes && gesetzt.podcasts && gesetzt.sort_start && gesetzt.playlist_sort && !gesetzt.radio, 'Suche am Display: Schalter gespeichert')
   pruefe(!(await page.locator('[data-s="tracks"]').isDisabled()), 'Songs lassen sich jetzt einschalten')
 
   // Spotify: ohne Zugangsdaten zeigt die Seite die Einrichtung der Suche

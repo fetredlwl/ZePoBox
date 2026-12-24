@@ -98,6 +98,8 @@ pub struct SearchConfig {
     pub playlist_create: bool,
     pub playlist_delete: bool,
     pub playlists_per_day: u8,
+    /// Das Kind darf die Titel einer eigenen Playlist umsortieren (auch bei Spotify)
+    pub playlist_sort: bool,
     /// Podcasts bzw. Radiosender für Kinder ohne Freigabe holen
     pub podcasts: bool,
     pub radio: bool,
@@ -118,6 +120,7 @@ impl Default for SearchConfig {
             playlist_create: false,
             playlist_delete: false,
             playlists_per_day: 5,
+            playlist_sort: false,
             podcasts: false,
             radio: false,
             sort_start: false,

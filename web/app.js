@@ -359,6 +359,16 @@ function openSheet(html, onOpen) {
   // (am Handy nicht ins erste Feld: sonst springt gleich die Tastatur auf)
   $(matchMedia('(pointer: coarse)').matches ? 'button' : 'input, button', sheet)?.focus?.()
 }
+// „Mehr Einstellungen“ geht unter dem festen Knopf auf: so weit rollen, dass die ersten Felder zu sehen sind
+$('#sheet').addEventListener(
+  'toggle',
+  (e) => {
+    const sheet = $('#sheet')
+    if (!e.target.open || !$('.sheet-foot', sheet)) return
+    sheet.scrollTo({ top: sheet.scrollTop + e.target.getBoundingClientRect().top - sheet.getBoundingClientRect().top - 12, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  },
+  true,
+)
 function closeSheet() {
   sheetClose?.()
 }
@@ -524,10 +534,10 @@ const pauseIcon = `<svg class="ic" width="30" height="30" viewBox="0 0 24 24" ar
 
 function sleepCard(s) {
   const left = s.sleep_left
-  return card('Schlaftimer', `<p class="help">Danach wird die Musik leiser und die Box geht aus.</p>
+  return `<section class="card"><h2>Schlaftimer <small>in min</small></h2><p class="help">Danach wird die Musik leiser und die Box geht aus.</p>
     ${left ? `<p class="sleep-line"><b>Die Box geht in ${esc(mins(left))} aus.</b></p>` : ''}
-    <div class="quick">${[15, 30, 45, 60, 90].map((m) => `<button class="qbtn${left ? '' : ' blue'}" data-sleep="${m}">${icon('moon', 20)}<span>${m} min</span></button>`).join('')}
-    ${left ? `<button class="qbtn accent" data-sleep="0">${icon('close', 20)}<span>Stoppen</span></button>` : ''}</div>`)
+    <div class="sleep-row">${[15, 30, 45, 60, 90].map((m) => `<button class="qbtn${left ? '' : ' blue'}" data-sleep="${m}" aria-label="${m} Minuten">${m}</button>`).join('')}</div>
+    ${left ? `<div class="btns"><button class="btn" data-sleep="0">${icon('close', 18)}Stoppen</button></div>` : ''}</section>`
 }
 
 function wireNow(main) {
@@ -582,7 +592,7 @@ function ptTiles(p) {
       <span class="tile-bar" data-kind="${left <= 10 ? 'warn' : 'accent'}"><i data-pct="${pct}"></i></span></button>`)
   }
   if (p.quiet_enabled || p.block_source === 'override') {
-    const val = p.block_source === 'override' ? (quietLeft(p) ? `noch ${quietLeft(p)} min` : 'gleich vorbei') : p.in_window ? (p.quiet_label || 'läuft') : p.next_window ? `ab ${p.next_window}` : 'heute keine mehr'
+    const val = p.block_source === 'override' ? (quietLeft(p) ? `noch ${quietLeft(p)} min` : 'gleich vorbei') : p.in_window ? (p.quiet_label || 'läuft') : p.next_window ? `ab ${p.next_window}` : 'heute keine'
     tiles.push(`<button class="tile-card" id="tile-quiet" data-go="spielzeit"><span class="tile-head">${icon('moon', 16)}Ruhezeit</span><span class="tile-val">${esc(val)}</span></button>`)
   }
   return tiles.length ? `<div class="tiles" id="child-tiles">${tiles.join('')}</div>` : ''
@@ -716,7 +726,7 @@ function forYou(s) {
 function boxTiles(s) {
   const tile = (id, page, ic, title, value, cls = '') =>
     `<button class="tile-card" id="${id}" data-go="${page}"><span class="tile-head">${icon(ic, 16)}${title}</span><span class="tile-val ${cls}">${value}</span></button>`
-  const akku = s.headphones && s.headphones_battery != null ? ` <small class="${s.headphones_battery <= 20 ? 'bt-low' : 'help'}">${s.headphones_battery} %</small>` : ''
+  const akku = s.headphones && s.headphones_battery != null ? ` <small class="${s.headphones_battery <= 20 ? 'bt-low' : 'help'}">${s.headphones_battery}\u00a0%</small>` : ''
   return `<div class="tiles" id="box-tiles">
       ${tile('tile-wlan', 'wlan', 'wifi', 'WLAN', esc(s.ssid || 'nicht verbunden'), 'two')}
       ${tile('tile-spotify', 'spotify', 'music', 'Spotify', esc(SPOTIFY_TEXT[s.spotify] || s.spotify), 'two')}
@@ -2192,16 +2202,16 @@ async function pageDisplay(main) {
   main.innerHTML =
     card('Helligkeit', `${slider('bright', 'Helligkeit', d.brightness, 10, 100, 5)}
       <small class="help">Flackert das Display? Dann wieder 100 % einstellen.</small>`) +
-    card('Abends dunkler', `<div class="row"><span class="lbl"><b>Abends dunkler</b><small>Nach der Uhr der Box</small></span><label class="switch"><input type="checkbox" id="night-on" ${d.night_dim ? 'checked' : ''} aria-label="Abends dunkler"><span></span></label></div>
+    toggleCard('night', 'Abends dunkler', d.night_dim, `<div id="night-box" ${d.night_dim ? '' : 'hidden'}>
       <div class="field"><label for="night-from">Ab</label><select class="input" id="night-from">${hours(d.night_from)}</select></div>
       <div class="field"><label for="night-to">Bis</label><select class="input" id="night-to">${hours(d.night_to)}</select></div>
-      ${slider('nightBright', 'Helligkeit am Abend', d.night_brightness, 10, 100, 5)}`) +
+      ${slider('nightBright', 'Helligkeit am Abend', d.night_brightness, 10, 100, 5)}</div>`) +
     card('Rubriken am Display', `${CATS.map(([id, name]) => `<div class="row"><span class="lbl"><b>${name}</b><small>${d.hidden.includes(id) ? 'ausgeblendet' : 'wird gezeigt'}</small></span><label class="switch"><input type="checkbox" data-cat="${id}" ${d.hidden.includes(id) ? '' : 'checked'} aria-label="${name} zeigen"><span></span></label></div>`).join('')}
       <small class="help">Ausgeblendete Rubriken sieht das Kind nicht mehr; die Einträge bleiben in der Bibliothek. Eine Rubrik bleibt immer.</small>
       <div id="start-cat-box"></div>`) +
-    card('Haltezeiten & Fortsetzen', `${slider('resume', 'Einträge unter „Weiterhören“', d.resume_count, 1, 99, 1, (v) => String(v))}
-      ${slider('listHold', 'Haltezeit für die Titelliste', d.list_hold, 5, 50, 5, tenths)}<small class="help">So lange das Cover im Player gedrückt halten, bis die Titelliste aufgeht.</small>
-      ${slider('setHold', 'Haltezeit für den Einstellungszugang', d.settings_hold, 10, 100, 10, tenths)}<small class="help">So lange das WLAN-Zeichen oben rechts drücken, bis die Einstellungen aufgehen.</small>`) +
+    card('Weiterhören', `${slider('resume', 'Einträge unter „Weiterhören“', d.resume_count, 1, 99, 1, (v) => String(v))}
+      ${moreFold('haltezeit', `${slider('listHold', 'Haltezeit für die Titelliste', d.list_hold, 5, 50, 5, tenths)}<small class="help">So lange das Cover im Player gedrückt halten, bis die Titelliste aufgeht.</small>
+      ${slider('setHold', 'Haltezeit für den Einstellungszugang', d.settings_hold, 10, 100, 10, tenths)}<small class="help">So lange das WLAN-Zeichen oben rechts drücken, bis die Einstellungen aufgehen.</small>`)}`) +
     card('Zurück im Player', `<p class="help">Was der Zurück-Knopf oben links im Player auf dem Display macht.</p>
       ${mehr.seg('vol-back', [['minimize', 'Minimieren'], ['stop', 'Beenden']], d.player_back)}
       <small class="help" id="back-help">${BACK_HELP[d.player_back] || ''}</small>`) +
@@ -2223,7 +2233,12 @@ async function pageDisplay(main) {
   const pct = (v) => `${v} %`
   wireSlider(main, 'bright', pct, (v) => save({ brightness: v }))
   wireSlider(main, 'nightBright', pct, (v) => save({ night_brightness: v }))
-  $('#night-on').onchange = (e) => save({ night_dim: e.target.checked })
+  $('[data-toggle="night"]', main).onchange = async (e) => {
+    const saved = await save({ night_dim: e.target.checked })
+    e.target.checked = saved ? saved.display.night_dim : d.night_dim
+    $('#night-box', main).hidden = !e.target.checked
+  }
+  wireFolds(main)
   $('#night-from').onchange = (e) => save({ night_from: Number(e.target.value) })
   $('#night-to').onchange = (e) => save({ night_to: Number(e.target.value) })
   // „Startet mit“: nur sichtbare Rubriken; bei einer einzigen gibt es nichts zu wählen
@@ -2314,10 +2329,10 @@ function drawBt(main, bt, found, scanning = false) {
       <label class="switch"><input type="checkbox" id="bt-on" ${bt.powered ? 'checked' : ''} aria-label="Bluetooth"><span></span></label></div>
       ${bt.powered ? mehr.sw('bt-auto', 'Automatisch verbinden', 'Gekoppelte Kopfhörer verbinden sich von selbst, wenn sie angehen.', btAuto) : ''}
       <div class="btns"><button class="btn" data-go="lautstaerke">${icon('vol', 18)}Lautstärkegrenze für Kopfhörer</button></div>`)}
-    ${bt.powered ? card('Gekoppelte Geräte', bt.paired.length ? `<div class="rows">${bt.paired.map((d) => `<div class="entry"><span class="avatar">${icon('phones', 18)}</span>
+    ${bt.powered ? card('Gekoppelte Geräte', bt.paired.length ? `<div class="rows">${bt.paired.map((d) => `<div class="entry net"><span class="avatar">${icon('phones', 18)}</span>
         <span class="lbl"><b>${esc(d.name)}</b><small>${d.connected ? 'verbunden' : 'nicht verbunden'}${d.battery != null ? `<span class="${d.battery <= 20 ? 'bt-low' : ''}"> · ${d.battery} %</span>` : ''}</small></span>
         <button class="btn" data-bt="${d.connected ? 'disconnect' : 'connect'}" data-mac="${esc(d.mac)}">${d.connected ? 'Trennen' : 'Verbinden'}</button>
-        <button class="icon-btn" data-bt="remove" data-mac="${esc(d.mac)}" aria-label="Entfernen">${icon('close', 18)}</button></div>`).join('')}</div>` : '<p class="help">Noch keine Geräte gekoppelt.</p>') : ''}
+        <button class="btn" data-bt="remove" data-mac="${esc(d.mac)}">Entfernen</button></div>`).join('')}</div>` : '<p class="help">Noch keine Geräte gekoppelt.</p>') : ''}
     ${bt.powered ? card('Neue Kopfhörer finden', `<p class="help">1. Kopfhörer einschalten und den Knopf lange drücken, bis er blinkt.<br>2. Hier „Suchen“ tippen.</p>
         <div class="btns"><button class="btn primary" id="bt-scan" ${scanning ? 'disabled' : ''}>${icon('search', 18)}${scanning ? 'Suche …' : 'Suchen'}</button></div>
         ${found.length ? `<div class="rows">${found.map((d) => `<div class="entry"><span class="avatar">${icon('bt', 18)}</span><span class="lbl"><b>${esc(d.name)}</b><small>${esc(d.mac)}</small></span>

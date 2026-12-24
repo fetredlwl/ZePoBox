@@ -375,6 +375,12 @@ input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius
 .qbtn.accent { background: var(--mp-accent-soft); border-color: transparent; color: var(--mp-accent-text); }
 .qbtn.blue { background: var(--mp-primary-soft); border-color: transparent; color: var(--mp-primary-text); }
 .qbtn span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+/* Schlaftimer: fünf flache Knöpfe in einer Reihe */
+.sleep-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.sleep-row .qbtn { min-height: 48px; font-size: 16px; }
+@media (max-width: 339px) { .sleep-row { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.card h2 small { font-size: 14px; font-weight: 600; color: var(--mp-muted); }
+.tile-val small { white-space: nowrap; }
 .notice { display: flex; align-items: stretch; border-radius: var(--mp-r-card); background: var(--mp-primary-soft); color: var(--mp-primary-text); }
 .notice-body { flex: 1; display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 0; background: none; color: inherit; text-align: left; }
 /* (der ganze Hinweis ist ein Knopf) */

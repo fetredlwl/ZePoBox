@@ -25,6 +25,44 @@ pub fn background(id: &str) -> Option<&'static [u8]> {
     }
 }
 
+/// Farbe über einer anderen (die obere darf durchscheinen)
+fn over(top: u32, ground: u32) -> u32 {
+    let a = top >> 24;
+    [16, 8, 0].iter().fold(0xFF00_0000, |out, s| out | ((((top >> s) & 0xFF) * a + ((ground >> s) & 0xFF) * (255 - a)) / 255) << s)
+}
+
+/// Worauf die Schrift des Sperrbilds steht
+fn lock_ground(c: &Colors) -> u32 {
+    over(c.lock_shade, c.lock_bg)
+}
+
+/// Schrift und Zeichen auf dem Sperrbild: die Schriftfarbe des Themes, wenn sie gut zu lesen ist, sonst Weiß oder Schwarz
+pub fn lock_ink(c: &Colors) -> u32 {
+    let ground = lock_ground(c);
+    if contrast(c.on_bg, ground) >= 4.5 {
+        return c.on_bg;
+    }
+    if contrast(0xFFFF_FFFF, ground) >= contrast(0xFF00_0000, ground) { 0xFFFF_FFFF } else { 0xFF00_0000 }
+}
+
+/// Rand um „Zu“ und den laufenden Titel der Titelliste, wenn ihre Farbe dem Blatt zu ähnlich ist (0: keiner nötig)
+pub fn accent_edge(c: &Colors) -> u32 {
+    if contrast(c.apricot, c.sheet) >= 3.0 { 0 } else { c.ink }
+}
+
+/// Kontrast nach WCAG (deckende Farben)
+fn contrast(a: u32, b: u32) -> f64 {
+    let lum = |c: u32| {
+        let ch = |s: u32| {
+            let v = f64::from((c >> s) & 0xFF) / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,16 +86,22 @@ mod tests {
         assert!(background("earth").is_some() && background("red").is_none());
     }
 
-    /// Kontrast nach WCAG (deckende Farben)
-    fn contrast(a: u32, b: u32) -> f64 {
-        let lum = |c: u32| {
-            let ch = |s: u32| {
-                let v = f64::from((c >> s) & 0xFF) / 255.0;
-                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
-        };
-        let (x, y) = (lum(a), lum(b));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    /// Sperrbild: Text überall gut zu lesen (4,5:1), das WLAN-Zeichen zu sehen (3:1), über Grund und Abdunklung
+    #[test]
+    fn sperrbild_in_allen_farben_lesbar() {
+        for t in THEMES {
+            let k = contrast(lock_ink(&t.colors), lock_ground(&t.colors));
+            assert!(k >= 4.5, "{}: {k:.1}", t.id);
+        }
+    }
+
+    /// Titelliste: „Zu“ und der laufende Titel heben sich vom Blatt ab, mit ihrer Farbe oder mit einem Rand
+    #[test]
+    fn titelliste_hebt_sich_ab() {
+        for t in THEMES {
+            let (c, edge) = (&t.colors, accent_edge(&t.colors));
+            let k = if edge == 0 { contrast(c.apricot, c.sheet) } else { contrast(edge, c.sheet).min(contrast(edge, c.apricot)) };
+            assert!(k >= 3.0, "{}: {k:.1}", t.id);
+        }
     }
 }

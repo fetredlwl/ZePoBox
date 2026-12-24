@@ -248,6 +248,7 @@ fn search_scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
     hits[0].round = true;
     for (h, (sub, mark)) in hits.iter_mut().zip([("Künstler", Mark::None), ("Lumi", Mark::None), ("Album · Lumi", Mark::Plus), ("Song · Die Probesinger", Mark::Star), ("Album · Lumi", Mark::Check), ("Album · Lumi", Mark::Star), ("Album · Lumi", Mark::Star)]) {
         (h.sub, h.mark) = (sub.into(), mark);
+        h.kind = if sub.starts_with("Song") { "Song" } else if sub.starts_with("Künstler") { "" } else { "Album" };
     }
     let field = SearchView { field: true, placeholder: "Was möchtest du hören?".into(), at: Some(0), ..SearchView::default() };
     let start = SearchView { items: vec![tile("Einträge verwalten", plus), tile("Spotify", note), tile("Playlists", note), tile("Podcasts", note)], sortable: true, ..field.clone() };
@@ -255,6 +256,7 @@ fn search_scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
     let action = |name: &str, colors, dim| StageData { name: name.into(), tile: Some(Tile { icon: plus, colors, solid: false }), dim, ..StageData::default() };
     let mut entry = stage(&[("Lumi 12", 6)], false);
     entry[0].sub = "Album · Lumi".into();
+    entry[0].kind = "Album";
     entry.push(action("Wünschen", Some((0xfff5b301, 0xff2a1d00)), false));
     entry.push(action("Songs", None, true));
     let show = |v: SearchView| vec![UiMsg::SearchOn { search: true, sort: true }, UiMsg::Search(Box::new(v)), UiMsg::Screen(Screen::Search)];
@@ -271,7 +273,7 @@ fn search_scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
         (
             "suche-kuenstler",
             [
-                show(SearchView { title: "Professorin Pimpelbart".into(), items: hits[1..].to_vec(), button: "Alles von Professorin Pimpelbart wünschen".into(), button_on: true, at: Some(1), ..SearchView::default() }),
+                show(SearchView { title: "Professorin Pimpelbart".into(), items: hits[1..].to_vec(), button: "Alles wünschen".into(), button_on: true, at: Some(1), ..SearchView::default() }),
                 vec![UiMsg::Toast("Wunsch gesendet: Lumi 12".into())],
             ]
             .concat(),
@@ -311,6 +313,7 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("weiterhoeren", vec![UiMsg::Resume(resume), UiMsg::Screen(Screen::Resume)]),
         ("player", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
         ("titelliste", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
+        ("sortieren-titelliste", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player), UiMsg::TrackSortable(true), UiMsg::TrackSorting(true)]),
         ("player-radio", vec![UiMsg::Now(now("radio")), UiMsg::Screen(Screen::Player)]),
         ("hinweis", vec![UiMsg::Popup(Some("Spotify ist mit keinem Konto verbunden.\nEltern: in der Spotify-App das Gerät „ZePoBox“ wählen.".into()))]),
         ("tschuess", vec![UiMsg::Goodbye(true, false), picture("mond", crate::bilder::Anlass::Aus)]),
@@ -402,7 +405,7 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("wlan-neu", vec![UiMsg::WifiForm { title: "WLAN hinzufügen".into(), ssid: String::new(), ask_ssid: true, secured: true }, UiMsg::Screen(Screen::WifiForm)]),
         ("wlan-verbinde", vec![UiMsg::Wifi(wifi()), UiMsg::Screen(Screen::Wifi), UiMsg::Busy("Verbinde mit „Nachbar-WLAN“ …".into())]),
         ("bluetooth", vec![UiMsg::Bt { powered: true, paired: headphones(true), found: vec![], scanning: false }, UiMsg::Screen(Screen::Bluetooth)]),
-        ("bluetooth-suche", vec![UiMsg::Bt { powered: true, paired: headphones(false), found: vec![BtData { name: "Kopfhörer im Kopplungsmodus".into(), mac: "66:77:88:99:AA:BB".into(), connected: false, busy: false, ..BtData::default() }], scanning: true }, UiMsg::Screen(Screen::Bluetooth)]),
+        ("bluetooth-suche", vec![UiMsg::Bt { powered: true, paired: headphones(false), found: vec![BtData { name: "Neuer Kopfhörer".into(), mac: "66:77:88:99:AA:BB".into(), connected: false, busy: false, ..BtData::default() }], scanning: true }, UiMsg::Screen(Screen::Bluetooth)]),
         ("bluetooth-aus", vec![UiMsg::Bt { powered: false, paired: vec![], found: vec![], scanning: false }, UiMsg::Screen(Screen::Bluetooth)]),
     ]
     .into_iter()
@@ -492,6 +495,112 @@ mod tests {
         drag(400.0, 790.0, 5000);
         let last = moves.borrow().last().copied().unwrap();
         assert_eq!(last.1, 5, "am Rand läuft die Liste bis zum Ende: {last:?}");
+    }
+
+    /// Titelliste: lange drücken, dann ohne abzusetzen an den neuen Platz ziehen; am Rand läuft die Liste mit. Ein
+    /// kurzer Tipp spielt den Titel wie bisher, beim Sortieren nicht
+    #[test]
+    fn lieder_mit_dem_finger_sortieren() {
+        use crate::ui::Command;
+        use slint::Model;
+        let (window, ui, mut rx) = fenster();
+        for m in base().into_iter().chain([UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player), UiMsg::TrackSortable(true)]) {
+            apply_now(&ui, m);
+        }
+        ui.set_track_list_open(true);
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 100);
+        let warte = |ms: u64| {
+            let bis = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < bis {
+                slint::platform::update_timers_and_animations();
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        };
+        let zeile = |n: f32| 156.0 + 66.0 * n + 28.0;
+        let button = PointerEventButton::Left;
+        let an = |y: f32| LogicalPosition::new(500.0, y);
+        let druecken = |y: f32| window.dispatch_event(WindowEvent::PointerPressed { position: an(y), button });
+        let ziehen = |y: f32| window.dispatch_event(WindowEvent::PointerMoved { position: an(y) });
+        let los = |y: f32| window.dispatch_event(WindowEvent::PointerReleased { position: an(y), button });
+        let mut befehle = || std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        let namen = || ui.get_tracks().iter().map(|t| t.name.to_string()[..2].to_string()).collect::<Vec<_>>().join(" ");
+
+        // kurzer Tipp
+        druecken(zeile(1.0));
+        warte(150);
+        los(zeile(1.0));
+        assert!(matches!(befehle()[..], [Command::Track(1)]));
+        // lange drücken: Die Box erlaubt es, und derselbe Finger zieht gleich weiter
+        druecken(zeile(1.0));
+        warte(1300);
+        assert!(matches!(befehle()[..], [Command::TrackHeld]));
+        apply_now(&ui, UiMsg::TrackSorting(true));
+        for s in 1..=10 {
+            ziehen(zeile(1.0 + 0.2 * s as f32));
+            warte(16);
+        }
+        frames(&window, &mut buffer, 50);
+        los(zeile(3.0));
+        let b = befehle();
+        assert!(matches!(b[..], [Command::TrackMove(1, 3)]), "{b:?}");
+        assert_eq!(namen(), "01 03 04 02 05 06 07 08", "die Zeile liegt gleich an ihrem Platz");
+        // an den unteren Rand: Die Liste läuft bis zum Ende mit
+        druecken(zeile(0.0));
+        warte(150);
+        ziehen(zeile(1.0));
+        ziehen(462.0);
+        warte(2500);
+        los(462.0);
+        let b = befehle();
+        assert!(matches!(b[..], [Command::TrackMove(0, 7)]), "{b:?}");
+        // beim Sortieren spielt ein Tipp nichts
+        druecken(zeile(1.0));
+        warte(150);
+        los(zeile(1.0));
+        assert!(befehle().is_empty());
+        // „Fertig“ (derselbe Knopf wie „Zu“), dann lässt sich die Liste wieder wischen
+        tipp(&window, 116, 340);
+        assert!(!ui.get_track_sorting() && ui.get_track_list_open());
+        // Verboten: Die Box schaltet das Sortieren nicht ein, Ziehen verschiebt nichts
+        // (wie am Display: Zwischen zwei Berührungen wird gezeichnet)
+        frames(&window, &mut buffer, 50);
+        druecken(zeile(1.0) - 20.0);
+        warte(1300);
+        assert_eq!(ui.get_track_list_y(), -220.0, "die Liste steht noch, wo sie war");
+        ziehen(zeile(2.0));
+        los(zeile(2.0));
+        let b = befehle();
+        assert!(matches!(b[..], [Command::TrackHeld]), "{b:?}");
+    }
+
+    /// Fehlt die ganze Liste, steht keine falsche Gesamtzahl da; Folgen und Alben melden langes Drücken nur, wenn die
+    /// Eltern das Sortieren erlaubt haben
+    #[test]
+    fn langes_druecken_auf_eine_folge() {
+        use crate::ui::Command;
+        let (window, ui, mut rx) = fenster();
+        for m in base().into_iter().chain([UiMsg::List { title: "Podcast".into(), items: home(), loading: false, reset: true }, UiMsg::Screen(Screen::List)]) {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 100);
+        let (position, button) = (LogicalPosition::new(400.0, 230.0), PointerEventButton::Left);
+        let lange = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            let bis = Instant::now() + Duration::from_millis(1300);
+            while Instant::now() < bis {
+                slint::platform::update_timers_and_animations();
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+            std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>()
+        };
+        let b = lange(&mut rx);
+        assert!(matches!(b[..], [Command::OpenList(0)]), "{b:?}");
+        apply_now(&ui, UiMsg::TrackSortable(true));
+        let b = lange(&mut rx);
+        assert!(matches!(b[..], [Command::ListHeld]), "{b:?}");
     }
 
     /// Wischen auf der Bühne: Die Meldungen des Touchscreens kommen gebündelt und mit Lücken. Die Bühne folgt

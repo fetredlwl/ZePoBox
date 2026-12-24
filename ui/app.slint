@@ -16,6 +16,8 @@ export struct StageItem {
     fresh: bool,
     // Suche: zweite Zeile, Zeichen in der Ecke (1 plus, 2 Haken, 3 Stern), grau
     sub: string,
+    // Suche: Schild auf dem Cover, was es ist („Song“, „Album“ …)
+    kind: string,
     mark: int,
     dim: bool,
     // farbige Kachel mit Zeichen statt eines Covers (leer: Cover)
@@ -72,6 +74,10 @@ export global T {
     // Sperrbildschirm: Grund unter dem Bild, Schleier darüber (Weltkugel)
     in-out property <color> lock-bg: #F6EBD9;
     in-out property <color> lock-shade: transparent;
+    // Schrift und Zeichen auf dem Sperrbild; Rand um den laufenden Titel und „Zu“, wenn sie sich kaum vom Blatt abheben
+    // (beide rechnet src/themes.rs aus den Farben des Themes)
+    in-out property <color> lock-ink: #3B2F2A;
+    in-out property <color> accent-edge: #3B2F2A;
     // Sperrbildschirm der Spielzeit (sonnenhof.css: .playtime-blocked-overlay, Maskottchen schlafend)
     in-out property <color> overlay: #F6EBD9;
     in-out property <color> rose: #E85A5A;
@@ -168,11 +174,16 @@ component PressButton inherits Rectangle {
     in property <color> fill;
     in property <color> shadow-color: T.shadow;
     in property <length> shadow: 4px;
+    in property <color> edge: transparent;
     in property <length> radius: self.height / 2;
     in property <float> pressed-scale: 0.92;
     in property <bool> enabled: true;
     out property <bool> pressed: touch.pressed;
     callback clicked;
+    // (für Zeilen, die sich ziehen lassen: gedrückt, der Finger wandert, losgelassen)
+    callback touched;
+    callback dragged(length);
+    callback released;
     property <float> s: touch.pressed && root.enabled ? root.pressed-scale : 1;
     opacity: root.enabled ? 1 : 0.4;
     if root.shadow > 0: Rectangle {
@@ -189,6 +200,16 @@ component PressButton inherits Rectangle {
         clicked => {
             root.clicked();
         }
+        moved => {
+            root.dragged(self.mouse-y);
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.touched();
+            } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                root.released();
+            }
+        }
     }
     face := Rectangle {
         width: root.width * root.s;
@@ -197,6 +218,8 @@ component PressButton inherits Rectangle {
         y: (root.height - self.height) / 2;
         border-radius: root.radius * root.s;
         background: root.fill;
+        border-width: root.edge.alpha > 0 ? 3px : 0px;
+        border-color: root.edge;
         @children
     }
 }
@@ -494,6 +517,37 @@ component MarkBadge inherits Rectangle {
     }
 }
 
+// Suche: was das Cover ist, als Schild mit Bild und Wort. Fest dunkel mit weißer Schrift: lesbar auf jedem Cover
+component KindBadge inherits Rectangle {
+    in property <string> kind;
+    in property <float> s: 1;
+    width: 14px * root.s + word.preferred-width + 34px * root.s;
+    height: 34px * root.s;
+    border-radius: self.height / 2;
+    background: #1d1d1fe0;
+    border-width: 1.5px * root.s;
+    border-color: white;
+    Glyph {
+        // Note, Schallplatte, Liste, Mikrofon/Funk
+        d: root.kind == "Song" ? "M9 18V6l11-2v12 M6.5 15.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z M17.5 13.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z" : root.kind == "Album" ? "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z" : root.kind == "Playlist" ? "M4 6h16 M4 12h16 M4 18h10" : "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z M6 11a6 6 0 0 0 12 0 M12 17v4";
+        ink: white;
+        size: 20px * root.s;
+        line: 2.4;
+        x: 10px * root.s;
+        y: (parent.height - self.height) / 2;
+    }
+    word := Text {
+        x: 35px * root.s;
+        width: self.preferred-width;
+        height: parent.height;
+        text: root.kind;
+        color: white;
+        font-size: 18px * root.s;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+}
+
 // Ein kleines Cover der Suche, solange die Tastatur offen ist (srch-hit)
 component SearchCover inherits Rectangle {
     in property <StageItem> item;
@@ -532,6 +586,12 @@ component SearchCover inherits Rectangle {
         width: 30px;
         x: root.size - self.width - (root.item.round ? 10px : 4px);
         y: root.size - self.height - (root.item.round ? 10px : 4px);
+    }
+    if root.item.kind != "" && !root.item.round: KindBadge {
+        kind: root.item.kind;
+        s: 0.68;
+        x: 4px;
+        y: 4px;
     }
     for line[i] in [root.item.name, root.item.sub]: Rectangle {
         visible: line != "";
@@ -929,6 +989,12 @@ component Stage inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
+            if item.kind != "" && !item.round: KindBadge {
+                kind: item.kind;
+                s: parent.s;
+                x: 10px * parent.s;
+                y: 10px * parent.s;
+            }
             if item.mark > 0: MarkBadge {
                 mark: item.mark;
                 width: 60px * parent.s;
@@ -1068,9 +1134,11 @@ component TrackLine inherits PressButton {
     in property <int> number;
     in property <string> name;
     in property <bool> current;
+    in property <bool> sorting;
     height: 56px;
     radius: 16px;
     fill: root.current ? T.apricot : T.row;
+    edge: root.current ? T.accent-edge : transparent;
     shadow: root.current ? 4px : 0px;
     shadow-color: T.apricot-shadow;
     pressed-scale: 0.98;
@@ -1109,6 +1177,14 @@ component TrackLine inherits PressButton {
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
+        }
+        // Griff: lässt sich nach oben und unten ziehen
+        if root.sorting: Glyph {
+            d: "M 12 3 L 12 21 M 8 7 L 12 3 L 16 7 M 8 17 L 12 21 L 16 17";
+            ink: root.current ? T.ink : T.on-row;
+            size: 28px;
+            line: 2.2;
+            y: 14px;
         }
     }
 }
@@ -1835,6 +1911,10 @@ export component AppWindow inherits Window {
     in property <[TrackRow]> tracks;
     in property <int> track-index;
     in-out property <bool> track-list-open;
+    in property <bool> tracks-total-unknown;
+    // Titel einer eigenen Playlist umsortieren: erlaubt, gerade dabei
+    in property <bool> track-sortable;
+    in-out property <bool> track-sorting;
     // (wie weit sie gezogen ist: 0 oder weniger)
     in-out property <length> track-list-y;
     in property <int> volume;
@@ -1870,6 +1950,9 @@ export component AppWindow inherits Window {
     callback seek-to(float);
     callback volume-step(int);
     callback track-chosen(int);
+    callback track-held;
+    callback track-move(int, int);
+    callback list-held;
     callback settings;
     callback wake;
     callback popup-ok;
@@ -2158,6 +2241,10 @@ export component AppWindow inherits Window {
             height: 380px;
             seen => {
                 root.cover-seen();
+            }
+            sortable: root.track-sortable;
+            held => {
+                root.list-held();
             }
             items: root.list-items;
             index <=> root.list-index;
@@ -2521,6 +2608,7 @@ export component AppWindow inherits Window {
         }
         // alte Themes: Fläche hinter den Knöpfen (km-round2.scss: .kp-panel)
         if T.legacy && Opt.panel: Rectangle {
+            opacity: root.track-list-open ? 0 : 1;
             x: 368px;
             y: 72px + 40px;
             width: parent.width - 368px - 14px;
@@ -2530,8 +2618,9 @@ export component AppWindow inherits Window {
             border-width: 1px;
             border-color: #ffffff29;
         }
-        // Cover 324 bei x 30 / y 112, Radius 28
+        // Cover 324 bei x 30 / y 112, Radius 28. Unter der offenen Titelliste durchsichtig: Sonst schaut oben ein Streifen heraus
         Rectangle {
+            opacity: root.track-list-open ? 0 : 1;
             x: 30px;
             y: 72px + 40px + 8px;
             width: 324px;
@@ -2540,6 +2629,7 @@ export component AppWindow inherits Window {
             background: T.shadow;
         }
         Rectangle {
+            opacity: root.track-list-open ? 0 : 1;
             x: 30px;
             y: 72px + 40px;
             width: 324px;
@@ -2909,24 +2999,30 @@ export component AppWindow inherits Window {
                     width: 160px;
                     height: 64px;
                     fill: T.apricot;
+                    edge: T.accent-edge;
                     shadow: 5px;
                     shadow-color: T.apricot-shadow;
                     pressed-scale: 0.95;
                     clicked => {
-                        root.track-list-open = false;
+                        // (beim Sortieren: erst fertig, dann zu)
+                        if root.track-sorting {
+                            root.track-sorting = false;
+                        } else {
+                            root.track-list-open = false;
+                        }
                     }
                     HorizontalLayout {
                         alignment: center;
                         spacing: 10px;
                         Glyph {
-                            d: Icons.close;
+                            d: root.track-sorting ? Icons.check : Icons.close;
                             ink: T.ink;
                             size: 22px;
                             line: 2.4;
                             y: 21px;
                         }
                         Text {
-                            text: "Zu";
+                            text: root.track-sorting ? "Fertig" : "Zu";
                             font-size: 22px;
                             font-weight: 700;
                             color: T.ink;
@@ -2937,7 +3033,7 @@ export component AppWindow inherits Window {
                 Text {
                     x: 200px;
                     y: 14px;
-                    text: "Titel " + (root.track-index + 1) + (root.tracks.length > 0 ? " von " + root.tracks.length : "");
+                    text: root.track-sorting ? "Zieh die Lieder an ihren Platz" : "Titel " + (root.track-index + 1) + (root.tracks.length > 0 && !root.tracks-total-unknown ? " von " + root.tracks.length : "");
                     font-size: 15px;
                     font-weight: 600;
                     color: T.legacy ? T.on-bg : T.on-band-2;
@@ -2947,6 +3043,18 @@ export component AppWindow inherits Window {
                 rows := Flickable {
                     property <length> step: 66px;
                     property <bool> swiped;
+                    // Die Zeile am Finger; `finger` zählt vom oberen Rand des Fensters aus, damit sie beim Mitlaufen der
+                    // Liste unter dem Finger bleibt
+                    property <int> drag-index: -1;
+                    property <length> finger;
+                    property <length> grab;
+                    property <duration> edge-tick;
+                    property <bool> dragging: root.track-sorting && self.drag-index >= 0;
+                    property <int> target: Math.max(0, Math.min(root.tracks.length - 1, Math.round((self.finger - self.grab - self.content-y) / self.step)));
+                    // (der Finger, der lange gedrückt hat, liegt noch auf: Erst danach darf das Wischen aus sein, sonst
+                    // hielte die Liste ihn später noch für gedrückt und spränge bei der nächsten Berührung)
+                    property <bool> holding;
+                    interactive: !root.track-sorting || self.holding;
                     property <length> goal: Math.min(0px, Math.max(self.height - self.content-height, -(root.track-index - 2) * self.step));
                     x: 200px;
                     y: 42px;
@@ -2966,15 +3074,75 @@ export component AppWindow inherits Window {
                     flicked => {
                         self.swiped = true;
                     }
-                    for t[i] in root.tracks: TrackLine {
-                        y: i * rows.step;
+                    // Am Rand läuft die Liste mit (nach der Uhr: sechs Zeilen je Sekunde)
+                    Timer {
+                        interval: 16ms;
+                        running: rows.dragging && (rows.finger < 44px || rows.finger > rows.height - 44px);
+                        triggered => {
+                            let now = animation-tick();
+                            let part = Math.min(120, (now - rows.edge-tick) / 1ms) * 0.4px;
+                            rows.edge-tick = now;
+                            rows.content-y = Math.max(rows.height - rows.content-height, Math.min(0px, rows.content-y + (rows.finger < 44px ? part : -part)));
+                        }
+                    }
+                    for t[i] in root.tracks: line := TrackLine {
+                        property <bool> carried: rows.dragging && i == rows.drag-index;
+                        // die anderen rücken zur Seite
+                        property <float> room: !rows.dragging || self.carried ? 0 : i > rows.drag-index && i <= rows.target ? -1 : i < rows.drag-index && i >= rows.target ? 1 : 0;
+                        animate room {
+                            duration: rows.dragging ? 160ms : 0ms;
+                            easing: ease-out;
+                        }
+                        // (nach dem langen Drücken zählt das Loslassen nicht als Tipp)
+                        property <bool> was-held;
+                        y: self.carried ? rows.finger - rows.grab - rows.content-y : (i + self.room) * rows.step;
+                        z: self.carried ? 2 : 1;
                         width: rows.width;
-                        visible: self.y + rows.content-y > -rows.step && self.y + rows.content-y < rows.height;
+                        visible: self.carried || (self.y + rows.content-y > -rows.step && self.y + rows.content-y < rows.height);
                         number: i + 1;
                         name: t.name;
                         current: t.current;
+                        sorting: root.track-sorting;
+                        touched => {
+                            was-held = false;
+                        }
+                        dragged(at) => {
+                            if root.track-sorting && self.pressed {
+                                if !rows.dragging {
+                                    rows.swiped = true;
+                                    rows.grab = at;
+                                    rows.finger = line.y + rows.content-y + at;
+                                    rows.edge-tick = animation-tick();
+                                    rows.drag-index = i;
+                                } else if self.carried {
+                                    rows.finger = line.y + rows.content-y + at;
+                                }
+                            }
+                        }
+                        released => {
+                            rows.holding = false;
+                            if self.carried {
+                                let to = rows.target;
+                                rows.drag-index = -1;
+                                if to != i {
+                                    root.track-move(i, to);
+                                }
+                            }
+                        }
                         clicked => {
-                            root.track-chosen(i);
+                            if !was-held && !root.track-sorting {
+                                root.track-chosen(i);
+                            }
+                            was-held = false;
+                        }
+                        Timer {
+                            interval: 1s;
+                            running: root.track-sortable && !root.track-sorting && line.pressed && !was-held;
+                            triggered => {
+                                was-held = true;
+                                rows.holding = true;
+                                root.track-held();
+                            }
                         }
                     }
                 }
@@ -3131,7 +3299,7 @@ export component AppWindow inherits Window {
                 text: root.lock-clock;
                 font-size: 34px;
                 font-weight: 700;
-                color: T.on-bg;
+                color: T.lock-ink;
             }
             if root.lock-clock-hint: HorizontalLayout {
                 spacing: 6px;
@@ -3139,15 +3307,13 @@ export component AppWindow inherits Window {
                 Glyph {
                     d: Icons.wifi;
                     size: 18px;
-                    ink: T.on-bg;
-                    opacity: 0.8;
+                    ink: T.lock-ink;
                 }
                 Text {
                     text: "Uhrzeit nicht abgeglichen";
                     font-size: 15px;
                     font-weight: 600;
-                    color: T.on-bg;
-                    opacity: 0.8;
+                    color: T.lock-ink;
                 }
             }
         }
@@ -3155,6 +3321,7 @@ export component AppWindow inherits Window {
             x: parent.width - self.width - 18px;
             y: 4px;
             wifi: root.wifi;
+            ink: T.lock-ink;
             hold => {
                 root.settings();
             }
@@ -3209,7 +3376,7 @@ export component AppWindow inherits Window {
                     text: root.lock-heading;
                     font-size: 44px;
                     font-weight: 600;
-                    color: T.on-bg;
+                    color: T.lock-ink;
                     wrap: word-wrap;
                     overflow: elide;
                     max-height: 100px;
@@ -3228,7 +3395,7 @@ export component AppWindow inherits Window {
                         text: root.lock-sub;
                         font-size: 24px;
                         font-weight: 500;
-                        color: T.lavender;
+                        color: T.lock-ink;
                         vertical-alignment: center;
                     }
                     Glyph {
@@ -3392,7 +3559,7 @@ export component AppWindow inherits Window {
             spacing: 10px;
             Text {
                 horizontal-stretch: 1;
-                text: "Netze in Reichweite";
+                text: "WLANs in der Nähe";
                 color: D.muted;
                 font-size: 15px;
                 font-weight: 600;
@@ -3528,7 +3695,7 @@ export component AppWindow inherits Window {
             if root.wifi-rows.length == 0: Text {
                 y: 30px;
                 width: parent.width;
-                text: root.wifi-loading ? "Suche Netze …" : root.wifi-hint != "" ? root.wifi-hint : "Keine Netze gefunden. „Suchen“ tippen.";
+                text: root.wifi-loading ? "Suche WLANs …" : root.wifi-hint != "" ? root.wifi-hint : "Kein WLAN gefunden. „Suchen“ tippen.";
                 color: D.muted;
                 font-size: 16px;
                 horizontal-alignment: center;
@@ -3829,7 +3996,7 @@ export component AppWindow inherits Window {
                     Text {
                         x: 16px;
                         width: parent.width - 32px;
-                        text: "Noch nichts gefunden. Kopfhörer in den Kopplungsmodus bringen und „Suchen“ tippen.";
+                        text: "Noch nichts gefunden. Knopf am Kopfhörer lange drücken, bis er blinkt, dann „Suchen“ tippen.";
                         color: D.muted;
                         font-size: 16px;
                         wrap: word-wrap;

@@ -21,6 +21,9 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
   }
   const date = (at) => (at ? new Date(at * 1000).toLocaleDateString('de-DE', { dateStyle: 'short' }) : '')
   // (am Handy stehen die Knöpfe unter dem Namen: So ist er immer ganz zu lesen)
+  // (eine Single ist bei Spotify ein „Album“ mit einem Titel: für alle ein Song)
+  const kindOf = (e) => (e.art === 'album' && e.tracks === 1 ? 'Song' : KIND[e.art])
+
   const row = (e, sub, buttons) => `<div class="hit full${buttons.includes('class="btn') ? ' act' : ''}"><span class="hit-cover">${icon(e.art === 'radio' ? 'wifi' : 'music', 20)}${/^https:\/\//.test(e.cover || '') ? `<img src="${esc(e.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span>
     <span class="lbl"><b>${esc(e.name)}</b><small>${esc(sub.filter(Boolean).join(' · '))}</small></span>${buttons}</div>`
 
@@ -85,8 +88,8 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
     const decided = d.wishes.filter((w) => w.stand !== 'open')
     const again = () => pageWishes(main)
     const target = (w) => (w.playlist ? `in Playlist „${w.playlist.name}“` : TAB[w.category])
-    main.innerHTML = `<p class="page-intro">Was das Kind in der Suche am Display bei Spotify gefunden und sich gewünscht hat. Freigegeben kommt es auf die Startseite – in die Rubrik, die das Kind gewählt hat. Die Freigabe bleibt: Das Kind kann es selbst entfernen und über die Suche wieder holen, bis du sie widerrufst.</p>
-      ${d.settings.display && d.settings.wishes ? '' : note('Wünsche sind ausgeschaltet: Einstellungen › Suche & Wünsche › „Wünsche aus Spotify“.')}
+    main.innerHTML = `<p class="page-intro">Freigegebenes kommt auf die Startseite der Box. Du kannst es später zurücknehmen.</p>
+      ${d.settings.display && d.settings.wishes ? '' : `${note('Dein Kind kann sich gerade nichts Neues wünschen.')}<div class="btns"><button class="btn primary" data-go="suche">Einstellen</button></div>`}
       ${d.wishes.length + d.archive.length > 5 ? card('', controls(wishView, 'In den Wünschen suchen')) : ''}
       ${card('Offene Wünsche', `<div id="rows-open"></div>${open.length > 1 ? `<div class="btns"><button class="btn" id="w-all">${icon('check', 18)}Alle freigeben</button></div>` : ''}`)}
       ${
@@ -99,6 +102,7 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
           : ''
       }
       ${d.archive.length ? card('Archiv', `<p class="help">Ältere Freigaben. Sie gelten weiter – widerrufen geht auch hier.</p><div id="rows-archive"></div>`) : ''}`
+    for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
     const all = [...d.wishes, ...d.archive]
     const act = async (b, body, text) => {
       b.disabled = true
@@ -107,7 +111,7 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
       else b.disabled = false
     }
     const draw = () => {
-      const sub = (w) => [w.artist, KIND[w.art], target(w), w.at ? `gewünscht am ${new Date(w.at * 1000).toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric' })}` : '']
+      const sub = (w) => [w.artist, kindOf(w), target(w), w.at ? `gewünscht am ${new Date(w.at * 1000).toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric' })}` : '']
       const revoke = (w) => `<button class="btn" data-w-revoke="${esc(w.id)}">Widerrufen</button>`
       drawList(main, wishView, 'open', open, 'Gerade keine offenen Wünsche.', (w) => row(w, sub(w), `<button class="btn" data-w-no="${esc(w.id)}">Ablehnen</button><button class="btn primary" data-w-yes="${esc(w.id)}">Freigeben</button>`), draw)
       const word = { approved: 'Freigegeben', rejected: 'Abgelehnt', revoked: 'Zurückgenommen' }
@@ -167,8 +171,8 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
       ${d.kid.length ? card('Vom Kind auf die Startseite geholt', `<p class="help">Das Kind kann diese am Display wieder entfernen, du hier. Freigegebenes bleibt freigegeben – das Kind kann es wieder holen.</p><div id="rows-kid"></div>`) : ''}`
     const draw = () => {
       const albums = (p) => (p.art !== 'artist' ? '' : p.albums == null ? 'Alben werden im Hintergrund geladen' : `${p.albums} Alben`)
-      drawList(main, poolView, 'pool', pool, 'Noch leer.', (p) => row(p, [KIND[p.art], p.artist, albums(p), p.there ? 'steht auf der Startseite' : ''], `<button class="btn" data-p-del="${esc(p.id)}">Entfernen</button>`), draw)
-      drawList(main, poolView, 'kid', d.kid, '', (o) => row(o, [KIND[o.art], o.artist, TAB[o.category], date(o.at)], `<button class="btn" data-k-del="${esc(o.ident)}">Entfernen</button>`), draw)
+      drawList(main, poolView, 'pool', pool, 'Noch leer.', (p) => row(p, [kindOf(p), p.artist, albums(p), p.there ? 'steht auf der Startseite' : ''], `<button class="btn" data-p-del="${esc(p.id)}">Entfernen</button>`), draw)
+      drawList(main, poolView, 'kid', d.kid, '', (o) => row(o, [kindOf(o), o.artist, TAB[o.category], date(o.at)], `<button class="btn" data-k-del="${esc(o.ident)}">Entfernen</button>`), draw)
       for (const b of $$('[data-p-del]', main))
         b.onclick = async () => {
           b.disabled = true
@@ -219,7 +223,7 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
       ) +
       card(
         'Spotify',
-        (d.keys ? '' : note('Dafür braucht die Box zuerst die Spotify-Suche: Bibliothek › Spotify › Suchen.', true)) +
+        (d.keys ? '' : `${note('Dafür braucht die Box zuerst die Spotify-Suche.', true)}<div class="btns"><button class="btn primary" data-go="spotify">Spotify-Suche einrichten</button></div>`) +
           sw('wishes', 'Wünsche aus Spotify', 'Das Kind sucht bei Spotify und wünscht sich etwas. Du gibst es frei.', spotifyOff) +
           sw('tracks', 'Einzelne Songs aus Spotify', 'Auch einzelne Lieder, für die eigenen Playlists des Kindes.', spotifyOff || !s.wishes) +
           sw('playlists', 'Playlists in der Suche', 'Das Kind sieht die Playlists, die du freigegeben hast.', spotifyOff) +
@@ -228,8 +232,9 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
             ? sw('playlist_delete', 'Kind darf eigene Playlists löschen', 'Nur, was es am Display selbst angelegt hat. Aus: nur von der Startseite nehmen.', spotifyOff) +
               `<div class="field"><label for="s-day">Neue Playlists pro Tag</label><select class="input" id="s-day">${Array.from({ length: 20 }, (_, i) => `<option ${i + 1 === s.playlists_per_day ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></div>`
             : '') +
-          (d.missing || ((s.tracks || s.playlists) && d.keys && !d.konto)
-            ? note(d.konto ? 'Spotify einmal neu verbinden: Für neue Playlists und Songs braucht die Box das Recht, private Playlists zu ändern. Bis dahin bleiben „Neue Playlist“ und die Songs am Display aus.' : 'Für Playlists und Songs muss das Spotify-Konto der Box einmal verbunden sein.', true) +
+          sw('playlist_sort', 'Kind darf eigene Playlists sortieren', 'Im Player in der Titelliste: Lied lange drücken und ziehen. Gilt auch bei Spotify.') +
+          (d.keys && (d.missing || ((s.tracks || s.playlists || s.playlist_sort) && !d.konto))
+            ? note(d.konto ? 'Spotify einmal neu verbinden: Für neue Playlists, Songs und das Sortieren braucht die Box das Recht, deine Playlists zu ändern. Bis dahin geht das am Display nicht.' : 'Für Playlists und Songs muss das Spotify-Konto der Box einmal verbunden sein.', true) +
               `<div class="btns">${d.konto ? '<button class="btn primary" id="s-connect">Spotify neu verbinden</button>' : '<button class="btn primary" data-go="spotify">Spotify verbinden</button>'}</div>`
             : ''),
       ) +
@@ -246,9 +251,9 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
     const save = async (change) => {
       // (nur die Änderung: ein zweites Handy überschreibt sonst, was das erste gerade gesetzt hat)
       const r = await post('settings', change, 'Gespeichert')
-      const need = r.ok && r.body.missing && ['tracks', 'playlist_create', 'playlist_delete'].some((k) => change[k])
+      const need = r.ok && r.body.missing && ['tracks', 'playlist_create', 'playlist_delete', 'playlist_sort'].some((k) => change[k])
       await again()
-      if (need) confirmSheet('Recht bei Spotify fehlt', 'Für neue Playlists und einzelne Songs braucht die Box das Recht, private Playlists im Spotify-Konto zu ändern. Jetzt bei Spotify neu anmelden (mit dem Konto der Box)?', 'Bei Spotify anmelden', connect, false)
+      if (need) confirmSheet('Recht bei Spotify fehlt', 'Für neue Playlists, einzelne Songs und das Sortieren braucht die Box das Recht, Playlists im Spotify-Konto zu ändern. Jetzt bei Spotify neu anmelden (mit dem Konto der Box)?', 'Bei Spotify anmelden', connect, false)
     }
     for (const el of $$('[data-s]', main)) el.onchange = () => save({ [el.dataset.s]: el.checked })
     const perDay = $('#s-day', main)

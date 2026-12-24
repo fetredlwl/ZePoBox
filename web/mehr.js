@@ -69,7 +69,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
         'Eltern-Durchsagen',
         `<p class="help">Vom Handy etwas auf der Box sagen lassen: über „Durchsage“ auf der Startseite.</p>
         ${sw('sp-parents', 'Durchsagen erlauben', '', s.parents)}
-        <div class="rows">${s.templates.map((t, i) => `<div class="entry"><span class="lbl"><b>${esc(t)}</b></span><button class="btn primary sm" data-say="${i}">Jetzt</button><button class="btn sm" data-tpl-rm="${i}">Entfernen</button></div>`).join('')}</div>
+        <div class="rows">${s.templates.map((t, i) => `<div class="entry"><span class="lbl"><b>${esc(t)}</b></span><button class="btn primary sm" data-say="${i}">Jetzt sagen</button><button class="btn sm" data-tpl-rm="${i}">Entfernen</button></div>`).join('')}</div>
         <div class="field-pick"><input class="input" id="sp-tpl" maxlength="300" placeholder="Neue Vorlage, z. B. „Oma ist da!“" aria-label="Neue Vorlage"><button class="btn" id="sp-tpl-add">${icon('plus', 16)}Hinzufügen</button></div>
         ${sw('sp-gong', 'Gong vorher', 'Ein kurzer Ton, damit das Kind aufhorcht.', s.gong)}
         ${sw('sp-pause', 'Wiedergabe anhalten und danach weiter', 'Sonst wird die Musik während der Durchsage nur leiser.', s.announce_pause)}`,

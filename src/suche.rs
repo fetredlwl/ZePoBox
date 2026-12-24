@@ -67,11 +67,28 @@ pub struct Ding {
     pub album: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artists: Vec<String>,
+    /// Alben: Anzahl der Titel (0: unbekannt). Eine Single ist bei Spotify auch ein „Album“
+    #[serde(default, skip_serializing_if = "null")]
+    pub tracks: u32,
+}
+
+fn null(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Ding {
     pub fn new(art: Art, key: &str, name: &str, artist: &str, cover: &str) -> Ding {
-        Ding { art, key: key.into(), name: name.into(), artist: artist.into(), cover: cover.into(), album: String::new(), artists: Vec::new() }
+        Ding { art, key: key.into(), name: name.into(), artist: artist.into(), cover: cover.into(), album: String::new(), artists: Vec::new(), tracks: 0 }
+    }
+
+    /// Ein Album aus der Liste seines Künstlers
+    pub fn of_album(a: &Album, artist: &str) -> Ding {
+        Ding { tracks: a.tracks, ..Ding::new(Art::Album, &a.id, &a.name, artist, &a.cover) }
+    }
+
+    /// Für ein Kind ein Lied: ein Song oder ein „Album“ mit nur einem Titel
+    pub fn is_song(&self) -> bool {
+        self.art == Art::Track || (self.art == Art::Album && self.tracks == 1)
     }
 
     pub fn source(&self) -> Source {
@@ -247,6 +264,9 @@ struct Page {
     /// Album mit Songs „explicit“
     #[serde(default)]
     explicit: bool,
+    /// Album: Anzahl aller Titel
+    #[serde(default)]
+    total: u32,
 }
 
 /// Ein Treffer, wie das Display ihn zeigt
@@ -369,6 +389,8 @@ struct Data {
     offered: HashMap<String, (u64, Ding)>,
     songs: HashMap<String, (Instant, Vec<Ding>)>,
     mine: Option<Mine>,
+    /// Nummer des Kontos, das seit dann verbunden ist
+    ich: Option<(u64, String)>,
     /// Playlists, deren Bild bald neu zu lesen ist
     covers_due: HashMap<String, Instant>,
 }
@@ -472,6 +494,9 @@ fn ding(v: &Value, art: Art) -> Option<Ding> {
     let mut d = Ding::new(art, id, &name, &artist, &spotify_search::cover(images));
     if matches!(art, Art::Album | Art::Track) {
         d.artists = artist_ids(&v["artists"]);
+    }
+    if art == Art::Album {
+        d.tracks = v["total_tracks"].as_u64().unwrap_or(0) as u32;
     }
     if art == Art::Track {
         d.album = v["album"]["id"].as_str().filter(|i| valid_spotify_id(i)).unwrap_or_default().to_string();
@@ -766,7 +791,7 @@ impl Suche {
             None => entry.ding.clone(),
             Some(id) => {
                 let Some(a) = entry.albums.iter().flatten().find(|a| a.id == id) else { return err("Unbekanntes Album") };
-                Ding::new(Art::Album, id, &a.name, &entry.ding.name, &a.cover)
+                Ding::of_album(a, &entry.ding.name)
             }
         };
         let r = self.put(&ding, category, &entry.id, entry.own, entry.albums.as_deref().unwrap_or_default()).await?;
@@ -776,6 +801,35 @@ impl Suche {
         Ok(r)
     }
 
+    /// So viele Titel hat ein Album, soweit die Box es schon weiß (0: unbekannt)
+    fn counted(&self, d: &Data, album: &str) -> u32 {
+        let known = d.pool.iter().map(|p| &p.ding).chain(d.wishes.iter().chain(&d.archive).map(|w| &w.ding)).find(|x| x.art == Art::Album && x.key == album && x.tracks > 0);
+        known
+            .map(|x| x.tracks)
+            .or_else(|| pool_album(&d.pool, album).map(|(_, a)| a.tracks).filter(|n| *n > 0))
+            .or_else(|| crate::titel::gemerkt(&self.config.cache_dir, album).map(|t| t.len() as u32))
+            .unwrap_or(0)
+    }
+
+    pub fn track_count(&self, album: &str) -> u32 {
+        self.counted(&self.data(), album)
+    }
+
+    /// Freigegebene Alben, von denen die Box die Anzahl der Titel noch nicht kennt (aus der Eltern-App, aus älteren Versionen)
+    fn uncounted(&self, tried: &HashSet<String>) -> Option<String> {
+        self.data().pool.iter().find(|p| p.ding.art == Art::Album && p.ding.tracks == 0 && !tried.contains(&p.ding.key)).map(|p| p.ding.key.clone())
+    }
+
+    async fn count_tracks(&self, album: &str) -> R<()> {
+        let page = self.album(album).await?;
+        let mut d = self.data();
+        for p in d.pool.iter_mut().filter(|p| p.ding.art == Art::Album && p.ding.key == album) {
+            p.ding.tracks = page.total.max(page.items.len() as u32);
+        }
+        self.save(&d, &[File::Pool]);
+        Ok(())
+    }
+
     /// Was das Kind selbst geholt hat, das Neueste zuerst
     pub fn own(&self) -> Vec<Own> {
         let (media, sync) = self.library();
@@ -783,8 +837,11 @@ impl Suche {
         let mut out: Vec<(u64, Own)> = Vec::new();
         for i in &media.items {
             if let Some(kid) = &i.kid
-                && let Some(ding) = Ding::from_source(&i.source, &i.title, &i.artist, &i.cover)
+                && let Some(mut ding) = Ding::from_source(&i.source, &i.title, &i.artist, &i.cover)
             {
+                if ding.art == Art::Album {
+                    ding.tracks = self.counted(&d, &ding.key);
+                }
                 out.push((kid.at, Own { ident: ding.ident(), ding, category: i.category.clone(), own: kid.own, at: kid.at }));
             }
         }
@@ -899,7 +956,7 @@ impl Suche {
         if q.chars().count() < 2 {
             return Ok((Vec::new(), false));
         }
-        let key = format!("s|{q}|{offset}");
+        let key = format!("suche|{q}|{offset}");
         let page = match self.page(&key) {
             Some(p) => p,
             None => {
@@ -907,7 +964,7 @@ impl Suche {
                 let query = spotify_api::query(&[("q", &q), ("type", "track,artist,album,show"), ("market", "DE"), ("limit", &limit), ("offset", &off)]);
                 let v = self.catalog(&format!("/search?{query}")).await?;
                 let (items, more) = parse_search(&v, offset == 0);
-                let p = Page { at: now_secs(), items, more: more && offset < 100, explicit: false };
+                let p = Page { at: now_secs(), items, more: more && offset < 100, explicit: false, total: 0 };
                 self.keep_page(key, p.clone());
                 p
             }
@@ -920,13 +977,13 @@ impl Suche {
         if !valid_spotify_id(id) {
             return err("Unbekannter Künstler");
         }
-        let key = format!("alles|{id}|{offset}");
+        let key = format!("alben|{id}|{offset}");
         let page = match self.page(&key) {
             Some(p) => p,
             None => {
                 let v = self.catalog(&format!("/artists/{id}/albums?include_groups={}&market=DE&limit={PAGE}&offset={offset}", crate::spotify_sync::ALLES)).await?;
                 let items = v["items"].as_array().into_iter().flatten().filter_map(|x| ding(x, Art::Album)).collect();
-                let p = Page { at: now_secs(), items, more: v["next"].is_string(), explicit: false };
+                let p = Page { at: now_secs(), items, more: v["next"].is_string(), explicit: false, total: 0 };
                 self.keep_page(key, p.clone());
                 p
             }
@@ -954,7 +1011,7 @@ impl Suche {
                 ding(&s, Art::Track)
             })
             .collect();
-        let p = Page { at: now_secs(), items, more: false, explicit };
+        let p = Page { at: now_secs(), items, more: false, explicit, total: (songs.len() as u64).max(v["total_tracks"].as_u64().unwrap_or(0)) as u32 };
         self.keep_page(key, p.clone());
         Ok(p)
     }
@@ -983,7 +1040,7 @@ impl Suche {
                 let hits = self.directory(radio, &q).await?;
                 let items: Vec<Ding> = hits.iter().filter_map(|h| Ding::from_source(&serde_json::from_value(h.source.clone()).ok()?, &h.title, &h.sub, &h.cover)).collect();
                 if !tips {
-                    self.keep_page(key, Page { at: now_secs(), items: items.clone(), more: false, explicit: false });
+                    self.keep_page(key, Page { at: now_secs(), items: items.clone(), more: false, explicit: false, total: 0 });
                 }
                 (items, if tips { 20 } else { 24 })
             }
@@ -1399,6 +1456,88 @@ impl Suche {
         Ok(songs)
     }
 
+    /// Nummer des verbundenen Kontos (einmal je Anmeldung gefragt)
+    async fn ich(&self) -> R<String> {
+        let Some(konto) = crate::spotify_konto::load(&self.config.spotify.konto_file) else { return err("Das Spotify-Konto ist nicht verbunden.") };
+        if let Some((seit, id)) = &self.data().ich
+            && *seit == konto.verbunden
+        {
+            return Ok(id.clone());
+        }
+        let me = self.account(reqwest::Method::GET, "/me", None).await?;
+        let Some(id) = me["id"].as_str().filter(|i| !i.is_empty()).map(str::to_string) else { return err("Spotify nennt das Konto nicht.") };
+        self.data().ich = Some((konto.verbunden, id.clone()));
+        Ok(id)
+    }
+
+    /// Alle Titel einer Playlist für die Titelliste, in ihrer Reihenfolge. `alt`: die gemerkte; hat sie sich nicht
+    /// geändert, kostet das Nachsehen eine einzige Anfrage. Fremde Playlists kommen von der öffentlichen Seite.
+    pub async fn playlist_titel(&self, id: &str, alt: Option<crate::titel::Playlist>) -> Option<crate::titel::Playlist> {
+        let neu = match self.eigene_playlist(id, alt.as_ref()).await {
+            Ok(Some(p)) => Some(p),
+            Ok(None) => crate::titel::fremde_playlist(&self.http, id).await,
+            Err(e) => {
+                log::info!("Titel einer Playlist: {}", e.text());
+                // (eine gemerkte eigene nicht durch die öffentliche ersetzen: die lässt sich nicht sortieren)
+                if alt.as_ref().is_some_and(|a| a.eigen) { None } else { crate::titel::fremde_playlist(&self.http, id).await }
+            }
+        }?;
+        crate::titel::playlist_merken(&self.config.cache_dir, id, &neu);
+        Some(neu)
+    }
+
+    /// None: gehört jemand anderem
+    async fn eigene_playlist(&self, id: &str, alt: Option<&crate::titel::Playlist>) -> R<Option<crate::titel::Playlist>> {
+        let ich = self.ich().await?;
+        let kopf = self.account(reqwest::Method::GET, &format!("/playlists/{id}?{}", spotify_api::query(&[("fields", "snapshot_id,owner(id)")])), None).await?;
+        if kopf["owner"]["id"].as_str() != Some(&ich) {
+            return Ok(None);
+        }
+        let stand = kopf["snapshot_id"].as_str().unwrap_or_default().to_string();
+        let geprueft = now_secs();
+        if let Some(a) = alt.filter(|a| a.eigen && !stand.is_empty() && a.stand == stand) {
+            return Ok(Some(crate::titel::Playlist { geprueft, ..a.clone() }));
+        }
+        let fields = spotify_api::query(&[("fields", "items(is_local,item(name,is_playable)),next")]);
+        let mut eintraege: Vec<Value> = Vec::new();
+        for _ in 0..40 {
+            let v = self.account(reqwest::Method::GET, &format!("/playlists/{id}/items?{fields}&market=DE&limit=50&offset={}", eintraege.len()), None).await?;
+            let seite = v["items"].as_array().cloned().unwrap_or_default();
+            let ende = seite.is_empty() || !v["next"].is_string();
+            eintraege.extend(seite);
+            if ende {
+                return Ok(Some(crate::titel::Playlist { lieder: crate::titel::lieder(&eintraege), eigen: true, stand, geprueft }));
+            }
+        }
+        err("Die Playlist ist zu lang.")
+    }
+
+    /// Einen Titel einer eigenen Playlist bei Spotify verschieben. Ergebnis: der neue Stand
+    pub async fn umsortieren(&self, id: &str, von: u32, vor: u32, stand: &str) -> R<String> {
+        let _work = self.work.lock().await;
+        if !self.settings().playlist_sort {
+            return err("Ausgeschaltet");
+        }
+        let mut body = json!({ "range_start": von, "insert_before": vor, "range_length": 1 });
+        if !stand.is_empty() {
+            body["snapshot_id"] = stand.into();
+        }
+        let v = self.account(reqwest::Method::PUT, &format!("/playlists/{id}/items"), Some(body)).await?;
+        let mut d = self.data();
+        d.songs.remove(id);
+        // (das Bild einer Playlist entsteht aus ihren ersten Songs)
+        d.covers_due.insert(id.into(), Instant::now() + Duration::from_secs(60));
+        Ok(v["snapshot_id"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// Darf die Box mit dem verbundenen Konto Playlists ändern?
+    pub fn darf_sortieren(&self) -> bool {
+        use crate::spotify_konto::{SCOPE_WRITE, SCOPE_WRITE_PUBLIC};
+        crate::spotify_konto::load(&self.config.spotify.konto_file).is_some_and(|k| {
+            self.config.simulate || [SCOPE_WRITE, SCOPE_WRITE_PUBLIC].iter().all(|r| k.scopes.split(' ').any(|h| h == *r))
+        })
+    }
+
     async fn song_to_playlist(&self, playlist: &str, song: &Ding) -> R<Put> {
         if self.songs(playlist).await?.iter().any(|s| s.key == song.key) {
             return Ok(Put::Already);
@@ -1535,7 +1674,7 @@ impl Suche {
         self.data().pool.iter().filter(|p| p.ding.art == Art::Artist && (!p.singles || p.albums_at + DAY < now)).min_by_key(|p| (p.singles, p.albums_at)).map(|p| p.ding.key.clone())
     }
 
-    fn keep_albums(&self, artist: &str, albums: Vec<Album>, complete: bool) {
+    pub(crate) fn keep_albums(&self, artist: &str, albums: Vec<Album>, complete: bool) {
         let mut d = self.data();
         let Some(p) = d.pool.iter_mut().find(|p| p.ding.art == Art::Artist && p.ding.key == artist) else { return };
         // (beim ersten Lesen schon zeigen, was da ist; beim Auffrischen erst die fertige Liste)
@@ -1604,6 +1743,7 @@ impl Suche {
     pub async fn run(self: Arc<Self>) {
         let mut reading: Option<(String, Vec<Album>)> = None;
         let mut hourly: Option<Instant> = None;
+        let mut tried: HashSet<String> = HashSet::new();
         // (erst fertig hochfahren)
         tokio::time::sleep(Duration::from_secs(45)).await;
         loop {
@@ -1626,6 +1766,12 @@ impl Suche {
                 }
             }
             if spotify_api::blocked().is_none() && spotify_search::load(&self.config.spotify.search_file).is_some() {
+                if let Some(album) = self.uncounted(&tried) {
+                    if let Err(e) = self.count_tracks(&album).await {
+                        log::info!("Titel eines freigegebenen Albums: {}", e.text());
+                    }
+                    tried.insert(album);
+                }
                 let (artist, mut albums) = match reading.take() {
                     Some(r) => r,
                     None => {

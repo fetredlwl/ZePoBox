@@ -177,7 +177,7 @@ try {
     await warte(700)
     const stunde = (await api('/api/playtime')).b.rules.limit.reset_hour
     await setze(false)
-    const gut = titel.join('|') === 'Heute|Sofort-Aktionen|Tageslimit|Ruhezeiten|Schlaftimer' && aus.includes('Aus. Dein Kind kann so lange hören, wie es will.') && !aus.includes('Neuer Tag beginnt') && tage.slice(0, 4).join('|') === '2 h|1:30 h|aus|45 min' && !zu && stunde === 4
+    const gut = titel.join('|') === 'Heute|Sofort-Aktionen|Tageslimit|Ruhezeiten|Schlaftimer in min' && aus.includes('Aus. Dein Kind kann so lange hören, wie es will.') && !aus.includes('Neuer Tag beginnt') && tage.slice(0, 4).join('|') === '2 h|1:30 h|aus|45 min' && !zu && stunde === 4
     return [gut, JSON.stringify({ titel, tage, zu, stunde })]
   })
 
@@ -254,6 +254,108 @@ try {
     const neu = await lage()
     const soll = 'Name|Rubrik|Ordner|Cover|Mehr Einstellungen'
     return [alt.felder === soll && neu.felder === soll && alt.knopf && neu.knopf && !alt.adresse && !neu.adresse && allein === 1, JSON.stringify({ alt, neu, allein })]
+  })
+
+  await fall('N-03, N-04 Wünsche und Suche: ein Hinweis mit Knopf, der dorthin führt', async () => {
+    const alt = (await api('/api/suche')).b
+    const antwort = (aendern) => page.route('**/api/suche', (r) => r.fulfill({ json: { ...alt, ...aendern } }))
+    try {
+      await antwort({ settings: { ...alt.settings, display: true, wishes: false } })
+      await geh('wuensche', 900)
+      const w = await text()
+      await page.locator('#content .btn', { hasText: 'Einstellen' }).click()
+      await warte(700)
+      const ziel1 = page.url().endsWith('#/suche')
+      await page.unroute('**/api/suche')
+      // ohne Zugang zur Spotify-Suche nur der erste Hinweis, mit Zugang nur der zweite
+      const an = { ...alt.settings, display: true, wishes: true, tracks: true }
+      await antwort({ settings: an, keys: false, missing: true, konto: true })
+      await geh('start', 300)
+      await geh('suche', 900)
+      const ohne = await page.locator('#content .note').allInnerTexts()
+      await page.locator('#content .btn', { hasText: 'Spotify-Suche einrichten' }).click()
+      await warte(700)
+      const ziel2 = page.url().endsWith('#/spotify')
+      await page.unroute('**/api/suche')
+      await antwort({ settings: an, keys: true, missing: true, konto: true })
+      await geh('suche', 900)
+      const mit = await page.locator('#content .note').allInnerTexts()
+      return [w.includes('Dein Kind kann sich gerade nichts Neues wünschen.') && w.includes('Freigegebenes kommt auf die Startseite der Box.') && ziel1 && ohne.length === 1 && ohne[0].includes('zuerst die Spotify-Suche') && ziel2 && mit.length === 1 && mit[0].includes('einmal neu verbinden'), JSON.stringify({ ziel1, ziel2, ohne, mit, w: w.slice(0, 200) })]
+    } finally {
+      await page.unroute('**/api/suche')
+    }
+  })
+
+  await fall('N-05 „Mehr Einstellungen“ geht sichtbar auf', async () => {
+    const lage = () =>
+      page.evaluate(() => {
+        const s = document.querySelector('#sheet')
+        const f = s.querySelector('details.more .field').getBoundingClientRect()
+        return f.top >= s.getBoundingClientRect().top && f.bottom <= s.querySelector('.sheet-foot').getBoundingClientRect().top
+      })
+    const mass = []
+    await geh('bibliothek', 900)
+    await page.locator('#lib-list [data-group]', { hasText: 'Ivo' }).first().click()
+    await warte(300)
+    await page.locator('#sheet details.more > summary').click()
+    await warte(900)
+    mass.push(await lage())
+    await schliessen()
+    await geh('podsuche', 1500)
+    await page.locator('#d-results [data-i]').first().click()
+    await warte(300)
+    await page.locator('#sheet details.more > summary').click()
+    await warte(900)
+    mass.push(await lage())
+    return [mass.every(Boolean), mass.join()]
+  })
+
+  await fall('N-06 Helligkeit & Bedienung: „Abends dunkler“ öffnet seine Felder, Haltezeiten unter „Mehr“', async () => {
+    const vorher = (await api('/api/settings')).b.display.night_dim
+    await api('/api/settings', { method: 'PUT', body: { display: { night_dim: false } } })
+    await geh('start', 300)
+    await geh('display', 900)
+    const zu = !(await page.locator('#night-from').isVisible()) && !(await page.locator('[data-key="listHold"]').isVisible())
+    await page.locator('[data-card="night"] .switch').click()
+    await warte(700)
+    const offen = await page.locator('#night-from').isVisible()
+    const an = (await api('/api/settings')).b.display.night_dim
+    await page.locator('[data-card="night"] .switch').click()
+    await warte(700)
+    const wieder = !(await page.locator('#night-from').isVisible())
+    await page.click('[data-fold="haltezeit"] summary')
+    const halten = (await page.locator('[data-key="listHold"]').isVisible()) && (await page.locator('[data-key="setHold"]').isVisible())
+    const titel = await page.locator('#content h2').allInnerTexts()
+    await api('/api/settings', { method: 'PUT', body: { display: { night_dim: vorher } } })
+    return [zu && offen && an && wieder && halten && titel.includes('Weiterhören') && !titel.some((t) => t.includes('Haltezeiten')), JSON.stringify({ zu, offen, an, wieder, halten, titel })]
+  })
+
+  await fall('N-07 Schlaftimer: fünf Knöpfe in einer Reihe, bei 320 px höchstens zwei', async () => {
+    const reihen = {}
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 })
+      await geh('spielzeit', 300)
+      await geh('start', 900)
+      const k = await page.locator('.sleep-row [data-sleep]').evaluateAll((l) => l.map((b) => ({ t: b.textContent, y: Math.round(b.getBoundingClientRect().top), h: b.getBoundingClientRect().height })))
+      reihen[width] = [k.map((b) => b.t).join(' '), new Set(k.map((b) => b.y)).size, k.every((b) => b.h >= 44)]
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    return [reihen[390].join() === '15 30 45 60 90,1,true' && reihen[320][1] <= 2 && reihen[320][2], JSON.stringify(reihen)]
+  })
+
+  await fall('N-08 Wörter: Kopfhörer entfernen, Durchsage „Jetzt sagen“, Akku ohne Umbruch', async () => {
+    await page.route('**/api/bt', (r) => r.fulfill({ json: { powered: true, paired: [{ name: 'Erfundener Kopfhörer', mac: '00:11:22:33:44:55', connected: true, battery: 80 }] } }))
+    await geh('bluetooth', 900)
+    const weg = await page.locator('[data-bt="remove"]').innerText().catch(() => '')
+    await page.unroute('**/api/bt')
+    await geh('sprachausgabe', 1200)
+    const sagen = await page.locator('[data-say]').allInnerTexts()
+    const s = (await api('/api/status')).b
+    await page.route('**/api/status', (r) => r.fulfill({ json: { ...s, headphones: 'Erfundener Kopfhörer', headphones_battery: 80 } }))
+    await geh('start', 2500)
+    const akku = await page.locator('#tile-phones .tile-val small').evaluate((e) => [e.textContent, getComputedStyle(e).whiteSpace]).catch(() => [])
+    await page.unroute('**/api/status')
+    return [weg === 'Entfernen' && sagen.length > 0 && sagen.every((t) => t === 'Jetzt sagen') && akku.join() === '80\u00a0%,nowrap', JSON.stringify({ weg, sagen, akku })]
   })
 
   await fall('E-14 Updates: oben die Antwort, Kanäle und Prüfsummen zugeklappt', async () => {

@@ -13,6 +13,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 mod alben;
 mod ansagen;
 mod folgen;
+mod reihe;
 mod settings;
 mod suche;
 mod wizard;
@@ -83,6 +84,10 @@ enum Internal {
     AlbumsLoaded { item: String, result: Result<Vec<crate::suche::Album>, String> },
     /// Alle Titel des laufenden Albums (leer: ging nicht)
     TitelGeladen { uri: String, alle: Vec<String> },
+    /// Alle Titel der laufenden Playlist (None: ging nicht)
+    PlaylistGeladen { uri: String, playlist: Option<crate::titel::Playlist> },
+    /// Spotify hat einen Titel verschoben (der neue Stand der Playlist) oder nicht
+    Umsortiert(Result<String, crate::suche::Fehler>),
     CoverUrl { item: String, url: String },
     /// Einrichtung: gibt es eine neuere Version? (None: nicht herauszufinden)
     Update(Option<Option<crate::kanal::Version>>),
@@ -142,6 +147,7 @@ pub struct App {
     /// Alben je Künstler-Kachel, neueste zuerst (None: ging nicht)
     artist_albums: HashMap<String, Option<Vec<crate::suche::Album>>>,
     titel: crate::titel::Titel,
+    umzug: reihe::Umzug,
     category: usize,
     home: Vec<Artist>,
     list: Option<OpenList>,
@@ -294,6 +300,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         shows: HashMap::new(),
         artist_albums: HashMap::new(),
         titel: Default::default(),
+        umzug: Default::default(),
         category: 0,
         home: Vec::new(),
         list: None,
@@ -714,7 +721,7 @@ impl App {
             track.clone_from(name);
         }
         let counter = if current.engine == EngineKind::Spotify && current.list {
-            if tracks.is_empty() { format!("{}", index + 1) } else { format!("{} / {}", index + 1, tracks.len()) }
+            if tracks.is_empty() || self.titel.unklar { format!("{}", index + 1) } else { format!("{} / {}", index + 1, tracks.len()) }
         } else {
             String::new()
         };
@@ -734,6 +741,7 @@ impl App {
             duration: if dur > 0 { fmt_time(dur) } else { String::new() },
             live: current.live,
             counter,
+            total_unknown: self.titel.unklar,
             tracks,
             track_index: index,
             can_skip: current.engine == EngineKind::Spotify && current.list,
@@ -797,6 +805,9 @@ impl App {
             Command::SortMove(from, to) => self.sort_move(from, to),
             Command::SortDone => self.sort_end(),
             Command::SortReset => self.sort_reset(),
+            Command::TrackHeld => self.titel_gehalten(),
+            Command::TrackMove(von, nach) => self.titel_verschieben(von, nach),
+            Command::ListHeld => self.liste_gehalten(),
             Command::Category(i) => {
                 if i < self.categories().len() && i != self.category {
                     self.category = i;
@@ -917,16 +928,8 @@ impl App {
             Command::Stop => self.stop_playing(),
             Command::Shuffle => self.toggle_shuffle(),
             Command::TogglePlay => self.toggle_play(),
-            Command::Next => {
-                if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
-                    self.spotify.send(SpotifyCmd::Next);
-                }
-            }
-            Command::Prev => {
-                if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
-                    self.spotify.send(SpotifyCmd::Prev);
-                }
-            }
+            Command::Next => self.blaettern(true),
+            Command::Prev => self.blaettern(false),
             Command::SeekBy(secs) => self.seek_by(secs),
             Command::SeekTo(fraction) => {
                 let dur = self.now.duration_ms;
@@ -1113,16 +1116,8 @@ impl App {
             Remote::Say(text) => self.speak(ansagen::Kind::Parents, text),
             Remote::Stop => self.stop_remote(),
             Remote::Next | Remote::Prev if self.playtime_refuses() => {}
-            Remote::Next => {
-                if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
-                    self.spotify.send(SpotifyCmd::Next);
-                }
-            }
-            Remote::Prev => {
-                if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
-                    self.spotify.send(SpotifyCmd::Prev);
-                }
-            }
+            Remote::Next => self.blaettern(true),
+            Remote::Prev => self.blaettern(false),
             Remote::Volume(v) => {
                 if self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some()) || self.pt_fade.is_some() {
                     return;
@@ -1211,6 +1206,7 @@ impl App {
         let Some(c) = self.current.clone().filter(|c| c.engine == EngineKind::Spotify && c.list) else { return };
         self.shuffle = !self.shuffle;
         self.titel.gemischt = true;
+        (self.titel.sortiert, self.umzug.danach) = (None, None);
         self.spotify.send(SpotifyCmd::Shuffle(self.shuffle));
         self.push_now();
         let on = self.shuffle;
@@ -1224,7 +1220,16 @@ impl App {
     /// Ein Titel aus der Titelliste. War „Zufall“ an, steht der angetippte vielleicht noch gar nicht in der
     /// Warteschlange von Soloist: Dann hilft kein „so viele weiter“ (es lief ein anderer), nur sein Platz im Album
     fn titel_waehlen(&mut self, n: usize) {
+        if let Some(s) = &self.titel.sortiert {
+            // (der laufende noch einmal: von vorn, dafür muss nichts neu starten)
+            return if s.stelle == n { self.spotify.send(SpotifyCmd::Seek(0)) } else { self.ab_titel(n) };
+        }
         let alle = &self.titel.alle;
+        if self.soloist_haengt_nach()
+            && let Some(dort) = alle.get(n).and_then(|name| self.now.tracks.iter().position(|t| t == name))
+        {
+            return self.spotify.send(SpotifyCmd::Track(dort as u32));
+        }
         if !self.titel.gemischt || alle.is_empty() || (self.shuffle && n < self.now.tracks.len()) {
             return self.spotify.send(SpotifyCmd::Track(n as u32));
         }
@@ -1247,6 +1252,12 @@ impl App {
             return (Vec::new(), index);
         }
         let alle = &self.titel.alle;
+        if let Some(s) = &self.titel.sortiert {
+            return (alle.clone(), s.stelle);
+        }
+        if self.soloist_haengt_nach() {
+            return (alle.clone(), alle.iter().position(|t| *t == self.now.title).unwrap_or(index));
+        }
         if self.titel.gemischt && !self.shuffle && !alle.is_empty() {
             // „Zufall“ ist wieder aus: das Album in seiner Reihenfolge
             return (alle.clone(), alle.iter().position(|t| *t == self.now.title).unwrap_or(index));
@@ -1307,11 +1318,11 @@ impl App {
             }
             Control::Next | Control::Previous if !spotify_list => Err("Next and previous only work with Spotify albums and playlists".into()),
             Control::Next => {
-                self.spotify.send(SpotifyCmd::Next);
+                self.blaettern(true);
                 Ok(())
             }
             Control::Previous => {
-                self.spotify.send(SpotifyCmd::Prev);
+                self.blaettern(false);
                 Ok(())
             }
             Control::Volume(v) => {
@@ -1575,6 +1586,10 @@ impl App {
     fn titel_holen(&mut self, uri: &str, gemischt: bool) {
         use crate::titel::{self, Titel};
         self.titel = Titel { uri: uri.to_string(), gemischt, ..Titel::default() };
+        self.umzug.danach = None;
+        if let Some(id) = titel::playlist_id(uri) {
+            return self.playlist_holen(uri, id);
+        }
         let Some(id) = titel::album_id(uri).map(str::to_string) else { return };
         if let Some(alle) = titel::gemerkt(&self.config.cache_dir, &id) {
             self.titel.alle = alle;
@@ -1783,6 +1798,9 @@ impl App {
             }
             EngineEvent::Now(kind, now) => {
                 if self.current.as_ref().is_some_and(|c| c.engine == kind) {
+                    if self.nach_sortieren(&now) {
+                        return;
+                    }
                     let was_playing = self.now.status == Status::Playing;
                     let track_changed = self.now.track_index != now.track_index;
                     let next_track = self.now.track_index.is_some() && now.track_index.is_some() && track_changed;
@@ -1904,10 +1922,13 @@ impl App {
             Internal::AlbumsLoaded { item, result } => self.albums_loaded(&item, result),
             Internal::TitelGeladen { uri, alle } => {
                 if self.titel.uri == uri {
+                    self.titel.unklar = alle.is_empty() && !self.config.simulate;
                     (self.titel.laedt, self.titel.alle) = (false, alle);
                     self.push_now();
                 }
             }
+            Internal::PlaylistGeladen { uri, playlist } => self.playlist_geladen(&uri, playlist),
+            Internal::Umsortiert(r) => self.umsortiert(r),
             Internal::CoverUrl { item, url } => {
                 self.item_covers.insert(item, url);
                 self.push_home(false);
@@ -1950,9 +1971,24 @@ impl App {
                 _ => None,
             })
             .collect();
-        let (http, cache) = (self.http.clone(), self.config.cache_dir.clone());
+        let playlists: Vec<String> = self
+            .media
+            .items
+            .iter()
+            .filter_map(|i| match &i.source {
+                Source::Spotify { uri } => crate::titel::playlist_id(uri).map(str::to_string),
+                _ => None,
+            })
+            .collect();
+        let (http, cache, suche) = (self.http.clone(), self.config.cache_dir.clone(), self.suche.clone());
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(120)).await;
+            for id in playlists {
+                if crate::titel::playlist_gemerkt(&cache, &id).is_none() {
+                    suche.playlist_titel(&id, None).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
             crate::titel::vorrat(&http, &cache, ids).await;
         });
     }
@@ -2006,6 +2042,9 @@ impl App {
         // (Soloist kennt anfangs nur die nächsten Titel: Ist die ganze Liste des Albums da, zählt sie)
         let anzahl = self.now.tracks.len().max(self.titel.alle.len());
         let liste = self.current.as_ref().is_some_and(|c| c.list);
+        if let Some(s) = self.titel.sortiert.as_ref().filter(|_| liste) {
+            return s.stelle + 1 == self.titel.alle.len();
+        }
         !liste || !self.titel.laedt && self.now.track_index.is_some_and(|i| i as usize + 1 == anzahl)
     }
 
@@ -2030,7 +2069,7 @@ impl App {
         // (bei Zufall gibt es keine Stelle, an der es weitergeht)
         let mixed = self.shuffle && c.engine == EngineKind::Spotify;
         let resume = Resume {
-            track: if mixed { 0 } else { self.now.track_index.unwrap_or(0) },
+            track: if mixed { 0 } else { self.titel.sortiert.as_ref().filter(|_| c.list).map_or(self.now.track_index.unwrap_or(0), |s| s.stelle as u32) },
             episode: episode.as_ref().map(|e| e.id.clone()),
             episode_title: episode.as_ref().map(|e| e.title.clone()).unwrap_or_default(),
             episode_url: episode.as_ref().map(|e| e.url.clone()).unwrap_or_default(),

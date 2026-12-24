@@ -1321,7 +1321,7 @@ async fn bt_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<BtBody>) -
         Ok(()) => Json(bt_json(&web.bt.status().await)).into_response(),
         Err(e) => {
             log::warn!("Bluetooth (Eltern-App): {e:#}");
-            bad(if b.action == "pair" { "Koppeln hat nicht geklappt. Ist das Gerät im Kopplungsmodus?" } else { "Das hat nicht geklappt." })
+            bad(if b.action == "pair" { "Koppeln hat nicht geklappt. Blinkt der Kopfhörer?" } else { "Das hat nicht geklappt." })
         }
     }
 }
