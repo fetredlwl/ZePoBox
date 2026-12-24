@@ -475,7 +475,16 @@ struct PendingResume {
     position_ms: u64,
     restore_volume: u8,
     started_ms: u64,
+    /// Nummer des Titels, zu dem es geht
+    ziel: u32,
+    /// Kein Titelwechsel gekommen: nach der Warteschlange gefragt, und wie oft schon
+    gefragt: bool,
+    fragen: u8,
 }
+
+/// Spielt Soloist so lange, ohne den Titelwechsel zu melden, fragt die Box beim Weiterhören nach, wo er ist
+const WEITER_FRAGEN_MS: u64 = 3_000;
+const WEITER_FRAGEN: u8 = 3;
 
 /// Titel aus der Liste angetippt, das Album ist schon geladen: von hier aus in einem Zug dorthin springen, stumm bis
 /// zum Ziel. Ob es angekommen ist, sagt die Warteschlange.
@@ -876,6 +885,9 @@ impl Session {
                         position_ms,
                         restore_volume: restore,
                         started_ms: now_ms(),
+                        ziel: if is_list { track } else { 0 },
+                        gefragt: false,
+                        fragen: 0,
                     });
                     out.push(cmd_with("set_volume", "volume", json!(0)));
                 } else {
@@ -964,6 +976,7 @@ impl Session {
             }
             _ => vec![],
         };
+        out.extend(self.weiter_tick());
         out.extend(self.sprung_tick());
         out.extend(self.liste_tick());
         // Selbstheilung: „play“ ohne Antwort → einmal wiederholen, dann Soloist neu starten
@@ -1103,6 +1116,9 @@ impl Session {
                 if trusted {
                     out.extend(self.sprung_pruefen(done as u32));
                 }
+                if requested {
+                    out.extend(self.weiter_pruefen(done as u32));
+                }
                 if changed {
                     self.emit();
                 }
@@ -1126,6 +1142,7 @@ impl Session {
 
     fn advance_resume(&mut self) -> Vec<Value> {
         let Some(r) = self.resume.as_mut() else { return vec![] };
+        r.gefragt = false;
         if r.skips_left > 0 {
             r.skips_left -= 1;
             r.started_ms = now_ms();
@@ -1139,6 +1156,26 @@ impl Session {
         }
         out.push(cmd_with("set_volume", "volume", json!(r.restore_volume)));
         out
+    }
+
+    /// Dasselbe Album gleich noch einmal angetippt: Soloist hat den Titel noch geladen und meldet dann manchmal keinen
+    /// Titelwechsel. Statt 15 s stumm darauf zu warten, nachfragen, bei welchem Titel er ist (Diagnose vom 24.12.2026)
+    fn weiter_tick(&mut self) -> Vec<Value> {
+        let spielt = self.now.status == Status::Playing;
+        let Some(r) = self.resume.as_mut() else { return vec![] };
+        if !spielt || r.gefragt || r.fragen >= WEITER_FRAGEN || now_ms().saturating_sub(r.started_ms) < WEITER_FRAGEN_MS {
+            return vec![];
+        }
+        (r.gefragt, r.fragen) = (true, r.fragen + 1);
+        self.queue_requested = true;
+        vec![cmd_with("get_queue", "limit", json!(0))]
+    }
+
+    /// Die Antwort darauf: von diesem Titel aus weiter vorspulen, oder es ist schon der richtige
+    fn weiter_pruefen(&mut self, bei: u32) -> Vec<Value> {
+        let Some(r) = self.resume.as_mut().filter(|r| r.gefragt && bei <= r.ziel) else { return vec![] };
+        r.skips_left = r.ziel - bei;
+        self.advance_resume()
     }
 
     fn set_item(&mut self, item: &Value) {
@@ -1370,6 +1407,41 @@ mod tests {
     }
 
     /// Runde 1 auf der Box: Nach Sprüngen stand das Album nicht mehr in seiner Reihenfolge da
+    #[test]
+    fn weiterhoeren_ohne_titelwechsel_haengt_nicht() {
+        let spielt = r#"{"type":"playback_changed","status":"playing"}"#;
+        let weiter = |track| SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track, position_ms: 42_000, shuffle: false };
+        let warten = |s: &mut Session| s.resume.as_mut().unwrap().started_ms -= WEITER_FRAGEN_MS;
+        // Derselbe Titel ist noch geladen: „spielt“, aber kein track_changed
+        let (mut s, _rx) = album(0);
+        s.on_command(weiter(0));
+        s.on_message(spielt);
+        assert!(!names(&s.on_tick()).contains(&"get_queue".into()), "nicht sofort");
+        warten(&mut s);
+        assert_eq!(names(&s.on_tick()), ["get_queue"]);
+        assert_eq!(names(&s.on_message(&schlange(0, 6))), ["seek", "set_volume"]);
+        assert!(s.resume.is_none());
+
+        // Weiterhören bei Titel 2: der erste Wechsel blieb aus, die übrigen kommen
+        let (mut s, _rx) = album(0);
+        s.on_command(weiter(2));
+        s.on_message(spielt);
+        warten(&mut s);
+        s.on_tick();
+        assert_eq!(names(&s.on_message(&schlange(0, 6))), ["skip_next"]);
+        let wechsel = r#"{"type":"track_changed"}"#;
+        assert_eq!(names(&s.on_message(wechsel)), ["skip_next", "get_queue"]);
+        // (die Warteschlange, die jeder Wechsel mitbringt, zählt nicht als Antwort)
+        assert!(s.on_message(&schlange(1, 6)).is_empty());
+        assert_eq!(names(&s.on_message(wechsel)), ["seek", "set_volume", "get_queue"]);
+
+        // Noch nicht am Spielen: nicht dazwischenfunken
+        let (mut s, _rx) = album(0);
+        s.on_command(weiter(0));
+        warten(&mut s);
+        assert!(!names(&s.on_tick()).contains(&"get_queue".into()));
+    }
+
     #[test]
     fn titelliste_waechst_nach_dem_start() {
         let (mut s, _rx) = album(0);
