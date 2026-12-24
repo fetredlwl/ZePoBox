@@ -104,7 +104,7 @@ pub fn wlan_ergebnis(fehler: &str) -> WlanErgebnis {
         WlanErgebnis::KeinEmpfaenger
     } else if t.contains(&crate::net::BLOCKED.to_lowercase()) {
         WlanErgebnis::Gesperrt
-    } else if hat(&["timeout", "timed out", "expired", "too long", "elapsed"]) {
+    } else if hat(&["timeout", "timed out", "expired", "too long", "elapsed", "antwortet nicht"]) {
         WlanErgebnis::Zeit
     } else {
         WlanErgebnis::Sonstiges

@@ -8,6 +8,8 @@ use super::ereignis::{Befund, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, 
 
 /// Ein Stopp innerhalb dieser Zeit nach einer Bedienung oder einem bekannten Grund ist erwartet
 const ERWARTET_MS: u64 = 5_000;
+/// So lange darf Spotify nach einem Neustart abgemeldet sein, bis es ein Befund ist
+const ABGEMELDET_MS: u64 = 20_000;
 /// So lange wartet die Regel auf einen nachträglich gemeldeten Grund
 const STOPP_PRUEFEN_MS: u64 = 3_000;
 /// Wiedergabe angefordert, aber nach so langer Zeit läuft nichts
@@ -59,6 +61,8 @@ pub struct Beobachter {
     bedient: Option<(u64, Grund)>,
     stopp_kandidat: Option<(u64, Quelle)>,
     ws_kandidat: Option<u64>,
+    /// Seit wann Spotify abgemeldet ist (noch nicht gemeldet)
+    abgemeldet: Option<u64>,
     stumm_seit: Option<u64>,
     stumm_gemeldet: bool,
     /// Soloist: läuft seit, WebSocket-Adresse schon da
@@ -140,10 +144,12 @@ impl Beobachter {
             Ereignis::SoloistAnmeldung { angemeldet } => {
                 if *angemeldet {
                     self.war_angemeldet = true;
+                    self.abgemeldet = None;
                     self.heilung_geklappt(&mut r, t, |b| matches!(b, Befund::SpotifyAbsturz | Befund::SpotifyWsAbbruch | Befund::SpotifyHaengt));
                 } else if self.war_angemeldet {
+                    // (nach jedem Neustart meldet sich Soloist erst als „nicht angemeldet“ und gleich darauf doch)
                     self.war_angemeldet = false;
-                    self.melde(&mut r, Befund::SpotifyNichtAngemeldet, None, t, z);
+                    self.abgemeldet = Some(t);
                 }
             }
             Ereignis::SoloistAnderesGeraet => self.bedient = Some((t, Grund::AnderesGeraet)),
@@ -277,6 +283,12 @@ impl Beobachter {
             self.ws_kandidat = None;
             self.melde(&mut r, Befund::SpotifyWsAbbruch, self.laeuft.map(|(_, q)| q).filter(|q| q.spotify()), t0, z);
             self.heile(&mut r, t0, Befund::SpotifyWsAbbruch, Massnahme::Neuverbinden);
+        }
+        if let Some(t0) = self.abgemeldet
+            && t.saturating_sub(t0) >= ABGEMELDET_MS
+        {
+            self.abgemeldet = None;
+            self.melde(&mut r, Befund::SpotifyNichtAngemeldet, None, t0, z);
         }
         // Läuft, aber das Tongerät ist still
         match (self.laeuft, z.ton.laeuft) {
@@ -514,6 +526,21 @@ mod tests {
         // Neustart klappt
         let r = b.ereignis(910_000, &Ereignis::SoloistAnmeldung { angemeldet: true }, &z);
         assert!(matches!(r.ereignisse[0], Ereignis::HeilungErgebnis { geholfen: true, .. }));
+    }
+
+    #[test]
+    fn kurz_abgemeldet_nach_neustart_ist_kein_befund() {
+        let mut b = Beobachter::default();
+        let z = z();
+        let an = |angemeldet| Ereignis::SoloistAnmeldung { angemeldet };
+        b.ereignis(0, &an(true), &z);
+        assert!(b.ereignis(10_000, &an(false), &z).befunde.is_empty());
+        b.ereignis(10_600, &an(true), &z);
+        assert!(b.tick(60_000, &z).befunde.is_empty(), "gleich wieder da");
+        b.ereignis(70_000, &an(false), &z);
+        assert!(b.tick(75_000, &z).befunde.is_empty());
+        assert_eq!(befunde(&b.tick(70_000 + ABGEMELDET_MS, &z)), [Befund::SpotifyNichtAngemeldet], "wirklich abgemeldet");
+        assert!(b.tick(200_000, &z).befunde.is_empty(), "nur einmal");
     }
 
     #[test]

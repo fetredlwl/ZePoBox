@@ -220,6 +220,14 @@ pub fn connect_error_text(error: &str, ssid: &str, secured: bool) -> String {
     format!("Mit „{ssid}“ hat es nicht geklappt.\nStimmt das Passwort?")
 }
 
+/// Scheiterte das Verbinden daran, dass das gespeicherte WLAN zu einem anderen Empfänger gehört? (Bei falschem Passwort,
+/// zu schwachem Empfang oder Zeitüberschreitung brächte ein zweiter Versuch nur Wartezeit)
+fn anderer_empfaenger(fehler: &str) -> bool {
+    use crate::diagnose::ereignis::WlanErgebnis as W;
+    let t = fehler.to_lowercase();
+    t.contains("compatible") || t.contains("mismatching") || matches!(crate::diagnose::geraet::wlan_ergebnis(fehler), W::KeinEmpfaenger | W::Sonstiges)
+}
+
 /// Steckt der Netzwerk-Empfänger am USB?
 fn is_usb(device: &str) -> bool {
     std::fs::read_link(format!("/sys/class/net/{device}/device/subsystem"))
@@ -671,7 +679,15 @@ impl Net {
                     run(&["connection", "modify", "id", name, "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password], Duration::from_secs(10))
                         .await?;
                 }
-                run(&["--wait", "40", "connection", "up", "id", name, "ifname", &dev], Duration::from_secs(45)).await?;
+                if let Err(e) = run(&["--wait", "40", "connection", "up", "id", name, "ifname", &dev], Duration::from_secs(45)).await {
+                    if !anderer_empfaenger(&format!("{e:#}")) {
+                        return Err(e);
+                    }
+                    // Zwei Empfänger (eingebaut und USB-Stick): Das gespeicherte WLAN kann an den anderen gebunden sein.
+                    // Dann sofort ohne Vorgabe, NetworkManager nimmt den passenden
+                    log::warn!("WLAN: das gespeicherte Netz gehört nicht zu {dev}, der passende Empfänger übernimmt");
+                    run(&["--wait", "40", "connection", "up", "id", name], Duration::from_secs(45)).await?;
+                }
             }
             None => {
                 let mut args = vec!["--wait", "40", "device", "wifi", "connect", ssid];
@@ -844,6 +860,15 @@ mod tests {
         assert_eq!((c.as_str(), ip.as_str(), gw.as_str()), ("Haus", "192.168.1.5", "192.168.1.1"));
         let (c, ip, _) = parse_device("GENERAL.CONNECTION:--\nIP4.GATEWAY:--\n");
         assert!(c.is_empty() && ip.is_empty());
+    }
+
+    #[test]
+    fn gespeichertes_wlan_am_anderen_empfaenger() {
+        assert!(anderer_empfaenger("nmcli --wait: Error: Connection activation failed: device 'wlan0' not compatible with connection 'Haus'"));
+        assert!(anderer_empfaenger("Error: No suitable device found for this connection (device wlan0 not available because profile is not compatible with device (mismatching interface name))."));
+        assert!(!anderer_empfaenger("Error: Connection activation failed: Secrets were required, but not provided."));
+        assert!(!anderer_empfaenger("Error: Timeout expired (40 seconds)"));
+        assert!(!anderer_empfaenger("nmcli antwortet nicht"));
     }
 
     #[test]
