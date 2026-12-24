@@ -53,6 +53,14 @@ page.on('response', (r) => {
 const text = async (sel = '#content') => (await page.locator(sel).innerText({ timeout: 5000 }).catch(() => '')) || ''
 const warte = (ms) => page.waitForTimeout(ms)
 const toasts = async () => (await page.locator('.toast').allInnerTexts()).join(' | ')
+// (auf die Meldung warten statt eine feste Zeit: Der Rechner bei GitHub ist manchmal langsam)
+const meldung = async (wort) => {
+  for (let i = 0; i < 80; i++) {
+    if ((await toasts()).includes(wort)) return true
+    await warte(100)
+  }
+  return false
+}
 
 try {
   // --- 1. Ohne Anmeldung: nur die Anmeldeseite
@@ -275,13 +283,13 @@ try {
   await warte(1200)
   await page.click('#q-bonus')
   await warte(800)
-  pruefe((await toasts()).includes('15 Minuten'), 'Start: +15 min')
+  pruefe((await meldung('15 Minuten')), 'Start: +15 min')
   await tageslimit(false)
   await page.click('#q-say')
   await page.fill('#say-text', 'Abendessen ist fertig')
   await page.click('#say-go')
   await warte(800)
-  pruefe((await toasts()).includes('sagt es gleich'), 'Start: Durchsage')
+  pruefe((await meldung('sagt es gleich')), 'Start: Durchsage')
 
   // Weitere Einstellungen: Ansicht, Texte, Podcasts, Lautstärke, Bluetooth
   const oeffne = async (id) => {
@@ -336,7 +344,7 @@ try {
   pruefe(e.speech.rest && e.speech.rest_minutes === 10 && e.speech.templates.includes('Oma ist da!'), 'Sprachausgabe: Restzeit und Vorlage gespeichert')
   await page.click('#sp-try-go')
   await warte(500)
-  pruefe((await toasts()).includes('Die Box spricht'), 'Sprachausgabe: Probe')
+  pruefe((await meldung('Die Box spricht')), 'Sprachausgabe: Probe')
 
   // Eintrag: eigenes Cover vom Handy, Reihenfolge, Auswahl der Folgen
   await oeffne('bibliothek')
@@ -569,7 +577,7 @@ try {
   await warte(900)
   await page.click('#re-spotify')
   await warte(600)
-  pruefe((await toasts()).includes('Spotify startet neu'), 'Spotify neu starten')
+  pruefe((await meldung('Spotify startet neu')), 'Spotify neu starten')
   await page.evaluate(() => (location.hash = '#/updates'))
   await page.waitForSelector('#sys-go', { timeout: 20000 })
   await page.click('#sys-go')
@@ -681,7 +689,7 @@ try {
   await page.fill('#box-host', 'Küche 1')
   await page.click('#host-save')
   await warte(200)
-  pruefe((await toasts()).includes('a–z') && (await page.locator('#c-yes').count()) === 0, 'Adresse der Box: Umlaut und Leerzeichen abgewiesen')
+  pruefe((await meldung('a–z')) && (await page.locator('#c-yes').count()) === 0, 'Adresse der Box: Umlaut und Leerzeichen abgewiesen')
   await page.fill('#box-host', 'Zweite-Box.local')
   await page.click('#host-save')
   await page.click('#c-yes')
@@ -758,7 +766,7 @@ try {
   await page.click('#w-restart')
   await page.click('#c-yes')
   await warte(700)
-  pruefe((await toasts()).includes('startet neu'), 'WLAN neu starten')
+  pruefe((await meldung('startet neu')), 'WLAN neu starten')
 
   // Handbuch: suchen und ein Kapitel öffnen
   await oeffne('handbuch')
