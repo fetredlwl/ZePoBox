@@ -68,7 +68,7 @@ if ($Einrichten) {
 
 function Start-Auswertung([string]$Ordner, [string]$Bericht) {
   if (-not (Test-Path $Schluessel)) { throw "Privater Schlüssel nicht gefunden: $Schluessel" }
-  $argumente = @('run', '--release', '--quiet', '--', '--diagnose-auswerten', $Ordner, '--schluessel', $Schluessel, '--ausgabe', $Bericht)
+  $argumente = @('run', '--profile', 'werkzeug', '--quiet', '--', '--diagnose-auswerten', $Ordner, '--schluessel', $Schluessel, '--ausgabe', $Bericht)
   Push-Location $projekt
   try {
     if (Test-Path $passwortDatei) {
