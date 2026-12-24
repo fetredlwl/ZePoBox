@@ -251,13 +251,37 @@ pub async fn get_logs(State(web): Ctx, headers: HeaderMap, axum::extract::Query(
     let out = tokio::process::Command::new("journalctl").args(args).args(["-n", lines, "--no-pager", "-o", "short-iso"]).output().await;
     let text = match out {
         // (erst schwärzen, dann suchen: sonst verriete die Suche, ob es eine Adresse gibt)
-        Ok(o) => filter_lines(&schwaerzen(&String::from_utf8_lossy(&o.stdout)), &needle, 300),
+        Ok(o) => {
+            let roh = schwaerzen(&String::from_utf8_lossy(&o.stdout));
+            filter_lines(&if q.dienst == "ton" { ton_klartext(&roh) } else { roh }, &needle, 300)
+        }
         Err(_) => "Kein Protokoll (journalctl fehlt).".into(),
     };
     // (der Zustand steht unten: Dort öffnet die Seite das Protokoll)
     let text = if q.dienst == "ton" && needle.is_empty() { format!("{text}\n\n{}", schwaerzen(&ton_zustand().await)) } else { text };
     let debug = if log::max_level() >= log::LevelFilter::Debug { "1" } else { "0" };
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::HeaderName::from_static("x-ausfuehrlich"), debug)], text).into_response()
+}
+
+/// Protokoll des Tons: was dort „Fehler“ heißt, aber keiner ist.
+/// Geht ein Kopfhörer aus oder außer Reichweite, schreiben PipeWire und WirePlumber vier Fehlerzeilen (16 und 24 sind
+/// SPA_IO_HUP: die Gegenseite hat aufgelegt); daraus wird eine verständliche. UPower (Akkustand eines Laptops, den
+/// PipeWire dem Kopfhörer weitergäbe) gibt es auf der Box nicht, und abschalten lässt sich die Frage danach nicht.
+fn ton_klartext(text: &str) -> String {
+    let aufgelegt = |z: &str| z.contains("spa.bluez5.sink.media: ") && (z.ends_with(": error 16") || z.ends_with(": error 24"));
+    let folge = |z: &str| z.contains("pw.node: (bluez_output.") && z.contains("running -> error");
+    let mut out = String::new();
+    for z in text.lines() {
+        if aufgelegt(z) || folge(z) || z.contains("Failed to get percentage from UPower") {
+            continue;
+        }
+        match z.split_once("spa.bluez5: Failure in Bluetooth audio transport") {
+            Some((davor, _)) => out.push_str(&format!("{davor}Bluetooth: Die Verbindung zum Kopfhörer ist abgerissen (ausgeschaltet oder zu weit weg?)")),
+            None => out.push_str(z),
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// Wohin der Ton gerade geht und ob das Tongerät läuft (hängt der Ausgang, melden PipeWire und Kernel oft nichts)
@@ -483,5 +507,30 @@ mod tests {
         sweep_covers(&dir, &MediaList::default());
         assert_eq!(own_files(&dir).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn protokoll_des_tons_verstaendlich() {
+        let text = "12:00 zepobox wireplumber[9]: spa.bluez5.sink.media: 0x5578d508d8: error 24\n\
+            12:00 zepobox wireplumber[9]: pw.node: (bluez_output.xx:xx.1-77) running -> error (Received error event)\n\
+            12:00 zepobox wireplumber[9]: spa.bluez5: Failure in Bluetooth audio transport /org/bluez/hci0/dev_xx/fd6\n\
+            12:01 zepobox wireplumber[9]: default: Failed to get percentage from UPower: org.freedesktop.DBus.Error.NameHasNoOwner\n\
+            12:02 zepobox pipewire[8]: spa.alsa: hw:0: Broken pipe\n\
+            12:03 zepobox wireplumber[9]: spa.bluez5.sink.media: 0x1: error 8\n";
+        let neu = ton_klartext(text);
+        let zeilen: Vec<&str> = neu.lines().collect();
+        assert_eq!(zeilen.len(), 3, "{neu}");
+        assert!(zeilen[0].starts_with("12:00 zepobox wireplumber[9]: Bluetooth: Die Verbindung zum Kopfhörer ist abgerissen"));
+        // (echte Fehler bleiben, wie sie sind)
+        assert!(zeilen[1].ends_with("Broken pipe") && zeilen[2].ends_with("error 8"));
+    }
+
+    /// WirePlumber sucht auf der Box keine Kameras und keine Rechte-Abfrage
+    #[test]
+    fn ton_ohne_desktop_teile() {
+        let skript = include_str!("../../packaging/install.sh");
+        for teil in ["monitor.v4l2", "monitor.libcamera", "support.portal-permissionstore", "script.client.access-portal"] {
+            assert!(skript.contains(&format!("    {teil} = disabled")), "{teil}");
+        }
     }
 }

@@ -66,6 +66,7 @@ Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf de
 
 | Datum | Neu in der ZePoBox | Geprüft durch |
 |---|---|---|
+| 24.12.2026 | Protokoll des Tons: Die Box sucht nicht mehr nach Kameras und Desktop-Rechten (sechs Fehler je Start); geht ein Kopfhörer aus, steht dort ein verständlicher Satz statt vier Fehlerzeilen | Test: ton_ohne_desktop_teile, protokoll_des_tons_verstaendlich |
 | 24.12.2026 | Protokoll ohne die Fehler „RTKit …“ (sechs je Aufruf, tausende am Tag): PipeWire darf den Ton jetzt selbst in Echtzeit laufen lassen und fragt nicht mehr nach einem Dienst, den es auf der Box nicht gibt. Die Box ruft das Ton-System viel seltener auf, solange nichts spielt | Test: ton_darf_echtzeit |
 | 24.12.2026 | Lautstärke über Bluetooth: Nur noch die Box regelt, nicht zugleich der Kopfhörer; der Ausgang folgt immer der Anzeige (auch wenn er heimlich leiser war); schnelles Tippen zählt sofort; nach einem kurzen Abriss gleich laut wie davor; ohne Kopfhörer ist der Lautsprecher wieder so laut wie vorher; Spotify bleibt nach Ansagen nicht mehr leise | Test: ausgang_folgt_der_box, kopfhoerer_nach_abriss_gleich_laut, kopfhoerer_startet_mit_der_lautstaerke_beim_einschalten, nach_ansagen_wieder_volle_lautstaerke, stumm_nach_abriss_wird_wieder_laut |
 | 24.12.2026 | Vorgelesene Namen und Hinweise kommen nicht mehr verspätet: Ein neuer Name löst den vorigen ab, eine andere Seite beendet ihn, was zu spät käme, entfällt | Test: verspaetete_ansagen_entfallen |

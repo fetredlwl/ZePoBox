@@ -124,6 +124,12 @@ cat > "${WP_CONF}" <<'EOF'
 wireplumber.profiles = {
   main = {
     monitor.bluez.seat-monitoring = disabled
+    # Nur für Desktop-PCs: Kameras und die Rechte-Abfrage. Auf der Box fehlen die Gegenstücke, WirePlumber suchte sie
+    # bei jedem Start vergeblich und schrieb sechs Fehler ins Protokoll (24.12.2026)
+    monitor.v4l2 = disabled
+    monitor.libcamera = disabled
+    support.portal-permissionstore = disabled
+    script.client.access-portal = disabled
   }
 }
 # Die Lautstärke regelt nur die Box. Sonst regelt sie der Kopfhörer („absolute Lautstärke“), und je nach Gerät tat
