@@ -242,9 +242,9 @@ async fn download(http: &reqwest::Client, target: &Path) -> anyhow::Result<()> {
     let work = dir.join("laden");
     let _ = tokio::fs::remove_dir_all(&work).await;
     tokio::fs::create_dir_all(&work).await?;
-    let bytes = http.get(&url).timeout(Duration::from_secs(300)).send().await?.error_for_status()?.bytes().await?;
+    let res = http.get(&url).timeout(Duration::from_secs(300)).send().await?.error_for_status()?;
     let archive = work.join("soloist.tar.gz");
-    tokio::fs::write(&archive, &bytes).await?;
+    in_datei(res, &archive).await?;
     let status = Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&work).status().await?;
     anyhow::ensure!(status.success(), "tar: {status}");
     let found = find_file(&work, "soloist").ok_or_else(|| anyhow::anyhow!("im Archiv ist keine Datei soloist"))?;
@@ -257,6 +257,22 @@ async fn download(http: &reqwest::Client, target: &Path) -> anyhow::Result<()> {
     }
     tokio::fs::rename(&tmp, target).await?;
     let _ = tokio::fs::remove_dir_all(&work).await;
+    Ok(())
+}
+
+/// Antwort Stück für Stück auf die Karte schreiben, statt das ganze Archiv im Speicher zu halten
+async fn in_datei(mut res: reqwest::Response, ziel: &Path) -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let gross = res.content_length();
+    let mut datei = tokio::fs::File::create(ziel).await?;
+    let mut da = 0u64;
+    while let Some(stueck) = res.chunk().await? {
+        da += stueck.len() as u64;
+        datei.write_all(&stueck).await?;
+    }
+    anyhow::ensure!(gross.is_none_or(|n| n == da), "unvollständig ({da} von {} Bytes)", gross.unwrap_or(0));
+    datei.flush().await?;
+    datei.sync_all().await?;
     Ok(())
 }
 
@@ -1371,6 +1387,32 @@ fn best_cover(covers: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Das Archiv landet Stück für Stück ganz auf der Karte; reißt die Verbindung ab, ist das ein Fehler
+    #[tokio::test]
+    async fn archiv_direkt_auf_die_karte() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let inhalt: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
+        let ziel = std::env::temp_dir().join(format!("zepobox-soloist-{}", std::process::id()));
+        for ganz in [true, false] {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let adresse = format!("http://{}/", l.local_addr().unwrap());
+            let daten = inhalt.clone();
+            tokio::spawn(async move {
+                let (mut s, _) = l.accept().await.unwrap();
+                let _ = s.read(&mut [0; 2048]).await;
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", daten.len()).as_bytes()).await;
+                let _ = s.write_all(if ganz { &daten } else { &daten[..100_000] }).await;
+                let _ = s.shutdown().await;
+            });
+            let res = crate::episodes::http_client().get(adresse).send().await.unwrap();
+            assert_eq!(in_datei(res, &ziel).await.is_ok(), ganz);
+            if ganz {
+                assert!(std::fs::read(&ziel).unwrap() == inhalt);
+            }
+        }
+        let _ = std::fs::remove_file(ziel);
+    }
 
     fn session() -> (Session, UnboundedReceiver<EngineEvent>) {
         let (tx, rx) = unbounded_channel();

@@ -8497,6 +8497,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
+ "libc",
  "log",
  "png",
  "qrcodegen",

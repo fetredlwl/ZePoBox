@@ -32,6 +32,39 @@ pub fn spawn(_socket: std::path::PathBuf, events: Events) -> MpvHandle {
     crate::sim::spawn_mpv(events)
 }
 
+/// Die eingebauten Lua-Skripte (Bedienleiste, Statistik, Konsole …) braucht eine Box ohne mpv-Fenster nicht; jedes
+/// hielte eine eigene Lua-Umgebung im Speicher. Namen aus mpv 0.40 (Debian Trixie).
+const OHNE_SKRIPTE: [&str; 7] = ["--osc=no", "--ytdl=no", "--load-stats-overlay=no", "--load-console=no", "--load-select=no", "--load-positioning=no", "--load-commands=no"];
+
+/// Womit mpv startet. Eine andere Fassung kennt vielleicht nicht jede dieser Einstellungen, und eine unbekannte
+/// beendet mpv sofort. Dann startet die Box es ohne sie: Podcasts gehen vor Speicher.
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+struct Start {
+    ohne_skripte: bool,
+}
+
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+impl Start {
+    fn neu() -> Start {
+        Start { ohne_skripte: true }
+    }
+
+    fn einstellungen(&self) -> Vec<&'static str> {
+        let mut alle = vec!["--idle=yes", "--no-video", "--no-terminal", "--audio-display=no", "--volume=100", "--cache=yes", "--demuxer-max-bytes=8MiB", "--demuxer-max-back-bytes=2MiB"];
+        if self.ohne_skripte {
+            alle.extend(OHNE_SKRIPTE);
+        }
+        alle
+    }
+
+    /// mpv endete, bevor es bereit war: ab jetzt ohne die Zusätze (gemerkt, bis die Box neu startet)
+    fn endete_gleich(&mut self) {
+        if std::mem::take(&mut self.ohne_skripte) {
+            log::warn!("mpv endete gleich: nächster Versuch mit seinen eingebauten Skripten");
+        }
+    }
+}
+
 /// Was nach dem Ende eines Streams (`end-file`, Grund `eof`) zu tun ist. Ein abgerissener Stream meldet sich bei mpv
 /// genauso wie ein echtes Ende; wie die MuPiBox (`reconnectEpisode`) wird deshalb neu verbunden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,8 +341,9 @@ mod real {
         let mut af = "";
         // Lief gerade etwas? (stirbt mpv, muss die Box „angehalten“ zeigen, sonst steht sie für immer auf „spielt“)
         let mut lief = false;
+        let mut start = super::Start::neu();
         loop {
-            if let Err(e) = run_once(&socket, &events, &mut rx, &mut af, &mut lief).await {
+            if let Err(e) = run_once(&socket, &events, &mut rx, &mut af, &mut lief, &mut start).await {
                 log::warn!("mpv: {e:#}");
                 let _ = events.send(EngineEvent::Now(EngineKind::Mpv, NowPlaying::default()));
                 if std::mem::take(&mut lief) {
@@ -329,14 +363,14 @@ mod real {
         rx: &mut UnboundedReceiver<MpvCmd>,
         af: &mut &'static str,
         lief: &mut bool,
+        start: &mut super::Start,
     ) -> anyhow::Result<()> {
         if let Some(dir) = socket.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let _ = std::fs::remove_file(socket);
         let mut child = Command::new("mpv")
-            .args(["--idle=yes", "--no-video", "--no-terminal", "--audio-display=no", "--volume=100"])
-            .args(["--cache=yes", "--demuxer-max-bytes=8MiB", "--demuxer-max-back-bytes=2MiB"])
+            .args(start.einstellungen())
             .arg(format!("--input-ipc-server={}", socket.display()))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -349,6 +383,7 @@ mod real {
         for _ in 0..50 {
             if let Some(status) = child.try_wait()? {
                 beendet(status);
+                start.endete_gleich();
                 anyhow::bail!("mpv endete gleich ({status})");
             }
             if let Ok(s) = UnixStream::connect(socket).await {
@@ -378,8 +413,20 @@ mod real {
 
 #[cfg(test)]
 mod tests {
-    use super::{NachEof, nach_eof, versuche_zurueck};
+    use super::{NachEof, OHNE_SKRIPTE, Start, nach_eof, versuche_zurueck};
     use std::time::Duration;
+
+    /// Kennt mpv eine Einstellung nicht, startet es beim nächsten Mal ohne die Zusätze, und dabei bleibt es
+    #[test]
+    fn mpv_startet_notfalls_ohne_die_zusaetze() {
+        let mut start = Start::neu();
+        assert!(OHNE_SKRIPTE.iter().all(|o| start.einstellungen().contains(o)));
+        for _ in 0..2 {
+            start.endete_gleich();
+            assert!(!start.einstellungen().iter().any(|e| OHNE_SKRIPTE.contains(e)));
+            assert!(start.einstellungen().contains(&"--idle=yes"));
+        }
+    }
 
     /// Ein erfundenes mpv am anderen Ende der Verbindung; die Unterhaltung ist die echte (`sitzung`). Die Uhr steht
     /// im Test (start_paused) und springt, sobald alle warten: 60 s stabiler Lauf kosten keine echte Zeit.

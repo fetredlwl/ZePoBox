@@ -13,10 +13,35 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use slint::{Rgba8Pixel, SharedPixelBuffer};
+use slint::{Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 use tokio::sync::Notify;
 
-pub type Bildpunkte = SharedPixelBuffer<Rgba8Pixel>;
+/// Ein ausgepacktes Bild. Ohne durchsichtige Stellen (fast jedes Cover) reichen drei Bytes je Punkt statt vier
+#[derive(Debug, Clone)]
+pub enum Bildpunkte {
+    Rgb(SharedPixelBuffer<Rgb8Pixel>),
+    Rgba(SharedPixelBuffer<Rgba8Pixel>),
+}
+
+impl From<Bildpunkte> for slint::Image {
+    fn from(b: Bildpunkte) -> slint::Image {
+        match b {
+            Bildpunkte::Rgb(p) => slint::Image::from_rgb8(p),
+            Bildpunkte::Rgba(p) => slint::Image::from_rgba8(p),
+        }
+    }
+}
+
+impl From<image::DynamicImage> for Bildpunkte {
+    fn from(bild: image::DynamicImage) -> Bildpunkte {
+        let (b, h) = (bild.width(), bild.height());
+        if bild.color().has_alpha() {
+            Bildpunkte::Rgba(SharedPixelBuffer::clone_from_slice(bild.into_rgba8().as_raw(), b, h))
+        } else {
+            Bildpunkte::Rgb(SharedPixelBuffer::clone_from_slice(bild.into_rgb8().as_raw(), b, h))
+        }
+    }
+}
 
 /// So viele Bilder bleiben auf der Karte (etwa 100 MB); wird es mehr, gehen `WEG_AUF_EINMAL` alte
 const MAX_DATEIEN: usize = 2000;
@@ -368,8 +393,7 @@ fn auspacken(pfad: &Path) -> Option<Bildpunkte> {
     if pfad.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         return svg(&bytes);
     }
-    let bild = lesen(&bytes)?.to_rgba8();
-    Some(SharedPixelBuffer::clone_from_slice(bild.as_raw(), bild.width(), bild.height()))
+    lesen(&bytes).map(Bildpunkte::from)
 }
 
 /// (nur die Beispiel-Cover am PC sind SVG)
@@ -381,7 +405,7 @@ fn svg(bytes: &[u8]) -> Option<Bildpunkte> {
     let massstab = tiny_skia::Transform::from_scale(groesse.width() as f32 / baum.size().width(), groesse.height() as f32 / baum.size().height());
     resvg::render(&baum, massstab, &mut bild.as_mut());
     let punkte: Vec<u8> = bild.pixels().iter().map(|p| p.demultiply()).flat_map(|c| [c.red(), c.green(), c.blue(), c.alpha()]).collect();
-    Some(SharedPixelBuffer::clone_from_slice(&punkte, groesse.width(), groesse.height()))
+    Some(Bildpunkte::Rgba(SharedPixelBuffer::clone_from_slice(&punkte, groesse.width(), groesse.height())))
 }
 
 /// So groß zeigt das Display ein Cover höchstens (Player); Kacheln sind kleiner
@@ -469,6 +493,23 @@ mod tests {
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageLuma8(wide).write_to(&mut png, image::ImageFormat::Png).unwrap();
         assert!(png.get_ref().len() < 10_000 && shrink(png.get_ref()).is_none());
+    }
+
+    /// Ohne Durchsichtiges drei Bytes je Punkt, sonst vier; die Farben sind dieselben wie zuvor, auch bei ungerader Breite
+    #[test]
+    fn ohne_durchsichtiges_reicht_rgb() {
+        let bunt = image::RgbImage::from_fn(37, 21, |x, y| image::Rgb([(x * 6) as u8, (y * 11) as u8, (x + y) as u8]));
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpg).encode_image(&bunt).unwrap();
+        let vorher = lesen(&jpg).unwrap().to_rgba8();
+        let Bildpunkte::Rgb(p) = lesen(&jpg).unwrap().into() else { panic!("JPEG: kein RGB") };
+        assert_eq!((p.width(), p.height()), (37, 21));
+        assert!(p.as_slice().iter().zip(vorher.pixels()).all(|(a, b)| [a.r, a.g, a.b, 255] == b.0));
+        let logo = image::RgbaImage::from_fn(37, 21, |x, y| image::Rgba([10, (y * 11) as u8, 30, (x * 6) as u8]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        logo.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let Bildpunkte::Rgba(p) = lesen(png.get_ref()).unwrap().into() else { panic!("PNG mit Durchsichtigem: kein RGBA") };
+        assert!(p.as_slice().iter().zip(logo.pixels()).all(|(a, b)| [a.r, a.g, a.b, a.a] == b.0));
     }
 
     fn jpeg(farbe: u8) -> Vec<u8> {

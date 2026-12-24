@@ -53,6 +53,8 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate-flate
 [target.'cfg(target_os = "linux")'.dependencies]
 # Threads, die Bilder verkleinern, hinter Oberfläche und Ton stellen
 rustix = { version = "1", features = ["process"] }
+# Speicherverwaltung der glibc einstellen (src/main.rs)
+libc = "0.2"
 slint = { version = "1.19.1", default-features = false, features = [
     "std",
     "compat-1-2",

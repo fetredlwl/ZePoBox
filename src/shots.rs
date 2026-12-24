@@ -674,7 +674,7 @@ mod tests {
         ui.on_back(move || *z.borrow_mut() += 1);
         let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
         frames(&window, &mut buffer, 300);
-        let punkte = crate::covers::Bildpunkte::new(400, 400);
+        let punkte = crate::covers::Bildpunkte::Rgb(slint::SharedPixelBuffer::new(400, 400));
         let sprung = ui.get_list_jump();
         let button = PointerEventButton::Left;
         let mut dauer = Vec::new();
@@ -774,6 +774,35 @@ mod tests {
             }
         }
         assert_eq!(befehl.expect("Löschen kommt an"), "Nachbar-WLAN", "gelöscht würde ein anderes Netz");
+    }
+
+    /// Dasselbe Cover mit drei und mit vier Bytes je Punkt sieht am Display genau gleich aus (auch bei ungerader Breite)
+    #[test]
+    fn cover_als_rgb_sieht_gleich_aus() {
+        use crate::covers::Bildpunkte;
+        let bunt = image::RgbImage::from_fn(399, 251, |x, y| image::Rgb([(x / 2) as u8, y as u8, ((x + y) / 3) as u8]));
+        let rgb = Bildpunkte::from(image::DynamicImage::ImageRgb8(bunt.clone()));
+        let rgba = Bildpunkte::Rgba(slint::SharedPixelBuffer::clone_from_slice(image::DynamicImage::ImageRgb8(bunt).into_rgba8().as_raw(), 399, 251));
+        let (window, ui, _rx) = fenster();
+        let leer = std::env::temp_dir().join("zepobox-gibt-es-nicht");
+        let covers = crate::covers::Covers::new(leer.clone(), leer, crate::episodes::http_client(), |_, _| ());
+        for m in base().into_iter().chain([UiMsg::Covers(covers)]) {
+            apply_now(&ui, m);
+        }
+        let zeigen = |bild: &str, punkte: Bildpunkte| {
+            let items = vec![StageData { name: "Bunt".into(), cover: bild.into(), ..StageData::default() }];
+            for m in [UiMsg::List { title: "Bunt".into(), items, loading: false, reset: true }, UiMsg::Screen(Screen::List), UiMsg::Cover(bild.into(), punkte)] {
+                apply_now(&ui, m);
+            }
+            assert!(slint::Model::row_data(&ui.get_list_items(), 0).unwrap().has_cover);
+            let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+            frames(&window, &mut buffer, 300);
+            buffer
+        };
+        let (drei, vier) = (zeigen("https://bilder.example/3.jpg", rgb), zeigen("https://bilder.example/4.jpg", rgba));
+        assert!(drei == vier, "das Bild unterscheidet sich");
+        // (und es ist wirklich zu sehen)
+        assert!(drei != zeigen("https://bilder.example/anders.jpg", Bildpunkte::Rgb(slint::SharedPixelBuffer::new(399, 251))));
     }
 
     /// BUG-24: „Netz hinzufügen“ bei offener Tastatur: „Verbinden“ liegt über der Tastatur und lässt sich antippen

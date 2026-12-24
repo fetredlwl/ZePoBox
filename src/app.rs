@@ -236,6 +236,7 @@ pub struct Links {
     pub ha: Arc<Ha>,
     pub suche: Arc<crate::suche::Suche>,
     pub https: Arc<crate::https::Https>,
+    pub http: reqwest::Client,
 }
 
 /// Was die Hauptschleife abhört
@@ -246,14 +247,13 @@ struct Inbox {
 }
 
 fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
-    let Links { auth, shared, remote, net, bt, ha, suche, https } = links;
+    let Links { auth, shared, remote, net, bt, ha, suche, https, http } = links;
     let media = MediaList::load(&config.media_file()).unwrap_or_else(|e| {
         log::error!("Medienliste: {e:#}");
         MediaList::default()
     });
     let state = State::load(&config.state_file());
     let setup = crate::setup::Setup::load(&config);
-    let http = episodes::http_client();
     let (events_tx, events) = unbounded_channel();
     let (internal_tx, internal) = unbounded_channel();
     let bilder_an = ui.clone();

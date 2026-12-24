@@ -63,12 +63,17 @@ use std::path::PathBuf;
 slint::include_modules!();
 
 fn main() -> anyhow::Result<()> {
+    // (als Allererstes, solange es nur diesen Thread gibt)
+    let speicher = speicher_zurueckgeben();
     // (ausführlich nur auf Wunsch: Eltern-App › Protokolle schaltet es bis zum nächsten Neustart ein)
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,zepobox=debug")).format_timestamp_secs().init();
     if std::env::var_os("RUST_LOG").is_none() {
         log::set_max_level(log::LevelFilter::Info);
     }
     log::info!("ZePoBox {}", env!("CARGO_PKG_VERSION"));
+    if !speicher {
+        log::warn!("Speicher: glibc nimmt eine Einstellung nicht an");
+    }
     #[cfg(target_os = "linux")]
     anzeige_schalter(std::path::Path::new("/boot/firmware/zepobox-anzeige.txt"));
     if std::env::args().nth(1).as_deref() == Some("--screenshots") {
@@ -160,13 +165,15 @@ fn main() -> anyhow::Result<()> {
         runtime.spawn(led::run());
     }
     let bt = bt::Bt::new(config.simulate);
+    // (einer für alle: jeder eigene hielte seine Verbindungen und Zertifikate noch einmal im Speicher)
+    let http = episodes::http_client();
     // Suche am Display: Vorrat, Wünsche, Playlists des Kindes (von Display und Eltern-App gemeinsam benutzt)
     let media_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
-    let suche = std::sync::Arc::new(suche::Suche::new(config.clone(), episodes::http_client(), remote_tx.clone(), media_lock.clone()));
+    let suche = std::sync::Arc::new(suche::Suche::new(config.clone(), http.clone(), remote_tx.clone(), media_lock.clone()));
     runtime.spawn(suche.clone().run());
     runtime.spawn(suche.offline.clone().run());
     // Home Assistant (eigener HTTPS-Port, nur wenn die Eltern es einschalten)
-    let ha = ha::Ha::new(config.clone(), shared.clone(), remote_tx.clone(), bt.clone(), episodes::http_client(), handle.clone(), suche.clone());
+    let ha = ha::Ha::new(config.clone(), shared.clone(), remote_tx.clone(), bt.clone(), http.clone(), handle.clone(), suche.clone());
     runtime.spawn(ha.clone().run());
     // Verschlüsselte Eltern-App (eigenes Zertifikat der Box oder ein hochgeladenes)
     let https = https::Https::new(&config);
@@ -177,7 +184,7 @@ fn main() -> anyhow::Result<()> {
         config: config.clone(),
         net: net.clone(),
         bt: bt.clone(),
-        http: episodes::http_client(),
+        http: http.clone(),
         media_lock,
         suche: suche.clone(),
         ha: ha.clone(),
@@ -203,7 +210,7 @@ fn main() -> anyhow::Result<()> {
             std::process::exit(0);
         }
     });
-    let links = app::Links { auth, shared, remote: remote_rx, net, bt, ha, suche, https };
+    let links = app::Links { auth, shared, remote: remote_rx, net, bt, ha, suche, https, http };
     runtime.spawn(app::run(config, handle, command_rx, command_tx, links));
     // Diagnose: Herzschlag der Oberfläche (hängt sie, merkt es der Wächter)
     let herz = slint::Timer::default();
@@ -215,6 +222,22 @@ fn main() -> anyhow::Result<()> {
     diagnose::beenden(diagnose::ereignis::Grund::System);
     runtime.shutdown_timeout(std::time::Duration::from_secs(3));
     Ok(())
+}
+
+/// Freien Speicher gleich an das System zurückgeben. Ab Werk hebt die glibc die Grenze, ab der ein Puffer für sich
+/// steht, von selbst an (bis 32 MB): Ausgepackte Bilder landen dann zwischen kleinen Stücken und bleiben liegen.
+/// Hier und nicht in zepobox.service, sonst erbten es mpv und Soloist. false: Eine Einstellung ging nicht.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn speicher_zurueckgeben() -> bool {
+    [(libc::M_ARENA_MAX, 2), (libc::M_MMAP_THRESHOLD, 128 * 1024), (libc::M_TRIM_THRESHOLD, 128 * 1024)]
+        .into_iter()
+        // SAFETY: mallopt bekommt nur Zahlen, und es läuft noch kein weiterer Thread
+        .fold(true, |ok, (was, wert)| (unsafe { libc::mallopt(was, wert) } != 0) && ok)
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn speicher_zurueckgeben() -> bool {
+    true
 }
 
 /// Schalter für die Anzeige, ohne SSH: eine Textdatei auf der Boot-Partition der SD-Karte (am PC lesbar),

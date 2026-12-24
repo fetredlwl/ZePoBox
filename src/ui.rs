@@ -593,7 +593,7 @@ pub fn qr_image(text: &str) -> Image {
 /// So weit neben der Mitte werden Bilder geladen; weiter weg als `FERN` gibt eine Kachel ihres wieder her
 const NAH: usize = 8;
 const FERN: usize = 14;
-/// So viele ausgepackte Bilder bleiben im Speicher (je höchstens 640 KB)
+/// So viele ausgepackte Bilder bleiben im Speicher (je höchstens 480 KB, mit durchsichtigen Stellen 640 KB)
 const IM_SPEICHER: usize = 64;
 
 /// Die Listen mit Bildern
@@ -714,7 +714,7 @@ fn bilder_nachladen(w: &AppWindow) {
 /// Ein Bild ist da: in seine Kacheln und den Player
 fn bild_da(w: &AppWindow, source: String, punkte: crate::covers::Bildpunkte) {
     use slint::Model;
-    let bild = Image::from_rgba8(punkte);
+    let bild = Image::from(punkte);
     BILDER.with_borrow_mut(|b| {
         if b.player == source {
             w.set_now_cover(bild.clone());
