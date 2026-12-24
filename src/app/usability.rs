@@ -179,49 +179,76 @@ fn u04_einheitliche_woerter() {
 /// eigene; zu laut heißt zurück; beim Ausblenden stellt das Ausblenden selbst
 #[tokio::test]
 async fn neuer_ausgang_bekommt_sofort_die_lautstaerke_der_box() {
-    use crate::system::Ausgang;
     let mut p = play("ausgang", SearchConfig::default());
     p.app.volume = 30;
     let grenze = p.app.volume_cap();
     assert!(grenze > 30 && grenze < 100);
-    assert_eq!(p.app.on_ausgang(Ausgang { id: 40, lautstaerke: 30, bluetooth: false }).await, Some(30), "der erste: einmal stellen");
-    assert_eq!(p.app.on_ausgang(Ausgang { id: 40, lautstaerke: 30, bluetooth: false }).await, None);
-    // Kopfhörer verbunden: neuer Ausgang mit 100 % vom Handy
-    assert_eq!(p.app.on_ausgang(Ausgang { id: 41, lautstaerke: 100, bluetooth: false }).await, Some(30));
-    assert_eq!(p.app.last_sink, Some(41));
-    // am Kopfhörer lauter gedreht: über der Grenze zurück, darunter bleibt es
-    assert_eq!(p.app.on_ausgang(Ausgang { id: 41, lautstaerke: grenze + 1, bluetooth: false }).await, Some(30));
-    assert_eq!(p.app.on_ausgang(Ausgang { id: 41, lautstaerke: grenze, bluetooth: false }).await, None);
-    // Schlaftimer blendet aus: nicht dazwischenfunken
+    assert_eq!(p.app.on_ausgang(ausgang(40, "box", 30)).await, Some(30), "der erste: einmal stellen");
+    assert_eq!(p.app.on_ausgang(ausgang(40, "box", 30)).await, None);
+    // neuer Ausgang mit 100 %
+    assert_eq!(p.app.on_ausgang(ausgang(41, "box", 100)).await, Some(30));
+    // Der Ausgang steht anders, als die Box es anzeigt: lauter wie leiser zurück
+    assert_eq!(p.app.on_ausgang(ausgang(41, "box", grenze + 1)).await, Some(30));
+    assert_eq!(p.app.on_ausgang(ausgang(41, "box", 10)).await, Some(30), "heimlich leiser");
+    assert_eq!(p.app.on_ausgang(ausgang(41, "box", 30)).await, None);
+    // Schlaftimer blendet aus: nicht dazwischenfunken, der neue Ausgang kommt danach dran
     let jetzt = Instant::now();
     p.app.sleep = Some(Sleep { until: jetzt, fade_from: Some((jetzt, 30)) });
-    assert_eq!(p.app.on_ausgang(Ausgang { id: 42, lautstaerke: 20, bluetooth: true }).await, None);
-    assert_eq!(p.app.last_sink, Some(42));
+    assert_eq!(p.app.on_ausgang(ausgang(42, "bluez_a", 20)).await, None);
+    p.app.sleep = None;
+    assert!(p.app.on_ausgang(ausgang(42, "bluez_a", 20)).await.is_some());
+    // Nach dem Ausblenden klingt es über Bluetooth nach: noch nicht wieder laut
+    p.app.laut_wieder = Some(Instant::now() + Duration::from_secs(1));
+    assert_eq!(p.app.on_ausgang(ausgang(42, "bluez_a", 0)).await, None);
+}
+
+fn ausgang(id: u32, name: &str, lautstaerke: u8) -> crate::system::Ausgang {
+    crate::system::Ausgang { id, name: name.into(), lautstaerke, stumm: false, bluetooth: name.starts_with("bluez") }
 }
 
 /// Wunsch 24.12.2026: Jeder neu verbundene Kopfhörer oder Bluetooth-Lautsprecher startet mit der „Lautstärke beim
-/// Einschalten“, nie über der Grenze; der Lautsprecher der Box behält die Lautstärke der Box
+/// Einschalten“, nie über der Grenze; der Lautsprecher der Box behält seine eigene Lautstärke
 #[tokio::test]
 async fn kopfhoerer_startet_mit_der_lautstaerke_beim_einschalten() {
-    use crate::system::Ausgang;
     let mut p = play("btstart", SearchConfig::default());
     p.app.config.volume.fixed_start = true;
     p.app.config.volume.start = 20;
     p.app.volume = 40;
-    p.app.on_ausgang(Ausgang { id: 50, lautstaerke: 40, bluetooth: false }).await;
+    p.app.on_ausgang(ausgang(50, "box", 40)).await;
     assert_eq!(p.app.volume, 40, "Lautsprecher der Box: bleibt");
-    assert_eq!(p.app.on_ausgang(Ausgang { id: 51, lautstaerke: 100, bluetooth: true }).await, Some(20));
-    // Kind dreht lauter, Kopfhörer weg und wieder da: wieder die Start-Lautstärke
+    assert_eq!(p.app.on_ausgang(ausgang(51, "bluez_a", 100)).await, Some(20));
+    // Kind dreht lauter, Kopfhörer weg: Der Lautsprecher ist wieder so laut wie vorher
     p.app.volume = 45;
-    p.app.on_ausgang(Ausgang { id: 50, lautstaerke: 45, bluetooth: false }).await;
-    assert_eq!(p.app.volume, 45);
-    assert_eq!(p.app.on_ausgang(Ausgang { id: 52, lautstaerke: 80, bluetooth: true }).await, Some(20));
+    p.app.on_ausgang(ausgang(50, "box", 45)).await;
+    assert_eq!(p.app.volume, 40);
+    // später wieder aufgesetzt: wieder die Start-Lautstärke
+    p.app.kopfhoerer_war.as_mut().unwrap().2 = Instant::now().checked_sub(ABRISS).unwrap();
+    assert_eq!(p.app.on_ausgang(ausgang(52, "bluez_a", 80)).await, Some(20));
     // nie über der Grenze für Kopfhörer
     p.app.config.volume.bt_max = Some(15);
-    assert_eq!(p.app.on_ausgang(Ausgang { id: 53, lautstaerke: 80, bluetooth: true }).await, Some(15));
+    assert_eq!(p.app.on_ausgang(ausgang(53, "bluez_b", 80)).await, Some(15));
     // ohne feste Start-Lautstärke: die der Box (höchstens die Grenze)
     p.app.config.volume.fixed_start = false;
     p.app.config.volume.bt_max = None;
     p.app.volume = 35;
-    assert_eq!(p.app.on_ausgang(Ausgang { id: 54, lautstaerke: 80, bluetooth: true }).await, Some(35));
+    assert_eq!(p.app.on_ausgang(ausgang(54, "bluez_c", 80)).await, Some(35));
+}
+
+/// Rückmeldung 24.12.2026: „plötzlich ganz laut“. Ein kurzer Abriss ist kein neues Aufsetzen
+#[tokio::test]
+async fn kopfhoerer_nach_abriss_gleich_laut() {
+    let mut p = play("btabriss", SearchConfig::default());
+    p.app.config.volume.fixed_start = true;
+    p.app.config.volume.start = 50;
+    p.app.volume = 50;
+    p.app.on_ausgang(ausgang(60, "box", 50)).await;
+    p.app.on_ausgang(ausgang(61, "bluez_a", 50)).await;
+    p.app.volume = 10;
+    // Funkloch: kurz der Lautsprecher, dann derselbe Kopfhörer mit neuer Nummer
+    p.app.on_ausgang(ausgang(60, "box", 50)).await;
+    assert_eq!(p.app.on_ausgang(ausgang(62, "bluez_a", 50)).await, Some(10));
+    // auch ohne Umweg über den Lautsprecher
+    assert_eq!(p.app.on_ausgang(ausgang(63, "bluez_a", 50)).await, Some(10));
+    // ein anderer Kopfhörer: Start-Lautstärke
+    assert_eq!(p.app.on_ausgang(ausgang(64, "bluez_b", 90)).await, Some(50));
 }

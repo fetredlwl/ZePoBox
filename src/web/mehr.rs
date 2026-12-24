@@ -44,7 +44,7 @@ pub async fn try_speech(State(web): Ctx, headers: HeaderMap, Json(b): Json<Speec
         return fail(StatusCode::BAD_GATEWAY, e);
     }
     let http = web.http.clone();
-    tokio::spawn(async move { crate::sprache::say(&http, &text, false, simulated).await });
+    tokio::spawn(async move { crate::sprache::say(&http, &text, false, simulated, crate::sprache::Gilt::immer("Hörprobe")).await });
     ok()
 }
 

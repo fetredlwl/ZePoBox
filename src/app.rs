@@ -186,8 +186,18 @@ pub struct App {
     /// Zustand für die Eltern-Seite
     shared: Shared,
     last_volume_guard: Instant,
-    /// Zuletzt gesehener Ausgang (PipeWire-Nummer): Ändert sie sich, kam z. B. ein Kopfhörer dazu
-    last_sink: Option<u32>,
+    /// Zuletzt gesehener Ausgang: Ändert er sich, kam z. B. ein Kopfhörer dazu
+    last_sink: Option<system::Ausgang>,
+    /// Der zuletzt gehörte Kopfhörer, seine Lautstärke und wann er weg war
+    kopfhoerer_war: Option<(String, u8, Instant)>,
+    /// Lautstärke des eingebauten Lautsprechers, bevor ein Kopfhörer kam
+    lautsprecher_war: Option<u8>,
+    /// Stumm oder nicht: zuletzt so gestellt (None: am neuen Ausgang noch nicht)
+    stumm_gestellt: Option<bool>,
+    /// So oft hintereinander wich der Ausgang schon von der Box ab
+    abweichungen: u32,
+    /// Nach dem Ausblenden: erst dann wieder laut (über Bluetooth klingt noch etwas nach)
+    laut_wieder: Option<Instant>,
     ha: Arc<Ha>,
     https: Arc<crate::https::Https>,
     /// Von Home Assistant gewünscht: die Folgen werden noch geladen, dann die neueste spielen
@@ -315,6 +325,11 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         shared,
         last_volume_guard: Instant::now(),
         last_sink: None,
+        kopfhoerer_war: None,
+        lautsprecher_war: None,
+        stumm_gestellt: None,
+        abweichungen: 0,
+        laut_wieder: None,
         ha,
         https,
         pending_play: None,
@@ -379,9 +394,17 @@ fn fmt_time(ms: u64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
-/// Hörschutz: Ist der Ausgang lauter als die Grenze, auf welche Lautstärke zurück? (None: alles gut oder unbekannt)
-fn hoerschutz(am_ausgang: Option<u8>, grenze: u8, box_lautstaerke: u8) -> Option<u8> {
-    am_ausgang.filter(|&v| v > grenze).map(|_| box_lautstaerke.min(grenze))
+/// Ist ein Kopfhörer so schnell wieder da, war es ein Abriss (Funkloch) und kein neues Aufsetzen
+const ABRISS: Duration = Duration::from_secs(60);
+/// So lange bleibt es nach dem Ausblenden leise
+const NACHKLANG: Duration = Duration::from_millis(1500);
+
+/// Der Ausgang soll genau so laut sein, wie die Box es anzeigt. Weicht er ab (auch nach unten), auf welche Lautstärke?
+/// Früher griff die Box nur über der Grenze ein: War der Ausgang heimlich leiser, tat ein Tipp auf „lauter“ scheinbar
+/// nichts, und der nächste sprang auf den vollen Wert (Rückmeldung 24.12.2026)
+fn abweichung(am_ausgang: u8, grenze: u8, box_lautstaerke: u8) -> Option<u8> {
+    let soll = box_lautstaerke.min(grenze);
+    (am_ausgang.abs_diff(soll) > 1).then_some(soll)
 }
 
 /// Reiter-Bild der Kategorie: 0 Buch, 1 Noten, 2 Funk (wie die MuPiBox)
@@ -395,7 +418,7 @@ fn category_icon(category: &str) -> i32 {
 
 impl App {
     async fn start(&mut self) {
-        system::set_volume(self.volume, self.config.simulate).await;
+        system::set_volume(self.volume, self.config.simulate);
         system::set_muted(false, self.config.simulate).await;
         self.brightness = self.brightness_now();
         system::set_backlight(true, self.brightness, self.config.simulate);
@@ -454,6 +477,9 @@ impl App {
     }
 
     fn go(&mut self, screen: Screen) {
+        if self.screen != screen {
+            crate::sprache::namen_verwerfen();
+        }
         self.screen = screen;
         self.ui.send(UiMsg::Screen(screen));
     }
@@ -830,6 +856,10 @@ impl App {
                 if !self.config.speech.on {
                     return;
                 }
+                // (der Name eines Covers, das gerade erst stehen blieb: Inzwischen ist eine andere Seite offen)
+                if !matches!(self.screen, Screen::Home | Screen::List | Screen::Search | Screen::Resume) {
+                    return;
+                }
                 self.speaking_until = Some(Instant::now() + SPEAKING);
                 self.ui.send(UiMsg::Speaking(text.clone()));
                 self.speak(ansagen::Kind::Name, text);
@@ -903,11 +933,12 @@ impl App {
                 if self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some()) || self.pt_fade.is_some() {
                     return;
                 }
+                self.laut_wieder = None;
                 self.set_muted(false).await;
                 let v = i32::from(self.volume) + steps * i32::from(self.config.volume.step);
                 self.volume = v.clamp(0, i32::from(self.volume_cap())) as u8;
                 self.ui.send(UiMsg::Volume(self.volume));
-                system::set_volume(self.volume, self.config.simulate).await;
+                system::set_volume(self.volume, self.config.simulate);
             }
             Command::Track(n) => {
                 if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify && c.list) {
@@ -951,54 +982,97 @@ impl App {
         log::info!("Schlaftimer: {}", if minutes > 0 { format!("{minutes} min") } else { "aus".into() });
         if was_fading {
             // Abgebrochen während des Leiserwerdens: Lautstärke zurück
-            let (v, sim) = (self.volume, self.config.simulate);
-            tokio::spawn(async move { system::set_volume(v, sim).await });
+            system::set_volume(self.volume, self.config.simulate);
         }
         self.publish();
     }
 
     /// Höchstlautstärke jetzt: über Bluetooth die eigene Grenze für Kopfhörer, wenn die Eltern eine gesetzt haben
     fn volume_cap(&self) -> u8 {
-        let bluetooth = self.settings.bt.paired.iter().any(|d| d.connected);
+        // (es zählt, worüber der Ton wirklich kommt; die Liste der Geräte ist bis zu 15 s alt)
+        let bluetooth = self.last_sink.as_ref().map_or_else(|| self.settings.bt.paired.iter().any(|d| d.connected), |a| a.bluetooth);
         self.config.volume.bt_max.filter(|_| bluetooth).unwrap_or(self.config.volume.max)
     }
 
     /// Lautstärke am Ausgang setzen (nach einem Wechsel des Ausgangs, nach neuen Einstellungen)
     async fn apply_volume(&mut self) {
+        self.laut_wieder = None;
         self.volume = self.volume.min(self.volume_cap());
-        system::set_volume(self.volume, self.config.simulate).await;
+        system::set_volume(self.volume, self.config.simulate);
         // (auch am neuen Ausgang: stumm bleibt stumm)
-        system::set_muted(self.muted, self.config.simulate).await;
+        if self.stumm_gestellt.replace(self.muted) != Some(self.muted) {
+            system::set_muted(self.muted, self.config.simulate).await;
+        }
         self.ui.send(UiMsg::Volume(if self.muted { 0 } else { self.volume }));
     }
 
-    /// Hörschutz an jedem Ausgang, alle zwei Sekunden. Ein neu angelegter Ausgang (Kopfhörer verbunden) bringt seine
-    /// eigene Lautstärke mit, oft die vom Handy oder 100 %: Er bekommt sofort eine der Box, nicht erst, wenn die Box den
-    /// Kopfhörer bemerkt (bis zu 15 s). Ein Kopfhörer oder Bluetooth-Lautsprecher startet mit der „Lautstärke beim
-    /// Einschalten“ der Eltern, ist sie fest eingestellt (Wunsch 24.12.2026); sonst mit der der Box. Und Kopfhörer stellen ihre Lautstärke selbst an der Box (absolute Lautstärke):
-    /// Lauter als die Grenze der Eltern bleibt es nie länger als zwei Sekunden (Rückmeldung 24.12.2026: Die Box war
-    /// zu laut, auch am Kopfhörer). Ergebnis: was eingestellt wurde
+    /// Den Ausgang ansehen (Auswertung in `on_ausgang`)
+    fn ausgang_pruefen(&mut self) {
+        self.last_volume_guard = Instant::now();
+        let (tx, sim) = (self.internal.clone(), self.config.simulate);
+        tokio::spawn(async move {
+            if let Some(a) = system::ausgang(sim).await {
+                let _ = tx.send(Internal::Ausgang(a));
+            }
+        });
+    }
+
+    /// Alle zwei Sekunden (solange etwas zu hören ist): Der Ausgang ist so laut, wie die Box es anzeigt, nie lauter als die Grenze der Eltern.
+    /// - Neu verbundener Kopfhörer oder Bluetooth-Lautsprecher: „Lautstärke beim Einschalten“, ist sie fest eingestellt
+    ///   (Wunsch 24.12.2026), sonst die der Box. Nach einem kurzen Abriss bleibt es bei der Lautstärke davor.
+    /// - Kopfhörer weg: Der Lautsprecher ist wieder so laut wie vorher, nicht so laut wie zuletzt der Kopfhörer.
+    ///
+    /// Ergebnis: was eingestellt wurde
     async fn on_ausgang(&mut self, a: system::Ausgang) -> Option<u8> {
-        let neu = self.last_sink.replace(a.id) != Some(a.id);
-        // (beim Leiserwerden stellt das Ausblenden jede Sekunde selbst, auch am neuen Ausgang)
+        // (beim Leiserwerden stellt das Ausblenden jede Sekunde selbst; danach klingt es noch nach)
         let blendet = self.pt_fade.is_some() || self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some());
-        if neu && !blendet {
-            if a.bluetooth && self.config.volume.fixed_start {
-                let grenze = self.config.volume.bt_max.unwrap_or(self.config.volume.max);
-                self.volume = self.config.volume.start.min(grenze);
+        if blendet || self.laut_wieder.is_some() {
+            return None;
+        }
+        let vorher = self.last_sink.replace(a.clone());
+        if vorher.as_ref().is_none_or(|v| (v.id, &v.name) != (a.id, &a.name)) {
+            self.abweichungen = 0;
+            self.stumm_gestellt = None;
+            match &vorher {
+                Some(v) if v.bluetooth => self.kopfhoerer_war = Some((v.name.clone(), self.volume, Instant::now())),
+                Some(_) => self.lautsprecher_war = Some(self.volume),
+                None => {}
+            }
+            let v = &self.config.volume;
+            if a.bluetooth {
+                let abriss = self.kopfhoerer_war.take().filter(|(name, _, seit)| *name == a.name && seit.elapsed() < ABRISS);
+                if let Some((_, war, _)) = abriss {
+                    self.volume = war;
+                } else if v.fixed_start {
+                    self.volume = v.start;
+                }
+            } else if vorher.is_some_and(|v| v.bluetooth)
+                && let Some(war) = self.lautsprecher_war
+            {
+                self.volume = war;
             }
             self.apply_volume().await;
-            log::info!("Ausgang {} mit {} %: auf {} % gestellt", a.id, a.lautstaerke, self.volume);
-            // (und gleich nachsehen, ob es ein Kopfhörer ist: Für ihn kann eine eigene Grenze gelten)
+            log::info!("Ausgang {} ({}) mit {} %: auf {} % gestellt", a.id, if a.bluetooth { "Bluetooth" } else { "Lautsprecher" }, a.lautstaerke, self.volume);
+            // (und gleich nachsehen, welcher Kopfhörer es ist)
             if !self.settings.switching && self.settings.pairing.is_none() {
                 self.refresh_bt();
             }
             return Some(self.volume);
         }
-        let zurueck = hoerschutz(Some(a.lautstaerke), self.volume_cap(), self.volume)?;
-        log::info!("Ausgang zu laut ({} %), zurück auf {zurueck} %", a.lautstaerke);
-        system::set_volume(zurueck, self.config.simulate).await;
-        Some(zurueck)
+        if a.stumm != self.muted {
+            system::set_muted(self.muted, self.config.simulate).await;
+        }
+        let Some(soll) = abweichung(a.lautstaerke, self.volume_cap(), self.volume) else {
+            self.abweichungen = 0;
+            return None;
+        };
+        // (bleibt es dabei, nicht alle zwei Sekunden dieselbe Zeile)
+        if self.abweichungen.is_multiple_of(100) {
+            log::info!("Ausgang steht auf {} % statt {soll} %: neu gestellt", a.lautstaerke);
+        }
+        self.abweichungen += 1;
+        system::set_volume(soll, self.config.simulate);
+        Some(soll)
     }
 
     /// Ton aus oder an. Lauter/leiser am Display oder auf dem Handy schaltet ihn wieder an
@@ -1967,7 +2041,7 @@ impl App {
                     return;
                 }
                 let v = (f32::from(from) * (1.0 - t)).round() as u8;
-                system::set_volume(v, self.config.simulate).await;
+                system::set_volume(v, self.config.simulate);
             }
         }
 
@@ -2000,15 +2074,10 @@ impl App {
         self.speech_tick();
         self.keep_volume();
         self.settings_tick();
-        // Hörschutz an jedem Ausgang (Auswertung in on_ausgang)
-        if self.last_volume_guard.elapsed() >= Duration::from_secs(2) {
-            self.last_volume_guard = Instant::now();
-            let (tx, sim) = (self.internal.clone(), self.config.simulate);
-            tokio::spawn(async move {
-                if let Some(a) = system::ausgang(sim).await {
-                    let _ = tx.send(Internal::Ausgang(a));
-                }
-            });
+        // (ist nichts zu hören, genügt es seltener: Jede Prüfung startet zwei Programme)
+        let hoerbar = playing || crate::sprache::speaking();
+        if self.last_volume_guard.elapsed() >= Duration::from_secs(if hoerbar { 2 } else { 10 }) {
+            self.ausgang_pruefen();
         }
         self.publish();
     }
@@ -2048,6 +2117,9 @@ impl App {
     }
 
     async fn playtime_tick(&mut self) {
+        if self.laut_wieder.is_some_and(|t| Instant::now() >= t) {
+            self.apply_volume().await;
+        }
         let now = chrono::Local::now();
         self.playtime.clock_synced = playtime::clock_synced();
         if let Some(playtime::Action::Stop { now: at_once }) = self.playtime.tick(&now, self.pt_playing()) {
@@ -2061,14 +2133,10 @@ impl App {
                 self.pt_fade = None;
                 diagnose::bedient(Grund::Spielzeit);
                 self.stop_remote();
-                let (v, sim) = (from, self.config.simulate);
-                tokio::spawn(async move {
-                    // (einen Moment nach dem Stopp, damit nichts mehr in der alten Lautstärke spielt)
-                    tokio::time::sleep(Duration::from_millis(1500)).await;
-                    system::set_volume(v, sim).await;
-                });
+                // (einen Moment nach dem Stopp, damit nichts mehr in der alten Lautstärke spielt)
+                self.laut_wieder = Some(Instant::now() + NACHKLANG);
             } else {
-                system::set_volume((f32::from(from) * (1.0 - t)).round() as u8, self.config.simulate).await;
+                system::set_volume((f32::from(from) * (1.0 - t)).round() as u8, self.config.simulate);
             }
         }
         self.save_playtime(false);
@@ -2081,7 +2149,7 @@ impl App {
         let playing = self.current.is_some() && matches!(self.now.status, Status::Playing | Status::Loading);
         if at_once || !playing {
             if let Some((_, from)) = self.pt_fade.take() {
-                system::set_volume(from, self.config.simulate).await;
+                system::set_volume(from, self.config.simulate);
             }
             self.stop_remote();
         } else if self.pt_fade.is_none() {
@@ -2152,7 +2220,7 @@ impl App {
         if !self.playtime.locked(chrono::Local::now().timestamp())
             && let Some((_, from)) = self.pt_fade.take()
         {
-            system::set_volume(from, self.config.simulate).await;
+            system::set_volume(from, self.config.simulate);
         }
         Ok(())
     }
@@ -2252,7 +2320,7 @@ impl App {
             self.ui.send(UiMsg::Picture(None));
             self.ui.send(UiMsg::Parents(None));
             self.go(Screen::Home);
-            system::set_volume(self.volume, true).await;
+            system::set_volume(self.volume, true);
             self.last_touch = Instant::now();
             self.last_playing = Instant::now();
             self.shutting_down = false;
@@ -2264,13 +2332,14 @@ impl App {
 mod tests {
     use super::*;
 
-    /// Jeder Ausgang, nicht nur Kopfhörer: Zu laut heißt zurück auf die Lautstärke der Box, höchstens die Grenze
+    /// Der Ausgang ist so laut, wie die Box es anzeigt: Zu laut und zu leise werden gerichtet, höchstens die Grenze
     #[test]
-    fn hoerschutz_an_jedem_ausgang() {
-        assert_eq!(hoerschutz(Some(95), 40, 30), Some(30));
-        assert_eq!(hoerschutz(Some(95), 40, 60), Some(40));
-        assert_eq!(hoerschutz(Some(40), 40, 30), None, "an der Grenze ist es gut");
-        assert_eq!(hoerschutz(None, 40, 30), None, "unbekannt: nichts tun");
+    fn ausgang_folgt_der_box() {
+        assert_eq!(abweichung(95, 40, 30), Some(30));
+        assert_eq!(abweichung(95, 40, 60), Some(40));
+        assert_eq!(abweichung(10, 40, 30), Some(30), "heimlich leiser: der nächste Tipp auf „lauter“ spränge sonst");
+        assert_eq!(abweichung(30, 40, 30), None);
+        assert_eq!(abweichung(31, 40, 30), None, "gerundet");
     }
 
     #[test]

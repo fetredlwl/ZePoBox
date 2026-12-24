@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 use tokio::process::Command;
@@ -148,23 +148,100 @@ fn tidy(dir: &Path, max: u64) {
     }
 }
 
-/// Sagt einen Text (auf Wunsch mit Gong davor) und kehrt zurück, wenn er zu Ende ist
-pub async fn say(http: &reqwest::Client, text: &str, gong: bool, simulated: bool) {
+/// Wann eine Ansage nichts mehr zu sagen hat. Früher warteten alle in einer Schlange: Wer durch die Cover wischte, hörte
+/// die Namen noch, wenn längst etwas anderes zu sehen war (Rückmeldung 24.12.2026: ein Ton „völlig zeitversetzt“)
+#[derive(Debug, Clone, Copy)]
+pub struct Gilt {
+    /// Fürs Protokoll: Was für eine Ansage (nie der Text) und seit wann sie gewünscht ist
+    art: &'static str,
+    seit: Instant,
+    /// Bis dahin muss sie angefangen haben
+    bis: Option<Instant>,
+    /// Nummer des Namens: Ein neuerer löst ihn ab, auch mitten im Wort
+    name: Option<u64>,
+}
+
+type Namen = tokio::sync::watch::Sender<u64>;
+#[cfg(not(test))]
+static NAME: std::sync::LazyLock<Namen> = std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
+// (Tests laufen nebeneinander, jeder auf seinem Faden: Die Seitenwechsel des einen beenden nicht die Namen des anderen)
+#[cfg(test)]
+thread_local!(static NAME: Namen = tokio::sync::watch::channel(0).0);
+
+#[cfg(not(test))]
+fn namen() -> Namen {
+    NAME.clone()
+}
+#[cfg(test)]
+fn namen() -> Namen {
+    NAME.with(Clone::clone)
+}
+
+/// Vorgelesene Namen gelten nicht mehr (neuer Name, andere Seite)
+pub fn namen_verwerfen() -> u64 {
+    let mut nr = 0;
+    namen().send_modify(|n| {
+        *n += 1;
+        nr = *n;
+    });
+    nr
+}
+
+impl Gilt {
+    pub fn immer(art: &'static str) -> Gilt {
+        Gilt { art, seit: Instant::now(), bis: None, name: None }
+    }
+    pub fn hoechstens(art: &'static str, frist: Duration) -> Gilt {
+        Gilt { bis: Some(Instant::now() + frist), ..Gilt::immer(art) }
+    }
+    /// Der Name eines Covers: löst den vorigen ab
+    pub fn name(frist: Duration) -> Gilt {
+        Gilt { name: Some(namen_verwerfen()), ..Gilt::hoechstens("Name eines Covers", frist) }
+    }
+    fn noch(&self) -> bool {
+        self.bis.is_none_or(|t| Instant::now() < t) && self.name.is_none_or(|n| *namen().borrow() == n)
+    }
+    /// Kehrt zurück, sobald ein neuerer Name gilt
+    async fn abgeloest(&self) {
+        let Some(nr) = self.name else { return std::future::pending().await };
+        let mut rx = namen().subscribe();
+        let _ = rx.wait_for(|n| *n != nr).await;
+    }
+}
+
+/// Sagt einen Text (auf Wunsch mit Gong davor) und kehrt zurück, wenn er zu Ende ist. Ergebnis: Wurde er gesagt?
+pub async fn say(http: &reqwest::Client, text: &str, gong: bool, simulated: bool, gilt: Gilt) -> bool {
+    tokio::select! {
+        gesagt = sagen(http, text, gong, simulated, gilt) => gesagt,
+        () = gilt.abgeloest() => false,
+    }
+}
+
+async fn sagen(http: &reqwest::Client, text: &str, gong: bool, simulated: bool, gilt: Gilt) -> bool {
     let _turn = SPEAKING.lock().await;
-    if text.trim().is_empty() {
-        return;
+    if text.trim().is_empty() || !gilt.noch() {
+        return false;
     }
     if simulated {
         log::info!("Vorlesen: {} Zeichen (Ersatz)", text.chars().count());
         tokio::time::sleep(Duration::from_millis(300)).await;
-        return;
+        return true;
     }
     let s = setup();
     let list = match files(http, &s.dir, text).await {
         Ok(l) => l,
         // (dann auch kein Gong: Danach käme nichts)
-        Err(e) => return log::warn!("Ansage: {e}"),
+        Err(e) => {
+            log::warn!("Ansage: {e}");
+            return false;
+        }
     };
+    // (Google brauchte zu lange: gemerkt ist sie jetzt, gesagt wird sie beim nächsten Mal)
+    if !gilt.noch() {
+        return false;
+    }
+    // (hört jemand eine Stimme, die er nicht zuordnen kann: Steht hier nichts, kam sie nicht von der Box)
+    log::info!("Ansage ({}): {} Zeichen, {} ms nach dem Anlass", gilt.art, text.chars().count(), gilt.seit.elapsed().as_millis());
     if gong {
         let file = std::env::temp_dir().join("zepobox-gong.wav");
         if tokio::fs::write(&file, gong_wav()).await.is_ok() {
@@ -172,6 +249,7 @@ pub async fn say(http: &reqwest::Client, text: &str, gong: bool, simulated: bool
         }
     }
     play(&list, s.level).await;
+    true
 }
 
 /// Mit einem eigenen mpv (die Musik behält ihres); höchstens zwei Minuten
@@ -264,6 +342,26 @@ mod tests {
         tidy(&dir, 500);
         assert!(!file.exists() && newer.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Rückmeldung 24.12.2026: Töne kamen „völlig zeitversetzt“
+    #[tokio::test]
+    async fn verspaetete_ansagen_entfallen() {
+        let http = reqwest::Client::new();
+        let alt = Gilt::name(Duration::from_secs(3));
+        let neu = Gilt::name(Duration::from_secs(3));
+        assert!(!say(&http, "Lumi", false, true, alt).await, "ein neuerer Name löst ihn ab");
+        assert!(say(&http, "Nori", false, true, neu).await);
+        // mitten im Wort abgelöst
+        let laeuft = Gilt::name(Duration::from_secs(3));
+        let (gesagt, _) = tokio::join!(say(&http, "Lumi", false, true, laeuft), async { namen_verwerfen() });
+        assert!(!gesagt);
+        // zu spät dran
+        let spaet = Gilt::hoechstens("Hinweis", Duration::from_millis(20));
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(!say(&http, "Hinweis", false, true, spaet).await);
+        // eine Durchsage der Eltern kommt immer
+        assert!(say(&http, "Essen!", false, true, Gilt::immer("Durchsage")).await);
     }
 
     #[test]

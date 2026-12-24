@@ -7,18 +7,41 @@ use tokio::process::Command;
 
 use crate::config::{PowerConfig, PowerKind};
 
-/// Lautstärke für alles, was die Box spielt (auch Bluetooth-Kopfhörer): eine Stelle, nie über das Maximum
-pub async fn set_volume(percent: u8, simulated: bool) {
+/// Länger wartet die Box nie auf PipeWire (hinge es, ginge sonst die ganze Bedienung nicht mehr)
+const WPCTL_MAX: Duration = Duration::from_secs(3);
+
+/// Zählt die Wünsche nach einer Lautstärke: Nur der neueste gilt
+static WUNSCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STELLT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// `wpctl …` ausführen, höchstens `WPCTL_MAX` lang
+async fn wpctl_setzen(args: &[&str]) {
+    match tokio::time::timeout(WPCTL_MAX, Command::new("wpctl").args(args).kill_on_drop(true).status()).await {
+        Ok(Ok(s)) if s.success() => {}
+        Ok(Ok(s)) => log::warn!("wpctl {}: {s}", args[0]),
+        Ok(Err(e)) => log::warn!("wpctl fehlt? {e}"),
+        Err(_) => log::warn!("wpctl {} antwortet nicht", args[0]),
+    }
+}
+
+/// Lautstärke für alles, was die Box spielt (auch Bluetooth-Kopfhörer): eine Stelle, nie über das Maximum.
+/// Kehrt sofort zurück. Tippt jemand schnell hintereinander, gilt gleich der letzte Wert: Früher arbeitete die Box jeden
+/// Schritt einzeln ab, die Lautstärke kam dann verspätet und in einem Schwung (Rückmeldung 24.12.2026)
+pub fn set_volume(percent: u8, simulated: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
     if simulated {
         log::info!("Lautstärke {percent} % (Ersatz)");
         return;
     }
-    let value = format!("{:.2}", f32::from(percent.min(100)) / 100.0);
-    match Command::new("wpctl").args(["set-volume", "@DEFAULT_AUDIO_SINK@", &value]).status().await {
-        Ok(s) if s.success() => {}
-        Ok(s) => log::warn!("wpctl set-volume: {s}"),
-        Err(e) => log::warn!("wpctl fehlt? {e}"),
-    }
+    let nr = WUNSCH.fetch_add(1, SeqCst) + 1;
+    tokio::spawn(async move {
+        let _nacheinander = STELLT.lock().await;
+        if WUNSCH.load(SeqCst) != nr {
+            return;
+        }
+        let value = format!("{:.2}", f32::from(percent.min(100)) / 100.0);
+        wpctl_setzen(&["set-volume", "@DEFAULT_AUDIO_SINK@", &value]).await;
+    });
 }
 
 /// Ton am Ausgang aus oder an (Home Assistant), die Lautstärke bleibt
@@ -27,29 +50,24 @@ pub async fn set_muted(muted: bool, simulated: bool) {
         log::info!("Ton {} (Ersatz)", if muted { "aus" } else { "an" });
         return;
     }
-    match Command::new("wpctl").args(["set-mute", "@DEFAULT_AUDIO_SINK@", if muted { "1" } else { "0" }]).status().await {
-        Ok(s) if s.success() => {}
-        Ok(s) => log::warn!("wpctl set-mute: {s}"),
-        Err(e) => log::warn!("wpctl fehlt? {e}"),
-    }
+    wpctl_setzen(&["set-mute", "@DEFAULT_AUDIO_SINK@", if muted { "1" } else { "0" }]).await;
 }
 
-/// Lautstärke am Ausgang in Prozent (None: unbekannt)
-pub async fn get_volume(simulated: bool) -> Option<u8> {
-    if simulated {
-        return None;
-    }
-    let out = Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().await.ok()?;
-    parse_volume(&String::from_utf8_lossy(&out.stdout))
+async fn wpctl_lesen(args: &[&str]) -> Option<String> {
+    let out = tokio::time::timeout(WPCTL_MAX, Command::new("wpctl").args(args).kill_on_drop(true).output()).await.ok()?.ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Der Ausgang, auf dem die Box gerade spielt (Lautsprecher, Kopfhörer …)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ausgang {
     /// Nummer bei PipeWire: Ein neu angelegter Ausgang (Kopfhörer verbunden) hat eine neue
     pub id: u32,
+    /// Technischer Name: derselbe Kopfhörer heißt immer gleich (enthält seine Adresse, nie ins Protokoll)
+    pub name: String,
     /// Lautstärke dort in Prozent
     pub lautstaerke: u8,
+    pub stumm: bool,
     /// Kopfhörer oder Lautsprecher über Bluetooth
     pub bluetooth: bool,
 }
@@ -59,10 +77,18 @@ pub async fn ausgang(simulated: bool) -> Option<Ausgang> {
     if simulated {
         return None;
     }
-    let inspect = Command::new("wpctl").args(["inspect", "@DEFAULT_AUDIO_SINK@"]).output().await.ok()?;
-    let text = String::from_utf8_lossy(&inspect.stdout);
-    let id = parse_id(&text)?;
-    Some(Ausgang { id, lautstaerke: get_volume(false).await?, bluetooth: ist_bluetooth(&text) })
+    let text = wpctl_lesen(&["inspect", "@DEFAULT_AUDIO_SINK@"]).await?;
+    let (id, name) = (parse_id(&text)?, parse_name(&text)?);
+    // (genau dieser Ausgang: Wechselt er gerade, gälte sonst die Lautstärke des anderen)
+    let laut = wpctl_lesen(&["get-volume", &id.to_string()]).await?;
+    Some(Ausgang { id, name, lautstaerke: parse_volume(&laut)?, stumm: laut.contains("[MUTED]"), bluetooth: ist_bluetooth(&text) })
+}
+
+/// Technischer Name aus `wpctl inspect` (`node.name = "…"`). None auch für den Platzhalter, den PipeWire kurz einsetzt,
+/// während ein Kopfhörer kommt oder geht: Er zählt nicht als Wechsel
+pub fn parse_name(inspect: &str) -> Option<String> {
+    let name = inspect.lines().find_map(|l| l.split_once("node.name = \"")?.1.split('"').next().map(str::to_string))?;
+    (!name.is_empty() && name != "auto_null").then_some(name)
 }
 
 /// Ein Ausgang über Bluetooth (BlueZ): `device.api = "bluez5"`, `node.name = "bluez_output…"`
@@ -256,6 +282,24 @@ mod tests {
         assert_eq!(brightness_value(0, 50), 1);
     }
 
+
+    /// Protokoll vom 24.12.2026: Hunderte Fehler „RTKit …“, sechs je Aufruf von wpctl. PipeWire fragt nur dann nach RTKit,
+    /// wenn es Echtzeit nicht selbst einstellen darf
+    #[test]
+    fn ton_darf_echtzeit() {
+        for datei in [include_str!("../packaging/zepobox.service"), include_str!("../packaging/install.sh")] {
+            for recht in ["\nLimitRTPRIO=95", "\nLimitNICE=-19"] {
+                assert!(datei.replace('\r', "").contains(recht), "{recht}");
+            }
+        }
+    }
+
+    #[test]
+    fn ausgang_name_ohne_platzhalter() {
+        assert_eq!(parse_name("id 52, type PipeWire:Interface:Node\n  * node.name = \"bluez_output.00_11_22_33_44_55.1\"\n").as_deref(), Some("bluez_output.00_11_22_33_44_55.1"));
+        assert_eq!(parse_name("id 9\n  * node.name = \"auto_null\"\n"), None);
+        assert_eq!(parse_name("id 9\n"), None);
+    }
 
     #[test]
     fn volume_from_wpctl() {

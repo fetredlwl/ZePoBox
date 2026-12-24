@@ -537,11 +537,20 @@ struct Startet {
     titel_gewechselt: bool,
 }
 
+/// So lange kann eine selbst gestellte Lautstärke noch als Meldung zurückkommen
+const EIGENE_MS: u64 = 5_000;
+
 /// Der Zustand einer Verbindung zu Soloist. Reine Logik ohne Netz, damit sie sich testen lässt.
 struct Session {
     events: Events,
     logged_in: bool,
+    /// Lautstärke, die bei Spotify gelten soll (die Box regelt am Ausgang; ändern kann sie nur jemand in der Spotify-App)
     volume: u8,
+    /// Was die Box selbst gestellt hat (Vorspulen, Ansagen): Kommt es als Meldung zurück, ist es kein Wunsch. Sonst blieb
+    /// Spotify nach zwei Ansagen kurz nacheinander leise, und die Box half dann mit ihrer Lautstärke wenig
+    gestellt: Vec<(u64, u8)>,
+    /// Diese Verbindung kennt schon die Lautstärke bei Spotify
+    laut_bekannt: bool,
     /// Leiser wegen einer Ansage: Lautstärke davor
     duck_from: Option<u8>,
     /// Zufällige Reihenfolge (Eintrag mit „Zufall“)
@@ -611,6 +620,8 @@ impl Session {
             events,
             logged_in: false,
             volume: 100,
+            gestellt: Vec::new(),
+            laut_bekannt: false,
             duck_from: None,
             shuffle: false,
             now: NowPlaying::default(),
@@ -647,6 +658,21 @@ impl Session {
     /// Die Box hat Spotify gerade selbst stumm gestellt (Vorspulen zum gewünschten Titel)
     fn stumm(&self) -> bool {
         self.resume.is_some() || self.sprung.is_some()
+    }
+
+    /// Lautstärke bei Spotify stellen
+    fn laut(&mut self, v: u8) -> Value {
+        self.gestellt.retain(|(t, _)| now_ms().saturating_sub(*t) < EIGENE_MS);
+        self.gestellt.push((now_ms(), v));
+        cmd_with("set_volume", "volume", json!(v))
+    }
+
+    /// Spotify meldet seine Lautstärke
+    fn laut_gemeldet(&mut self, v: u8) {
+        let eigene = self.gestellt.iter().any(|(t, g)| now_ms().saturating_sub(*t) < EIGENE_MS && g.abs_diff(v) <= 1);
+        if !self.stumm() && self.duck_from.is_none() && !eigene {
+            self.volume = v;
+        }
     }
 
     /// Die Lautstärke, die nach dem Vorspulen oder einer Ansage wieder gelten soll
@@ -714,7 +740,7 @@ impl Session {
         if bei == s.ziel {
             let laut = s.restore_volume;
             self.sprung = None;
-            return vec![cmd_with("set_volume", "volume", json!(laut))];
+            return vec![self.laut(laut)];
         }
         if !s.gefragt {
             return vec![];
@@ -932,12 +958,12 @@ impl Session {
                         gefragt: false,
                         fragen: 0,
                     });
-                    out.push(cmd_with("set_volume", "volume", json!(0)));
+                    out.push(self.laut(0));
                 } else {
                     self.resume = None;
                     // (mitten im stummen Vorspulen etwas anderes angetippt: Der Ton muss trotzdem wieder an)
                     if war_stumm {
-                        out.push(cmd_with("set_volume", "volume", json!(restore)));
+                        out.push(self.laut(restore));
                     }
                 }
                 self.context_uri = Some(uri.clone());
@@ -984,7 +1010,7 @@ impl Session {
                     self.duck_from = None;
                     self.sprung = Some(Sprung { ziel: n, restore_volume, seit: now_ms(), gefragt: false, zweiter: false });
                     self.emit();
-                    out.push(cmd_with("set_volume", "volume", json!(0)));
+                    out.push(self.laut(0));
                     out.extend(self.schritte(bei, n));
                     return out;
                 }
@@ -1003,9 +1029,9 @@ impl Session {
                     return vec![];
                 }
                 self.duck_from = Some(self.volume);
-                vec![cmd_with("set_volume", "volume", json!(u32::from(self.volume) * 35 / 100))]
+                vec![self.laut((u32::from(self.volume) * 35 / 100) as u8)]
             }
-            SpotifyCmd::Duck(false) => self.duck_from.take().map(|v| cmd_with("set_volume", "volume", json!(v))).into_iter().collect(),
+            SpotifyCmd::Duck(false) => self.duck_from.take().map(|v| self.laut(v)).into_iter().collect(),
             SpotifyCmd::Restart(_) => vec![],
         }
     }
@@ -1021,7 +1047,7 @@ impl Session {
                 diagnose::ereignis(D::SoloistWeiterhoerenHing);
                 let restore = r.restore_volume;
                 self.resume = None;
-                vec![cmd_with("set_volume", "volume", json!(restore))]
+                vec![self.laut(restore)]
             }
             _ => vec![],
         };
@@ -1077,11 +1103,15 @@ impl Session {
             }
             "playback_state" => {
                 self.antwort();
+                // Die Verbindung riss mitten im stummen Vorspulen ab: Niemand stellte den Ton sonst wieder an
+                if !std::mem::replace(&mut self.laut_bekannt, true) && v["volume"].as_u64() == Some(0) && !self.stumm() {
+                    out.push(self.laut(100));
+                }
                 if let Some(item) = v.get("item").filter(|i| !i.is_null()) {
                     self.set_item(item);
                 }
                 if let Some(vol) = v["volume"].as_u64() {
-                    self.volume = vol.min(100) as u8;
+                    self.laut_gemeldet(vol.min(100) as u8);
                 }
                 if let Some(p) = v.get("position") {
                     self.set_position(p);
@@ -1127,7 +1157,7 @@ impl Session {
             }
             "volume_changed" => {
                 if let Some(vol) = v["volume"].as_u64() {
-                    self.volume = vol.min(100) as u8;
+                    self.laut_gemeldet(vol.min(100) as u8);
                 }
             }
             "device_changed" => {
@@ -1208,7 +1238,7 @@ impl Session {
             out.push(cmd_with("seek", "position_ms", json!(r.position_ms)));
             self.now.position_ms = r.position_ms;
         }
-        out.push(cmd_with("set_volume", "volume", json!(r.restore_volume)));
+        out.push(self.laut(r.restore_volume));
         out
     }
 
@@ -1414,6 +1444,31 @@ mod tests {
     fn schlange(bei: usize, alle: usize) -> String {
         let e = |n: usize| json!({ "uid": n.to_string(), "source": "context", "item": { "decorations": { "identity": { "name": format!("Titel {n}") } } } });
         json!({ "type": "queue_changed", "previous": (0..bei).rev().map(e).collect::<Vec<_>>(), "upcoming": (bei + 1..alle).map(e).collect::<Vec<_>>() }).to_string()
+    }
+
+    /// Zwei Ansagen kurz nacheinander: Die Meldung der leisen Lautstärke kommt erst danach und galt als neuer Wunsch.
+    /// Spotify blieb leise, „lauter“ half wenig (Rückmeldung 24.12.2026)
+    #[test]
+    fn nach_ansagen_wieder_volle_lautstaerke() {
+        let (mut s, _rx) = album(0);
+        let laut = |out: Vec<Value>| out.iter().filter_map(|v| v["volume"].as_u64()).next_back();
+        assert_eq!(laut(s.on_command(SpotifyCmd::Duck(true))), Some(28));
+        assert_eq!(laut(s.on_command(SpotifyCmd::Duck(false))), Some(80));
+        s.on_message(r#"{"type":"volume_changed","volume":28}"#);
+        assert_eq!(laut(s.on_command(SpotifyCmd::Duck(true))), Some(28), "nicht noch leiser");
+        assert_eq!(laut(s.on_command(SpotifyCmd::Duck(false))), Some(80));
+        // jemand stellt in der Spotify-App um: das gilt
+        s.on_message(r#"{"type":"volume_changed","volume":50}"#);
+        s.on_command(SpotifyCmd::Duck(true));
+        assert_eq!(laut(s.on_command(SpotifyCmd::Duck(false))), Some(50));
+    }
+
+    #[test]
+    fn stumm_nach_abriss_wird_wieder_laut() {
+        let (mut s, _rx) = session();
+        let stumm = r#"{"type":"playback_state","status":"playing","volume":0,"position":{"position_ms":0,"timestamp_ms":0,"speed":1.0}}"#;
+        assert!(s.on_message(stumm).iter().any(|v| v["volume"] == 100));
+        assert!(!s.on_message(stumm).iter().any(|v| v["volume"] == 100), "später ist es ein Wunsch");
     }
 
     #[test]

@@ -61,9 +61,17 @@ impl App {
         }
         self.speech.pending += 1;
         let gong = c.gong && matches!(kind, Kind::Parents | Kind::Auto);
+        // Was erst viel später dran wäre, passt nicht mehr zu dem, was gerade zu sehen ist
+        use crate::sprache::Gilt;
+        let gilt = match kind {
+            Kind::Name => Gilt::name(Duration::from_secs(3)),
+            Kind::Hint => Gilt::hoechstens("Hinweis", Duration::from_secs(4)),
+            Kind::Auto | Kind::SleepEnd => Gilt::hoechstens("automatisch", Duration::from_secs(20)),
+            Kind::Parents => Gilt::immer("Durchsage"),
+        };
         let (simulated, tx, http) = (self.config.simulate, self.internal.clone(), self.http.clone());
         tokio::spawn(async move {
-            crate::sprache::say(&http, &text, gong, simulated).await;
+            crate::sprache::say(&http, &text, gong, simulated, gilt).await;
             tokio::time::sleep(Duration::from_millis(400)).await;
             let _ = tx.send(Internal::Spoken);
         });

@@ -123,6 +123,7 @@ export const KAPITEL = [
       '<b>Eigenes Maximum für Kopfhörer</b>: gilt, solange über Bluetooth gespielt wird.',
       '<b>Lautstärke angleichen</b>: macht leise Podcasts und Sender lauter und laute leiser, „Sanft“ oder „Kräftig“. Spotify bleibt, wie es ist.',
       '<b>Beim Einschalten</b>: eine feste Lautstärke oder wie zuletzt. Mit fester Lautstärke startet auch jeder neu verbundene Kopfhörer damit, egal wie laut er vorher am Handy war.',
+      '<b>Kopfhörer zu leise oder zu laut?</b> Lauter und leiser regelt nur die Box. Stelle den Kopfhörer einmal an seinen eigenen Tasten auf eine mittlere Lautstärke, danach alles an der Box.',
     ) +
       p('Alles unter Einstellungen › Lautstärke.') +
       h('Kopfhörer koppeln') +

@@ -106,17 +106,38 @@ fi
 install -d -o zepobox -g zepobox -m 0755 /var/lib/zepobox /var/cache/zepobox
 install -d -m 0755 /etc/zepobox /opt/zepobox
 printf 'DISPLAY_MODEL=%s\nMUPIHAT=%s\nKANAELE=%s\n' "${DISPLAY_MODEL}" "${MUPIHAT}" "${KANAELE}" > "${INSTALL_CONF}"
+# Dasselbe Recht wie in zepobox.service für PipeWire und WirePlumber selbst: Ton in Echtzeit, ohne RTKit
+# (gilt ab dem nächsten Einschalten; jetzt neu starten hieße, den Ton mitten im Update abzureißen)
+install -d -m 0755 "/etc/systemd/system/user@${ZUID}.service.d"
+cat > "/etc/systemd/system/user@${ZUID}.service.d/zepobox-ton.conf" <<'EOF'
+[Service]
+LimitRTPRIO=95
+LimitNICE=-19
+LimitMEMLOCK=64M
+EOF
 # Bluetooth-Kopfhörer auch ohne angemeldeten Benutzer am Display (WirePlumber prüft sonst den „Sitz“)
 install -d -o zepobox -g zepobox -m 0755 /var/lib/zepobox/.config /var/lib/zepobox/.config/wireplumber /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d
-cat > /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf <<'EOF'
+WP_CONF=/var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf
+WP_VORHER=$(cat "${WP_CONF}" 2>/dev/null || true)
+cat > "${WP_CONF}" <<'EOF'
 # ZePoBox: Bluetooth-Ton ohne Anmeldung (die Box läuft als Dienst)
 wireplumber.profiles = {
   main = {
     monitor.bluez.seat-monitoring = disabled
   }
 }
+# Die Lautstärke regelt nur die Box. Sonst regelt sie der Kopfhörer („absolute Lautstärke“), und je nach Gerät tat
+# „lauter“ erst nichts und dann viel auf einmal (Rückmeldung 24.12.2026)
+monitor.bluez.properties = {
+  bluez5.enable-hw-volume = false
+}
 EOF
-chown zepobox:zepobox /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf
+chown zepobox:zepobox "${WP_CONF}"
+# (WirePlumber liest das nur beim Start; ein Update startet die Box nicht immer neu)
+if [ "${ABBILD}" != 1 ] && [ "${WP_VORHER}" != "$(cat "${WP_CONF}")" ]; then
+	systemctl --user -M zepobox@ try-restart wireplumber.service 2>/dev/null \
+		|| warnung "WirePlumber nicht neu gestartet: Die Bluetooth-Lautstärke stimmt erst nach dem nächsten Einschalten"
+fi
 # BlueZ einstellen (/etc/bluetooth/main.conf; gilt nach dem nächsten Start von bluetoothd):
 #  Experimental        Akkustand der Kopfhörer meldet BlueZ nur damit
 #  AlwaysPairable      Kopplungen werden auch ohne laufendes Kopplungsprogramm dauerhaft gespeichert (sonst musste

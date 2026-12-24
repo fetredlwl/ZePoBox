@@ -574,6 +574,7 @@ impl App {
                 if connected != was_connected {
                     // Neuer Ausgang: Lautstärke dort setzen (Hörschutz gilt auch für Kopfhörer)
                     self.apply_volume().await;
+                    self.ausgang_pruefen();
                 }
                 self.push_bt();
                 self.push_output();
