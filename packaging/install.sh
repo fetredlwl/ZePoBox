@@ -117,14 +117,34 @@ wireplumber.profiles = {
 }
 EOF
 chown zepobox:zepobox /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf
-# Akkustand der Kopfhörer: den meldet BlueZ nur mit diesem Schalter (gilt nach dem nächsten Start von bluetoothd)
-if [ -f /etc/bluetooth/main.conf ] && ! grep -qE '^[[:space:]]*Experimental[[:space:]]*=[[:space:]]*true' /etc/bluetooth/main.conf; then
-	if grep -qE '^#?[[:space:]]*Experimental[[:space:]]*=' /etc/bluetooth/main.conf; then
-		sed -i -E 's/^#?[[:space:]]*Experimental[[:space:]]*=.*/Experimental = true/' /etc/bluetooth/main.conf
+# BlueZ einstellen (/etc/bluetooth/main.conf; gilt nach dem nächsten Start von bluetoothd):
+#  Experimental        Akkustand der Kopfhörer meldet BlueZ nur damit
+#  AlwaysPairable      Kopplungen werden auch ohne laufendes Kopplungsprogramm dauerhaft gespeichert (sonst musste
+#                      man Kopfhörer immer wieder neu koppeln, Rückmeldung 24.12.2026)
+#  JustWorksRepairing  hat der Kopfhörer seinen Schlüssel vergessen (z. B. am Handy neu gekoppelt), koppelt er ohne Hilfe neu
+#  FastConnectable     ein Kopfhörer, der angeht, findet die Box schneller
+#  AutoEnable          Bluetooth ist nach dem Einschalten an
+bt_conf_geaendert=0
+bt_setzen() { # Abschnitt Schlüssel Wert
+	local f=/etc/bluetooth/main.conf
+	[ -f "$f" ] || return 0
+	grep -qE "^[[:space:]]*$2[[:space:]]*=[[:space:]]*$3[[:space:]]*$" "$f" && return 0
+	if grep -qE "^#?[[:space:]]*$2[[:space:]]*=" "$f"; then
+		sed -i -E "0,/^#?[[:space:]]*$2[[:space:]]*=.*/s//$2 = $3/" "$f"
+	elif grep -qE "^\[$1\][[:space:]]*$" "$f"; then
+		sed -i "s/^\[$1\][[:space:]]*$/[$1]\n$2 = $3/" "$f"
 	else
-		sed -i 's/^\[General\][[:space:]]*$/[General]\nExperimental = true/' /etc/bluetooth/main.conf
+		printf '\n[%s]\n%s = %s\n' "$1" "$2" "$3" >> "$f"
 	fi
-	[ "${ABBILD}" = 1 ] || systemctl try-restart bluetooth.service 2>/dev/null || true
+	bt_conf_geaendert=1
+}
+bt_setzen General Experimental true
+bt_setzen General AlwaysPairable true
+bt_setzen General JustWorksRepairing always
+bt_setzen General FastConnectable true
+bt_setzen Policy AutoEnable true
+if [ "${bt_conf_geaendert}" = 1 ] && [ "${ABBILD}" != 1 ]; then
+	systemctl try-restart bluetooth.service 2>/dev/null || true
 fi
 einschalten bluetooth.service NetworkManager.service 2>/dev/null || true
 

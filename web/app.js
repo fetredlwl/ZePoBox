@@ -1873,7 +1873,7 @@ async function pageVolume(main) {
     ${mehr.sw('vol-bt', 'Eigene Grenze für Kopfhörer', 'Gilt, solange über Bluetooth (Kopfhörer oder Lautsprecher) gespielt wird.', bt != null)}
     ${bt != null ? `${slider('volBtMax', 'Maximum für Kopfhörer', bt, 10, 100, 5)}<small class="help">Ist die Box beim Verbinden lauter, geht sie gleich auf diesen Wert herunter.</small>` : ''}
     ${mehr.sw('vol-fixed', 'Beim Start auf festen Wert setzen', 'Aus: Die Box ist nach dem Einschalten so laut wie vor dem Ausschalten.', st.volume_fixed_start)}
-    ${st.volume_fixed_start ? slider('volStart', 'Lautstärke beim Einschalten', st.volume_start, 0, st.volume_max, 5) : ''}`) +
+    ${st.volume_fixed_start ? `${slider('volStart', 'Lautstärke beim Einschalten', st.volume_start, 0, st.volume_max, 5)}<small class="help">Damit startet auch jeder neu verbundene Kopfhörer oder Bluetooth-Lautsprecher.</small>` : ''}`) +
     card('Lautstärke angleichen', `<p class="help">Podcasts, ARD-Sendungen und Radio werden auf eine gemeinsame Lautheit gebracht. Spotify spielt über sein eigenes Programm und bleibt, wie es ist.</p>
       ${mehr.sw('vol-loud', 'Lautstärke angleichen', 'Standard aus. Braucht etwas Rechenleistung – auf einem Pi 3 kann es beim Start kurz ruckeln.', loud)}
       ${loud ? `<div class="field"><label>Stärke</label>${mehr.seg('vol-mode', [['soft', 'Sanft'], ['strong', 'Kräftig']], st.loudness)}<small>Sanft lässt der Dynamik eines Hörspiels mehr Raum, kräftig gleicht stärker an.</small></div>` : ''}`) +
@@ -2172,7 +2172,7 @@ let btAuto = false
 function drawBt(main, bt, found, scanning = false) {
   main.innerHTML = `${card('', `<div class="row"><span class="lbl"><b>Bluetooth</b><small>Für Kopfhörer und Lautsprecher</small></span>
       <label class="switch"><input type="checkbox" id="bt-on" ${bt.powered ? 'checked' : ''} aria-label="Bluetooth"><span></span></label></div>
-      ${bt.powered ? mehr.sw('bt-auto', 'Automatisch verbinden', 'Ist kein Gerät verbunden, versucht die Box es alle 30 Sekunden mit den gekoppelten.', btAuto) : ''}
+      ${bt.powered ? mehr.sw('bt-auto', 'Automatisch verbinden', 'Geht ein gekoppelter Kopfhörer oder Lautsprecher in Reichweite an, verbindet die Box ihn von selbst (spätestens nach 30 Sekunden). Ab Werk an.', btAuto) : ''}
       <div class="btns"><button class="btn" data-go="lautstaerke">${icon('vol', 18)}Lautstärkegrenze für Kopfhörer</button></div>`)}
     ${bt.powered ? card('Gekoppelte Geräte', bt.paired.length ? `<div class="rows">${bt.paired.map((d) => `<div class="entry"><span class="avatar">${icon('phones', 18)}</span>
         <span class="lbl"><b>${esc(d.name)}</b><small>${d.connected ? 'verbunden' : 'nicht verbunden'}${d.battery != null ? `<span class="${d.battery <= 20 ? 'bt-low' : ''}"> · ${d.battery} %</span>` : ''}</small></span>

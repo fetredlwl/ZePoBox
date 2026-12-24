@@ -274,13 +274,14 @@ try {
   await page.selectOption('#ep-days', '0')
   await warte(700)
   await oeffne('lautstaerke')
+  pruefe((await text()).includes('Damit startet auch jeder neu verbundene Kopfhörer'), 'Lautstärke: sagt, womit Kopfhörer starten')
   await umschalten('vol-fixed')
   await oeffne('bluetooth')
   await umschalten('bt-auto')
   e = await stand()
   pruefe(e.display.texts.blocked_heading === 'Feierabend!' && e.display.stage === true, 'Texte: gespeichert, Ansicht unverändert')
   pruefe(e.display.episode_progress === false && e.display.episode_days === 0, 'Podcasts: Hörstand aus, Stelle unbegrenzt')
-  pruefe(e.volume_fixed_start === false && e.bt_auto === true, 'Lautstärke wie zuletzt, Bluetooth von selbst')
+  pruefe(e.volume_fixed_start === false && e.bt_auto === false, 'Lautstärke wie zuletzt, Bluetooth nicht von selbst (ab Werk an)')
 
   // Sprachausgabe: Vorlage, Restzeit
   await oeffne('sprachausgabe')

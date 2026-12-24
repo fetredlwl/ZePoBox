@@ -196,8 +196,13 @@ impl Bt {
             }
             return Ok(true);
         }
+        // (nur „pairable“ speichert BlueZ die Kopplung dauerhaft; sonst musste man immer wieder neu koppeln)
+        let _ = run(&["pairable", "on"], Duration::from_secs(5)).await;
         run(&["--agent", "NoInputNoOutput", "--timeout", "25", "pair", mac], Duration::from_secs(35)).await?;
         run(&["trust", mac], Duration::from_secs(10)).await?;
+        if nicht_gespeichert(&run(&["info", mac], Duration::from_secs(5)).await.unwrap_or_default()) {
+            log::warn!("Bluetooth: gekoppelt, aber BlueZ hat die Kopplung nicht gespeichert (Bonded: no)");
+        }
         match self.connect(mac).await {
             Ok(()) => Ok(true),
             Err(e) => {
@@ -246,9 +251,21 @@ impl Bt {
     }
 }
 
+/// BlueZ ab 5.66 unterscheidet gekoppelt und gespeichert: „Bonded: no“ ist nach dem nächsten Start vergessen
+fn nicht_gespeichert(info: &str) -> bool {
+    field(info, "Bonded").as_deref() == Some("no")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kopplung_gespeichert() {
+        assert!(nicht_gespeichert("Device 00:11:22:33:44:55 (public)\n\tPaired: yes\n\tBonded: no\n\tTrusted: yes\n"));
+        assert!(!nicht_gespeichert("Device 00:11:22:33:44:55 (public)\n\tPaired: yes\n\tBonded: yes\n"));
+        assert!(!nicht_gespeichert("Device 00:11:22:33:44:55\n\tPaired: yes\n"), "ältere BlueZ kennen das Feld nicht");
+    }
 
     #[test]
     fn macs() {

@@ -631,7 +631,8 @@ impl Default for Config {
             display: DisplayConfig::default(),
             search: SearchConfig::default(),
             speech: SpeechConfig::default(),
-            bt_auto: false,
+            // (Wunsch 24.12.2026: Ein gekoppelter Kopfhörer, der angeht, verbindet sich von selbst)
+            bt_auto: true,
             led: LedConfig::default(),
         }
     }
@@ -890,5 +891,10 @@ mod tests {
         let p = ParentSettings { theme: "../../etc/passwd".into(), volume_start: 90, volume_max: 50, idle_off_minutes: 0, display_off_minutes: 0, ..ParentSettings::default() }.clamped();
         assert_eq!(p.volume_start, 50);
         assert_eq!(p.theme, "sonnenhof", "unbekanntes Theme: das ab Werk");
+    }
+
+    #[test]
+    fn kopfhoerer_von_selbst_ab_werk() {
+        assert!(Config::default().bt_auto && ParentSettings::default().bt_auto);
     }
 }

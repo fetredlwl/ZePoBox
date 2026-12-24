@@ -90,6 +90,8 @@ enum Internal {
     Spoken,
     /// Ein Hinweis ist aufgegangen, wo das Kind ihn sieht: den Satz dazu sagen
     HintShown,
+    /// Hörschutz: So steht der Ausgang gerade
+    Ausgang(system::Ausgang),
 }
 
 struct Sleep {
@@ -181,6 +183,8 @@ pub struct App {
     /// Zustand für die Eltern-Seite
     shared: Shared,
     last_volume_guard: Instant,
+    /// Zuletzt gesehener Ausgang (PipeWire-Nummer): Ändert sie sich, kam z. B. ein Kopfhörer dazu
+    last_sink: Option<u32>,
     ha: Arc<Ha>,
     https: Arc<crate::https::Https>,
     /// Von Home Assistant gewünscht: die Folgen werden noch geladen, dann die neueste spielen
@@ -306,6 +310,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         settings: SettingsState::default(),
         shared,
         last_volume_guard: Instant::now(),
+        last_sink: None,
         ha,
         https,
         pending_play: None,
@@ -346,6 +351,9 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
                 Internal::Search(msg) => app.on_search(msg),
                 Internal::Update(newer) => app.setup_update_result(newer),
                 Internal::UpdateEnded(failed) => app.update_ended(failed),
+                Internal::Ausgang(a) => {
+                    app.on_ausgang(a).await;
+                }
                 other => app.on_internal(other),
             },
             Some(r) = remote_rx.recv() => app.on_remote(r).await,
@@ -957,6 +965,35 @@ impl App {
         // (auch am neuen Ausgang: stumm bleibt stumm)
         system::set_muted(self.muted, self.config.simulate).await;
         self.ui.send(UiMsg::Volume(if self.muted { 0 } else { self.volume }));
+    }
+
+    /// Hörschutz an jedem Ausgang, alle zwei Sekunden. Ein neu angelegter Ausgang (Kopfhörer verbunden) bringt seine
+    /// eigene Lautstärke mit, oft die vom Handy oder 100 %: Er bekommt sofort eine der Box, nicht erst, wenn die Box den
+    /// Kopfhörer bemerkt (bis zu 15 s). Ein Kopfhörer oder Bluetooth-Lautsprecher startet mit der „Lautstärke beim
+    /// Einschalten“ der Eltern, ist sie fest eingestellt (Wunsch 24.12.2026); sonst mit der der Box. Und Kopfhörer stellen ihre Lautstärke selbst an der Box (absolute Lautstärke):
+    /// Lauter als die Grenze der Eltern bleibt es nie länger als zwei Sekunden (Rückmeldung 24.12.2026: Die Box war
+    /// zu laut, auch am Kopfhörer). Ergebnis: was eingestellt wurde
+    async fn on_ausgang(&mut self, a: system::Ausgang) -> Option<u8> {
+        let neu = self.last_sink.replace(a.id) != Some(a.id);
+        // (beim Leiserwerden stellt das Ausblenden jede Sekunde selbst, auch am neuen Ausgang)
+        let blendet = self.pt_fade.is_some() || self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some());
+        if neu && !blendet {
+            if a.bluetooth && self.config.volume.fixed_start {
+                let grenze = self.config.volume.bt_max.unwrap_or(self.config.volume.max);
+                self.volume = self.config.volume.start.min(grenze);
+            }
+            self.apply_volume().await;
+            log::info!("Ausgang {} mit {} %: auf {} % gestellt", a.id, a.lautstaerke, self.volume);
+            // (und gleich nachsehen, ob es ein Kopfhörer ist: Für ihn kann eine eigene Grenze gelten)
+            if !self.settings.switching && self.settings.pairing.is_none() {
+                self.refresh_bt();
+            }
+            return Some(self.volume);
+        }
+        let zurueck = hoerschutz(Some(a.lautstaerke), self.volume_cap(), self.volume)?;
+        log::info!("Ausgang zu laut ({} %), zurück auf {zurueck} %", a.lautstaerke);
+        system::set_volume(zurueck, self.config.simulate).await;
+        Some(zurueck)
     }
 
     /// Ton aus oder an. Lauter/leiser am Display oder auf dem Handy schaltet ihn wieder an
@@ -1657,7 +1694,7 @@ impl App {
     fn on_internal(&mut self, msg: Internal) {
         match msg {
             // (kommen in der Hauptschleife zu on_settings bzw. setup_update_result)
-            Internal::Settings(_) | Internal::Search(_) | Internal::Update(_) | Internal::UpdateEnded(_) => {}
+            Internal::Settings(_) | Internal::Search(_) | Internal::Update(_) | Internal::UpdateEnded(_) | Internal::Ausgang(_) => {}
             Internal::Spoken => self.spoken(),
             Internal::HintShown => {
                 let c = &self.config.speech;
@@ -1929,17 +1966,13 @@ impl App {
         self.speech_tick();
         self.keep_volume();
         self.settings_tick();
-        // Hörschutz an jedem Ausgang: Kopfhörer stellen ihre Lautstärke selbst an der Box (absolute Lautstärke), und
-        // ein neu angelegter Ausgang bringt seine eigene mit. Lauter als die Grenze der Eltern bleibt es nie länger als
-        // ein paar Sekunden (Rückmeldung 24.12.2026: Die Box war zu laut)
-        if self.last_volume_guard.elapsed() >= Duration::from_secs(3) {
+        // Hörschutz an jedem Ausgang (Auswertung in on_ausgang)
+        if self.last_volume_guard.elapsed() >= Duration::from_secs(2) {
             self.last_volume_guard = Instant::now();
-            let (max, volume, sim) = (self.volume_cap(), self.volume, self.config.simulate);
+            let (tx, sim) = (self.internal.clone(), self.config.simulate);
             tokio::spawn(async move {
-                let now = system::get_volume(sim).await;
-                if let Some(zurueck) = hoerschutz(now, max, volume) {
-                    log::info!("Ausgang zu laut ({} %), zurück auf {zurueck} %", now.unwrap_or_default());
-                    system::set_volume(zurueck, sim).await;
+                if let Some(a) = system::ausgang(sim).await {
+                    let _ = tx.send(Internal::Ausgang(a));
                 }
             });
         }

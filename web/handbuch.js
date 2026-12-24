@@ -122,7 +122,7 @@ export const KAPITEL = [
       '<b>Maximum (Hörschutz)</b>: lauter wird die Box nie, auch nicht über die Eltern-Seite.',
       '<b>Eigenes Maximum für Kopfhörer</b>: gilt, solange über Bluetooth gespielt wird.',
       '<b>Lautstärke angleichen</b>: macht leise Podcasts und Sender lauter und laute leiser, „Sanft“ oder „Kräftig“. Spotify bleibt, wie es ist.',
-      '<b>Beim Einschalten</b>: eine feste Lautstärke oder wie zuletzt.',
+      '<b>Beim Einschalten</b>: eine feste Lautstärke oder wie zuletzt. Mit fester Lautstärke startet auch jeder neu verbundene Kopfhörer damit, egal wie laut er vorher am Handy war.',
     ) +
       p('Alles unter Einstellungen › Lautstärke.') +
       h('Kopfhörer koppeln') +

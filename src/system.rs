@@ -43,6 +43,38 @@ pub async fn get_volume(simulated: bool) -> Option<u8> {
     parse_volume(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Der Ausgang, auf dem die Box gerade spielt (Lautsprecher, Kopfhörer …)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ausgang {
+    /// Nummer bei PipeWire: Ein neu angelegter Ausgang (Kopfhörer verbunden) hat eine neue
+    pub id: u32,
+    /// Lautstärke dort in Prozent
+    pub lautstaerke: u8,
+    /// Kopfhörer oder Lautsprecher über Bluetooth
+    pub bluetooth: bool,
+}
+
+/// Welcher Ausgang ist es und wie laut ist er? (None: unbekannt oder Ersatz)
+pub async fn ausgang(simulated: bool) -> Option<Ausgang> {
+    if simulated {
+        return None;
+    }
+    let inspect = Command::new("wpctl").args(["inspect", "@DEFAULT_AUDIO_SINK@"]).output().await.ok()?;
+    let text = String::from_utf8_lossy(&inspect.stdout);
+    let id = parse_id(&text)?;
+    Some(Ausgang { id, lautstaerke: get_volume(false).await?, bluetooth: ist_bluetooth(&text) })
+}
+
+/// Ein Ausgang über Bluetooth (BlueZ): `device.api = "bluez5"`, `node.name = "bluez_output…"`
+pub fn ist_bluetooth(inspect: &str) -> bool {
+    inspect.contains("bluez")
+}
+
+/// „id 52, type PipeWire:Interface:Node“ → 52
+pub fn parse_id(text: &str) -> Option<u32> {
+    text.trim_start().strip_prefix("id ")?.split(',').next()?.trim().parse().ok()
+}
+
 /// „Volume: 0.45“ (auch „Volume: 0.45 [MUTED]“) → 45
 pub fn parse_volume(text: &str) -> Option<u8> {
     let v: f32 = text.split_whitespace().nth(1)?.parse().ok()?;
@@ -230,5 +262,15 @@ mod tests {
         assert_eq!(parse_volume("Volume: 0.45\n"), Some(45));
         assert_eq!(parse_volume("Volume: 1.00 [MUTED]"), Some(100));
         assert_eq!(parse_volume(""), None);
+    }
+
+    #[test]
+    fn ausgang_von_wpctl() {
+        assert_eq!(parse_id("id 52, type PipeWire:Interface:Node\n    alsa.card = \"0\"\n"), Some(52));
+        assert_eq!(parse_id("  id 7, type PipeWire:Interface:Node"), Some(7));
+        assert_eq!(parse_id(""), None);
+        assert_eq!(parse_id("Error: object not found"), None);
+        assert!(ist_bluetooth("id 60, type PipeWire:Interface:Node\n  * device.api = \"bluez5\"\n  * node.name = \"bluez_output.00_11_22_33_44_55.1\""));
+        assert!(!ist_bluetooth("id 52, type PipeWire:Interface:Node\n  * device.api = \"alsa\"\n  * node.name = \"alsa_output.platform-soc_sound.stereo-fallback\""));
     }
 }

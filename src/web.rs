@@ -3077,7 +3077,7 @@ mod tests {
         let (_, _, body) = send(&b, req("GET", "/api/settings", Some(&session), None, None)).await;
         let s: ParentSettings = serde_json::from_str(&body).unwrap();
         assert_eq!((s.volume_max, s.display.brightness, s.led.pin, s.diagnose_gefragt), (45, 60, 12, true));
-        assert!(!s.bt_auto, "das gibt es auf der MuPiBox nicht: bleibt, wie es hier ist");
+        assert_eq!(s.bt_auto, ParentSettings::default().bt_auto, "das gibt es auf der MuPiBox nicht: bleibt, wie es hier ist");
         let mut neu_geladen = false;
         while let Ok(r) = b.remote.try_recv() {
             neu_geladen |= matches!(r, Remote::Reload);
