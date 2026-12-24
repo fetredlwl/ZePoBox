@@ -20,7 +20,7 @@ const COLORS = ['#F2B45A', '#7FC7F0', '#9ED8A6', '#F4A3B4', '#C9B6F2', '#8FD6C8'
 const POOL_HELP = '„Nur in der Suche“: nicht auf der Startseite. Das Kind findet es mit der Suche am Display, kann es abspielen und selbst in eine Rubrik holen.'
 const POOL_IN = 'In der Suche am Display. „Aus der Suche nehmen“: das Kind findet es nicht mehr – was es schon auf die Startseite geholt hat, bleibt dort.'
 
-export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, openSheet, confirmSheet, go, every, app, currentId, loadMedia, newId, coverSrc, spotifyText, itemForm, readForm, wireSeg, openItemSheet, pickFields, readOptions, wirePick, spotifySearchSetup }) {
+export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, openSheet, confirmSheet, go, every, app, currentId, loadMedia, newId, coverSrc, spotifyText, folderChips, itemForm, readForm, wireSeg, openItemSheet, pickFields, readOptions, wirePick, spotifySearchSetup }) {
   const norm = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   const byName = (a, b) => a.localeCompare(b, 'de', { numeric: true })
   const initials = (name) => {
@@ -104,16 +104,10 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
 
   const catSelect = (id, value) => `<select class="input" id="${id}">${CATS.map(([c, name]) => `<option value="${c}" ${c === value ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select>`
 
-  // Ordner der Startseite in einer Kategorie: die Künstler der Einträge, die häufigsten zuerst
-  function folders(category) {
-    const count = new Map()
-    for (const i of app.media.items) if (i.category === category && i.artist) count.set(i.artist, (count.get(i.artist) ?? 0) + 1)
-    return [...count].sort((a, b) => b[1] - a[1] || byName(a[0], b[0])).slice(0, 12).map(([name]) => name)
-  }
   function placeField() {
     const opt = (v, label, help, on) => `<button type="button" class="choice${on ? ' on' : ''}" data-place="${v}" aria-pressed="${on}"><span class="radio"></span><span class="lbl"><b>${label}</b><small>${help}</small></span></button>`
     return `<div class="field"><label>Auf der Startseite</label><div class="choices">
-      ${opt('own', 'Eigene Kachel', 'Ein Tipp auf der Box spielt sie sofort', true)}
+      ${opt('own', 'Eigene Kachel', 'Steht allein auf der Startseite', true)}
       ${opt('folder', 'In einem Ordner', 'Zusammen mit anderen Einträgen unter einem Namen', false)}
       <div class="place-folder" id="add-folderbox" hidden><input class="input" id="add-folder" maxlength="200" placeholder="Name des Ordners" aria-label="Name des Ordners" autocomplete="off">
         <div class="place-chips" id="add-folders"></div><p class="help tight">Vorhandenen Ordner antippen oder einen neuen Namen eintragen.</p></div></div></div>`
@@ -123,14 +117,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     const box = $('#add-folderbox', s)
     const input = $('#add-folder', s)
     const chips = $('#add-folders', s)
-    const draw = () => {
-      chips.innerHTML = folders($('#add-cat', s).value).map((f) => `<button type="button" class="chip${f === input.value.trim() ? ' on' : ''}">${esc(f)}</button>`).join('')
-      for (const c of chips.children)
-        c.onclick = () => {
-          input.value = c.textContent
-          draw()
-        }
-    }
+    const draw = () => folderChips(chips, input, $('#add-cat', s).value)
     for (const b of $$('[data-place]', s))
       b.onclick = () => {
         for (const o of $$('[data-place]', s)) {
@@ -599,9 +586,9 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     }
     const open = (h) => {
       const blank = { source: h.source, options: {} }
-      addSheet(h, { have: know.items.has(keyOf(h.source)) ? 'Schon in der Bibliothek.' : '', cat: d.cat, extra: kind === 'podcast' ? pickFields(blank) : '', pool: kind === 'podcast', done: draw }, async (category, _, s) => {
+      addSheet(h, { have: know.items.has(keyOf(h.source)) ? 'Schon in der Bibliothek.' : '', cat: d.cat, place: true, extra: kind === 'podcast' ? pickFields(blank) : '', pool: kind === 'podcast', done: draw }, async (category, folder, s) => {
         const options = kind === 'podcast' ? readOptions(s, blank) : {}
-        if (!(await addItem({ title: h.title, artist: kind === 'podcast' ? h.title : '', category, cover: h.cover, source: h.source, options }))) return false
+        if (!(await addItem({ title: h.title, artist: folder || (kind === 'podcast' ? h.title : ''), category, cover: h.cover, source: h.source, options }))) return false
         toast(`Hinzugefügt: ${h.title}`)
         return true
       })
@@ -752,7 +739,11 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     if (!g.items.length) return 'Abo · noch keine Folgen · Spotify · automatisch'
     const first = g.items[0]
     const src = { spotify: g.sync ? 'Spotify · automatisch' : 'Spotify', podcast: 'Podcast', ard: 'Podcast · ARD Audiothek', radio: 'Radio' }[first.source.kind]
-    if (g.items.length > 1) return `${g.items.length} ${g.cat === 'music' ? 'Alben' : 'Folgen'} · ${src}`
+    if (g.items.length > 1) {
+      // (ein Ordner mit Verschiedenem, z. B. Radiosendern: keine „Folgen“)
+      const albums = g.items.every((i) => i.source.kind === 'spotify')
+      return albums ? `${g.items.length} ${g.cat === 'music' ? 'Alben' : 'Folgen'} · ${src}` : `${g.items.length} Einträge${g.items.every((i) => i.source.kind === first.source.kind) ? ` · ${src}` : ''}`
+    }
     const kind = spotifyKey(first)?.[1]
     if (kind === 'artist') return `${g.cat === 'music' ? 'Alle Alben' : 'Alle Folgen'} · ${src}`
     if (first.title !== g.artist) return `${first.title} · ${src}`
@@ -804,6 +795,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     await loadKnown()
     if (!SOURCES.some(([id]) => id === lib.src && (id === 'all' || app.media.items.some((i) => inSource(i, id))))) lib.src = 'all'
     main.innerHTML = `<button class="btn primary block wide" id="add">${icon('plus', 18)}Hinzufügen</button>
+      <button class="btn block wide" id="folder-new">${icon('folder', 18)}Neuer Ordner</button>
       <div class="lib-tiles wide" id="lib-tiles"></div>
       <div class="search wide">${icon('search')}<input class="input" id="lib-q" type="search" placeholder="In der Bibliothek suchen" aria-label="In der Bibliothek suchen" autocomplete="off" value="${esc(lib.q)}"></div>
       <div class="pills wide" role="tablist">${[['all', '', 'Alle'], ...CATS].map(([id, , name]) => `<button role="tab" data-cat="${id}" aria-selected="${lib.cat === id}">${name}</button>`).join('')}</div>
@@ -813,6 +805,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       <p class="help wide lib-count" id="lib-count"></p>
       <section class="card wide lib-card"><div class="rows" id="lib-list"></div></section>`
     $('#add', main).onclick = openAdd
+    $('#folder-new', main).onclick = () => openFolder()
     $('#lib-q', main).oninput = (e) => {
       lib.q = e.target.value
       drawLib()
@@ -837,6 +830,63 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     })
   }
 
+  // Ordner anlegen oder ändern. Ein Ordner ist der gemeinsame Künstler seiner Einträge (wie in der MuPiBox): einen
+  // leeren gibt es nicht, und mit dem letzten Eintrag verschwindet er.
+  function openFolder(old = '', oldCat = lib.cat === 'all' ? 'other' : lib.cat) {
+    // (was der Abgleich mit Spotify verwaltet, bleibt bei seinem Künstler: daran erkennt er es wieder)
+    const auto = app.media.items.filter((i) => i.sync).length
+    const list = app.media.items.filter((i) => !i.sync).sort((a, b) => (b.category === oldCat) - (a.category === oldCat) || byName(a.title, b.title))
+    const inside = (i) => !!old && i.artist === old && i.category === oldCat
+    const kind = (i) => ({ podcast: 'Podcast', ard: 'ARD Audiothek', radio: 'Radio' })[i.source.kind] ?? 'Spotify'
+    openSheet(
+      `<h2>${old ? 'Ordner ändern' : 'Neuer Ordner'}</h2>
+      <p class="help tight">Alles darin liegt am Display hinter einem Cover. Von einem Podcast stehen dort gleich seine Folgen.</p>
+      <div class="field"><label for="fo-name">Name des Ordners</label><input class="input" id="fo-name" maxlength="200" autocomplete="off" placeholder="z. B. Unsere Radiosender" value="${esc(old)}"></div>
+      <div class="field"><label for="fo-cat">Reiter am Display</label>${catSelect('fo-cat', oldCat)}</div>
+      <div class="field"><label for="fo-q">Was soll hinein?</label><input class="input" id="fo-q" type="search" placeholder="Einträge filtern" autocomplete="off"></div>
+      <div class="rows" id="fo-list">${list
+        .map(
+          (i, n) => `<div class="entry" data-row="${n}"><span class="lbl"><b>${esc(i.title)}</b><small>${esc([kind(i), i.artist && i.artist !== i.title ? `in „${i.artist}“` : '', catShort(i.category)].filter(Boolean).join(' · '))}</small></span>
+          <label class="switch"><input type="checkbox" data-in="${n}" ${inside(i) ? 'checked' : ''} aria-label="${esc(i.title)} in den Ordner"><span></span></label></div>`,
+        )
+        .join('')}</div>
+      ${auto ? '<p class="help tight">Was die Box von selbst von Spotify holt, steht hier nicht zur Wahl.</p>' : ''}
+      <div class="btns"><button class="btn" data-close>Abbrechen</button><button class="btn primary" data-save>Speichern</button></div>`,
+      (s, close) => {
+        $('[data-close]', s).onclick = close
+        $('#fo-q', s).oninput = (e) => {
+          const q = norm(e.target.value.trim())
+          for (const r of $$('[data-row]', s)) {
+            const i = list[Number(r.dataset.row)]
+            r.hidden = !!q && !norm(`${i.title} ${i.artist} ${kind(i)}`).includes(q)
+          }
+        }
+        const save = $('[data-save]', s)
+        save.onclick = async () => {
+          const name = $('#fo-name', s).value.trim()
+          const category = $('#fo-cat', s).value
+          const chosen = new Set($$('[data-in]', s).filter((c) => c.checked).map((c) => list[Number(c.dataset.in)].id))
+          const out = new Set(list.filter((i) => inside(i) && !chosen.has(i.id)).map((i) => i.id))
+          if (!name) {
+            $('#fo-name', s).focus()
+            return toast('Bitte einen Namen für den Ordner eintragen', 'info')
+          }
+          if (!chosen.size && !out.size) return toast('Bitte mindestens einen Eintrag auswählen', 'info')
+          save.disabled = true
+          // (herausgenommen: wieder eine eigene Kachel; ein Podcast steht wie beim Hinzufügen unter seinem Namen)
+          const fine = await change((items) =>
+            items.map((i) => (chosen.has(i.id) ? { ...i, artist: name, category } : out.has(i.id) ? { ...i, artist: i.source.kind === 'podcast' || i.source.kind === 'ard' ? i.title : '' } : i)),
+          )
+          save.disabled = false
+          if (!fine) return
+          close()
+          toast(chosen.size ? `„${name}“ gespeichert: ${chosen.size} ${chosen.size === 1 ? 'Eintrag' : 'Einträge'}` : 'Ordner aufgelöst')
+          reload()
+        }
+      },
+    )
+  }
+
   // Eine Gruppe: ein einzelner Eintrag öffnet sich gleich, mehrere stehen erst in einer Liste
   function openGroup(g) {
     const again = () => openGroup({ ...g, items: app.media.items.filter((i) => g.items.some((x) => x.id === i.id)) })
@@ -848,10 +898,12 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       `<h2>${esc(g.artist)}</h2><p class="help tight">${esc(sub(g))}</p>
       ${abo ? `<div class="section-label">Abo</div><p class="help tight">${esc(aboSummary(abo))}</p>${aboControls(abo)}<div class="section-label">Auf der Box</div>` : ''}
       ${items.length ? `<div class="rows">${items.map((i, n) => `<button class="entry lib-row" data-entry="${n}"><span class="lbl"><b>${esc(i.title)}</b></span><span class="chev">${icon('chevron', 18)}</span></button>`).join('')}</div>` : '<p class="help tight">Noch keine Folgen auf der Box. Was der Bereich und die Schalter zulassen, bringt der nächste Abgleich.</p>'}
-      <div class="btns">${abo ? '<button class="btn danger" data-end>Abo beenden</button>' : '<button class="btn danger" data-all>Alle entfernen</button>'}<button class="btn" data-close>Schließen</button></div>`,
+      <div class="btns">${abo ? '<button class="btn danger" data-end>Abo beenden</button>' : `${g.sync ? '' : `<button class="btn primary" data-folder>${icon('folder', 18)}Einträge hinzufügen oder herausnehmen</button>`}<button class="btn danger" data-all>Alle entfernen</button>`}<button class="btn" data-close>Schließen</button></div>`,
       (s, close) => {
         $('[data-close]', s).onclick = close
         for (const b of $$('[data-entry]', s)) b.onclick = () => openItemSheet(items[Number(b.dataset.entry)], reload, { title: g.artist, open: again })
+        const edit = $('[data-folder]', s)
+        if (edit) edit.onclick = () => openFolder(g.artist, g.cat)
         if (abo) {
           wireAbo(s, abo, close)
           $('[data-end]', s).onclick = () => endAbo(abo)

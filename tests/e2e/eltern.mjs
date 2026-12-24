@@ -205,6 +205,43 @@ try {
   const zurueck = await page.evaluate(async () => (await (await fetch('/api/media')).json()).items.map((i) => i.title))
   pruefe(zurueck.includes(alterName) && !zurueck.includes(`${alterName} (Test)`), 'Bibliothek: Name zurück')
 
+  // Ordner: anlegen, Einträge hineinlegen, umbenennen, wieder herausnehmen
+  const medien = () => page.evaluate(async () => (await (await fetch('/api/media')).json()).items)
+  const ohneOrdner = JSON.stringify(await medien())
+  const haken = (name) => page.locator('#fo-list .entry', { hasText: name }).locator('.switch').click()
+  await page.click('#folder-new')
+  await page.fill('#fo-name', 'Unsere Sender')
+  await page.selectOption('#fo-cat', 'other')
+  await page.click('#sheet [data-save]')
+  pruefe(await page.locator('#fo-name').isVisible(), 'Ordner: ohne Auswahl wird nichts gespeichert')
+  await haken('Beispiel-Radio')
+  await page.fill('#fo-q', 'regentanz')
+  pruefe((await page.locator('#fo-list .entry:visible').count()) === 1, 'Ordner: Einträge filtern')
+  await haken('Regentanz')
+  await page.click('#sheet [data-save]')
+  await warte(900)
+  const imOrdner = async (name) => (await medien()).filter((i) => i.artist === name && i.category === 'other').map((i) => i.title).sort().join()
+  pruefe((await imOrdner('Unsere Sender')) === 'Beispiel-Radio,Regentanz', 'Ordner: angelegt, zwei Einträge liegen darin')
+  await page.locator('#lib-list [data-group]', { hasText: 'Unsere Sender' }).click()
+  await page.click('#sheet [data-folder]')
+  await page.fill('#fo-name', 'Radio für Kinder')
+  await haken('Regentanz')
+  await page.click('#sheet [data-save]')
+  await warte(900)
+  pruefe((await imOrdner('Radio für Kinder')) === 'Beispiel-Radio' && (await medien()).find((i) => i.title === 'Regentanz').artist === undefined, 'Ordner: umbenannt, ein Eintrag wieder eigene Kachel')
+  // im Eintrag selbst: ein Tipp auf einen vorhandenen Ordner
+  await page.locator('#lib-list [data-group]', { hasText: 'Regentanz' }).click()
+  await page.locator('#f-folders .chip', { hasText: 'Radio für Kinder' }).click()
+  await page.click('#i-save')
+  await warte(900)
+  pruefe((await imOrdner('Radio für Kinder')) === 'Beispiel-Radio,Regentanz', 'Ordner: Eintrag über das Formular hineingelegt')
+  const wieVorher = await page.evaluate(async (items) => {
+    const csrf = (await (await fetch('/api/session')).json()).csrf
+    const { version } = await (await fetch('/api/media')).json()
+    return (await fetch('/api/media', { method: 'PUT', headers: { 'content-type': 'application/json', 'X-CSRF': csrf }, body: JSON.stringify({ items: JSON.parse(items), version }) })).status
+  }, ohneOrdner)
+  pruefe(wieVorher === 200, 'Ordner: Beispiele wieder wie vorher')
+
   // Display & Bedienung: Helligkeit speichern und zurückstellen
   await page.evaluate(() => (location.hash = '#/display'))
   await warte(900)

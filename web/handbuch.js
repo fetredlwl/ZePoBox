@@ -71,7 +71,7 @@ export const KAPITEL = [
         '<b>Spotify-Suche als Kachel</b>: ein festes Suchwort. Das Kind tippt die Kachel an und sieht die Treffer.',
       ) +
       h('Ordnen') +
-      li('Einträge mit gleichem <b>Künstler</b> liegen hinter einem Cover.', 'Ein Tipp auf einen Eintrag öffnet ihn: Name, Rubrik, Cover, Reihenfolge und welche Folgen das Display zeigt.', 'Sortieren am Display (langes Drücken auf ein Cover) schaltest du unter Einstellungen › Display &amp; Bedienung ein.') +
+      li('<b>Ordner</b>: Bibliothek › „Neuer Ordner“, Namen eintragen und auswählen, was hinein soll, z. B. alle Radiosender. Alles darin liegt am Display hinter einem Cover. Beim Hinzufügen geht es auch gleich: „In einem Ordner“.', 'Einen Ordner in der Bibliothek antippen: Einträge hinzufügen, herausnehmen oder ihn umbenennen. Auch beim einzelnen Eintrag steht das Feld „Ordner oder Künstler“.', 'Ein Tipp auf einen Eintrag öffnet ihn: Name, Rubrik, Cover, Reihenfolge und welche Folgen das Display zeigt.', 'Sortieren am Display (langes Drücken auf ein Cover) schaltest du unter Einstellungen › Display &amp; Bedienung ein.') +
       h('Folgen auf der Box speichern') +
       p('Beim Eintrag eines Podcasts „Auf der Box speichern“ wählen, z. B. die 3 neuesten Folgen. Die Box lädt sie von selbst nach und räumt alte weg. Ohne WLAN zeigt sie nur die gespeicherten. Unter „Folgen ansehen“ lassen sich auch einzelne Folgen speichern. Spotify erlaubt das Speichern nicht.'),
   ],

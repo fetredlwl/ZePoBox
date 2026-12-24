@@ -110,7 +110,7 @@ const mehr = mehrPages({
 })
 const pageHttps = httpsPage({ $, $$, esc, api, errText, toast, confirmSheet, every, card: (...a) => card(...a), note: (...a) => note(...a), currentId: () => currentId() })
 const bib = bibliothekPages({
-  $, $$, esc, api, errText, toast, openSheet, confirmSheet, go, every, app, loadMedia, itemForm, readForm, wireSeg, wirePick, openItemSheet, pickFields, readOptions, spotifySearchSetup,
+  $, $$, esc, api, errText, toast, openSheet, confirmSheet, go, every, app, loadMedia, folderChips, itemForm, readForm, wireSeg, wirePick, openItemSheet, pickFields, readOptions, spotifySearchSetup,
   card: (...a) => card(...a),
   note: (...a) => note(...a),
   currentId: () => currentId(),
@@ -1157,11 +1157,28 @@ async function saveMedia(items, okText) {
   return true
 }
 
+// Ordner der Startseite in einer Kategorie: die Künstler der Einträge, die häufigsten zuerst
+function folders(category, max = 12) {
+  const count = new Map()
+  for (const i of app.media.items) if (i.category === category && i.artist) count.set(i.artist, (count.get(i.artist) ?? 0) + 1)
+  return [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de', { numeric: true })).slice(0, max).map(([name]) => name)
+}
+// die Ordner als Knöpfe unter einem Namensfeld: antippen trägt den Namen ein
+function folderChips(box, input, category) {
+  box.innerHTML = folders(category).map((f) => `<button type="button" class="chip${f === input.value.trim() ? ' on' : ''}">${esc(f)}</button>`).join('')
+  for (const c of box.children)
+    c.onclick = () => {
+      input.value = c.textContent
+      input.dispatchEvent(new Event('input'))
+    }
+}
+
 function itemForm(i) {
-  const artists = [...new Set(app.media.items.map((x) => x.artist).filter(Boolean))].sort()
   return `<div class="field"><label for="f-title">Name</label><input class="input" id="f-title" maxlength="200" value="${esc(i.title)}"></div>
-    <div class="field"><label for="f-artist">Künstler <small>(Einträge mit gleichem Künstler stehen am Display zusammen)</small></label>
-      <input class="input" id="f-artist" maxlength="200" list="artists" value="${esc(i.artist || '')}"><datalist id="artists">${artists.map((a) => `<option value="${esc(a)}">`).join('')}</datalist></div>
+    <div class="field"><label for="f-artist">Ordner oder Künstler <small>(leer: eigene Kachel auf der Startseite)</small></label>
+      <input class="input" id="f-artist" maxlength="200" autocomplete="off" value="${esc(i.artist || '')}">
+      <div class="place-chips" id="f-folders"></div>
+      <p class="help tight">Einträge mit gleichem Namen liegen am Display hinter einem Cover. Vorhandenen Ordner antippen oder einen neuen Namen eintragen.</p></div>
     <div class="field"><label>Reiter am Display</label><div class="seg" id="f-cat">${CATS.map(([id, name]) => `<button type="button" data-v="${id}" aria-pressed="${id === i.category}">${name}</button>`).join('')}</div></div>
     ${coverField('f-cover', 'Cover', 'leer: von der Quelle', i.cover)}
     <details class="help more"><summary>Mehr Einstellungen</summary>${optionFields(i)}</details>`
@@ -1260,7 +1277,7 @@ function optionFields(i) {
   const o = i.options || {}
   return `${pickFields(i)}
     ${i.source.kind === 'spotify' && !hasEpisodes(i) ? mehr.sw('f-shuffle', 'Titel in zufälliger Reihenfolge', 'Für Musik; Hörspiele besser ohne.', !!o.shuffle) : ''}
-    ${coverField('f-artist-cover', 'Bild des Künstlers', 'leer: das Cover des ersten Eintrags', o.artist_cover)}`
+    ${coverField('f-artist-cover', 'Bild des Ordners bzw. Künstlers', 'leer: das Cover des ersten Eintrags', o.artist_cover)}`
 }
 function readOptions(s, i) {
   const o = { ...(i.options || {}) }
@@ -1354,7 +1371,14 @@ function wireSeg(s) {
     }
   }
   wirePick(s)
-  for (const b of $$('#f-cat button', s)) b.onclick = () => $$('#f-cat button', s).forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+  const chips = () => $('#f-folders', s) && folderChips($('#f-folders', s), $('#f-artist', s), $('#f-cat [aria-pressed="true"]', s)?.dataset.v)
+  for (const b of $$('#f-cat button', s))
+    b.onclick = () => {
+      $$('#f-cat button', s).forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+      chips()
+    }
+  $('#f-artist', s)?.addEventListener('input', chips)
+  chips()
 }
 
 function wirePick(s) {
