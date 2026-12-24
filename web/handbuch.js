@@ -28,7 +28,7 @@ export const KAPITEL = [
         '<b>„Eltern-Seite“</b> antippen.',
         'Den QR-Code scannen, oder die Adresse im Browser öffnen und den 6-stelligen Code eingeben.',
       ) +
-      p('Das Gerät bleibt danach angemeldet. Wer sich ohne Display anmelden möchte, setzt unter Einstellungen › Passwort &amp; Anmeldung ein Passwort. Im Heimnetz reicht meist die Adresse <b>http://zepobox.local</b>.') +
+      p('Das Gerät bleibt danach angemeldet. Wer sich ohne Display anmelden möchte, setzt unter Einstellungen › Passwort &amp; Anmeldung ein Passwort. Im Heimnetz reicht meist die Adresse <b>http://zepobox.local</b>. Bei zwei Boxen gibst du einer davon unter Einstellungen › Über die Box eine andere Adresse; heißen dürfen beide gleich.') +
       h('So ist die Eltern-Seite aufgebaut') +
       li('<b>Start</b>: was gerade läuft, Lautstärke, Schlaftimer, Sofort-Aktionen und Hinweise.', '<b>Spielzeit</b>: Tageslimits, Ruhezeiten, Hör-Verlauf.', '<b>Bibliothek</b>: alles, was auf der Box ist, und „Hinzufügen“.', '<b>Einstellungen</b>: alles Übrige, mit Suchfeld.'),
   ],
@@ -81,11 +81,12 @@ export const KAPITEL = [
     'Spotify',
     'Verbinden, automatisch holen, Abos, Anmeldung',
     h('Damit die Box Spotify spielt') +
-      p('Nötig ist <b>Spotify Premium</b>. Unter Bibliothek › Spotify führt die Box durch die Einrichtung: Schlüssel eintragen, dann in der Spotify-App das Gerät mit dem Namen der Box wählen und kurz etwas abspielen.') +
+      p('Nötig ist <b>Spotify Premium</b>. Unter Einstellungen › Spotify (auch in der Bibliothek) führt die Box durch die Einrichtung: Schlüssel eintragen, dann in der Spotify-App das Gerät mit dem Namen der Box wählen und kurz etwas abspielen.') +
       h('Suchen') +
       p('Für die Suche braucht die Box eine eigene, kostenlose „App“ bei Spotify (Client ID und Client Secret). Die Seite zeigt jeden Schritt.') +
       h('Automatisch von Spotify holen') +
-      p('Playlists in deinem Spotify-Konto, deren Name mit „ZePoBox“ beginnt, landen von selbst auf der Box, jedes Album als eigene Kachel. Steht „Hörspiel“ im Namen, kommen sie zu den Hörspielen.') +
+      p('Playlists in deinem Spotify-Konto, deren Name mit dem Namen der Box beginnt (z. B. „ZePoBox Hörspiele“), landen von selbst auf der Box, jedes Album als eigene Kachel. Steht „Hörspiel“ im Namen, kommen sie zu den Hörspielen. Die Box sieht einmal am Tag nach; „Jetzt abgleichen“ holt Neues sofort.') +
+      p('Fragt die Box zu oft, macht Spotify eine Pause und nennt selbst, wie lange. Die Seite zeigt dann Tag und Uhrzeit. Was auf der Box ist, spielt weiter.') +
       li('<b>Konflikte</b>: Einträge, die du von Hand angelegt hast und die auch in einer Playlist stehen. Das automatische Holen lässt sie in Ruhe, bis du „Vom Sync verwalten“ antippst.', 'Löschst du einen abgeglichenen Eintrag, kommt er nicht wieder. „Zurückholen“ macht das rückgängig.') +
       h('Künstler-Abo') +
       p('Neue Alben einer Hörspielreihe kommen von selbst dazu: Künstler suchen, öffnen, „Ganzen Künstler abonnieren“. Bei Musik kommen auch Singles und EPs mit; umstellen lässt sich das im Abo unter „Auch Singles und EPs“.') +

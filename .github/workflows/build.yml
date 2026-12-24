@@ -148,7 +148,7 @@ jobs:
           for f in packaging/*.sh tests/*.sh; do bash -n "$f"; done
 
       - name: "Poweruser-Modus: an, zurück, Stromausfall an jeder Stelle (Box in einem Ordner)"
-        run: bash tests/poweruser.sh
+        run: bash tests/poweruser.sh && bash tests/adresse.sh
 
       - name: "Update-Kanäle: Was holt sich die Box?"
         run: bash tests/kanal.sh
@@ -204,6 +204,7 @@ jobs:
           cp packaging/system-update.sh packaging/zepobox-system-update.service dist/
           cp packaging/startbild.sh packaging/zepobox-startbild.service dist/
           cp packaging/led.sh packaging/zepobox-led.service dist/
+          cp packaging/adresse.sh packaging/zepobox-adresse.service dist/
           cp packaging/poweruser.sh packaging/zepobox-poweruser.service packaging/zepobox-poweruser.timer dist/
           cp packaging/bericht.sh packaging/zepobox-bericht.service packaging/zepobox-bericht.timer dist/
           echo "${GITHUB_SHA::7}" > dist/VERSION

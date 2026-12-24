@@ -6,7 +6,7 @@ const KIND = { artist: 'Künstler', album: 'Album', track: 'Song', playlist: 'Pl
 const TAB = { audiobook: 'Hörspiele', music: 'Musik', other: 'Radio & Podcasts' }
 const SIZES = [5, 10, 20, 50, 0]
 
-export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, card, note, confirmSheet, go }) {
+export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, card, note, blockText, confirmSheet, go }) {
   const norm = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   const load = async () => {
     const r = await api('/api/suche')
@@ -244,7 +244,7 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
         'Hintergrund-Abfragen',
         `<div class="field"><label for="s-bg">Sekunden zwischen Spotify-Anfragen</label><select class="input" id="s-bg">${[5, 10, 15, 20, 30, 45, 60, 90, 120].map((n) => `<option value="${n}" ${n === s.background_seconds ? 'selected' : ''}>${n} s</option>`).join('')}</select></div>
         <p class="help">So lange wartet die Box zwischen zwei Anfragen, wenn sie im Hintergrund viele Seiten holt – z. B. alle Alben eines freigegebenen Künstlers. Mehr Sekunden: Freigegebene Künstler sind später vollständig, die Box ist aber vor Sperren durch Spotify sicherer.</p>
-        ${d.blocked ? note('Spotify macht gerade Pause: zu viele Anfragen. Die Box versucht es von selbst wieder.', true) : ''}`,
+        ${d.blocked_until ? note(esc(blockText(d.blocked_until)), true) : ''}`,
       )
     const save = async (change) => {
       // (nur die Änderung: ein zweites Handy überschreibt sonst, was das erste gerade gesetzt hat)

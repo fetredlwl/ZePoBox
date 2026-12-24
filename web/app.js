@@ -99,7 +99,7 @@ addEventListener('error', (e) => reportError(e.error))
 addEventListener('unhandledrejection', (e) => reportError(e.reason))
 // (Text statt JSON: Die Box versteht die Anfrage nicht, diese Seite ist älter oder neuer als die Box)
 const errText = (r) => r.body?.error || ([400, 404, 405, 415, 422].includes(r.status) && typeof r.body === 'string' ? 'Diese Seite passt nicht mehr zur Box. Bitte neu laden.' : 'Das hat nicht geklappt.')
-const suche = suchePages({ connectSpotify: (...a) => connectSpotify(...a), $, $$, esc, api, errText, toast, card: (...a) => card(...a), note: (...a) => note(...a), confirmSheet, go })
+const suche = suchePages({ connectSpotify: (...a) => connectSpotify(...a), $, $$, esc, api, errText, toast, card: (...a) => card(...a), note: (...a) => note(...a), blockText: (...a) => blockText(...a), confirmSheet, go })
 
 const mehr = mehrPages({
   $, $$, esc, api, errText, toast, confirmSheet, openSheet, go, every, loadSettings, saveSettings, app,
@@ -140,7 +140,7 @@ const PAGES = {
   radiosuche: { parent: 'bibliothek', title: 'Radiosender suchen', icon: 'vol', render: bib.pageRadio },
   link: { parent: 'bibliothek', title: 'Link einfügen', icon: 'link', render: bib.pageLink },
   verwaltet: { parent: 'bibliothek', title: 'Verwaltete Inhalte', icon: 'lib', render: bib.pageManaged },
-  spotify: { parent: 'bibliothek', title: 'Spotify', icon: 'music', render: pageSpotify },
+  spotify: { parent: 'bibliothek', title: 'Spotify', icon: 'music', sub: 'Anmeldung, automatisch holen, Suche', render: pageSpotify },
   wuensche: { parent: 'bibliothek', title: 'Wünsche', icon: 'bulb', sub: 'Was sich das Kind am Display wünscht', render: suche.pageWishes },
   freigaben: { parent: 'bibliothek', title: 'Für die Suche freigegeben', icon: 'search', sub: 'Was das Kind selbst holen darf', render: suche.pageReleases },
   inhalte: { parent: 'bibliothek', title: 'Ideen und Anleitung', icon: 'bulb', sub: 'Inhalte auf die Box bringen', render: pageContent },
@@ -159,7 +159,7 @@ const PAGES = {
   wlan: { parent: 'einstellungen', title: 'WLAN', icon: 'wifi', sub: 'Netze und Adresse der Box', render: pageWifi },
   passwort: { parent: 'einstellungen', title: 'Passwort & Anmeldung', icon: 'lock', sub: 'Passwort, angemeldete Geräte', render: mehr.pageSecurity },
   https: { parent: 'einstellungen', title: 'Verschlüsselung (HTTPS)', icon: 'lock', sub: 'Zertifikat, sichere Verbindung', render: pageHttps },
-  ueber: { parent: 'einstellungen', title: 'Über die Box', icon: 'info', sub: 'Name, Version, Adresse, Speicherplatz', render: pageAbout },
+  ueber: { parent: 'einstellungen', title: 'Über die Box', icon: 'info', sub: 'Name, Adresse im Netz, Version, Speicherplatz', render: pageAbout },
   updates: { parent: 'einstellungen', title: 'Updates', icon: 'sync', sub: 'Neue Version holen', render: pageUpdates },
   backup: { parent: 'einstellungen', title: 'Backup', icon: 'save', sub: 'Sichern, zurückholen, zurücksetzen', render: pageBackup },
   protokolle: { parent: 'einstellungen', title: 'Protokolle', icon: 'doc', sub: 'Was die Box zuletzt gemeldet hat', render: mehr.pageLogs },
@@ -173,7 +173,7 @@ const GROUPS = [
   ['Audio', ['lautstaerke', 'bluetooth', 'sprachausgabe']],
   ['Strom', ['autoaus', 'neustart']],
   ['WLAN', ['wlan']],
-  ['Dienste', ['homeassistant']],
+  ['Dienste', ['spotify', 'homeassistant']],
   ['Sicherheit', ['passwort', 'https']],
   ['System', ['zustand', 'ueber', 'updates', 'backup', 'protokolle', 'handbuch', 'rechtliches']],
 ]
@@ -564,6 +564,17 @@ const LOGIN_TITLE = { soon: 'Spotify-Anmeldung läuft bald ab', urgent: 'Spotify
 const loginText = (l) => (l.state === 'refused' ? 'Das automatische Holen von Spotify und die Playlists des Kindes stehen still. Bitte neu verbinden.' : `Sie gilt bis ${day(l.until)}. Einmal neu verbinden, dann hält sie wieder ein halbes Jahr.`)
 const loginNotice = (l) => `<button class="notice-body notice" data-go="spotify">${icon('sync', 20)}<span><b>${LOGIN_TITLE[l.state] || ''}</b><small>${esc(loginText(l))}</small></span></button>`
 
+// Bis wann, ohne zu rechnen: „heute, 23:40 Uhr“, „morgen, 1:15 Uhr“, „So., 27.12., 8:00 Uhr“ (auf die volle Minute
+// aufgerundet, sonst wäre es kurz zu früh)
+const whenText = (secs) => {
+  const d = new Date(Math.ceil(secs / 60) * 60000)
+  const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5)
+  const tag = { '-1': 'gestern', 0: 'heute', 1: 'morgen' }[days] ?? d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' })
+  return `${tag}, ${d.toLocaleTimeString('de-DE', { hour: 'numeric', minute: '2-digit' })} Uhr`
+}
+// Spotify nimmt eine Weile keine Anfragen an (wie „Spotify-Sperre“ im Fork)
+const blockText = (until) => `Spotify nimmt bis ${whenText(until)} keine Anfragen an, weil es zu viele waren. Diese Zeit gibt Spotify vor, danach geht es von selbst weiter. Was auf der Box ist, spielt weiter.`
+
 // (im privaten Modus mancher Browser geht das Merken nicht)
 const remember = (key, value) => {
   try {
@@ -616,6 +627,7 @@ async function refreshStart() {
     ${!s.setup && !s.diagnose_gefragt ? `<button class="notice-body notice" data-go="zustand">${icon('pulse', 20)}<span><b>Neu: anonyme Fehlerberichte</b><small>Hier tippen: ansehen, was gesendet wird, und ja oder nein sagen.</small></span></button>` : ''}
     ${s.tls_warning ? `<button class="notice-body notice" data-go="https">${icon('lock', 20)}<span><b>Zertifikat</b><small>${esc(s.tls_warning)}</small></span></button>` : ''}
     ${s.spotify_login ? loginNotice(s.spotify_login) : ''}
+    ${s.spotify_blocked_until ? `<button class="notice-body notice" data-go="spotify">${icon('sync', 20)}<span><b>Spotify macht Pause bis ${esc(whenText(s.spotify_blocked_until))}</b><small>So lange keine Suche und kein Abgleich. Was auf der Box ist, spielt weiter.</small></span></button>` : ''}
     ${updateNotice()}
     ${spotifyWarn && !s.setup ? `<button class="notice-body notice" data-go="spotify">${icon('music', 20)}<span><b>Spotify: ${esc(SPOTIFY_TEXT[s.spotify] || s.spotify)}</b><small>Hier tippen, um Spotify einzurichten.</small></span></button>` : ''}
     ${unlockCard(s)}
@@ -1508,7 +1520,7 @@ async function pageSpotify(main) {
       // (schon gezeigt: nicht neu zeichnen, sonst wäre Getipptes weg – nur den Stand des Abgleichs)
       if (keepInput && shownReady) {
         const st = $('#sync-status')
-        if (st) st.textContent = syncStatusText(sp)
+        if (st) st.innerHTML = syncStatusHtml(sp)
         return
       }
       shownReady = true
@@ -1576,15 +1588,19 @@ async function pageSpotify(main) {
 
 /* ---------- Automatisch von Spotify holen (Smart-Sync im Fork) und Künstler-Abos ---------- */
 
-const SYNC_INTERVALS = [5, 15, 30, 60, 120, 240]
+const SYNC_INTERVALS = [[360, '6 Stunden'], [720, '12 Stunden'], [1440, '24 Stunden (empfohlen)'], [2880, '2 Tage'], [10080, '7 Tage']]
 const catName = (c) => (CATS.find((x) => x[0] === c) || CATS[0])[1]
 
-function syncStatusText(sp) {
+// (wie im Fork: Sperre, letzter und nächster Abgleich, jeweils mit Uhrzeit)
+function syncStatusHtml(sp) {
   const st = sp.status || {}
-  if (st.running) return 'Gleicht gerade ab …'
-  const when = st.last ? new Date(st.last * 1000).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : ''
-  if (st.text) return `${st.text}${when ? ` · ${when}` : ''}`
-  return sp.sync.items ? `${sp.sync.items} Einträge von Spotify` : 'Noch nicht abgeglichen.'
+  const blocked = sp.blocked_until || 0
+  const next = Math.max(st.next || 0, blocked)
+  return `${blocked ? note(esc(blockText(blocked)), true) : ''}${kv([
+    ['Letzter Abgleich', st.running ? 'läuft gerade …' : st.last ? whenText(st.last) : 'noch keiner'],
+    ...(st.text && !blocked ? [['Ergebnis', st.text]] : sp.sync.items ? [['Auf der Box', `${sp.sync.items} Einträge von Spotify`]] : []),
+    ...(st.running || !next ? [] : [['Nächster Abgleich', next * 1000 < Date.now() ? 'gleich' : whenText(next)]]),
+  ])}`
 }
 
 function spotifySyncHtml(sp) {
@@ -1609,12 +1625,13 @@ function spotifySyncHtml(sp) {
   const lists = sp.status?.playlists || []
   return card(
     'Automatisch von Spotify holen',
-    `<div class="row"><span class="lbl"><b>Verbunden${sp.konto.name ? ` als ${esc(sp.konto.name)}` : ''}</b><small id="sync-status">${esc(syncStatusText(sp))}</small></span></div>
+    `<div class="row"><span class="lbl"><b>Verbunden${sp.konto.name ? ` als ${esc(sp.konto.name)}` : ''}</b></span></div>
+    <div id="sync-status">${syncStatusHtml(sp)}</div>
     ${sp.konto.login.state === 'ok' ? (sp.konto.login.until ? `<p class="help">Die Anmeldung gilt bis ${day(sp.konto.login.until)}. Die Box erinnert dich vorher.</p>` : '') : `${note(`<b>${LOGIN_TITLE[sp.konto.login.state]}.</b> ${esc(loginText(sp.konto.login))}`, true)}<div class="btns"><button class="btn primary" id="sp-connect">Neu mit Spotify verbinden</button></div>`}
     ${lists.length ? `<p class="help tight">Gefundene Playlists:</p>${lists.map(([name, cat, n]) => `<div class="row"><span class="lbl"><b>${esc(name)}</b><small>${esc(catName(cat))} · ${n} ${n === 1 ? 'Eintrag' : 'Einträge'}</small></span></div>`).join('')}` : ''}
     <div class="row"><span class="lbl"><b>Playlists abgleichen</b><small>Aus: Es kommt nichts mehr dazu, vorhandene Kacheln bleiben.</small></span><label class="switch"><input type="checkbox" id="sync-on" ${s.enabled ? 'checked' : ''} aria-label="Playlists abgleichen"><span></span></label></div>
-    <div class="field"><label for="sync-prefix">Wörter am Anfang des Playlist-Namens</label><input class="input" id="sync-prefix" maxlength="40" value="${esc(s.prefix)}" autocomplete="off"></div>
-    <div class="field"><label for="sync-int">Abgleichen alle</label><select class="input" id="sync-int">${SYNC_INTERVALS.map((m) => `<option value="${m}" ${m === s.interval ? 'selected' : ''}>${m < 60 ? `${m} Minuten` : m === 60 ? '1 Stunde' : `${m / 60} Stunden`}</option>`).join('')}</select></div>
+    <div class="field"><label for="sync-prefix">Wörter am Anfang des Playlist-Namens</label><input class="input" id="sync-prefix" maxlength="40" value="${esc(s.prefix)}" autocomplete="off"><small>${s.prefix === sp.deviceName ? 'Das ist der Name der Box.' : `Zurück zum Namen der Box: „${esc(sp.deviceName)}“ eintragen.`}${s.earlier && s.earlier !== s.prefix ? ` Playlists mit „${esc(s.earlier)}“ am Anfang gehen weiter wie bisher.` : ''}</small></div>
+    <div class="field"><label for="sync-int">Abgleichen alle</label><select class="input" id="sync-int">${SYNC_INTERVALS.map(([m, t]) => `<option value="${m}" ${m === s.interval ? 'selected' : ''}>${t}</option>`).join('')}</select><small>Jeder Abgleich kostet Anfragen, und Spotify erlaubt nur eine begrenzte Zahl. Neues sofort holen: „Jetzt abgleichen“.</small></div>
     <p class="help">Rubrik: Steht im Namen der Playlist „Hörspiel“ oder „Hörbuch“, kommen die Alben zu den Hörspielen, bei „Podcast“ oder „Radio“ zu Radio & Podcasts, sonst zur Musik.</p>
     <div class="btns"><button class="btn primary" id="sync-save">Speichern</button><button class="btn" id="sync-now">Jetzt abgleichen</button><button class="btn" id="sp-disconnect">Konto trennen</button></div>
     ${s.hidden ? `<p class="help">${s.hidden} gelöschte ${s.hidden === 1 ? 'Eintrag kommt' : 'Einträge kommen'} beim Abgleich nicht wieder. <button class="btn" id="sync-unhide">Zurückholen</button></p>` : ''}`,
@@ -2244,7 +2261,7 @@ async function pageWifi(main) {
   if (currentId() !== 'wlan') return
   if (!r.ok) throw new Error(errText(r))
   const w = r.body
-  main.innerHTML = `${card('', kv([['Verbunden mit', w.ssid || 'keinem WLAN'], ['Adresse der Box', w.ip], ['Name der Box', w.host]]))}
+  main.innerHTML = `${card('', kv([['Verbunden mit', w.ssid || 'keinem WLAN'], ['Adresse der Box', `${w.host}.local`], ['IP-Adresse', w.ip]]))}
     ${note('Wechselst du hier das WLAN, verliert dieses Handy die Verbindung zur Box, wenn es nicht im selben WLAN ist.')}
     ${card('WLANs in der Nähe', `<div class="rows">${w.networks.map((n, i) => `<div class="entry"><span class="avatar">${icon('wifi', 18)}</span>
         <span class="lbl"><b>${esc(n.ssid)}${n.secured ? ' 🔒' : ''}</b><small>${esc([n.current ? 'verbunden' : n.saved ? 'gespeichert' : '', n.signal != null ? `Signal ${n.signal} %` : 'nicht in Reichweite'].filter(Boolean).join(' · '))}</small></span>
@@ -2377,11 +2394,29 @@ async function pageAbout(main) {
   main.innerHTML = `${card('Name der Box', `<p class="help">So heißt die Box überall: in der Spotify-App, am Display (Update, Neustart, Ausschalten), hier auf der Eltern-Seite und in Home Assistant. Zum Übernehmen startet die Box kurz neu.</p>
       <div class="field"><label for="box-name">Name</label><input class="input" id="box-name" maxlength="30" value="${esc(i.name)}" autocomplete="off"></div>
       <div class="btns"><button class="btn primary" id="name-save">Speichern</button></div>`)}
-    ${card('', kv([['Version', versionText(i.build && i.build !== i.version ? `${i.version} (${i.build})` : i.version, i.date)], ['Adresse', i.ip], ['WLAN', i.ssid], ['Name im Netz', `${i.host}.local`], ['Angemeldete Geräte', String(i.sessions)]]))}
+    ${card('Adresse im Netz', `<p class="help">Unter dieser Adresse öffnest du die Eltern-Seite im Heimnetz. Mehrere Boxen dürfen gleich heißen, aber jede braucht ihre eigene Adresse. Erlaubt sind a–z, Ziffern und Bindestrich.</p>
+      ${i.host_im_netz ? note(`<b>${esc(i.host)}.local</b> gibt es in deinem Netz schon. Diese Box ist gerade unter <b>${esc(i.host_im_netz)}.local</b> erreichbar. Gib ihr am besten eine eigene Adresse.`, true) : ''}
+      <div class="field"><label for="box-host">Adresse (ohne „.local“)</label><input class="input mono" id="box-host" maxlength="30" value="${esc(i.host)}" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+      <div class="btns"><button class="btn primary" id="host-save">Speichern</button></div>`)}
+    ${card('', kv([['Version', versionText(i.build && i.build !== i.version ? `${i.version} (${i.build})` : i.version, i.date)], ['Adresse', `${i.host_im_netz || i.host}.local`], ['IP-Adresse', i.ip], ['WLAN', i.ssid], ['Angemeldete Geräte', String(i.sessions)]]))}
     ${storageCard(i.storage)}
     ${card('', `<div class="navlist">${navRow('rechtliches')}</div>`, 'nav-card')}`
   for (const el of $$('[data-w]', main)) el.style.setProperty('--w', `${el.dataset.w}%`)
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+  $('#host-save').onclick = () => {
+    const host = $('#box-host').value.trim().toLowerCase().replace(/\.local$/, '')
+    if (host === i.host) return toast('Das ist schon die Adresse der Box.', 'info')
+    if (!/^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])$/.test(host) || !/[a-z]/.test(host)) return toast('Bitte 2 bis 30 Zeichen: a–z, Ziffern und Bindestrich.', 'info')
+    confirmSheet('Adresse ändern', `Die Eltern-Seite ist dann unter ${host}.local erreichbar, nicht mehr unter ${i.host}.local. Dort meldest du dich einmal neu an. Der Name „${i.name}“ bleibt.`, 'Ändern', async () => {
+      toast('Wird geändert …')
+      const r = await api('/api/adresse', { method: 'POST', body: { adresse: host } })
+      if (!r.ok) return toast(errText(r), 'info')
+      const url = `${location.protocol}//${r.body.host}.local${location.port ? `:${location.port}` : ''}/`
+      openSheet(`<h2>Neue Adresse</h2><p class="help">Die Box startet kurz neu und ist in etwa einer halben Minute hier erreichbar:</p>
+        <div class="btns"><a class="btn primary mono" id="host-link" href="${esc(url)}">${esc(url)}</a></div>
+        <p class="help">Lesezeichen und das Symbol auf dem Startbildschirm bitte neu anlegen. Hast du Spotify verbunden, steht auf der Spotify-Seite, falls dort eine neue Adresse einzutragen ist. Ging es über die IP-Adresse (${esc(i.ip)}), geht das weiter.</p>`)
+    })
+  }
   $('#name-save').onclick = async () => {
     const name = $('#box-name').value.trim()
     if (!name) return toast('Der Name braucht mindestens ein Zeichen.', 'info')

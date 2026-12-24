@@ -66,13 +66,28 @@ impl Abo {
 /// Musik oft das meiste
 pub const ALLES: &str = "album,single,compilation";
 
+/// Einmal am Tag genügt: Playlists ändern sich selten, und jede Anfrage zählt bei Spotify. Für sofort gibt es den Knopf
+pub const TAG: u32 = 1440;
+/// Öfter geht nicht von selbst (früher bis alle 5 Minuten)
+const MINDESTENS: u32 = 360;
+const HOECHSTENS: u32 = 7 * TAG;
+
 /// `spotify-sync.json`: Einstellungen und was der Abgleich schon angelegt hat
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SyncSettings {
     /// Playlists abgleichen (braucht das verbundene Konto)
     pub enabled: bool,
+    /// Eigene Wörter der Eltern am Anfang des Playlist-Namens; leer: der Name der Box
     pub prefix: String,
+    /// Haben die Eltern `prefix` selbst gewählt? (früher stand dort „ZePoBox“ oder „MuPiBox“, ohne dass es jemand wollte)
+    pub prefix_eigen: bool,
+    /// Das Wort von früher („MuPiBox“, „ZePoBox“): Playlists damit gehen weiter, bis die Eltern eigene Wörter wählen
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub frueher: String,
+    /// Mit welchen Wörtern die Playlists zuletzt gefunden wurden
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gefunden_mit: Vec<String>,
     /// Minuten zwischen zwei Abgleichen
     pub interval: u32,
     pub abos: Vec<Abo>,
@@ -89,11 +104,45 @@ pub struct SyncSettings {
 
 impl Default for SyncSettings {
     fn default() -> Self {
-        SyncSettings { enabled: true, prefix: "ZePoBox".into(), interval: 15, abos: Vec::new(), hidden: Vec::new(), known: Vec::new(), from_playlists: Vec::new(), playlists: Vec::new() }
+        SyncSettings { enabled: true, prefix: String::new(), prefix_eigen: false, frueher: String::new(), gefunden_mit: Vec::new(), interval: TAG, abos: Vec::new(), hidden: Vec::new(), known: Vec::new(), from_playlists: Vec::new(), playlists: Vec::new() }
     }
 }
 
 impl SyncSettings {
+    /// Was die Eltern-Seite als Wörter am Anfang zeigt
+    pub fn anfang<'a>(&'a self, box_name: &'a str) -> &'a str {
+        if self.prefix_eigen { &self.prefix } else { box_name }
+    }
+
+    /// Neue Wörter von der Eltern-Seite. Der Name der Box ist keine eigene Wahl: Heißt sie später anders, gilt der neue
+    pub fn setze_anfang(&mut self, text: &str, box_name: &str) {
+        let text = text.trim();
+        if text != self.anfang(box_name) {
+            self.prefix_eigen = text != box_name;
+            self.prefix = if self.prefix_eigen { text.into() } else { String::new() };
+            self.frueher.clear();
+        }
+    }
+
+    fn woerter(&self, box_name: &str) -> Vec<String> {
+        [self.anfang(box_name), &self.frueher].into_iter().filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+    }
+
+    /// Keine Playlist gefunden: Liegt es daran, dass jetzt nach anderen Wörtern gesucht wird als beim letzten Mal?
+    fn nur_umbenannt(&self, box_name: &str) -> bool {
+        !self.from_playlists.is_empty() && self.gefunden_mit != self.woerter(box_name)
+    }
+
+    /// Der Rest des Playlist-Namens hinter den Wörtern (None: gehört nicht zur Box)
+    fn rest(&self, box_name: &str, playlist: &str) -> Option<String> {
+        let name = playlist.trim().to_lowercase();
+        self.woerter(box_name).iter().find_map(|w| {
+            let rest = name.strip_prefix(w.as_str())?;
+            // (beim Namen der Box nur ganze Wörter: „Leo“ meint nicht „Leonies Lieder“)
+            (self.prefix_eigen || *w == self.frueher.to_lowercase() || !rest.starts_with(char::is_alphanumeric)).then(|| rest.to_string())
+        })
+    }
+
     pub fn load(path: &Path) -> SyncSettings {
         std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
@@ -105,9 +154,21 @@ impl SyncSettings {
     pub fn clamped(mut self) -> SyncSettings {
         self.prefix = self.prefix.trim().chars().filter(|c| !c.is_control()).take(40).collect();
         if self.prefix.chars().count() < 2 {
-            self.prefix = SyncSettings::default().prefix;
+            self.prefix.clear();
         }
-        self.interval = self.interval.clamp(5, 240);
+        if !self.prefix_eigen && !self.prefix.is_empty() {
+            // (Datei von früher oder aus einer MuPiBox: Das vorgegebene Wort weicht dem Namen der Box)
+            if ["mupibox", "zepobox"].contains(&self.prefix.to_lowercase().as_str()) {
+                self.frueher = std::mem::take(&mut self.prefix);
+            } else {
+                self.prefix_eigen = true;
+            }
+        }
+        self.prefix_eigen &= !self.prefix.is_empty();
+        if self.prefix_eigen {
+            self.frueher.clear();
+        }
+        self.interval = if self.interval < MINDESTENS { TAG } else { self.interval.min(HOECHSTENS) };
         self.abos.retain(|a| valid_spotify_id(&a.id));
         for a in &mut self.abos {
             a.name = a.name.chars().filter(|c| !c.is_control()).take(120).collect();
@@ -303,7 +364,8 @@ pub fn apply(list: &mut MediaList, wanted: &[Wanted], keep: &HashSet<String>, se
 // ---------- Ablauf ----------
 
 /// Stand für die Eltern-Seite
-#[derive(Debug, Default, Clone, Serialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Status {
     /// läuft gerade
     pub running: bool,
@@ -317,6 +379,39 @@ pub struct Status {
     /// Aus welchen Playlists ein Eintrag kommt (Spotify-Adresse, Name der Playlist)
     #[serde(skip)]
     pub herkunft: Vec<(String, String)>,
+    /// Zeit des nächsten Abgleichs (Sekunden seit 1970; 0: keiner)
+    pub next: u64,
+}
+
+/// Der letzte gelungene Abgleich, über das Ausschalten hinweg: Sonst fragte die Box Spotify nach jedem Einschalten neu
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Merker {
+    status: Status,
+    herkunft: Vec<(String, String)>,
+}
+
+fn merker_datei(cache: &Path) -> PathBuf {
+    cache.join("spotify-abgleich.json")
+}
+
+impl Merker {
+    fn load(cache: &Path) -> Option<Merker> {
+        std::fs::read(merker_datei(cache)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    }
+
+    fn save(s: &Status, cache: &Path) {
+        let m = Merker { status: s.clone(), herkunft: s.herkunft.clone() };
+        if let Err(e) = crate::state::write_atomic(&merker_datei(cache), &serde_json::to_vec(&m).unwrap_or_default()) {
+            log::warn!("Smart-Sync: letzter Abgleich nicht gemerkt: {e}");
+        }
+    }
+}
+
+/// Sekunden bis zum nächsten Abgleich. Geht die Uhr falsch (letzter Abgleich in der Zukunft), nie länger als ein Abstand
+fn noch_warten(letzter: u64, minuten: u32, jetzt: u64) -> u64 {
+    let abstand = u64::from(minuten) * 60;
+    if letzter == 0 { 0 } else { (letzter + abstand).saturating_sub(jetzt).min(abstand) }
 }
 
 /// Von Hand angelegte Einträge, die auch in einer abgeglichenen Playlist stehen (wie „Konflikte“ im Fork)
@@ -392,6 +487,8 @@ pub struct Files {
     pub media: PathBuf,
     /// Zwischenspeicher: Alben der Künstler und gelesene Playlists
     pub cache: PathBuf,
+    /// Name der Box: Playlists, die so anfangen, gehören ihr
+    pub box_name: String,
 }
 
 /// Zuletzt gelesene Playlists: Ändert sich eine nicht (gleicher `snapshot_id`), liest die Box ihre Seiten nicht noch einmal
@@ -439,6 +536,7 @@ impl Files {
             keys: config.spotify.search_file.clone(),
             media: config.media_file(),
             cache: config.cache_dir.clone(),
+            box_name: config.device_name.clone(),
         }
     }
 }
@@ -493,15 +591,15 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
     let mut herkunft: Vec<(String, String)> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut from_playlists: Vec<String> = Vec::new();
+    let mut gefunden_mit: Option<Vec<String>> = None;
 
     // Playlists des Kontos (werden sie nicht gelesen, bleibt, was zuletzt darin stand)
     let playlists_read = settings.enabled && konto.is_some();
     if playlists_read {
         let token = crate::spotify_konto::access(http, &keys, &files.konto).await.map_err(Fail::Other)?;
         let lists = if settings.playlists.is_empty() {
-            let prefix = settings.prefix.to_lowercase();
             let mut all = all_pages(http, &token, "https://api.spotify.com/v1/me/playlists?limit=50".into(), MAX_PLAYLISTS).await?;
-            all.retain(|p| p["name"].as_str().is_some_and(|n| n.to_lowercase().starts_with(&prefix)));
+            all.retain(|p| p["name"].as_str().is_some_and(|n| settings.rest(&files.box_name, n).is_some()));
             all
         } else {
             let mut out = Vec::new();
@@ -517,14 +615,24 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
             }
             out
         };
+        let woerter = settings.woerter(&files.box_name);
         if lists.is_empty() && complete {
-            notes.push(format!("keine Playlist beginnt mit „{}“", settings.prefix));
+            notes.push(format!("keine Playlist beginnt mit „{}“", settings.anfang(&files.box_name)));
+            // (die Box heißt neu oder die Wörter sind andere, und die Playlists heißen noch wie vorher: nichts wegnehmen)
+            if settings.nur_umbenannt(&files.box_name) {
+                notes.push("darum bleibt alles, wie es ist".into());
+                complete = false;
+            }
+        }
+        if complete {
+            gefunden_mit = Some(woerter);
         }
         let alt = Gelesen::load(&files.cache);
         let mut neu = Gelesen::default();
         for pl in &lists {
             let (Some(id), name) = (pl["id"].as_str().filter(|i| valid_spotify_id(i)), text(&pl["name"], 120)) else { continue };
-            let category = category_of(&name, pl["description"].as_str().unwrap_or_default());
+            // (nur nach dem, was hinter den Wörtern steht: Eine Box darf „Hörspielkiste“ heißen)
+            let category = category_of(&settings.rest(&files.box_name, &name).unwrap_or_else(|| name.clone()), pl["description"].as_str().unwrap_or_default());
             let url = format!("https://api.spotify.com/v1/playlists/{id}/items?limit=50&market=DE");
             let stand = text(&pl["snapshot_id"], 200);
             let read = match alt.holen(id, &stand, category) {
@@ -578,7 +686,7 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
     let _lock = media_lock.lock().await;
     // (während des Lesens kann ein Abo oder eine Einstellung geändert worden sein: dann gilt das Gelesene nicht mehr)
     let fresh = SyncSettings::load(&files.settings).clamped();
-    if (&fresh.abos, fresh.enabled, &fresh.prefix, &fresh.playlists) != (&settings.abos, settings.enabled, &settings.prefix, &settings.playlists) {
+    if (&fresh.abos, fresh.enabled, &fresh.prefix, &fresh.frueher, &fresh.playlists) != (&settings.abos, settings.enabled, &settings.prefix, &settings.frueher, &settings.playlists) {
         trigger();
         return Ok(("Die Einstellungen haben sich geändert, gleich noch einmal …".into(), playlists, false));
     }
@@ -590,6 +698,9 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
     let keep: HashSet<String> = if playlists_read { HashSet::new() } else { settings.from_playlists.iter().cloned().collect() };
     if playlists_read && complete {
         settings.from_playlists = from_playlists;
+        if let Some(w) = gefunden_mit {
+            settings.gefunden_mit = w;
+        }
     }
     let changes = apply(&mut list, &wanted, &keep, &mut settings, complete, 2000);
     let after = serde_json::to_vec(&list).unwrap_or_default();
@@ -616,30 +727,52 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
     Ok((sentence, playlists, changed))
 }
 
-/// Läuft die ganze Zeit: gleicht nach dem Start, im eingestellten Abstand und auf Knopfdruck ab
+/// Nach einem Fehler (kein Internet, Anmeldung): so viele Sekunden bis zum nächsten Versuch
+const NACH_FEHLER: u64 = 3600;
+
+/// Läuft die ganze Zeit: gleicht im eingestellten Abstand (auch über das Ausschalten hinweg) und auf Knopfdruck ab
 pub async fn run(web: std::sync::Arc<crate::web::Web>) {
     let files = Files::of(&web.config);
     let http = web.http.clone();
     // (eine Minute nach dem Start, damit die Box erst fertig hochfährt)
     let mut wait = Duration::from_secs(60);
+    if let Some(m) = Merker::load(&files.cache) {
+        set_status(|s| *s = Status { running: false, next: 0, herkunft: m.herkunft, ..m.status });
+    }
+    let zeit = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+    // (wann die Box zuletzt ohne Fehler fertig wurde; nach einem Fehler gilt `fruehestens`)
+    let mut letzter = status().last;
     loop {
-        tokio::select! {
-            _ = tokio::time::sleep(wait) => {}
-            _ = NOW.notified() => {}
-        }
+        let gewollt = tokio::select! {
+            _ = tokio::time::sleep(wait) => false,
+            _ = NOW.notified() => true,
+        };
         let settings = SyncSettings::load(&files.settings).clamped();
         let active = crate::spotify_search::load(&files.keys).is_some()
             && (!settings.abos.is_empty() || !settings.known.is_empty() || (settings.enabled && crate::spotify_konto::load(&files.konto).is_some()));
-        wait = Duration::from_secs(u64::from(settings.interval) * 60);
         if !active {
+            // (ein neu verbundenes Konto oder Abo meldet sich über `trigger`)
+            wait = Duration::from_secs(3600);
+            set_status(|s| s.next = 0);
+            continue;
+        }
+        let rest = noch_warten(letzter, settings.interval, zeit());
+        if !gewollt && rest > 0 {
+            // (stundenweise: Stellt sich die Uhr der Box erst nach dem Start richtig, wird daraus kein ganzer Tag)
+            wait = Duration::from_secs(rest.min(3600));
+            set_status(|s| s.next = zeit() + rest);
             continue;
         }
         set_status(|s| s.running = true);
         let result = run_once(&http, &files, &web.media_lock, Duration::from_secs(u64::from(web.suche.settings().background_seconds))).await;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+        let now = zeit();
         match result {
             Ok((text, playlists, changed)) => {
-                set_status(|s| *s = Status { running: false, last: now, text, ok: true, playlists, herkunft: std::mem::take(&mut s.herkunft) });
+                letzter = now;
+                let rest = noch_warten(letzter, settings.interval, now);
+                wait = Duration::from_secs(rest.min(3600));
+                set_status(|s| *s = Status { running: false, last: now, text, ok: true, playlists, herkunft: std::mem::take(&mut s.herkunft), next: now + rest });
+                Merker::save(&status(), &files.cache);
                 if changed {
                     let _ = web.remote.send(crate::remote::Remote::Reload);
                 }
@@ -649,18 +782,23 @@ pub async fn run(web: std::sync::Arc<crate::web::Web>) {
                 set_status(|s| {
                     s.running = false;
                     s.ok = false;
-                    s.text = format!("Spotify bremst gerade. Nächster Versuch in {} Minuten.", secs.div_ceil(60));
+                    s.text = spotify_api::gesperrt_text(now + secs);
+                    s.next = now + secs + 60;
                 });
-                wait = wait.max(Duration::from_secs(secs));
+                // (gleich danach, nicht erst nach einem ganzen Abstand: Der Abgleich steht ja noch aus)
+                letzter = 0;
+                wait = Duration::from_secs(secs + 60);
             }
             Err(Fail::Other(e)) => {
                 log::warn!("Smart-Sync: {e}");
                 set_status(|s| {
                     s.running = false;
                     s.ok = false;
-                    s.last = now;
                     s.text = e;
+                    s.next = now + NACH_FEHLER;
                 });
+                letzter = 0;
+                wait = Duration::from_secs(NACH_FEHLER);
             }
         }
     }
@@ -740,7 +878,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         spotify_api::init(dir.join("sperre.json"), true);
-        let files = Files { settings: dir.join("sync.json"), konto: dir.join("konto.json"), keys: dir.join("suche.json"), media: dir.join("media.json"), cache: dir.join("cache") };
+        let files = Files { settings: dir.join("sync.json"), konto: dir.join("konto.json"), keys: dir.join("suche.json"), media: dir.join("media.json"), cache: dir.join("cache"), box_name: "Wolkenschloss".into() };
         std::fs::write(&files.keys, json!({ "client_id": "0".repeat(32), "client_secret": "0".repeat(32) }).to_string()).unwrap();
         std::fs::write(&files.media, r#"{"items":[]}"#).unwrap();
         let abo = |id: &str, singles| Abo { id: id.into(), name: "Sparsam".into(), singles, ..Abo::default() };
@@ -833,10 +971,57 @@ mod tests {
     #[test]
     fn settings_are_clamped() {
         let s = SyncSettings { prefix: " x".into(), interval: 1, abos: vec![Abo { id: "bad id".into(), ..Abo::default() }, Abo { id: "ok1".into(), category: "evil".into(), from: 0, ..Abo::default() }], ..SyncSettings::default() }.clamped();
-        assert_eq!(s.prefix, "ZePoBox");
-        assert_eq!(s.interval, 5);
+        assert_eq!((s.prefix.as_str(), s.anfang("Wolkenschloss")), ("", "Wolkenschloss"));
+        assert_eq!(s.interval, TAG, "öfter als alle sechs Stunden geht nicht mehr");
+        assert_eq!(SyncSettings { interval: 99_999, ..SyncSettings::default() }.clamped().interval, 7 * TAG);
         assert_eq!(s.abos.len(), 1);
         assert_eq!((s.abos[0].category.as_str(), s.abos[0].from), ("audiobook", 1));
+    }
+
+    /// Am Anfang gilt der Name der Box; das Wort von früher geht weiter, eigene Wörter der Eltern bleiben
+    #[test]
+    fn woerter_am_anfang_sind_der_name_der_box() {
+        let von = |text: &str| serde_json::from_str::<SyncSettings>(text).unwrap().clamped();
+        let mut s = von(r#"{"prefix":"MuPiBox","interval":240}"#);
+        assert_eq!((s.anfang("Leo"), s.frueher.as_str(), s.interval), ("Leo", "MuPiBox", TAG));
+        assert_eq!(s.clone().clamped(), s, "noch einmal laden ändert nichts");
+        for (name, rest) in [("MuPiBox Hörspiele", Some(" hörspiele")), ("Leo", Some("")), ("leo-Musik", Some("-musik")), ("Leonies Lieder", None), ("Party", None)] {
+            assert_eq!(s.rest("Leo", name).as_deref(), rest, "{name}");
+        }
+        // unverändert gespeichert: keine eigene Wahl, das alte Wort bleibt
+        s.setze_anfang("Leo", "Leo");
+        assert!(!s.prefix_eigen && s.frueher == "MuPiBox");
+        s.setze_anfang("ZePoBox", "Leo");
+        let s = s.clamped();
+        assert_eq!((s.anfang("Leo"), s.frueher.as_str()), ("ZePoBox", ""), "selbst gewählt gilt auch „ZePoBox“");
+        assert!(s.rest("Leo", "Leo Musik").is_none());
+        assert_eq!(von(r#"{"prefix":"Kinder"}"#).anfang("Leo"), "Kinder");
+        // der Name der Box entscheidet nicht über die Rubrik
+        assert_eq!(category_of(&SyncSettings::default().rest("Hörspielkiste", "Hörspielkiste Lieder").unwrap(), ""), "music");
+    }
+
+    /// Die Box heißt neu, die Playlists noch wie vorher: Was auf der Box ist, bleibt. Mit denselben Wörtern gilt „leer“
+    #[test]
+    fn umbenennen_nimmt_nichts_weg() {
+        let s = SyncSettings { from_playlists: vec!["spotify:album:A".into()], gefunden_mit: vec!["leo".into()], ..SyncSettings::default() };
+        assert!(s.nur_umbenannt("Mia") && !s.nur_umbenannt("Leo"));
+        assert!(!SyncSettings { from_playlists: Vec::new(), ..s }.nur_umbenannt("Mia"));
+    }
+
+    /// Ausschalten und einschalten löst keinen Abgleich aus
+    #[test]
+    fn nach_dem_einschalten_nicht_gleich_neu() {
+        let (t, tag) = (1_800_000_000, u64::from(TAG) * 60);
+        assert_eq!(noch_warten(0, TAG, t), 0, "noch nie");
+        assert_eq!(noch_warten(t - 3600, TAG, t), tag - 3600);
+        assert_eq!(noch_warten(t - tag - 5, TAG, t), 0);
+        assert_eq!(noch_warten(t + 50 * tag, TAG, t), tag, "falsche Uhr");
+        let dir = std::env::temp_dir().join(format!("zepobox-merker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Merker::save(&Status { last: t, ok: true, herkunft: vec![("a".into(), "b".into())], ..Status::default() }, &dir);
+        let m = Merker::load(&dir).unwrap();
+        assert_eq!((m.status.last, m.herkunft.len()), (t, 1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

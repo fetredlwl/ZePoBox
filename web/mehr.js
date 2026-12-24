@@ -496,7 +496,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     https: 'Zertifikat|SSL|Nur sichere Verbindung|Adresse für Links',
     passwort: 'Passwort ändern|Anmeldung verlangen|Angemeldete Geräte|Alle anderen abmelden',
     zustand: 'Temperatur|Unterspannung|SD-Karte|Fehlerberichte|Problem melden|Diagnose-Datei',
-    ueber: 'Name der Box|Version|Adresse der Box|Speicherplatz',
+    ueber: 'Name der Box|Version|Adresse der Box|Adresse im Netz ändern|Zwei Boxen im selben Netz|Speicherplatz',
     updates: 'Neue Version|Update-Kanal|Stabile Version|Entwicklungsversion|Letzter Tag|Betriebssystem aktualisieren|apt',
     backup: 'Sichern|Einspielen|Backup von einer MuPiBox|Backup für eine MuPiBox|Zurücksetzen auf Werkseinstellungen|Bibliothek leeren',
     protokolle: 'Log|Fehlersuche|Ausführliches Protokoll',

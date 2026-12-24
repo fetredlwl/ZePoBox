@@ -55,6 +55,7 @@ mod themes;
 mod titel;
 mod ui;
 mod web;
+mod adresse;
 mod wps;
 
 use std::path::PathBuf;

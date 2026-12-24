@@ -261,6 +261,7 @@ async fn get_state(State(web): Ctx, headers: HeaderMap) -> Response {
     state["wishes_open"] = json!(web.suche.open_wishes());
     state["tls_warning"] = json!(web.https.warning());
     // (nur wenn die Eltern etwas tun müssen)
+    state["spotify_blocked_until"] = json!(crate::spotify_api::gesperrt_bis().unwrap_or(0));
     state["spotify_login"] = json!(crate::spotify_konto::load(&web.config.spotify.konto_file).map(|k| crate::spotify_konto::anmeldung(&k, crate::spotify_konto::jetzt())).filter(|a| a.state != "ok"));
     Json(state).into_response()
 }
@@ -854,8 +855,10 @@ async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
     Json(json!({
         "state": s.spotify, "detail": s.spotify_detail, "hasKey": has_key, "search": search, "deviceName": s.box_name,
         "konto": konto, "redirect": redirect, "redirectChanged": changed,
-        "sync": { "enabled": sync.enabled, "prefix": sync.prefix, "interval": sync.interval, "abos": sync.abos, "hidden": sync.hidden.len(), "items": synced },
+        "sync": { "enabled": sync.enabled, "prefix": sync.anfang(&s.box_name), "earlier": sync.frueher, "interval": sync.interval, "abos": sync.abos, "hidden": sync.hidden.len(), "items": synced },
         "status": status, "conflicts": conflicts,
+        // (Spotify nimmt bis dahin keine Anfragen an; Sekunden seit 1970, 0: frei)
+        "blocked_until": crate::spotify_api::gesperrt_bis().unwrap_or(0),
     }))
     .into_response()
 }
@@ -957,7 +960,8 @@ async fn set_spotify_sync(State(web): Ctx, headers: HeaderMap, Json(b): Json<Syn
     let file = &web.config.spotify.sync_file;
     let mut s = crate::spotify_sync::SyncSettings::load(file);
     s.enabled = b.enabled;
-    s.prefix = b.prefix;
+    s = s.clamped();
+    s.setze_anfang(&b.prefix, &web.shared.read().map(|s| s.box_name.clone()).unwrap_or_default());
     s.interval = b.interval;
     if let Err(e) = s.clamped().save(file) {
         return internal(e);
@@ -1351,13 +1355,16 @@ async fn get_info(State(web): Ctx, headers: HeaderMap) -> Response {
         return r;
     }
     let s = web.shared.read().map(|s| s.clone()).unwrap_or_default();
+    let host = rechnername(&web);
+    let im_netz = if web.config.simulate { None } else { crate::adresse::im_netz().await };
     Json(json!({
         "name": s.box_name,
+        // (gibt es die Adresse im Netz schon, ist die Box unter einer anderen erreichbar; sonst leer)
+        "host_im_netz": im_netz.filter(|n| !n.eq_ignore_ascii_case(&host)).unwrap_or_default(),
         "version": version_name(),
         "build": installed_version(),
         "date": installed_date(),
-        // (am PC nicht den Namen des Rechners zeigen)
-        "host": if web.config.simulate { "zepobox".to_string() } else { net::hostname() },
+        "host": host,
         "ip": s.ip,
         "ssid": s.ssid,
         "sessions": web.auth.session_count(),
@@ -1577,6 +1584,45 @@ async fn get_setup(State(web): Ctx, headers: HeaderMap) -> Response {
     }
     let s = web.shared.read().map(|s| s.clone()).unwrap_or_default();
     Json(json!({ "done": s.setup.is_empty(), "step": s.setup })).into_response()
+}
+
+/// Rechnername der Box (am PC nicht den des Rechners zeigen, sondern den erfundenen)
+fn rechnername(web: &Web) -> String {
+    if !web.config.simulate {
+        return net::hostname();
+    }
+    std::fs::read_to_string(web.config.adresse_file()).ok().and_then(|t| crate::adresse::gueltig(&t)).unwrap_or_else(|| "zepobox".into())
+}
+
+#[derive(Deserialize)]
+struct AdresseBody {
+    adresse: String,
+}
+
+/// Neue Adresse im Heimnetz; der Name der Box bleibt. Danach startet das Programm neu (Zertifikat, Home Assistant)
+async fn set_adresse(State(web): Ctx, headers: HeaderMap, Json(body): Json<AdresseBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    let Some(neu) = crate::adresse::gueltig(&body.adresse) else {
+        return bad("Die Adresse braucht 2 bis 30 Zeichen: Buchstaben a–z, Ziffern und Bindestrich, keine Umlaute oder Leerzeichen.");
+    };
+    let alt = rechnername(&web);
+    if neu == alt {
+        return bad("Das ist schon die Adresse der Box.");
+    }
+    if !web.config.simulate && crate::adresse::im_netz().await.as_deref() != Some(neu.as_str()) && crate::adresse::vergeben(&neu).await {
+        return fail(StatusCode::CONFLICT, &format!("Unter {neu}.local meldet sich schon ein anderes Gerät in deinem Netz. Bitte eine andere Adresse wählen."));
+    }
+    if let Err(e) = crate::adresse::setzen(&web.config.adresse_file(), &neu, web.config.simulate).await {
+        return fail(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    }
+    log::info!("Neue Adresse der Box");
+    if web.https.settings().link_host.eq_ignore_ascii_case(&format!("{alt}.local")) {
+        let _ = web.https.set_link_host(&format!("{neu}.local"));
+    }
+    let _ = web.remote.send(Remote::RestartApp);
+    Json(json!({ "ok": true, "host": neu })).into_response()
 }
 
 /// Neuer Name der Box: Spotify, Home Assistant, Display und Eltern-Seite; die Box startet dafür kurz neu
@@ -2050,6 +2096,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/bt", get(get_bt).post(bt_action))
         .route("/api/info", get(get_info))
         .route("/api/name", post(set_name))
+        .route("/api/adresse", post(set_adresse))
         .route("/api/update", get(get_update).post(start_update))
         .route("/api/entwickler/anfrage", post(entwickler::stand))
         .route("/api/entwickler/freigabe", post(entwickler::einschalten))
@@ -2867,7 +2914,7 @@ mod tests {
         assert_eq!(send(&b, post("/api/spotify/sync", r#"{"enabled":true,"prefix":"x","interval":15}"#.into())).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(send(&b, post("/api/spotify/sync", r#"{"enabled":false,"prefix":"Box ","interval":1}"#.into())).await.0, StatusCode::OK);
         let s = crate::spotify_sync::SyncSettings::load(&b.dir.join("spotify-sync.json"));
-        assert_eq!((s.enabled, s.prefix.as_str(), s.interval), (false, "Box", 5));
+        assert_eq!((s.enabled, s.prefix.as_str(), s.interval), (false, "Box", 1440));
         // Künstler-Abos
         let abo = |id: &str, from: u32, to: u32| format!(r#"{{"action":"abo","abo":{{"id":"{id}","name":"Reihe","category":"audiobook","from":{from},"to":{to}}}}}"#);
         assert_eq!(send(&b, post("/api/spotify/sync/action", abo("../x", 1, 0))).await.0, StatusCode::BAD_REQUEST);
@@ -3151,6 +3198,24 @@ mod tests {
         let (cookie, _) = login(&b).await;
         assert_eq!(send(&b, req("GET", "/api/display/bild", Some(&cookie), None, None)).await.0, StatusCode::NOT_FOUND);
         assert!(!include_str!("../web/app.js").contains("displaylive"));
+    }
+
+    /// Name und Adresse sind zweierlei: Eine neue Adresse lässt den Namen in Ruhe
+    #[tokio::test]
+    async fn adresse_der_box_aendern() {
+        let mut b = test_box("adresse");
+        let (session, csrf) = log_in(&b);
+        for schlecht in ["", "leos box", "küche", "zepobox"] {
+            let body = json!({ "adresse": schlecht }).to_string();
+            assert_eq!(send(&b, req("POST", "/api/adresse", Some(&session), Some(&csrf), Some(&body))).await.0, StatusCode::BAD_REQUEST, "{schlecht}");
+        }
+        assert!(b.remote.try_recv().is_err());
+        assert_eq!(send(&b, req("POST", "/api/adresse", Some(&session), Some(&csrf), Some(r#"{"adresse":"Leos-Box.local"}"#))).await.0, StatusCode::OK);
+        assert!(matches!(b.remote.try_recv(), Ok(Remote::RestartApp)));
+        let info: Value = serde_json::from_str(&send(&b, req("GET", "/api/info", Some(&session), None, None)).await.2).unwrap();
+        assert_eq!((info["host"].as_str(), info["host_im_netz"].as_str()), (Some("leos-box"), Some("")));
+        assert!(!b.dir.join("name.txt").exists());
+        let _ = std::fs::remove_dir_all(&b.dir);
     }
 
     #[tokio::test]

@@ -759,6 +759,11 @@ impl Config {
         self.data_dir.join("mupibox-rest.json")
     }
 
+    /// Gewünschte Adresse im Heimnetz (adresse.rs)
+    pub fn adresse_file(&self) -> PathBuf {
+        self.data_dir.join("adresse")
+    }
+
     /// Name der Box aus dem Einrichtungsassistenten (gilt vor `device_name` aus config.toml)
     pub fn name_file(&self) -> PathBuf {
         self.data_dir.join("name.txt")

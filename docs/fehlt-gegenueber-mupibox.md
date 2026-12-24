@@ -44,7 +44,7 @@ Diese Teile sind bewusst nicht dabei. Soll doch etwas davon hinein, genügt ein 
 | Hardware | Akku-Anzeige und Akku-Profile, Lüfter, Drehregler, Taster an GPIO 10, Auswahl der Soundkarte, LAN, feste IP-Adresse, eingebautes WLAN von Hand |
 | Display | Drehung, Auflösung, HDMI (es gibt ein Display-Modell) |
 | Fernzugriff | Windows-Freigabe (Samba), FTP, VNC |
-| System | Browser-Optionen (Chromium), Turbo, CPU-Regelung, Swap, SD-Karte übertakten, JSON-Editor, Hostname, DietPi-Dashboard, altes Admin-Interface |
+| System | Browser-Optionen (Chromium), Turbo, CPU-Regelung, Swap, SD-Karte übertakten, JSON-Editor, DietPi-Dashboard, altes Admin-Interface |
 | Sprachen | alles außer Deutsch (Eltern-Seite, Display, Stimme) |
 
 ## 3. Anders gelöst
@@ -66,6 +66,11 @@ Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf de
 
 | Datum | Neu in der ZePoBox | Geprüft durch |
 |---|---|---|
+| 24.12.2026 | **Spotify macht Pause: bis wann**, wie im Fork: Statt „in 530 Minuten“ stehen Tag und Uhrzeit da („bis heute, 23:40 Uhr“), und dass Spotify diese Zeit vorgibt. Auf der Startseite, der Spotify-Seite, bei der Suche und beim Hinzufügen. Die Spotify-Seite zeigt außerdem den letzten und den nächsten Abgleich mit Uhrzeit | Test: sperre_nennt_das_ende · Browser: Spotify bremst: Ende mit Tag und Uhrzeit, Abgleich: letzter und nächster mit Uhrzeit |
+| 24.12.2026 | **Seltener abgleichen**: einmal am Tag statt alle 15 Minuten (wählbar 6 Stunden bis 7 Tage; im Fork 5 Minuten bis 1 Stunde). Die Box merkt sich den letzten Abgleich, bisher fragte sie nach jedem Einschalten neu. Kürzere Abstände von früher werden zu 24 Stunden | Test: nach_dem_einschalten_nicht_gleich_neu, settings_are_clamped · Browser: Abgleich: einmal am Tag, höchstens alle sechs Stunden |
+| 24.12.2026 | **Playlists mit dem Namen der Box** kommen von selbst auf die Box, wie im Fork, nicht mehr fest „ZePoBox“ oder „MuPiBox“. Playlists mit dem alten Wort gehen weiter. Heißt die Box neu und passt keine Playlist mehr, wird nichts entfernt | Test: woerter_am_anfang_sind_der_name_der_box, umbenennen_nimmt_nichts_weg · Browser: Abgleich: Wörter am Anfang sind der Name der Box |
+| 24.12.2026 | **Adresse im Netz getrennt vom Namen**: Zwei Boxen dürfen gleich heißen, die Adresse (z. B. `leos-box.local`) lässt sich unter „Über die Box“ ändern. Ist sie schon vergeben, sagt es die Seite | Test: adresse_der_box_aendern, adressen_sind_streng, dienst_ist_eingerichtet · Datei: tests/adresse.sh · Browser: Adresse der Box: geändert, der Name bleibt |
+| 24.12.2026 | Spotify steht auch unter Einstellungen › Dienste (wie im Fork), nicht nur in der Bibliothek | Browser: Einstellungen: Spotify steht unter „Dienste“ |
 | 24.12.2026 | Zufall: Die Titelliste bleibt vollständig, ein angetippter Titel ist auch der, der läuft (vorher zählte die Box in der falschen Reihenfolge); „Zurück“ führt immer aus dem Player | Test: b31_zufall_liste_und_zurueck, titel_aus_dem_rest_bei_zufall |
 | 24.12.2026 | Titel 50 einer Playlist gewählt: Oben steht gleich dieser Titel, die anderen rauschen nicht mehr durch | Test: beim_vorspulen_rauscht_nichts_durch |
 | 24.12.2026 | Titelliste zeigt sofort alle Titel eines Albums, auch wenn Spotify die Box bremst (öffentliche Album-Seite, dazu Vorrat für die ganze Bibliothek) | Test: titel_von_der_oeffentlichen_seite |

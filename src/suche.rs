@@ -321,7 +321,7 @@ pub enum Fehler {
 impl Fehler {
     pub fn text(&self) -> String {
         match self {
-            Fehler::Gesperrt => "Spotify bremst gerade. Bitte später noch einmal.".into(),
+            Fehler::Gesperrt => spotify_api::gesperrt_bis().map_or_else(|| "Spotify bremst gerade. Bitte gleich noch einmal.".into(), spotify_api::gesperrt_text),
             Fehler::Grenze => "Heute keine neue Playlist mehr.".into(),
             Fehler::Text(t) => t.clone(),
         }

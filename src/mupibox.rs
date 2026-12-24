@@ -453,7 +453,11 @@ fn abgleich(config: &Value, media: &MediaList) -> SyncSettings {
     });
     SyncSettings {
         enabled: ja(&s["enabled"], false),
+        // (das vorgegebene „MuPiBox“ wird zum Namen der Box, Playlists damit gehen weiter: `clamped`)
         prefix: s["playlist_prefix"].as_str().map_or_else(|| "MuPiBox".into(), str::to_string),
+        prefix_eigen: false,
+        frueher: String::new(),
+        gefunden_mit: Vec::new(),
         interval: ganz(&s["polling_interval_seconds"], 300, 3600).unwrap_or(900) / 60,
         playlists: s["playlist_explicit_ids"].as_array().into_iter().flatten().map(wort).collect(),
         abos: abos.collect(),
@@ -471,7 +475,7 @@ fn abgleich_schreiben(config: &mut Value, jetzt: &SyncSettings, media: &MediaLis
     if vorher.enabled != jetzt.enabled {
         setz("enabled", json!(jetzt.enabled));
     }
-    if vorher.prefix != jetzt.prefix {
+    if vorher.prefix != jetzt.prefix && jetzt.prefix_eigen {
         setz("playlist_prefix", json!(jetzt.prefix));
     }
     if vorher.interval != jetzt.interval {
@@ -1000,7 +1004,7 @@ mod tests {
         assert_eq!(s.theme, crate::themes::DEFAULT);
         assert_eq!((u.playtime.limit.minutes[0], u.playtime.limit.minutes[6], u.playtime.limit.reset_hour), (60, 90, 4));
         assert_eq!(u.playtime.quiet.schedule[1][0].label, "Schlafenszeit");
-        assert_eq!((u.sync.interval, u.sync.abos[0].from, u.sync.known.len()), (30, 3, 1));
+        assert_eq!((u.sync.interval, u.sync.abos[0].from, u.sync.known.len()), (1440, 3, 1));
         assert_eq!(u.suche["pool"].as_array().unwrap().len(), 2);
         assert_eq!(u.suche["order"]["music"], json!([format!("item:{}", u.media.items[5].id), "artist:Erfundene Band"]));
         assert_eq!(u.konto.as_ref().unwrap().scopes, "playlist-read-private");

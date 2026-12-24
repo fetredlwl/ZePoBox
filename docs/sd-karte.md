@@ -161,7 +161,8 @@ was noch fehlt (Spotify einrichten, noch keine Hörspiele auf der Box).
 
 **Später** öffnet sich die Eltern-Seite am Display so: **3 Sekunden lang auf das WLAN-Zeichen** oben rechts drücken ›
 **Eltern-Seite** › QR-Code scannen (oder Adresse und Code abtippen). Den Namen der Box ändert man auf der
-Eltern-Seite unter **Einstellungen › Über die Box** (die Box startet dafür kurz neu).
+Eltern-Seite unter **Einstellungen › Über die Box** (die Box startet dafür kurz neu). Dort steht auch die Adresse im
+Netz: Bei zwei Boxen gibst du einer davon eine eigene, z. B. `leos-box.local`.
 
 ## 6. Was du testen kannst
 

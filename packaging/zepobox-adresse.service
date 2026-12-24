@@ -1,0 +1,14 @@
+# Ändert die Adresse der Box im Heimnetz. Läuft einmal und endet.
+# Der Benutzer zepobox darf genau diesen Dienst starten (polkit-Regel aus install.sh); das Skript prüft den Wunsch.
+
+[Unit]
+Description=ZePoBox: Adresse im Heimnetz ändern
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/zepobox/adresse.sh
+TimeoutStartSec=30
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes

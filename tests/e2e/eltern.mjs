@@ -644,6 +644,56 @@ try {
   }
   gebremst = null
 
+  // Spotify nimmt keine Anfragen an: Es steht da, bis wann – mit Tag und Uhrzeit, ohne zu rechnen
+  const morgen = new Date()
+  morgen.setDate(morgen.getDate() + 1)
+  morgen.setHours(1, 15, 0, 0)
+  const sperre = Math.floor(morgen / 1000)
+
+  let gesichert = null
+  await page.route('**/api/spotify/sync', (r) => {
+    gesichert = r.request().postDataJSON()
+    return r.fulfill({ json: { ok: true } })
+  })
+  await page.route('**/api/spotify', (r) => r.fulfill({ json: { state: 'ready', detail: '', hasKey: true, search: true, deviceName: 'Wolkenschloss', konto: { name: '', since: 1, login: { state: 'ok', until: sperre + 9e6 } }, redirect: 'https://zepobox.local/spotify-callback', redirectChanged: false, sync: { enabled: true, prefix: 'Wolkenschloss', earlier: 'MuPiBox', interval: 1440, abos: [], hidden: 0, items: 3 }, status: { running: false, last: sperre - 86400, text: 'Spotify nimmt …', ok: false, playlists: [], next: sperre + 60 }, conflicts: [], blocked_until: sperre } }))
+  // … die Seite steht auch unter Einstellungen
+  await page.evaluate(() => (location.hash = '#/einstellungen'))
+  await warte(400)
+  pruefe((await page.locator('#set-all [data-go="spotify"]').count()) === 1, 'Einstellungen: Spotify steht unter „Dienste“')
+  await page.locator('#set-all [data-go="spotify"]').click()
+  await page.waitForSelector('#sync-status', { timeout: 5000 }).catch(() => {})
+  const stand1 = await text('#sync-status')
+  pruefe(/bis morgen, 1:15 Uhr/.test(stand1) && stand1.includes('Zeit gibt Spotify vor') && !/Minuten/.test(stand1), 'Spotify bremst: Ende mit Tag und Uhrzeit')
+  pruefe(/Letzter Abgleich\s+heute, 1:1[45] Uhr/.test(stand1) && /Nächster Abgleich\s+morgen, 1:1[56] Uhr/.test(stand1), 'Abgleich: letzter und nächster mit Uhrzeit')
+  pruefe((await page.inputValue('#sync-prefix')) === 'Wolkenschloss' && (await text()).includes('Playlists mit „MuPiBox“ am Anfang gehen weiter'), 'Abgleich: Wörter am Anfang sind der Name der Box')
+  pruefe((await page.inputValue('#sync-int')) === '1440' && (await page.locator('#sync-int option').first().getAttribute('value')) === '360', 'Abgleich: einmal am Tag, höchstens alle sechs Stunden')
+  await page.selectOption('#sync-int', '10080')
+  await page.click('#sync-save')
+  await warte(300)
+  pruefe(gesichert?.interval === 10080 && gesichert.prefix === 'Wolkenschloss', 'Abgleich: Abstand speichern')
+  await page.unroute('**/api/spotify')
+  await page.unroute('**/api/spotify/sync')
+
+  // Name und Adresse der Box sind zweierlei
+  await page.evaluate(() => (location.hash = '#/ueber'))
+  await page.waitForSelector('#box-host', { timeout: 5000 }).catch(() => {})
+  const boxName = await page.inputValue('#box-name')
+  await page.fill('#box-host', 'Küche 1')
+  await page.click('#host-save')
+  await warte(200)
+  pruefe((await toasts()).includes('a–z') && (await page.locator('#c-yes').count()) === 0, 'Adresse der Box: Umlaut und Leerzeichen abgewiesen')
+  await page.fill('#box-host', 'Zweite-Box.local')
+  await page.click('#host-save')
+  await page.click('#c-yes')
+  await page.waitForSelector('#host-link', { timeout: 5000 }).catch(() => {})
+  pruefe((await page.locator('#host-link').getAttribute('href').catch(() => ''))?.includes('//zweite-box.local'), 'Adresse der Box: neue Adresse zum Antippen')
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => (document.querySelector('#sheet-scrim').click(), (location.hash = '#/start')))
+  await warte(400)
+  await page.evaluate(() => (location.hash = '#/ueber'))
+  await page.waitForSelector('#box-host', { timeout: 5000 }).catch(() => {})
+  pruefe((await page.inputValue('#box-host')) === 'zweite-box' && (await page.inputValue('#box-name')) === boxName, 'Adresse der Box: geändert, der Name bleibt')
+
   // Reinhören vor dem Hinzufügen: Link prüfen, Folgen zeigen, am Handy abspielen (Ton und Feed erfunden)
   await page.route('**/api/media/resolve', (r) => r.fulfill({ json: { title: 'Probe-Podcast', cover: '', category: 'other', source: { kind: 'podcast', feed: 'https://example.org/probe.xml' } } }))
   await page.route('**/api/episodes/probe', (r) => r.fulfill({ json: { total: 7, episodes: Array.from({ length: 7 }, (_, i) => ({ title: `Probefolge ${7 - i}`, date: '01.12.2026', duration: 600, url: `https://example.org/${i}.wav` })) } }))

@@ -34,7 +34,7 @@ pub enum ApiError {
 impl ApiError {
     pub fn text(&self) -> String {
         match self {
-            ApiError::Blocked(s) => format!("Spotify bremst gerade. Bitte in {} Minuten noch einmal.", s.div_ceil(60).max(1)),
+            ApiError::Blocked(s) => gesperrt_text(now_secs() + s),
             ApiError::Unauthorized => "Spotify hat den Zugang abgelehnt. Bitte das Konto neu verbinden.".into(),
             ApiError::Forbidden => "Spotify erlaubt das mit diesem Zugang nicht. Bitte das Konto neu verbinden.".into(),
             ApiError::NotFound => "Das gibt es bei Spotify nicht mehr.".into(),
@@ -43,6 +43,30 @@ impl ApiError {
         }
     }
 }
+
+/// Wann Spotify wieder Anfragen annimmt, für Menschen: „heute, 23:40 Uhr“, „morgen, 1:15 Uhr“, „Freitag, 8:00 Uhr“
+fn uhrzeit(bis: chrono::NaiveDateTime, jetzt: chrono::NaiveDateTime) -> String {
+    use chrono::{Datelike, Timelike};
+    let tag = match (bis.date() - jetzt.date()).num_days() {
+        ..=0 => "heute".to_string(),
+        1 => "morgen".to_string(),
+        n => {
+            let name = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"][bis.weekday().num_days_from_monday() as usize];
+            if n < 7 { name.to_string() } else { format!("{name}, {}.{}.", bis.day(), bis.month()) }
+        }
+    };
+    format!("{tag}, {}:{:02} Uhr", bis.hour(), bis.minute())
+}
+
+/// Bis wann Spotify keine Anfragen annimmt, mit Uhrzeit (auf die nächste volle Minute, sonst wäre es kurz zu früh)
+pub fn gesperrt_text(bis: u64) -> String {
+    use chrono::TimeZone;
+    let ort = |s: u64| chrono::Local.timestamp_opt(s as i64, 0).single().map(|t| t.naive_local()).unwrap_or_default();
+    format!("Spotify nimmt bis {} keine Anfragen an (zu viele Anfragen, die Zeit gibt Spotify vor).", uhrzeit(ort(bis.div_ceil(60) * 60), ort(now_secs())))
+}
+
+/// Länger sperrt uns Spotify nicht (Schutz vor einer falschen Uhr oder Antwort)
+const SPERRE_MAX: u64 = 7 * 86_400;
 
 #[derive(Default)]
 struct Block {
@@ -57,13 +81,19 @@ static SIMULATE: AtomicBool = AtomicBool::new(false);
 pub fn init(file: PathBuf, simulate: bool) {
     SIMULATE.store(simulate, Ordering::Relaxed);
     let until = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["until"].as_u64()).unwrap_or(0);
-    // (nie länger als einen Tag im Voraus, falls die Uhr beim Speichern falsch ging)
-    let until = until.min(now_secs() + 86_400);
+    // (nie länger als eine Woche im Voraus, falls die Uhr beim Speichern falsch ging)
+    let until = until.min(now_secs() + SPERRE_MAX);
     *BLOCK.lock().expect("sperre") = Block { until, file: Some(file) };
 }
 
 pub fn simulated() -> bool {
     SIMULATE.load(Ordering::Relaxed)
+}
+
+/// Bis wann Spotify die Box bremst (Sekunden seit 1970; None: alles frei)
+pub fn gesperrt_bis() -> Option<u64> {
+    let bis = BLOCK.lock().expect("sperre").until;
+    (bis > now_secs()).then_some(bis)
 }
 
 /// Sekunden, die Spotify die Box noch bremst (None: alles frei)
@@ -171,7 +201,7 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
             })
         }
         429 => {
-            let secs = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(60).clamp(1, 86_400);
+            let secs = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(60).clamp(1, SPERRE_MAX);
             block(secs);
             Err(ApiError::Blocked(secs))
         }
@@ -369,6 +399,18 @@ mod tests {
         assert_eq!(second["items"], v["items"]);
         assert_eq!(erfunden::answer("GET", &format!("{API}/gibtsnicht"), None), Err(ApiError::NotFound));
         assert_eq!(query(&[("q", "a b&c")]), "q=a+b%26c");
-        assert!(ApiError::Blocked(61).text().contains("2 Minuten"));
+    }
+
+    /// Niemand soll Minuten umrechnen: Die Meldung nennt Tag und Uhrzeit
+    #[test]
+    fn sperre_nennt_das_ende() {
+        let t = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap();
+        let jetzt = t("2026-12-24 14:50");
+        assert_eq!(uhrzeit(t("2026-12-24 23:40"), jetzt), "heute, 23:40 Uhr");
+        assert_eq!(uhrzeit(t("2026-12-25 01:05"), jetzt), "morgen, 1:05 Uhr");
+        assert_eq!(uhrzeit(t("2026-12-27 08:00"), jetzt), "Sonntag, 8:00 Uhr");
+        assert_eq!(uhrzeit(t("2026-12-31 08:00"), jetzt), "Donnerstag, 31.12., 8:00 Uhr");
+        let text = ApiError::Blocked(530 * 60).text();
+        assert!(text.contains(" Uhr") && text.contains("gibt Spotify vor") && !text.contains("Minuten"), "{text}");
     }
 }

@@ -29,7 +29,7 @@ pub async fn get_suche(State(web): Ctx, headers: HeaderMap) -> Response {
         "keys": crate::spotify_search::load(&web.config.spotify.search_file).is_some(),
         "konto": konto.is_some(),
         "missing": konto.as_ref().is_some_and(|k| crate::spotify_konto::missing(k, &settings)),
-        "blocked": crate::spotify_api::blocked(),
+        "blocked_until": crate::spotify_api::gesperrt_bis(),
         "pool": pool, "kid": web.suche.own(), "wishes": wishes, "archive": archive,
     }))
     .into_response()

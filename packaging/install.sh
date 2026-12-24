@@ -238,10 +238,11 @@ polkit.addRule(function (action, subject) {
 	if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0) {
 		return polkit.Result.YES;
 	}
-	// Das Update der ZePoBox, das des Betriebssystems, die Lampe im Schalter und der Testmodus des Entwicklers
+	// Das Update der ZePoBox, das des Betriebssystems, die Lampe im Schalter, die Adresse der Box und der Testmodus des Entwicklers
 	// (nur diese Dienste, nur starten; der Testmodus prüft selbst, ob er freigegeben ist)
 	if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("verb") == "start" &&
 		(action.lookup("unit") == "zepobox-update.service" || action.lookup("unit") == "zepobox-system-update.service" || action.lookup("unit") == "zepobox-led.service" ||
+		action.lookup("unit") == "zepobox-adresse.service" ||
 		action.lookup("unit") == "zepobox-poweruser.service")) {
 		return polkit.Result.YES;
 	}
@@ -319,6 +320,11 @@ else
 	echo "unverändert"
 fi
 rm -f "${NEU}"
+# Adresse der Box im Heimnetz (Eltern-Seite › Über die Box)
+if [ -f "${ARBEIT}/inhalt/adresse.sh" ]; then
+	install -m 0755 "${ARBEIT}/inhalt/adresse.sh" /opt/zepobox/adresse.sh
+	install -m 0644 "${ARBEIT}/inhalt/zepobox-adresse.service" /etc/systemd/system/zepobox-adresse.service
+fi
 # Lampe im Ein-/Ausschalter: eigener Block, den auch die Eltern-Seite ändern kann (led.sh)
 if [ -f "${ARBEIT}/inhalt/led.sh" ]; then
 	install -m 0755 "${ARBEIT}/inhalt/led.sh" /opt/zepobox/led.sh
