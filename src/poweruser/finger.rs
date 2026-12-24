@@ -26,6 +26,8 @@ fn jetzt() -> u64 {
 
 static EIGEN_BIS: AtomicU64 = AtomicU64::new(0);
 static MENSCH_UM: AtomicU64 = AtomicU64::new(0);
+/// Wann ein Mensch zuletzt selbst etwas zum Hören gewählt hat
+static WAHL_UM: AtomicU64 = AtomicU64::new(0);
 static BEFEHLE: Mutex<VecDeque<Command>> = Mutex::new(VecDeque::new());
 
 /// Was der Test nie auslösen darf: Es würde die Box aus dem Netz nehmen, ausschalten oder Verbindungen ändern
@@ -57,6 +59,17 @@ fn von_selbst(c: &Command) -> bool {
     matches!(c, Command::SearchNearEnd(_) | Command::ParentsClose | Command::WifiScan | Command::BtScan | Command::Say(_))
 }
 
+/// Für Tests: Ein Mensch tippt
+#[cfg(test)]
+pub fn mensch_tippt() {
+    MENSCH_UM.store(jetzt(), Ordering::Relaxed);
+}
+
+/// Befehle, mit denen jemand etwas zum Hören wählt
+fn waehlt(c: &Command) -> bool {
+    matches!(c, Command::OpenHome(_) | Command::OpenList(_) | Command::OpenResume(_) | Command::Track(_) | Command::Next | Command::Prev)
+}
+
 /// Zwischen Oberfläche und Kern
 pub fn zwischen(kern: UnboundedSender<Command>) -> UnboundedSender<Command> {
     let (tx, mut rx) = unbounded_channel::<Command>();
@@ -67,6 +80,9 @@ pub fn zwischen(kern: UnboundedSender<Command>) -> UnboundedSender<Command> {
                 let eigen = jetzt() <= EIGEN_BIS.load(Ordering::Relaxed);
                 if !eigen && !von_selbst(&c) {
                     MENSCH_UM.store(jetzt(), Ordering::Relaxed);
+                    if waehlt(&c) {
+                        WAHL_UM.store(jetzt(), Ordering::Relaxed);
+                    }
                 }
                 if eigen {
                     let mut b = BEFEHLE.lock().unwrap_or_else(|e| e.into_inner());
@@ -234,6 +250,21 @@ impl Finger {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         false
+    }
+
+    /// Uhr für `mensch_seit`
+    pub fn uhr(&self) -> u64 {
+        jetzt()
+    }
+
+    /// Hat seit dieser Uhrzeit (`uhr`) ein Mensch die Box bedient?
+    pub fn mensch_seit(&self, uhr: u64) -> bool {
+        MENSCH_UM.load(Ordering::Relaxed) > uhr
+    }
+
+    /// Hat ein Mensch seit dieser Uhrzeit (`uhr`) selbst etwas zum Hören gewählt?
+    pub fn waehlt_seit(&self, uhr: u64) -> bool {
+        WAHL_UM.load(Ordering::Relaxed) > uhr
     }
 
     /// Hat in dieser Zeit ein Mensch die Box bedient?

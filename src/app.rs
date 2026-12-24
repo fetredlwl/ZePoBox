@@ -367,6 +367,11 @@ fn fmt_time(ms: u64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
+/// Hörschutz: Ist der Ausgang lauter als die Grenze, auf welche Lautstärke zurück? (None: alles gut oder unbekannt)
+fn hoerschutz(am_ausgang: Option<u8>, grenze: u8, box_lautstaerke: u8) -> Option<u8> {
+    am_ausgang.filter(|&v| v > grenze).map(|_| box_lautstaerke.min(grenze))
+}
+
 /// Reiter-Bild der Kategorie: 0 Buch, 1 Noten, 2 Funk (wie die MuPiBox)
 fn category_icon(category: &str) -> i32 {
     match category {
@@ -1924,16 +1929,17 @@ impl App {
         self.speech_tick();
         self.keep_volume();
         self.settings_tick();
-        // Hörschutz für Kopfhörer, die ihre Lautstärke selbst an der Box stellen (absolute Lautstärke)
-        if self.settings.bt.paired.iter().any(|d| d.connected) && self.last_volume_guard.elapsed() >= Duration::from_secs(3) {
+        // Hörschutz an jedem Ausgang: Kopfhörer stellen ihre Lautstärke selbst an der Box (absolute Lautstärke), und
+        // ein neu angelegter Ausgang bringt seine eigene mit. Lauter als die Grenze der Eltern bleibt es nie länger als
+        // ein paar Sekunden (Rückmeldung 24.12.2026: Die Box war zu laut)
+        if self.last_volume_guard.elapsed() >= Duration::from_secs(3) {
             self.last_volume_guard = Instant::now();
             let (max, volume, sim) = (self.volume_cap(), self.volume, self.config.simulate);
             tokio::spawn(async move {
-                if let Some(now) = system::get_volume(sim).await
-                    && now > max
-                {
-                    log::info!("Kopfhörer zu laut ({now} %), zurück auf {volume} %");
-                    system::set_volume(volume.min(max), sim).await;
+                let now = system::get_volume(sim).await;
+                if let Some(zurueck) = hoerschutz(now, max, volume) {
+                    log::info!("Ausgang zu laut ({} %), zurück auf {zurueck} %", now.unwrap_or_default());
+                    system::set_volume(zurueck, sim).await;
                 }
             });
         }
@@ -2190,6 +2196,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Jeder Ausgang, nicht nur Kopfhörer: Zu laut heißt zurück auf die Lautstärke der Box, höchstens die Grenze
+    #[test]
+    fn hoerschutz_an_jedem_ausgang() {
+        assert_eq!(hoerschutz(Some(95), 40, 30), Some(30));
+        assert_eq!(hoerschutz(Some(95), 40, 60), Some(40));
+        assert_eq!(hoerschutz(Some(40), 40, 30), None, "an der Grenze ist es gut");
+        assert_eq!(hoerschutz(None, 40, 30), None, "unbekannt: nichts tun");
+    }
 
     #[test]
     fn time_and_icons() {

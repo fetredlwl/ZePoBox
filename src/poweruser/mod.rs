@@ -31,7 +31,8 @@ use crate::state::write_atomic;
 use finger::Finger;
 use pruefungen::{ALLE, Aus, Pruefer};
 
-/// Lauter wird es im Test nie
+/// Lauter wird es im Test nie, und nie lauter als die Höchstlautstärke der Familie (Rückmeldung 24.12.2026: Der Test
+/// war der Familie zu laut)
 const LAUT_MAX: u8 = 20;
 const LAUT_START: u8 = 12;
 /// Zwischen zwei Runden
@@ -44,8 +45,6 @@ const MENSCH: Duration = Duration::from_secs(10 * 60);
 const HOECHSTENS: Duration = Duration::from_secs(8 * 60);
 /// … außer denen, die oft auf Stille oder einen Titelsprung warten
 const HOECHSTENS_LANG: Duration = Duration::from_secs(20 * 60);
-/// So kurz nach dem Einschalten gilt: gerade hochgefahren
-const FRISCH: Duration = Duration::from_secs(5 * 60);
 
 static STEUER: OnceLock<Arc<Steuer>> = OnceLock::new();
 
@@ -133,8 +132,8 @@ pub fn vorbereiten(config: &Config) -> anyhow::Result<()> {
         button_hold: alt.button_hold,
         diagnose_senden: true,
         diagnose_gefragt: true,
-        volume_max: LAUT_MAX,
-        volume_start: LAUT_START,
+        volume_max: LAUT_MAX.min(alt.volume_max),
+        volume_start: LAUT_START.min(alt.volume_max),
         volume_fixed_start: true,
         idle_off_minutes: 0,
         display_off_minutes: 3,
@@ -179,22 +178,18 @@ pub async fn laufen(config: Config, fenster: slint::Weak<AppWindow>, auth: Auth,
     let anlauf = if s.config.simulate { Duration::from_secs(3) } else { ANLAUF };
     // (kam der Neustart aus einer Runde, hat die nächste Zeit)
     let mut naechste = Instant::now() + if neustart.is_some() { ABSTAND } else { anlauf };
-    // (hat der Mensch die Box gerade erst eingeschaltet, will er vielleicht selbst hören: nur in der Testzeit)
-    let frisch = !s.config.simulate && laeuft_seit().is_some_and(|t| t < FRISCH) && s.tageszeit();
-    if neustart.is_some() || frisch {
+    // (nur nach dem eigenen Neustart am Ende einer Runde. Hat ein Mensch die Box eingeschaltet, will er hören: Dann
+    // prüft der Test nichts, Rückmeldung 24.12.2026)
+    if neustart.is_some() {
         // (der gewollte Neustart am Ende einer Runde: gleich nachsehen)
         tokio::time::sleep(Duration::from_secs(if s.config.simulate { 3 } else { 60 })).await;
         let mut saat = [0u8; 4];
         let _ = getrandom::fill(&mut saat);
         let p = s.pruefer(&auth, u32::from_le_bytes(saat));
         p.eltern.anmelden().await;
-        if frisch && !s.finger.mensch_vor(MENSCH) && crate::entwickler::testet(&s.config) {
-            s.durchfuehren(&p, Test::NachHochfahren, neustart.clone()).await;
+        if !s.finger.mensch_vor(MENSCH) && crate::entwickler::testet(&s.config) && s.durchfuehren(&p, Test::Neustart, neustart).await != TestErgebnis::Abgebrochen {
+            p.aufraeumen().await;
         }
-        if neustart.is_some() {
-            s.durchfuehren(&p, Test::Neustart, neustart).await;
-        }
-        p.aufraeumen().await;
         p.eltern.abmelden().await;
         *s.laeuft.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -203,7 +198,7 @@ pub async fn laufen(config: Config, fenster: slint::Weak<AppWindow>, auth: Auth,
         let warten = naechste.saturating_duration_since(Instant::now()).min(Duration::from_secs(60));
         let _ = tokio::time::timeout(warten.max(Duration::from_secs(1)), s.wecker.notified()).await;
         let auftrag = s.auftrag.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if auftrag.is_none() && (Instant::now() < naechste || !s.tageszeit() || s.finger.mensch_vor(MENSCH)) {
+        if auftrag.is_none() && (Instant::now() < naechste || !s.tageszeit() || !darf_anfangen(&s.finger, &s.snap())) {
             continue;
         }
         // (die Freigabe kann inzwischen abgelaufen sein; der Zeitgeber bringt die Box dann zurück)
@@ -227,8 +222,9 @@ pub async fn laufen(config: Config, fenster: slint::Weak<AppWindow>, auth: Auth,
         match auftrag {
             Some(Auftrag::Test(t)) => {
                 p.inhalte_holen().await;
-                s.durchfuehren(&p, t, None).await;
-                p.aufraeumen().await;
+                if s.durchfuehren(&p, t, None).await != TestErgebnis::Abgebrochen {
+                    p.aufraeumen().await;
+                }
             }
             _ => {
                 s.runde(&p).await;
@@ -240,7 +236,17 @@ pub async fn laufen(config: Config, fenster: slint::Weak<AppWindow>, auth: Auth,
     }
 }
 
+/// Darf der Test jetzt anfangen? Nicht, wenn ein Mensch die Box gerade bedient hat, und nicht, solange etwas spielt:
+/// Außerhalb des Tests hat das ein Mensch gestartet (Rückmeldung 24.12.2026: Der Test platzte in ein Hörspiel)
+fn darf_anfangen(finger: &Finger, jetzt: &crate::remote::Snapshot) -> bool {
+    !finger.mensch_vor(MENSCH) && !matches!(jetzt.state.as_str(), "playing" | "loading" | "paused")
+}
+
 impl Steuer {
+    fn snap(&self) -> crate::remote::Snapshot {
+        self.shared.read().map(|s| s.clone()).unwrap_or_default()
+    }
+
     fn pruefer(&self, auth: &Auth, saat: u32) -> Pruefer {
         Pruefer::new(self.config.clone(), self.shared.clone(), self.finger.clone(), eltern::Eltern::new(self.config.web.port, auth.clone()), saat)
     }
@@ -291,7 +297,15 @@ impl Steuer {
                 }
             };
             let lang = matches!(test, Test::Aufwachen | Test::Vorspulen | Test::TitelListe);
-            let r = tokio::time::timeout(if lang { HOECHSTENS_LANG } else { HOECHSTENS }, lauf).await.unwrap_or(Err(Aus::Fehler(0)));
+            let Some(r) = bis_mensch_kommt(&self.finger, tokio::time::timeout(if lang { HOECHSTENS_LANG } else { HOECHSTENS }, lauf)).await else {
+                // Ein Mensch hat die Box angefasst: Er hat Vorrang. Der Test hört sofort auf und räumt nichts mehr weg
+                // (sonst hielte er an, was das Kind gerade gewählt hat)
+                log::info!("Poweruser: {test:?} abgebrochen, ein Mensch bedient die Box");
+                self.stopp.store(true, Ordering::Relaxed);
+                ergebnis = TestErgebnis::Abgebrochen;
+                break;
+            };
+            let r = r.unwrap_or(Err(Aus::Fehler(0)));
             match r {
                 Ok(()) => {
                     ergebnis = if versuch == 1 { TestErgebnis::Ok } else { TestErgebnis::Wackelig };
@@ -305,6 +319,14 @@ impl Steuer {
                 Err(Aus::Fehler(zeile)) => {
                     erste.get_or_insert(zeile);
                 }
+            }
+        }
+        if ergebnis == TestErgebnis::Abgebrochen {
+            // Was der Test spielt, hört auf, außer der Mensch hat gerade selbst etwas gewählt
+            let seit = self.finger.uhr();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if !self.finger.waehlt_seit(seit.saturating_sub(10_000)) {
+                p.eltern.steuern("stop", None, None).await;
             }
         }
         self.melden(test, ergebnis, erste, t0.elapsed().as_millis() as u64);
@@ -330,9 +352,11 @@ impl Steuer {
             if self.stopp.load(Ordering::Relaxed) {
                 break;
             }
-            // Ein Mensch an der Box hat Vorrang
-            while self.finger.mensch_vor(MENSCH) && !self.stopp.load(Ordering::Relaxed) {
-                tokio::time::sleep(Duration::from_secs(5)).await;
+            // Ein Mensch an der Box hat Vorrang: Die Runde endet, die nächste kommt später
+            if self.finger.mensch_vor(MENSCH) {
+                log::info!("Poweruser: Runde endet, ein Mensch bedient die Box");
+                self.stopp.store(true, Ordering::Relaxed);
+                break;
             }
             let r = if test == Test::Speicher { self.speicher() } else { self.durchfuehren(p, test, None).await };
             match r {
@@ -342,7 +366,10 @@ impl Steuer {
                 TestErgebnis::Uebersprungen => zahl[3] += 1,
             }
         }
-        p.grundstellung().await;
+        // (nicht, wenn ein Mensch übernommen hat: Dann bliebe nichts, was er gewählt hat)
+        if !self.finger.mensch_vor(MENSCH) {
+            p.grundstellung().await;
+        }
         let [ok, fehler, wackelig, uebersprungen] = zahl;
         log::info!("Poweruser: Runde {} fertig: {ok} ok, {fehler} Fehler, {wackelig} wackelig, {uebersprungen} übersprungen", stand.runde);
         diagnose::ereignis(Ereignis::TestRunde { runde: stand.runde, ok, fehler, wackelig, uebersprungen, saat: p.saat });
@@ -407,9 +434,18 @@ impl Steuer {
     }
 }
 
-/// Wie lange die Box schon an ist
-fn laeuft_seit() -> Option<Duration> {
-    std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok().map(Duration::from_secs_f64)
+/// Läuft `lauf` zu Ende, ohne dass ein Mensch die Box anfasst? None: Ein Mensch kam, `lauf` ist abgebrochen
+async fn bis_mensch_kommt<T>(finger: &Finger, lauf: impl std::future::Future<Output = T>) -> Option<T> {
+    let seit = finger.uhr();
+    let mensch = async {
+        while !finger.mensch_seit(seit) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    tokio::select! {
+        r = lauf => Some(r),
+        () = mensch => None,
+    }
 }
 
 #[cfg(test)]
@@ -447,5 +483,51 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&familie).unwrap(), "familie");
         let _ = std::fs::remove_file(familie);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Der Test weicht dem Menschen (Rückmeldung 24.12.2026: Er stellte laut, während die Familie hörte): Er fängt
+    /// nicht an, solange etwas spielt oder eben jemand getippt hat, und hört sofort auf, wenn jemand die Box anfasst
+    #[tokio::test]
+    async fn test_weicht_dem_menschen() {
+        let finger = Finger::new(slint::Weak::default());
+        let mut jetzt = crate::remote::Snapshot::default();
+        for state in ["playing", "loading", "paused"] {
+            jetzt.state = state.into();
+            assert!(!darf_anfangen(&finger, &jetzt), "{state}: Das hat ein Mensch gestartet");
+        }
+        for state in ["", "idle"] {
+            jetzt.state = state.into();
+            assert_eq!(darf_anfangen(&finger, &jetzt), !finger.mensch_vor(MENSCH));
+        }
+        // Mitten im Test tippt jemand: Der Test bricht ab
+        let lauf = bis_mensch_kommt(&finger, async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            "fertig"
+        });
+        let mensch = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            finger::mensch_tippt();
+        };
+        let (r, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(lauf, mensch) }).await.expect("bricht gleich ab");
+        assert_eq!(r, None);
+        assert!(!darf_anfangen(&finger, &crate::remote::Snapshot::default()), "danach wartet der Test");
+        // Ohne Menschen läuft ein Test zu Ende
+        assert_eq!(bis_mensch_kommt(&finger, async { 7 }).await, Some(7));
+    }
+
+    /// Nie lauter als die Familie selbst eingestellt hat
+    #[test]
+    fn test_nie_lauter_als_die_familie() {
+        let dir = std::env::temp_dir().join(format!("zepobox-poweruser-laut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = Config { data_dir: dir.clone(), ..Config::default() };
+        nur_testordner(&mut config);
+        let alt = ParentSettings { volume_max: 15, volume_start: 10, ..ParentSettings::default() };
+        std::fs::write(dir.join("settings-vorher.json"), serde_json::to_vec(&alt).unwrap()).unwrap();
+        vorbereiten(&config).unwrap();
+        let neu: ParentSettings = serde_json::from_str(&std::fs::read_to_string(config.parent_settings_file()).unwrap()).unwrap();
+        assert_eq!((neu.volume_max, neu.volume_start), (15, 12));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -13,7 +13,8 @@ Auswertung macht daraus Verbesserungen, und die Box holt sich die verbesserte Ve
       │
  rund um die Uhr alle 4 Stunden eine Runde: 43 Tests, danach Neustart mitten im Hören (jedes zweite Mal
       │          fährt die ganze Box neu hoch)
-      │          (die erste 10 Minuten nach dem Einschalten; Töne leise, höchstens 20 %)
+      │          (die erste 10 Minuten nach dem Einschalten; Töne leise, höchstens 20 % und nie lauter
+      │          als die Höchstlautstärke der Familie; nie, solange etwas spielt, das ein Mensch gestartet hat)
  nach 0 Uhr      Bericht des Tages geht verschlüsselt an die Empfangsstelle, wie bei jeder Box
       │
  10:07           tägliche Aufgabe am PC: abholen, auswerten. Teil „Poweruser-Tests“: welcher Test, welche Zeile,
@@ -35,7 +36,11 @@ Auswertung macht daraus Verbesserungen, und die Box holt sich die verbesserte Ve
 
 Ein Test, der scheitert, läuft sofort ein zweites Mal: *Fehler* heißt immer kaputt, *wackelig* heißt manchmal. Endet
 das Programm mitten im Test, meldet es das beim nächsten Start (*abgebrochen*). Ohne Internet oder Spotify wird
-*übersprungen*, nicht gemeckert. Fasst ein Mensch die Box an, wartet der Test zehn Minuten.
+*übersprungen*, nicht gemeckert. **Der Mensch hat Vorrang** (Rückmeldung 24.12.2026: Der Test spielte laut, während die
+Familie hörte): Fasst jemand das Display an, bricht der laufende Test sofort ab und die Runde endet; was der Test
+spielte, hört auf, außer das Kind hat gerade selbst etwas gewählt. Danach wartet der Test mindestens zehn Minuten und
+fängt nicht an, solange etwas spielt oder angehalten ist. Nach dem Einschalten prüft er nichts: Wer die Box einschaltet,
+will hören. Die Box selbst holt jeden Ausgang, der lauter als die Grenze der Eltern ist, nach wenigen Sekunden zurück.
 
 ### Ist wirklich etwas zu hören?
 
@@ -50,7 +55,7 @@ nur der Pegel als Zahl, eine Aufnahme entsteht nicht.
 | `titel_reihenfolge` | Nach jedem Sprung steht das Album noch in seiner Reihenfolge da |
 | `vorspulen` | Spotify spult stumm vor, und das Kind wählt schon ein anderes Album |
 | `aufwachen` | Radio, Spotify und Podcast nach je 16 Sekunden Stille, jede Quelle nach jeder |
-| `nach_hochfahren` | Der erste Ton nach dem Einschalten |
+| `nach_hochfahren` | Der erste Ton nach dem Einschalten (läuft seit 24.12.2026 nicht mehr von selbst: Nach dem Einschalten will die Familie hören) |
 | `ton_messbar` | Geht das Messen selbst? Sonst sähe „nicht gemessen“ aus wie „alles gut“ |
 
 **Grenze:** Gemessen wird am **digitalen** Ausgang. Bleibt der Verstärker oder der Lautsprecher stumm, merkt es die Box
