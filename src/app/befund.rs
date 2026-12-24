@@ -542,6 +542,29 @@ async fn wlan_hinzufuegen_und_passwort_aendern() {
     assert_eq!((form.ssid.as_deref(), form.saved.as_deref()), (Some("Beispiel-WLAN"), Some("Beispiel-WLAN")));
 }
 
+/// Das WLAN war weg, die Box zeigte es nicht, und ein Tipp auf das Netz tat nichts
+#[tokio::test]
+async fn wlan_weg_wird_gezeigt_und_laesst_sich_neu_verbinden() {
+    let mut p = play("wlanweg", SearchConfig::default());
+    p.app.on_command(Command::SettingsTile(0)).await;
+    bis(&mut p, "Netze", |a| !a.settings.loading && a.settings.networks.len() == 3 && a.settings.net.geht()).await;
+    let gut = p.app.settings.net.clone();
+    let platz = p.app.settings.networks.iter().position(|n| n.ssid == gut.ssid).unwrap();
+    p.app.on_command(Command::WifiRow(platz)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(p.app.net.in_arbeit_jetzt(), 0, "läuft: ein Tipp verbindet nicht neu");
+    // der Router schweigt: ein Tipp auf dasselbe Netz verbindet neu
+    p.app.on_settings(settings::SettingsMsg::Net(crate::net::Status { stumm: true, ..gut.clone() })).await;
+    assert!(!p.app.settings.net.geht());
+    p.app.on_command(Command::WifiRow(platz)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(p.app.net.in_arbeit_jetzt(), 1);
+    // ganz weg: kein Haken mehr in der alten Liste
+    p.app.on_settings(settings::SettingsMsg::Net(crate::net::Status::default())).await;
+    assert!(p.app.settings.networks.iter().all(|n| !n.current), "Haken an einem Netz, das weg ist");
+    bis(&mut p, "wieder verbunden", |a| a.settings.net.geht()).await;
+}
+
 #[tokio::test]
 async fn wps_verbinden_und_abbrechen() {
     let mut p = play("wps", SearchConfig::default());

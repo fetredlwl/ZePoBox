@@ -192,6 +192,8 @@ impl App {
             })
             .collect();
         let detail = match s.net.signal.or_else(|| s.networks.iter().find(|n| n.current).and_then(|n| n.signal)) {
+            _ if s.net.stumm => "Der Router antwortet nicht. Die Box versucht es weiter.".into(),
+            _ if !s.net.ssid.is_empty() && s.net.ip.is_empty() => "verbunden, aber ohne Adresse vom Router".into(),
             Some(sig) if !s.net.ssid.is_empty() => format!("verbunden · Signal {sig} %"),
             _ if !s.net.ssid.is_empty() => "verbunden".into(),
             _ => "Die Box ist mit keinem WLAN verbunden.".into(),
@@ -214,7 +216,8 @@ impl App {
 
     pub(super) fn wifi_row(&mut self, i: usize) {
         let Some(n) = self.settings.networks.get(i).cloned() else { return };
-        if n.current {
+        // (hängt das WLAN, verbindet ein Tipp darauf neu)
+        if n.current && self.settings.net.geht() {
             return;
         }
         if n.saved.is_some() || !n.secured {
@@ -490,7 +493,11 @@ impl App {
         }
         match msg {
             SettingsMsg::Net(status) => {
-                let on = !status.ssid.is_empty();
+                let on = status.geht();
+                // Die Liste ist oft älter: Der Haken steht immer nur am Netz, mit dem die Box jetzt verbunden ist
+                for n in &mut self.settings.networks {
+                    n.current = !status.ssid.is_empty() && n.ssid == status.ssid;
+                }
                 self.settings.net = status;
                 self.settings.net_known = true;
                 self.ui.send(UiMsg::WifiOn(on));
@@ -534,6 +541,7 @@ impl App {
                         log::warn!("WLAN verbinden: {e}");
                         self.popup(&net::connect_error_text(&e, &ssid, secured));
                         self.refresh_net();
+                        self.load_networks(false);
                     }
                 }
             }
@@ -654,7 +662,9 @@ impl App {
             self.ui.send(UiMsg::Wps(left as u32));
         }
         let due = |t: Option<Instant>, every: u64| t.is_none_or(|t| t.elapsed() >= Duration::from_secs(every));
-        if due(self.settings.last_net_check, 30) {
+        // (auf der WLAN-Seite oder wenn es weg ist, öfter)
+        let every = if self.screen == Screen::Wifi || !self.settings.net.geht() { 10 } else { 30 };
+        if due(self.settings.last_net_check, every) {
             self.refresh_net();
         }
         if !self.settings.switching && self.settings.pairing.is_none() && due(self.settings.last_bt_check, 15) {

@@ -60,6 +60,15 @@ pub struct Status {
     pub ip: String,
     pub gateway: String,
     pub signal: Option<u8>,
+    /// Verbunden, aber der Router antwortet nicht mehr (vom WLAN-Wächter)
+    pub stumm: bool,
+}
+
+impl Status {
+    /// Das WLAN ist wirklich zu gebrauchen: verbunden, mit Adresse, und der Router antwortet
+    pub fn geht(&self) -> bool {
+        !self.ssid.is_empty() && !self.ip.is_empty() && !self.stumm
+    }
 }
 
 /// Ein WLAN-Name, den die Box annimmt: 1–32 Bytes, keine Steuerzeichen, kein „-“ am Anfang (sonst hielte nmcli
@@ -237,6 +246,12 @@ pub fn parse_device(text: &str) -> (String, String, String) {
     (conn, ip, gw)
 }
 
+/// Steht die Verbindung? (GENERAL.STATE, 100 = verbunden). Beim Verbinden oder Trennen nennt NetworkManager das
+/// Netz auch schon oder noch, dann gibt es aber kein WLAN
+pub fn steht(text: &str) -> bool {
+    text.lines().map(split_terse).any(|f| f.len() >= 2 && f[0] == "GENERAL.STATE" && f[1].split_whitespace().next() == Some("100"))
+}
+
 /// WLAN-Wächter (wie `wifi_monitor.sh` der MuPiBox): entscheidet, wann neu verbunden wird. Reine Logik.
 #[derive(Debug)]
 struct Waechter {
@@ -316,6 +331,8 @@ pub struct Net {
     simulated: bool,
     /// Gerade verbindet oder vergisst jemand ein Netz: der Wächter hält sich raus
     beschaeftigt: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// Der Router antwortet nicht mehr (für das Display)
+    stumm: std::sync::Arc<std::sync::atomic::AtomicBool>,
     sim: std::sync::Arc<std::sync::Mutex<SimNet>>,
 }
 
@@ -348,7 +365,7 @@ pub fn hostname() -> String {
 impl Net {
     pub fn new(simulated: bool) -> Net {
         let sim = SimNet { current: "Beispiel-WLAN".into(), saved: vec!["Beispiel-WLAN".into()] };
-        Net { simulated, beschaeftigt: Default::default(), sim: std::sync::Arc::new(std::sync::Mutex::new(sim)) }
+        Net { simulated, beschaeftigt: Default::default(), stumm: Default::default(), sim: std::sync::Arc::new(std::sync::Mutex::new(sim)) }
     }
 
     /// Alle WLAN-Empfänger, der beste zuerst (siehe `parse_devices`)
@@ -389,6 +406,11 @@ impl Net {
         InArbeit(self.beschaeftigt.clone())
     }
 
+    #[cfg(test)]
+    pub fn in_arbeit_jetzt(&self) -> u32 {
+        self.beschaeftigt.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// WLAN-Wächter: Hängt das WLAN (verbunden, aber der Router antwortet nicht mehr) oder kam es nach einer
     /// Störung nicht zurück, verbindet die Box neu. Geprüft wird alle 10 Sekunden, ohne fremde Programme: ein
     /// kleines Paket an den Router, danach muss der Kernel dessen Adresse noch kennen.
@@ -413,12 +435,16 @@ impl Net {
                 // (Netzwerkkabel: das WLAN ist gerade nicht wichtig)
                 Some((dev, _)) if !std::path::Path::new(&format!("/sys/class/net/{dev}/phy80211")).exists() => {
                     waechter = Waechter::new();
+                    self.stumm.store(false, std::sync::atomic::Ordering::SeqCst);
                     continue;
                 }
                 Some((dev, gw)) => (gw.to_string(), std::fs::read_to_string("/proc/net/arp").is_ok_and(|t| parse_arp(&t, *gw, dev))),
                 None => (String::new(), false),
             };
             let tat = waechter.pruefe(&netz, gut);
+            if gut || tat.verbinden {
+                self.stumm.store(!gut, std::sync::atomic::Ordering::SeqCst);
+            }
             if let Some(geholfen) = tat.geholfen {
                 log::info!("WLAN-Wächter: neu verbinden hat {}", if geholfen { "geholfen" } else { "nicht geholfen" });
                 crate::diagnose::ereignis(crate::diagnose::ereignis::Ereignis::WlanWaechter { geholfen });
@@ -442,6 +468,10 @@ impl Net {
         }
         let text = run(&["-t", "-f", "GENERAL.CONNECTION", "device", "show", &dev.name], Duration::from_secs(5)).await.unwrap_or_default();
         let (conn, ..) = parse_device(&text);
+        // (inzwischen wählt jemand selbst ein WLAN: nicht das alte zurückholen)
+        if self.beschaeftigt.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            return false;
+        }
         log::warn!("WLAN-Wächter: der Router antwortet nicht, verbinde neu ({})", dev.name);
         let ergebnis = if conn.is_empty() {
             run(&["--wait", "40", "device", "connect", &dev.name], Duration::from_secs(45)).await
@@ -519,14 +549,19 @@ impl Net {
                 ip: if on { "192.168.178.42".into() } else { String::new() },
                 gateway: if on { "192.168.178.1".into() } else { String::new() },
                 signal: on.then_some(78),
+                stumm: false,
             };
         }
         let dev = Self::wifi_device().await;
-        let text = run(&["-t", "-f", "GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY", "device", "show", &dev], Duration::from_secs(5))
+        let text = run(&["-t", "-f", "GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY", "device", "show", &dev], Duration::from_secs(5))
             .await
             .unwrap_or_default();
+        if !steht(&text) {
+            return Status { host: hostname(), ..Status::default() };
+        }
         let (conn, ip, gateway) = parse_device(&text);
-        let mut status = Status { host: hostname(), ip, gateway, ..Status::default() };
+        let stumm = self.stumm.load(std::sync::atomic::Ordering::SeqCst);
+        let mut status = Status { host: hostname(), ip, gateway, stumm, ..Status::default() };
         if !conn.is_empty() {
             status.ssid = self.ssid_of(&conn).await.unwrap_or(conn);
         }
@@ -597,6 +632,9 @@ impl Net {
         let start = std::time::Instant::now();
         let _in_arbeit = self.in_arbeit();
         let result = self.try_connect(ssid, password, secured, saved).await;
+        if result.is_ok() {
+            self.stumm.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         // (für die Diagnose nur, woran es lag – nie Name oder Passwort)
         let ergebnis = match &result {
             Ok(()) => crate::diagnose::ereignis::WlanErgebnis::Ok,
@@ -731,6 +769,19 @@ mod tests {
         // Ein anderes Netz: von vorn zählen
         assert!(!w.pruefe("10.0.0.1", false).verbinden);
         assert_eq!((w.schlecht, w.schwelle), (1, WAECHTER_SCHWELLE));
+    }
+
+    #[test]
+    fn nur_eine_stehende_verbindung_zaehlt() {
+        let text = |state: &str| format!("GENERAL.STATE:{state}\nGENERAL.CONNECTION:Haus\nIP4.ADDRESS[1]:192.168.1.5/24\n");
+        assert!(steht(&text("100 (connected)")));
+        for weg in ["30 (disconnected)", "50 (connecting (configuring))", "70 (connecting (getting IP configuration))", "110 (deactivating)", ""] {
+            assert!(!steht(&text(weg)), "{weg}");
+        }
+        assert!(!steht(""));
+        let gut = Status { ssid: "Haus".into(), ip: "192.168.1.5".into(), ..Status::default() };
+        assert!(gut.geht());
+        assert!(!Status { stumm: true, ..gut.clone() }.geht() && !Status { ip: String::new(), ..gut }.geht());
     }
 
     #[test]
