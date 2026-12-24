@@ -16,7 +16,7 @@ use crate::remote::{Shared, Snapshot};
 use crate::ui::{Command, Screen};
 
 /// Reihenfolge einer Runde: erst das Schnelle, das Laute in der Mitte
-pub const ALLE: [Test; 43] = [
+pub const ALLE: [Test; 42] = [
     Test::OhneAnmeldung,
     Test::OhneSchutz,
     Test::FalscheEingaben,
@@ -31,7 +31,6 @@ pub const ALLE: [Test; 43] = [
     Test::KuenstlerAlben,
     Test::Folgen,
     Test::Backup,
-    Test::DisplayBild,
     Test::Reiter,
     Test::Einstellungen,
     Test::ElternCode,
@@ -133,6 +132,8 @@ impl Pruefer {
             Test::BeideZugleich => self.beide_zugleich().await,
             Test::Dauerlauf => self.dauerlauf().await,
             Test::SeitenLesen => self.seiten_lesen().await,
+            // („Display live“ gibt es nicht mehr; der Name bleibt, damit sich ältere Berichte auswerten lassen)
+            Test::DisplayBild => Err(Aus::GehtNicht),
             Test::OhneAnmeldung => self.ohne_anmeldung().await,
             Test::OhneSchutz => self.ohne_schutz().await,
             Test::FalscheEingaben => self.falsche_eingaben().await,
@@ -144,7 +145,6 @@ impl Pruefer {
             Test::RuheSofort => self.ruhe_sofort().await,
             Test::Durchsage => self.durchsage().await,
             Test::Backup => self.backup().await,
-            Test::DisplayBild => self.display_bild().await,
             Test::SuchePodcast => self.suche("podcast").await,
             Test::SucheArd => self.suche("ard").await,
             Test::SucheRadio => self.suche("radio").await,
@@ -1040,7 +1040,7 @@ impl Pruefer {
     }
 
     async fn ohne_anmeldung(&self) -> Erg {
-        for pfad in ["/api/state", "/api/media", "/api/settings", "/api/wifi", "/api/backup", "/api/diagnose", "/api/display/bild", "/api/logs", "/api/sessions", "/api/poweruser"] {
+        for pfad in ["/api/state", "/api/media", "/api/settings", "/api/wifi", "/api/backup", "/api/diagnose", "/api/logs", "/api/sessions", "/api/poweruser"] {
             soll!(self.eltern.ruf("GET", pfad, false, false, None).await.0 == 401);
         }
         soll!(self.eltern.ruf("POST", "/api/control", false, false, Some(&json!({ "action": "stop" }))).await.0 == 401);
@@ -1189,16 +1189,6 @@ impl Pruefer {
         soll!(self.eltern.schicke("/api/restore", &v).await.0 == 200);
         Self::warte(1_500).await;
         soll!(self.eltern.hole("/api/media").await.1["items"] == vorher["items"]);
-        Ok(())
-    }
-
-    async fn display_bild(&self) -> Erg {
-        // (das Bild bleibt in der Box: hier zählt nur, dass es eins gibt)
-        let status = self.eltern.hole("/api/display/bild").await.0;
-        if self.config.simulate && status != 200 {
-            return Err(Aus::GehtNicht);
-        }
-        soll!(status == 200);
         Ok(())
     }
 

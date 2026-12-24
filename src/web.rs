@@ -2064,7 +2064,6 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/bilder-foto", post(bilder::foto_neu).delete(bilder::foto_weg).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
         .route("/api/cover-suche", post(mehr::search_cover))
         .route("/api/cover-holen", post(mehr::take_cover))
-        .route("/api/display/bild", get(mehr::display_picture))
         .route("/api/sessions", get(mehr::get_sessions).post(mehr::end_session))
         .route("/api/login-required", post(mehr::set_login_required))
         .route("/api/reset", post(mehr::reset))
@@ -2646,7 +2645,7 @@ mod tests {
         let (_, headers, _) = send(&b, req("GET", "/api/session", None, None, None)).await;
         assert_eq!(headers["x-seite"].len(), 16);
         // Alles andere nur angemeldet
-        for (method, path) in [("GET", "/api/state"), ("GET", "/api/media"), ("GET", "/api/backup"), ("GET", "/api/logs"), ("GET", "/api/wifi"), ("GET", "/api/info"), ("GET", "/api/bilder"), ("GET", "/api/bilder/burg.svg"), ("GET", "/api/bilder-vorschau?bild=burg&anlass=aus"), ("DELETE", "/api/bilder-foto"), ("GET", "/api/system-update"), ("GET", "/api/suche"), ("GET", "/api/suche/playlists"), ("GET", "/api/speech"), ("GET", "/api/display/bild"), ("GET", "/api/sessions"), ("GET", "/api/cover/0123456789abcdef.jpg")] {
+        for (method, path) in [("GET", "/api/state"), ("GET", "/api/media"), ("GET", "/api/backup"), ("GET", "/api/logs"), ("GET", "/api/wifi"), ("GET", "/api/info"), ("GET", "/api/bilder"), ("GET", "/api/bilder/burg.svg"), ("GET", "/api/bilder-vorschau?bild=burg&anlass=aus"), ("DELETE", "/api/bilder-foto"), ("GET", "/api/system-update"), ("GET", "/api/suche"), ("GET", "/api/suche/playlists"), ("GET", "/api/speech"), ("GET", "/api/sessions"), ("GET", "/api/cover/0123456789abcdef.jpg")] {
             assert_eq!(send(&b, req(method, path, None, None, None)).await.0, StatusCode::UNAUTHORIZED, "{path}");
         }
         let fake = "ab".repeat(32);
@@ -3143,6 +3142,15 @@ mod tests {
         assert_ne!(anmelden("").await, StatusCode::OK);
         assert!(!std::fs::read_to_string(b.dir.join("auth.json")).unwrap().contains("Erfunden"), "nie im Klartext");
         let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// „Display live“ ist ausgebaut: Für jedes Bild musste die Oberfläche alles noch einmal zeichnen
+    #[tokio::test]
+    async fn display_live_ist_weg() {
+        let b = test_box("ohne-bild");
+        let (cookie, _) = login(&b).await;
+        assert_eq!(send(&b, req("GET", "/api/display/bild", Some(&cookie), None, None)).await.0, StatusCode::NOT_FOUND);
+        assert!(!include_str!("../web/app.js").contains("displaylive"));
     }
 
     #[tokio::test]

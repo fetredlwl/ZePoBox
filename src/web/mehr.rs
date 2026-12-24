@@ -160,20 +160,6 @@ pub fn restore_covers(dir: &FsPath, covers: &HashMap<String, String>) -> Result<
     Ok(())
 }
 
-// ---------- Bild vom Display ----------
-
-/// Was das Display gerade zeigt; nie, solange dort ein Code, ein QR-Code oder ein WLAN-Passwort steht
-pub async fn display_picture(State(web): Ctx, headers: HeaderMap) -> Response {
-    if let Err(r) = guard(&web, &headers, false) {
-        return r;
-    }
-    match web.ha.picture().await {
-        Ok(png) => ([(header::CONTENT_TYPE, "image/png")], png.to_vec()).into_response(),
-        Err(true) => fail(StatusCode::CONFLICT, "Das Display zeigt gerade einen Code oder ein Passwort. Dann gibt es kein Bild."),
-        Err(false) => fail(StatusCode::NOT_FOUND, "Gerade gibt es kein Bild vom Display."),
-    }
-}
-
 // ---------- Anmeldung ----------
 
 pub async fn get_sessions(State(web): Ctx, headers: HeaderMap) -> Response {

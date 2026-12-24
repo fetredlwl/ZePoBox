@@ -555,6 +555,8 @@ struct Session {
     duck_from: Option<u8>,
     /// Zufällige Reihenfolge (Eintrag mit „Zufall“)
     shuffle: bool,
+    /// Nach dem Vorspulen „Zufall“ wieder einschalten
+    danach_mischen: bool,
     now: NowPlaying,
     position_anchor: (u64, u64, f64),
     resume: Option<PendingResume>,
@@ -624,6 +626,7 @@ impl Session {
             laut_bekannt: false,
             duck_from: None,
             shuffle: false,
+            danach_mischen: false,
             now: NowPlaying::default(),
             position_anchor: (0, 0, 0.0),
             resume: None,
@@ -699,8 +702,29 @@ impl Session {
     fn sprung_aufgeben(&mut self) -> Vec<Value> {
         let (Some(s), Some(uri)) = (&self.sprung, self.context_uri.clone()) else { return vec![] };
         log::warn!("Spotify: Sprung zum Titel kam nicht an, starte das Album neu");
-        let track = s.ziel;
+        let (track, laut) = (s.ziel, s.restore_volume);
+        if self.shuffle {
+            // (die gemischte Reihenfolge gibt es nach einem Neustart nicht mehr: weiter, wo es gerade ist)
+            self.sprung = None;
+            self.emit();
+            return vec![self.laut(laut)];
+        }
         self.on_command(SpotifyCmd::Play { uri, track, position_ms: 0, shuffle: false })
+    }
+
+    /// Bei Zufall einen Titel gewählt, den Soloist noch nicht eingereiht hatte: Er läuft jetzt, ab hier wieder gemischt
+    fn mischen_nachholen(&mut self) -> Vec<Value> {
+        if !self.danach_mischen || self.resume.is_some() || self.warte.is_some() || self.now.status != Status::Playing {
+            return vec![];
+        }
+        self.on_command(SpotifyCmd::Shuffle(true))
+    }
+
+    /// Was das Display während eines stummen Sprungs zeigt: gleich den gewählten Titel. Die Titel dazwischen rauschten
+    /// sonst alle durch die Anzeige (Rückmeldung 24.12.2026: Titel 50 einer Playlist)
+    fn unterwegs(&self, ziel: u32) -> NowPlaying {
+        let title = self.now.tracks.get(ziel as usize).cloned().unwrap_or_default();
+        NowPlaying { status: Status::Loading, title, track_index: Some(ziel), position_ms: 0, duration_ms: 0, ..self.now.clone() }
     }
 
     /// Nachfragen, ob der Sprung angekommen ist
@@ -938,6 +962,7 @@ impl Session {
                 self.warte = Some((now_ms(), SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle }, 0));
                 self.startet = Some(Startet { seit: now_ms(), status: SoloistStatus::Keiner, titel_gewechselt: false });
                 self.shuffle = shuffle;
+                self.danach_mischen = false;
                 let mut out = vec![
                     cmd_with("set_shuffle", "enabled", json!(shuffle)),
                     cmd_with("set_repeat_track", "enabled", json!(false)),
@@ -986,12 +1011,12 @@ impl Session {
                 self.emit();
                 vec![cmd_with("seek", "position_ms", json!(ms))]
             }
-            SpotifyCmd::Track(n) if self.shuffle => {
-                // Zufall: die Liste zeigt die gemischte Reihenfolge, also vom laufenden Titel aus so viele weiter
-                // oder zurück (ein neues Abspielen finge in Album-Reihenfolge an)
-                let jetzt = self.now.track_index.unwrap_or(0);
-                let schritt = if n >= jetzt { "skip_next" } else { "skip_prev" };
-                (0..n.abs_diff(jetzt)).map(|_| cmd(schritt)).collect()
+            SpotifyCmd::AlbumTitel(n) => {
+                let Some(uri) = self.context_uri.clone() else { return vec![] };
+                let mischen = self.shuffle || self.danach_mischen;
+                let out = self.on_command(SpotifyCmd::Play { uri, track: n, position_ms: 0, shuffle: false });
+                self.danach_mischen = mischen;
+                out
             }
             SpotifyCmd::Track(n) => {
                 let Some(uri) = self.context_uri.clone() else { return vec![] };
@@ -1014,11 +1039,20 @@ impl Session {
                     out.extend(self.schritte(bei, n));
                     return out;
                 }
+                // (Zufall: ein neues Abspielen finge in Album-Reihenfolge an)
+                if self.shuffle {
+                    return vec![];
+                }
                 // Sonst wie Weiterhören: vom Anfang des Albums n Titel weiter, leise bis dahin
                 self.on_command(SpotifyCmd::Play { uri, track: n, position_ms: 0, shuffle: false })
             }
             SpotifyCmd::Shuffle(on) => {
                 self.shuffle = on;
+                self.danach_mischen = false;
+                if !on {
+                    // (sonst bliebe die gemischte Reihenfolge stehen)
+                    self.now.tracks.clear();
+                }
                 // (danach stehen die Titel in anderer Reihenfolge an)
                 self.queue_requested = true;
                 vec![cmd_with("set_shuffle", "enabled", json!(on)), cmd_with("get_queue", "limit", json!(0))]
@@ -1221,6 +1255,7 @@ impl Session {
             }
             _ => {}
         }
+        out.extend(self.mischen_nachholen());
         out
     }
 
@@ -1291,15 +1326,14 @@ impl Session {
     }
 
     fn emit(&mut self) {
-        if self.resume.is_some() {
-            // Während des leisen Vorspulens nichts zeigen, außer „lädt“
-            let loading = NowPlaying { status: Status::Loading, ..self.now.clone() };
+        if let Some(r) = &self.resume {
+            // Während des leisen Vorspulens nichts zeigen, außer „lädt“ und dem Titel, zu dem es geht
+            let loading = if r.ziel > 0 { self.unterwegs(r.ziel) } else { NowPlaying { status: Status::Loading, ..self.now.clone() } };
             let _ = self.events.send(EngineEvent::Now(EngineKind::Spotify, loading));
             return;
         }
         if let Some(s) = &self.sprung {
-            // (gleich den angetippten Titel markieren)
-            let loading = NowPlaying { status: Status::Loading, track_index: Some(s.ziel), position_ms: 0, ..self.now.clone() };
+            let loading = self.unterwegs(s.ziel);
             let _ = self.events.send(EngineEvent::Now(EngineKind::Spotify, loading));
             return;
         }
@@ -1657,9 +1691,67 @@ mod tests {
         s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: true });
         s.now.track_index = Some(1);
         let out = s.on_command(SpotifyCmd::Track(3));
-        assert_eq!(names(&out), ["skip_next", "skip_next"], "kein neues Abspielen in Album-Reihenfolge");
-        let out = s.on_command(SpotifyCmd::Track(0));
-        assert_eq!(names(&out), ["skip_prev"]);
+        assert!(out.is_empty(), "lädt noch");
+        let (mut s, _rx) = album(1);
+        s.on_command(SpotifyCmd::Shuffle(true));
+        let out = s.on_command(SpotifyCmd::Track(3));
+        assert_eq!(names(&out), ["set_volume", "skip_next", "skip_next"], "stumm, und kein neues Abspielen in Album-Reihenfolge");
+        // Kommt der Sprung nicht an: Ton an und weiter, nicht das Album von vorn
+        s.sprung.as_mut().unwrap().seit -= SPRUNG_MAX_MS;
+        assert_eq!(names(&s.on_tick()), ["set_volume"]);
+        assert!(s.shuffle && !s.stumm());
+    }
+
+    /// Ein Titel, den Soloist bei Zufall noch nicht eingereiht hat: genau der läuft, danach geht es gemischt weiter
+    #[test]
+    fn titel_aus_dem_rest_bei_zufall() {
+        let (mut s, _rx) = album(1);
+        s.on_command(SpotifyCmd::Shuffle(true));
+        let out = s.on_command(SpotifyCmd::AlbumTitel(4));
+        assert_eq!((names(&out).last().map(String::as_str), &out[0]["enabled"]), (Some("play"), &json!(false)));
+        assert_eq!(s.resume.as_ref().map(|r| r.ziel), Some(4));
+        let wechsel = r#"{"type":"track_changed","item":{"decorations":{"identity":{"name":"X"}}}}"#;
+        s.on_message(r#"{"type":"playback_changed","status":"playing"}"#);
+        for _ in 0..4 {
+            let out = s.on_message(wechsel);
+            assert!(!names(&out).contains(&"set_shuffle".to_string()), "erst am Ziel");
+        }
+        let out = s.on_message(wechsel);
+        assert!(out.iter().any(|v| v["command"] == "set_shuffle" && v["enabled"] == json!(true)), "{out:?}");
+        assert!(s.shuffle && !s.danach_mischen);
+    }
+
+    /// Rückmeldung 24.12.2026: Bei Titel 50 einer Playlist rauschten oben alle Titel davor durch
+    #[test]
+    fn beim_vorspulen_rauscht_nichts_durch() {
+        let titel = |rx: &mut UnboundedReceiver<EngineEvent>| {
+            let mut alle = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                if let EngineEvent::Now(_, n) = ev {
+                    alle.push((n.title, n.track_index));
+                }
+            }
+            alle
+        };
+        let wechsel = |n: u32| format!(r#"{{"type":"track_changed","item":{{"decorations":{{"identity":{{"name":"Titel {n}"}}}}}}}}"#);
+        // im laufenden Album
+        let (mut s, mut rx) = album(0);
+        titel(&mut rx);
+        s.now.tracks = (0..6).map(|n| format!("Titel {n}")).collect();
+        s.on_command(SpotifyCmd::Track(4));
+        s.on_message(&wechsel(1));
+        s.on_message(&wechsel(2));
+        let gezeigt = titel(&mut rx);
+        assert!(!gezeigt.is_empty() && gezeigt.iter().all(|t| *t == ("Titel 4".to_string(), Some(4))), "{gezeigt:?}");
+        // beim Weiterhören: die Namen sind noch unbekannt
+        let (mut s, mut rx) = session();
+        titel(&mut rx);
+        s.on_command(SpotifyCmd::Play { uri: "spotify:playlist:beispiel".into(), track: 50, position_ms: 0, shuffle: false });
+        for n in 0..5 {
+            s.on_message(&wechsel(n));
+        }
+        let gezeigt = titel(&mut rx);
+        assert!(gezeigt.iter().all(|t| *t == (String::new(), Some(50))), "{gezeigt:?}");
     }
 
     #[test]

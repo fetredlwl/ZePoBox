@@ -1,5 +1,5 @@
 // Weitere Seiten der Eltern-Seite, Aufbau und Texte wie im Fork: Sprachausgabe, Ansicht, Texte auf dem Display,
-// Display live, Passwort & Anmeldung, Protokolle, Rechtliches und die Suche in den Einstellungen.
+// Passwort & Anmeldung, Protokolle, Rechtliches und die Suche in den Einstellungen.
 // app.js gibt seine Bausteine hinein.
 import { icon } from './icons.js'
 
@@ -141,7 +141,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
         ${sw('vw-band', 'Band hinter der Kopfzeile', 'Aus: Die Zeichen oben stehen direkt auf dem Hintergrund.', d.header_band)}
         ${sw('vw-panel', 'Fläche hinter den Knöpfen im Player', '', d.player_panel)}`,
       ) +
-      card('', `<div class="btns"><button class="btn" data-go="aussehen">${icon('pal', 18)}Theme wählen</button><button class="btn" data-go="sprachausgabe">${icon('vol', 18)}Namen vorlesen</button><button class="btn" data-go="displaylive">${icon('eye', 18)}Display ansehen</button></div>`)
+      card('', `<div class="btns"><button class="btn" data-go="aussehen">${icon('pal', 18)}Theme wählen</button><button class="btn" data-go="sprachausgabe">${icon('vol', 18)}Namen vorlesen</button></div>`)
     links(main)
     for (const [id, key] of [['vw-stage', 'stage'], ['vw-band', 'header_band'], ['vw-panel', 'player_panel']]) $(`#${id}`, main).onchange = (e) => save({ [key]: e.target.checked })
     onSeg(main, 'vw-bar', (v) => save({ scrollbar: v }))
@@ -191,40 +191,6 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       $('#dt-save', main).onclick = () => saveSettings({ display: { texts: own } })
     }
     draw()
-  }
-
-  /* ---------- Display live ---------- */
-
-  async function pageLive(main) {
-    main.innerHTML = card(
-      'Aktuelles Bild',
-      `<p class="help">So sieht das Display gerade aus. Aktualisiert sich alle 5 Sekunden, solange die Seite offen ist.</p>
-      <div class="live-shot"><img id="lv-img" alt="Bild des Displays" hidden></div><p class="help" id="lv-note">Lade …</p>
-      <div class="btns"><button class="btn" id="lv-refresh">${icon('sync', 18)}Aktualisieren</button></div>`,
-    )
-    const shot = async () => {
-      const url = `/api/display/bild?t=${Date.now()}`
-      const res = await fetch(url, { credentials: 'same-origin' }).catch(() => null)
-      const img = $('#lv-img', main)
-      if (!img) return
-      if (!res?.ok) {
-        const body = await res?.json().catch(() => null)
-        img.hidden = true
-        $('#lv-note', main).textContent = body?.error || 'Das Bild ließ sich nicht holen.'
-        return
-      }
-      // (die Sicherheitsregeln der Seite erlauben Bilder nur von der Box oder als data:)
-      const reader = new FileReader()
-      reader.onload = () => {
-        img.src = reader.result
-        img.hidden = false
-        $('#lv-note', main).textContent = `Stand ${new Date().toLocaleTimeString('de-DE')}`
-      }
-      reader.readAsDataURL(await res.blob())
-    }
-    $('#lv-refresh', main).onclick = shot
-    shot()
-    every(5000, () => document.visibilityState === 'visible' && shot())
   }
 
   /* ---------- Passwort & Anmeldung ---------- */
@@ -519,7 +485,6 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     startbilder: 'Startbild|Bootscreen|Wartungsbild|Bild beim Ausschalten|Eigenes Foto|Zufälliges Bild',
     texte: 'Limit erreicht|Ruhezeit-Text|QR-Code für Eltern|Countdown',
     display: 'Helligkeit|Abends dunkler|Rubriken ausblenden|Startet mit|Weiterhören: Anzahl der Einträge|Haltezeit Titelliste|Haltezeit Einstellungen|Podcasts weiterhören|Neue Folgen markieren|Hörstand zeigen|Hängenden Titel neu laden|Box oder Kopfhörer am Display wählen',
-    displaylive: 'Bild vom Display|Screenshot',
     suche: 'Lupe|Wünsche aus Spotify|Einzelne Songs|Playlists anlegen|Podcasts für Kinder|Radio für Kinder|Startseite sortieren',
     lautstaerke: 'Maximum (Hörschutz)|Eigene Grenze für Kopfhörer|Lautstärke angleichen|Zurück im Player: Minimieren oder Beenden|Beim Start auf festen Wert setzen|Lautstärke beim Einschalten',
     bluetooth: 'Kopfhörer koppeln|Automatisch verbinden',
@@ -581,5 +546,5 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     }
   }
 
-  return { pageSpeech, pageView, pageBoot, pageTexts, pageLive, pageSecurity, pageLogs, pageLegal, wireFind, sw, seg, onSeg }
+  return { pageSpeech, pageView, pageBoot, pageTexts, pageSecurity, pageLogs, pageLegal, wireFind, sw, seg, onSeg }
 }

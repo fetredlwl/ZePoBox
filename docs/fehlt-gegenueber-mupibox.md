@@ -43,7 +43,7 @@ Diese Teile sind bewusst nicht dabei. Soll doch etwas davon hinein, genügt ein 
 | Meldungen und Smart Home | Telegram-Bot mit Wochenrückblick, MQTT, WLED (Home Assistant geht) |
 | Hardware | Akku-Anzeige und Akku-Profile, Lüfter, Drehregler, Taster an GPIO 10, Auswahl der Soundkarte, LAN, feste IP-Adresse, eingebautes WLAN von Hand |
 | Display | Drehung, Auflösung, HDMI (es gibt ein Display-Modell) |
-| Fernzugriff | Windows-Freigabe (Samba), FTP, VNC (ansehen geht über „Display live“) |
+| Fernzugriff | Windows-Freigabe (Samba), FTP, VNC |
 | System | Browser-Optionen (Chromium), Turbo, CPU-Regelung, Swap, SD-Karte übertakten, JSON-Editor, Hostname, DietPi-Dashboard, altes Admin-Interface |
 | Sprachen | alles außer Deutsch (Eltern-Seite, Display, Stimme) |
 
@@ -66,6 +66,11 @@ Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf de
 
 | Datum | Neu in der ZePoBox | Geprüft durch |
 |---|---|---|
+| 24.12.2026 | Zufall: Die Titelliste bleibt vollständig, ein angetippter Titel ist auch der, der läuft (vorher zählte die Box in der falschen Reihenfolge); „Zurück“ führt immer aus dem Player | Test: b31_zufall_liste_und_zurueck, titel_aus_dem_rest_bei_zufall |
+| 24.12.2026 | Titel 50 einer Playlist gewählt: Oben steht gleich dieser Titel, die anderen rauschen nicht mehr durch | Test: beim_vorspulen_rauscht_nichts_durch |
+| 24.12.2026 | Titelliste zeigt sofort alle Titel eines Albums, auch wenn Spotify die Box bremst (öffentliche Album-Seite, dazu Vorrat für die ganze Bibliothek) | Test: titel_von_der_oeffentlichen_seite |
+| 24.12.2026 | Bilder großer Podcasts (Checker Tobi) laden als kleine Fassung und schon nebenbei nach dem Einschalten | Test: bilder_gleich_klein_anfordern |
+| 24.12.2026 | „Display live“ auf der Eltern-Seite entfernt (hielt jedes Mal das Display an); Oberfläche hat Vorrang vor Hintergrundarbeit | Test: display_live_ist_weg |
 | 24.12.2026 | Protokoll des Tons: Die Box sucht nicht mehr nach Kameras und Desktop-Rechten (sechs Fehler je Start); geht ein Kopfhörer aus, steht dort ein verständlicher Satz statt vier Fehlerzeilen | Test: ton_ohne_desktop_teile, protokoll_des_tons_verstaendlich |
 | 24.12.2026 | Protokoll ohne die Fehler „RTKit …“ (sechs je Aufruf, tausende am Tag): PipeWire darf den Ton jetzt selbst in Echtzeit laufen lassen und fragt nicht mehr nach einem Dienst, den es auf der Box nicht gibt. Die Box ruft das Ton-System viel seltener auf, solange nichts spielt | Test: ton_darf_echtzeit |
 | 24.12.2026 | Lautstärke über Bluetooth: Nur noch die Box regelt, nicht zugleich der Kopfhörer; der Ausgang folgt immer der Anzeige (auch wenn er heimlich leiser war); schnelles Tippen zählt sofort; nach einem kurzen Abriss gleich laut wie davor; ohne Kopfhörer ist der Lautsprecher wieder so laut wie vorher; Spotify bleibt nach Ansagen nicht mehr leise | Test: ausgang_folgt_der_box, kopfhoerer_nach_abriss_gleich_laut, kopfhoerer_startet_mit_der_lautstaerke_beim_einschalten, nach_ansagen_wieder_volle_lautstaerke, stumm_nach_abriss_wird_wieder_laut |

@@ -435,6 +435,7 @@ impl App {
         self.push_home(true);
         self.push_now();
         self.prefetch_covers();
+        self.titel_vorrat();
         self.refresh_net();
         self.refresh_bt();
         self.push_output();
@@ -698,7 +699,8 @@ impl App {
         let pos = self.position_now();
         let dur = self.now.duration_ms;
         let item_title = item.as_ref().map(|i| i.title.clone()).unwrap_or_default();
-        let (album, track) = match &current.episode {
+        let (tracks, index) = self.titelliste(current.list);
+        let (album, mut track) = match &current.episode {
             Some(e) => (if current.show_title.is_empty() { item_title } else { current.show_title.clone() }, e.title.clone()),
             None => (item_title, self.track_name(&current)),
         };
@@ -707,8 +709,10 @@ impl App {
             Some(Source::Podcast { .. } | Source::Ard { .. }) if cover_source.is_empty() => NowKind::Podcast,
             _ => NowKind::Cover,
         };
-        let index = self.now.track_index.unwrap_or(0) as usize;
-        let tracks = if !current.list || self.titel.laedt { Vec::new() } else { crate::titel::zeigen(&self.now.tracks, &self.titel.alle, self.titel.gemischt) };
+        // (beim Vorspulen kennt der Abspieler den Namen des Ziels nicht immer)
+        if track.is_empty() && let Some(name) = tracks.get(index) {
+            track.clone_from(name);
+        }
         let counter = if current.engine == EngineKind::Spotify && current.list {
             if tracks.is_empty() { format!("{}", index + 1) } else { format!("{} / {}", index + 1, tracks.len()) }
         } else {
@@ -869,7 +873,11 @@ impl App {
             Command::Back if self.setup_back() => {}
             Command::Back => match self.screen {
                 Screen::Player => {
-                    let back = if self.player_back == Screen::List && self.list.is_none() { Screen::Home } else { self.player_back };
+                    let back = match self.player_back {
+                        Screen::Player => Screen::Home,
+                        Screen::List if self.list.is_none() => Screen::Home,
+                        b => b,
+                    };
                     // („Zurück im Player: Beenden“)
                     if self.config.display.player_back == "stop" {
                         self.stop_playing();
@@ -899,7 +907,9 @@ impl App {
                 _ => self.go(Screen::Home),
             },
             Command::OpenPlayer => {
-                if self.current.is_some() {
+                // (zweimal schnell auf den kleinen Player getippt: „Zurück“ führte sonst vom Player zum Player, und
+                // nur das WLAN-Zeichen half heraus; Rückmeldung 24.12.2026)
+                if self.current.is_some() && self.screen != Screen::Player {
                     self.player_back = self.screen;
                     self.go(Screen::Player);
                 }
@@ -944,7 +954,7 @@ impl App {
             }
             Command::Track(n) => {
                 if self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify && c.list) {
-                    self.spotify.send(SpotifyCmd::Track(n as u32));
+                    self.titel_waehlen(n);
                 }
             }
             Command::Settings => self.open_settings(),
@@ -1209,6 +1219,39 @@ impl App {
             let suche = self.suche.clone();
             tokio::spawn(async move { suche.remember_shuffle(&c.item, on).await });
         }
+    }
+
+    /// Ein Titel aus der Titelliste. War „Zufall“ an, steht der angetippte vielleicht noch gar nicht in der
+    /// Warteschlange von Soloist: Dann hilft kein „so viele weiter“ (es lief ein anderer), nur sein Platz im Album
+    fn titel_waehlen(&mut self, n: usize) {
+        let alle = &self.titel.alle;
+        if !self.titel.gemischt || alle.is_empty() || (self.shuffle && n < self.now.tracks.len()) {
+            return self.spotify.send(SpotifyCmd::Track(n as u32));
+        }
+        let platz = if self.shuffle {
+            let gezeigt = crate::titel::zeigen(&self.now.tracks, alle, true);
+            gezeigt.get(n).and_then(|name| alle.iter().position(|t| t == name))
+        } else {
+            Some(n)
+        };
+        if let Some(platz) = platz {
+            self.titel.gemischt = self.shuffle;
+            self.spotify.send(SpotifyCmd::AlbumTitel(platz as u32));
+        }
+    }
+
+    /// Titelliste und der laufende Titel darin
+    fn titelliste(&self, liste: bool) -> (Vec<String>, usize) {
+        let index = self.now.track_index.unwrap_or(0) as usize;
+        if !liste || self.titel.laedt {
+            return (Vec::new(), index);
+        }
+        let alle = &self.titel.alle;
+        if self.titel.gemischt && !self.shuffle && !alle.is_empty() {
+            // „Zufall“ ist wieder aus: das Album in seiner Reihenfolge
+            return (alle.clone(), alle.iter().position(|t| *t == self.now.title).unwrap_or(index));
+        }
+        (crate::titel::zeigen(&self.now.tracks, alle, self.titel.gemischt), index)
     }
 
     fn stop_playing(&mut self) {
@@ -1537,11 +1580,14 @@ impl App {
             self.titel.alle = alle;
             return;
         }
-        let Some(keys) = crate::spotify_search::load(&self.config.spotify.search_file) else { return };
+        let keys = crate::spotify_search::load(&self.config.spotify.search_file);
+        if keys.is_none() && self.config.simulate {
+            return;
+        }
         self.titel.laedt = true;
         let (http, cache, tx, uri) = (self.http.clone(), self.config.cache_dir.clone(), self.internal.clone(), uri.to_string());
         tokio::spawn(async move {
-            let alle = titel::holen(&http, &keys, &cache, &id).await.unwrap_or_else(|e| {
+            let alle = titel::holen(&http, keys.as_ref(), &cache, &id).await.unwrap_or_else(|e| {
                 log::warn!("Titel des Albums: {}", e.text());
                 Vec::new()
             });
@@ -1830,6 +1876,8 @@ impl App {
                         }
                         let first = item.clone();
                         let title = show.title.clone();
+                        // (Bilder der Folgen schon jetzt nebenbei auf die Karte, nicht erst beim Öffnen der Liste)
+                        self.covers.vorrat(show.episodes.iter().map(|e| e.image.as_str()));
                         self.shows.insert(item.clone(), Some(show));
                         self.show_seen(&item);
                         self.push_home(false);
@@ -1886,6 +1934,27 @@ impl App {
                 self.popup(&format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"));
             }
         }
+    }
+
+    /// Die Titel aller Alben der Bibliothek nebenbei holen (nicht gleich beim Einschalten, da hat die Box genug zu tun)
+    fn titel_vorrat(&self) {
+        if self.config.simulate {
+            return;
+        }
+        let ids: Vec<String> = self
+            .media
+            .items
+            .iter()
+            .filter_map(|i| match &i.source {
+                Source::Spotify { uri } => crate::titel::album_id(uri).map(str::to_string),
+                _ => None,
+            })
+            .collect();
+        let (http, cache) = (self.http.clone(), self.config.cache_dir.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            crate::titel::vorrat(&http, &cache, ids).await;
+        });
     }
 
     /// Einträge ohne eigenes Cover: Bild des Podcasts bzw. Cover von Spotify holen (eins nach dem anderen)

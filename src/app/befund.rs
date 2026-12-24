@@ -707,3 +707,41 @@ async fn b30_ausgehoertes_album_beginnt_von_vorn() {
     p.app.on_command(Command::Back).await;
     assert!(!p.app.state.resume.contains_key("a1"), "„Weiterhören“ spielt nur noch die letzte Sekunde");
 }
+
+/// Rückmeldung 24.12.2026: Nach „Zufall“ spielte ein Tipp in der Titelliste einen anderen Titel, die Liste war nicht
+/// mehr vollständig, und „Zurück“ führte nicht aus dem Player
+#[tokio::test]
+async fn b31_zufall_liste_und_zurueck() {
+    let mut p = play("b31", SearchConfig::default());
+    p.app.spotify_state = SpotifyState::Ready;
+    let (mut spotify, _mpv) = abhoeren(&mut p.app);
+    p.app.play_item("a1", false, Screen::Home);
+    let namen = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    p.app.titel.laedt = false;
+    p.app.titel.alle = namen(&["Eins", "Zwei", "Drei", "Vier", "Fünf"]);
+    let stand = |title: &str, index, tracks: &[&str]| NowPlaying { status: Status::Playing, title: title.into(), track_index: Some(index), tracks: namen(tracks), ..NowPlaying::default() };
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Zwei", 1, &["Eins", "Zwei", "Drei"])));
+    p.app.on_command(Command::Shuffle).await;
+    // Soloist kennt nur den laufenden und den nächsten Titel: Die Liste bleibt vollständig
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Zwei", 0, &["Zwei", "Fünf"])));
+    let (liste, index) = p.app.titelliste(true);
+    assert_eq!((liste.clone(), index), (namen(&["Zwei", "Fünf", "Eins", "Drei", "Vier"]), 0));
+    alles(&mut spotify);
+    // eingereiht: so viele weiter; noch nicht eingereiht: genau dieser Titel, an seinem Platz im Album
+    p.app.on_command(Command::Track(1)).await;
+    assert_eq!(alles(&mut spotify), ["Track(1)"]);
+    p.app.on_command(Command::Track(3)).await;
+    assert_eq!(alles(&mut spotify), ["AlbumTitel(2)"], "Drei");
+    // wieder aus: die Reihenfolge des Albums, der laufende Titel an seinem Platz
+    p.app.on_command(Command::Shuffle).await;
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Fünf", 1, &["Zwei", "Fünf"])));
+    assert_eq!(p.app.titelliste(true), (namen(&["Eins", "Zwei", "Drei", "Vier", "Fünf"]), 4));
+    // zweimal auf den kleinen Player getippt: „Zurück“ führt trotzdem hinaus
+    p.app.on_command(Command::Back).await;
+    assert!(p.app.screen == Screen::Home);
+    p.app.on_command(Command::OpenPlayer).await;
+    p.app.on_command(Command::OpenPlayer).await;
+    assert!(p.app.screen == Screen::Player);
+    p.app.on_command(Command::Back).await;
+    assert!(p.app.screen == Screen::Home, "gefangen im Player");
+}

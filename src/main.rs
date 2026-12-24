@@ -207,6 +207,9 @@ fn main() -> anyhow::Result<()> {
     // Diagnose: Herzschlag der Oberfläche (hängt sie, merkt es der Wächter)
     let herz = slint::Timer::default();
     herz.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), diagnose::herzschlag);
+    // Berührung und Zeichnen zuerst (alle anderen Fäden laufen schon und behalten ihren Vorrang): „event processing
+    // lagging behind“ stand im Protokoll, wenn die Oberfläche auf andere Arbeit warten musste
+    covers::vorrang(-10);
     window.run()?;
     diagnose::beenden(diagnose::ereignis::Grund::System);
     runtime.shutdown_timeout(std::time::Duration::from_secs(3));

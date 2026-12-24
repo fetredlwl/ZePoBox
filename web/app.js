@@ -150,7 +150,6 @@ const PAGES = {
   startbilder: { parent: 'einstellungen', title: 'Start- und Wartungsbilder', icon: 'image', sub: 'Beim Hochfahren, Update und Ausschalten', render: mehr.pageBoot },
   texte: { parent: 'einstellungen', title: 'Texte auf dem Display', icon: 'text', sub: 'Limit, Ruhezeit, QR-Code für Eltern', render: mehr.pageTexts },
   display: { parent: 'einstellungen', title: 'Display & Bedienung', icon: 'display', sub: 'Helligkeit, Rubriken, Haltezeiten, Podcasts', render: pageDisplay },
-  displaylive: { parent: 'einstellungen', title: 'Display live', icon: 'eye', sub: 'Was die Box gerade zeigt', render: mehr.pageLive },
   suche: { parent: 'einstellungen', title: 'Suche am Display', icon: 'search', sub: 'Lupe, Wünsche, Songs, Playlists, Podcasts, Radio', render: suche.pageSearch },
   lautstaerke: { parent: 'einstellungen', title: 'Lautstärke', icon: 'vol', sub: 'Jetzt, Maximum (Hörschutz), beim Start', render: pageVolume },
   bluetooth: { parent: 'einstellungen', title: 'Bluetooth', icon: 'bt', sub: 'Kopfhörer koppeln', render: pageBt },
@@ -170,7 +169,7 @@ const PAGES = {
   homeassistant: { parent: 'einstellungen', title: 'Home Assistant', icon: 'home2', sub: 'Anzeigen und steuern in Home Assistant', render: pageHa },
 }
 const GROUPS = [
-  ['Display', ['aussehen', 'ansicht', 'startbilder', 'texte', 'display', 'suche', 'displaylive']],
+  ['Display', ['aussehen', 'ansicht', 'startbilder', 'texte', 'display', 'suche']],
   ['Audio', ['lautstaerke', 'bluetooth', 'sprachausgabe']],
   ['Strom', ['autoaus', 'neustart']],
   ['WLAN', ['wlan']],

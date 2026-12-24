@@ -105,6 +105,18 @@ fn im_netz(source: &str) -> bool {
     source.starts_with("http://") || source.starts_with("https://")
 }
 
+/// Kann der Bilddienst selbst verkleinern: die Adresse der kleinen Fassung. Der BR liefert seine Podcast-Bilder sonst
+/// mit bis zu 3000 Pixeln (bis 700 KB statt 30, je Folge eins; Rückmeldung 24.12.2026: Checker Tobi lädt lange)
+fn kleine_adresse(source: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(source).ok()?;
+    if url.host_str() != Some("img.br.de") {
+        return None;
+    }
+    let rest: Vec<(String, String)> = url.query_pairs().filter(|(k, _)| !matches!(&**k, "w" | "h" | "fm")).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    url.query_pairs_mut().clear().extend_pairs(rest).append_pair("fm", "jpg").append_pair("w", &MAX_SIDE.to_string());
+    Some(url.into())
+}
+
 fn kennung(source: &str) -> u64 {
     crate::episodes::fnv1a(source)
 }
@@ -135,7 +147,7 @@ impl Covers {
         std::thread::Builder::new()
             .name("cover-klein".into())
             .spawn(move || {
-                nachrangig(15);
+                vorrang(15);
                 for k in klein_rx {
                     let _ = k.fertig.send(shrink(&k.bytes));
                 }
@@ -145,7 +157,7 @@ impl Covers {
         std::thread::Builder::new()
             .name("cover-zeigen".into())
             .spawn(move || {
-                nachrangig(5);
+                vorrang(5);
                 ich.auspacker();
             })
             .ok();
@@ -290,7 +302,15 @@ impl Covers {
     }
 
     async fn holen(&self, url: &str, klein: &std::sync::mpsc::Sender<Klein>) -> anyhow::Result<&'static str> {
-        let response = self.0.http.get(url).send().await?.error_for_status()?;
+        // (gemerkt wird das Bild unter der ursprünglichen Adresse: Was schon auf der Karte liegt, gilt weiter)
+        let klein_da = match kleine_adresse(url) {
+            Some(k) => self.0.http.get(k).send().await.and_then(reqwest::Response::error_for_status).ok(),
+            None => None,
+        };
+        let response = match klein_da {
+            Some(r) => r,
+            None => self.0.http.get(url).send().await?.error_for_status()?,
+        };
         let bytes = crate::episodes::read_limited(response, 8 * 1024 * 1024).await?;
         // (nicht lesbar oder zu groß ausgepackt: kein Cover, der Platzhalter bleibt)
         let (fertig, warten) = tokio::sync::oneshot::channel();
@@ -334,8 +354,8 @@ struct Klein {
     fertig: tokio::sync::oneshot::Sender<Option<(Vec<u8>, &'static str)>>,
 }
 
-/// Diesen Thread hinter die Oberfläche und den Ton stellen
-fn nachrangig(_stufe: i32) {
+/// Vorrang dieses Threads: über 0 hinter Oberfläche und Ton, unter 0 davor (das Recht dazu gibt `LimitNICE` im Dienst)
+pub fn vorrang(_stufe: i32) {
     #[cfg(target_os = "linux")]
     if let Err(e) = rustix::process::setpriority_process(None, _stufe) {
         log::info!("Vorrang: {e}");
@@ -416,6 +436,15 @@ mod tests {
         for bad in ["0123456789abcdef.jpg", "eigen:../../etc/passwd", "eigen:0123456789abcdef.svg", "eigen:0123456789ABCDEF.jpg", "eigen:0123.jpg", "eigen:"] {
             assert_eq!(own_name(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn bilder_gleich_klein_anfordern() {
+        assert_eq!(kleine_adresse("https://img.br.de/ab.jpeg?w=1800").as_deref(), Some("https://img.br.de/ab.jpeg?fm=jpg&w=400"));
+        assert_eq!(kleine_adresse("https://img.br.de/ab.jpeg?fm=jpg&q=70").as_deref(), Some("https://img.br.de/ab.jpeg?q=70&fm=jpg&w=400"));
+        // andere Dienste bleiben, wie sie sind
+        assert_eq!(kleine_adresse("https://beispiel.example/ab.jpeg?w=1800"), None);
+        assert_eq!(kleine_adresse("https://img.br.de.example/ab.jpeg?w=1800"), None);
     }
 
     #[test]

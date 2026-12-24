@@ -667,9 +667,6 @@ textarea.input.say { height: 96px; font-family: inherit; font-size: inherit; }
 .stack[hidden] { display: none; }
 details.more > * + * { margin-top: 12px; }
 .abo-albums { max-height: 45vh; overflow: auto; }
-.live-shot { border-radius: var(--mp-r); overflow: hidden; background: #000; aspect-ratio: 5 / 3; }
-.live-shot img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.live-shot img[hidden] { display: none; }
 .dt-preview { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; aspect-ratio: 5 / 3; padding: 16px; border-radius: var(--mp-r); background: #1b2440; color: #fff; text-align: center; overflow: hidden; }
 .dt-preview b { font-family: Fredoka, sans-serif; font-size: 22px; }
 .dt-preview span, .dt-preview small { font-size: 13px; opacity: .85; }
