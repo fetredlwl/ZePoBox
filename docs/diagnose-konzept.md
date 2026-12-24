@@ -75,7 +75,7 @@ Beispiele für Ereignisse (Auswahl, vollständige Liste im Code):
 |---|---|
 | Bedienung | `KACHEL_GETIPPT` (Art: Spotify-Album/Playlist/Künstler/Podcast/ARD/Radio), `TASTE` (Play/Pause/Weiter/Zurück), `MEHRFACH_GETIPPT` (gleiche Kachel ≥ 3× in 10 s – Hinweis auf „nichts passiert“) |
 | Wiedergabe | `WIEDERGABE_ANGEFORDERT`, `WIEDERGABE_LAEUFT` (+ ms seit Anforderung), `WIEDERGABE_PAUSE`, `WIEDERGABE_ENDE` (Grund: Ende des Inhalts / Benutzer / Schlaftimer / Spielzeit / Ausschalten / anderes Gerät / **unerwartet**) |
-| Soloist | `SOLOIST_START`, `SOLOIST_WS_ADRESSE` (+ ms), `SOLOIST_WS_VERBUNDEN`, `SOLOIST_WS_GETRENNT` (Art: Close / Fehler / Ende), `SOLOIST_ANMELDUNG` (angemeldet ja/nein), `SOLOIST_MELDUNG` (Muster-Nummer, siehe 5), `SOLOIST_ENDE` (Exit-Code **oder Signal**, Laufzeit), `SOLOIST_LADEN` (Ergebnis), `SOLOIST_ABGELAUFEN` |
+| Soloist | `SOLOIST_START`, `SOLOIST_WS_ADRESSE` (+ ms), `SOLOIST_WS_VERBUNDEN`, `SOLOIST_WS_GETRENNT` (Art: Close / Fehler / Ende), `SOLOIST_ANMELDUNG` (angemeldet ja/nein), `SOLOIST_MELDUNG` (Muster-Nummer, siehe 5), `SOLOIST_ENDE` (Exit-Code **oder Signal**, Laufzeit), `SOLOIST_LADEN` (Ergebnis), `SOLOIST_ABGELAUFEN`, `SOLOIST_START_HAENGT` (14 s nach „play“ ist nichts zu hören: letzter Status aus fester Liste, Titelwechsel gekommen ja/nein, wartet auf Weiterhören ja/nein, Anzahl Titel, die beim Vorspulen fehlen) |
 | mpv | `MPV_START`, `MPV_BEREIT`, `MPV_ENDE` (Code/Signal), `STREAM_PUFFERT` (+ Dauer), `STREAM_FEHLER` (Art: Netz / HTTP-Status-Klasse / Format) |
 | Ton | `AUSGANG` (Lautsprecher/Bluetooth), `PW_KNOTEN_FEHLT`, `TON_STILL` (Wiedergabe läuft, aber kein Signal) |
 | Netz | `WLAN_WEG`, `WLAN_DA` (+ Signalstufe), `INTERNET_WEG`, `DNS_FEHLER`, `INTERNET_DA` |

@@ -171,6 +171,18 @@ pub enum Haengt {
     Steht,
 }
 
+/// Was Soloist zuletzt über die Wiedergabe gemeldet hat
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoloistStatus {
+    /// Seit dem Befehl kam kein Status
+    Keiner,
+    Spielt,
+    Angehalten,
+    Puffert,
+    Aus,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Herkunft {
@@ -465,6 +477,16 @@ pub enum Ereignis {
     SoloistAnderesGeraet,
     SoloistKeineAntwort { versuch: u8 },
     SoloistWeiterhoerenHing,
+    /// 14 s nach „play“ ist noch nichts zu hören: Was hat Soloist seither gemeldet?
+    SoloistStartHaengt {
+        status: SoloistStatus,
+        /// Ein Titelwechsel kam (darauf wartet das Weiterhören)
+        titel_gewechselt: bool,
+        /// Die Box wartet stumm auf Titel und Stelle zum Weiterhören
+        vorspulen: bool,
+        /// So viele Titel fehlen dabei noch
+        titel_offen: u32,
+    },
     SoloistHaengt { wie: Haengt },
     /// Meldung von Soloist oder mpv: bekannt (muster) oder als Abdruck (nur Wörter aus der Wortliste)
     Meldung {

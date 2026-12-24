@@ -197,6 +197,8 @@ impl Beobachter {
                 }
             }
             Ereignis::AnsageStumm => self.melde_als(&mut r, Befund::AnsageStumm, Ursache::TonAusgang, t),
+            // (beim Ausschalten antwortet der Kern der Eltern-Seite nicht mehr: kein Programmfehler)
+            Ereignis::SeiteFehler { stelle: super::ereignis::Stelle::Server, .. } if self.schaltet_aus(t) => {}
             Ereignis::SeiteFehler { .. } => self.melde_als(&mut r, Befund::SeiteFehler, Ursache::Programmfehler, t),
             Ereignis::UpdateErgebnis { ergebnis } => match ergebnis {
                 UpdateErgebnis::Ok => {}
@@ -545,6 +547,20 @@ mod tests {
         let mut b = Beobachter::default();
         b.ereignis(0, &Ereignis::AppEnde { grund: Grund::Ausschalten }, &z);
         assert_eq!(befunde(&b.ereignis(120_000, &Ereignis::MpvEnde { code: Some(1), signal: None }, &z)), [Befund::MpvAbsturz]);
+    }
+
+    /// Bericht vom 24.12.2026: Ein Befehl der Eltern-Seite kam an, als sich die Box gerade ausschaltete
+    #[test]
+    fn eltern_seite_beim_ausschalten_ist_kein_programmfehler() {
+        use crate::diagnose::ereignis::Stelle;
+        let z = z();
+        let mut b = Beobachter::default();
+        let server = Ereignis::SeiteFehler { stelle: Stelle::Server, zeile: None };
+        assert_eq!(befunde(&b.ereignis(0, &server, &z)), [Befund::SeiteFehler], "im Betrieb schon");
+        b.ereignis(5_000, &Ereignis::AppEnde { grund: Grund::Ausschalten }, &z);
+        assert!(b.ereignis(9_800, &server, &z).befunde.is_empty());
+        // Ein Fehler im Skript der Seite hat mit dem Ausschalten nichts zu tun
+        assert_eq!(befunde(&b.ereignis(9_900, &Ereignis::SeiteFehler { stelle: Stelle::App, zeile: Some(12) }, &z)), [Befund::SeiteFehler]);
     }
 
     #[test]

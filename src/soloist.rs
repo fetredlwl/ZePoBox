@@ -14,7 +14,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::diagnose::{self, ereignis::{Ereignis as D, Haengt}};
+use crate::diagnose::{self, ereignis::{Ereignis as D, Haengt, SoloistStatus}};
 use crate::player::{EngineEvent, EngineKind, Events, NowPlaying, SpotifyCmd, SpotifyState, Status, now_ms};
 
 /// Exit-Code von Soloist, wenn der Build abgelaufen ist
@@ -508,6 +508,10 @@ const HAENGT_MS: u64 = 8_000;
 const HAENGT_ANFANG_MS: u64 = 1_500;
 const HAENGT_VERSUCHE: u8 = 3;
 
+/// So lange nach „play“ muss etwas zu hören sein, sonst vermerkt die Diagnose, was Soloist gemeldet hat
+/// (kurz bevor nach 15 s das Weiterhören aufgibt und `START_OHNE_TON` entsteht)
+const START_HAENGT_MS: u64 = 14_000;
+
 /// Schalter der Eltern: „Hängenden Titel neu laden“
 static NEU_LADEN: AtomicBool = AtomicBool::new(true);
 
@@ -523,6 +527,14 @@ struct Haenger {
     /// Soloist ist nach dem Stand gefragt; erst seine Antwort entscheidet
     gefragt: bool,
     versuche: u8,
+}
+
+/// Nur für die Diagnose: ein „play“, nach dem noch nichts zu hören war
+#[derive(Debug)]
+struct Startet {
+    seit: u64,
+    status: SoloistStatus,
+    titel_gewechselt: bool,
 }
 
 /// Der Zustand einer Verbindung zu Soloist. Reine Logik ohne Netz, damit sie sich testen lässt.
@@ -548,6 +560,7 @@ struct Session {
     warte: Option<(u64, SpotifyCmd, u8)>,
     /// Soloist antwortet nicht: neu starten, danach diesen Befehl nachholen
     neustart: Option<SpotifyCmd>,
+    startet: Option<Startet>,
     /// Nach dem Anmelden nachholen (aus einem Neustart wegen „keine Antwort“)
     nachholen: Option<SpotifyCmd>,
     haenger: Option<Haenger>,
@@ -609,6 +622,7 @@ impl Session {
             context_uri: None,
             warte: None,
             neustart: None,
+            startet: None,
             nachholen: None,
             haenger: None,
             letzte: Instant::now(),
@@ -846,6 +860,34 @@ impl Session {
         self.on_command(SpotifyCmd::Play { uri, track, position_ms: 0, shuffle: self.shuffle })
     }
 
+    /// Soloist hat einen Status gemeldet; ist jetzt etwas zu hören, ist der Start geschafft
+    fn start_status(&mut self, status: Option<&str>) {
+        if self.now.status == Status::Playing && !self.stumm() {
+            self.startet = None;
+        } else if let Some(s) = &mut self.startet {
+            s.status = match status {
+                Some("playing") => SoloistStatus::Spielt,
+                Some("paused") => SoloistStatus::Angehalten,
+                Some("buffering") => SoloistStatus::Puffert,
+                _ => SoloistStatus::Aus,
+            };
+        }
+    }
+
+    /// Der Start dauert zu lange: einmal vermerken, woran er hängt
+    fn start_haengt(&mut self) -> Option<D> {
+        if self.now.status == Status::Playing && !self.stumm() {
+            self.startet = None;
+        }
+        let s = self.startet.take_if(|s| now_ms().saturating_sub(s.seit) >= START_HAENGT_MS)?;
+        Some(D::SoloistStartHaengt {
+            status: s.status,
+            titel_gewechselt: s.titel_gewechselt,
+            vorspulen: self.resume.is_some(),
+            titel_offen: self.resume.as_ref().map_or(0, |r| r.skips_left),
+        })
+    }
+
     fn needs_tick(&self) -> bool {
         self.logged_in || self.stumm() || self.warte.is_some() || self.haenger.as_ref().is_some_and(|h| !h.gefragt)
     }
@@ -868,6 +910,7 @@ impl Session {
         match command {
             SpotifyCmd::Play { uri, track, position_ms, shuffle } => {
                 self.warte = Some((now_ms(), SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle }, 0));
+                self.startet = Some(Startet { seit: now_ms(), status: SoloistStatus::Keiner, titel_gewechselt: false });
                 self.shuffle = shuffle;
                 let mut out = vec![
                     cmd_with("set_shuffle", "enabled", json!(shuffle)),
@@ -904,7 +947,10 @@ impl Session {
                 out.push(cmd_with("play", "uri", json!(uri)));
                 out
             }
-            SpotifyCmd::Pause => vec![cmd("pause")],
+            SpotifyCmd::Pause => {
+                self.startet = None;
+                vec![cmd("pause")]
+            }
             SpotifyCmd::Resume => vec![cmd("play")],
             SpotifyCmd::Next => vec![cmd("skip_next")],
             SpotifyCmd::Prev => vec![cmd("skip_prev")],
@@ -966,6 +1012,9 @@ impl Session {
 
     /// Weiterhören, das hängt (kein Titelwechsel kam): Lautstärke zurück, so wie es ist weiterspielen
     fn on_tick(&mut self) -> Vec<Value> {
+        if let Some(e) = self.start_haengt() {
+            diagnose::ereignis(e);
+        }
         let mut out = match &self.resume {
             Some(r) if now_ms().saturating_sub(r.started_ms) > 15_000 => {
                 log::warn!("Weiterhören bei Spotify hing, spiele ab der aktuellen Stelle");
@@ -1038,6 +1087,7 @@ impl Session {
                     self.set_position(p);
                 }
                 self.now.status = status_of(v["status"].as_str());
+                self.start_status(v["status"].as_str());
                 self.emit();
                 self.haenger_pruefen();
                 out.extend(self.haenger_antwort());
@@ -1047,6 +1097,9 @@ impl Session {
             }
             "track_changed" => {
                 self.antwort();
+                if let Some(s) = &mut self.startet {
+                    s.titel_gewechselt = true;
+                }
                 if let Some(item) = v.get("item").filter(|i| !i.is_null()) {
                     self.set_item(item);
                 }
@@ -1061,6 +1114,7 @@ impl Session {
             "playback_changed" => {
                 self.antwort();
                 self.now.status = status_of(v["status"].as_str());
+                self.start_status(v["status"].as_str());
                 self.emit();
                 self.haenger_pruefen();
             }
@@ -1310,6 +1364,40 @@ mod tests {
         assert_eq!(out[0]["position_ms"], 42_000);
         assert_eq!(out[1]["volume"], 100);
         assert!(s.resume.is_none());
+    }
+
+    /// Ein Start, der hängt, steht mit dem in der Diagnose, was Soloist gemeldet hat (Bericht vom 24.12.2026: 15 s Stille
+    /// beim Weiterhören, Ursache unklar)
+    #[test]
+    fn start_der_haengt_wird_vermerkt() {
+        let play = |position_ms| SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms, shuffle: false };
+        let spielt = r#"{"type":"playback_changed","status":"playing"}"#;
+        let spaeter = |s: &mut Session| s.startet.as_mut().unwrap().seit -= START_HAENGT_MS;
+
+        // Weiterhören: „spielt“, aber der Titelwechsel bleibt aus
+        let (mut s, _rx) = session();
+        s.on_command(play(42_000));
+        s.on_message(spielt);
+        assert_eq!(s.start_haengt(), None, "nicht sofort");
+        spaeter(&mut s);
+        assert_eq!(s.start_haengt(), Some(D::SoloistStartHaengt { status: SoloistStatus::Spielt, titel_gewechselt: false, vorspulen: true, titel_offen: 0 }));
+        assert_eq!(s.start_haengt(), None, "nur einmal");
+
+        // Von vorn: Soloist antwortet, spielt aber nicht
+        let (mut s, _rx) = session();
+        s.on_command(play(0));
+        s.on_message(r#"{"type":"playback_state","status":"paused"}"#);
+        spaeter(&mut s);
+        assert_eq!(s.start_haengt(), Some(D::SoloistStartHaengt { status: SoloistStatus::Angehalten, titel_gewechselt: false, vorspulen: false, titel_offen: 0 }));
+
+        // Geklappt oder selbst angehalten: nichts vermerken
+        let (mut s, _rx) = session();
+        s.on_command(play(0));
+        s.on_message(spielt);
+        assert!(s.startet.is_none());
+        s.on_command(play(0));
+        s.on_command(SpotifyCmd::Pause);
+        assert!(s.startet.is_none());
     }
 
     /// Ein Album, das bei Titel `bei` (0 = der erste) läuft
