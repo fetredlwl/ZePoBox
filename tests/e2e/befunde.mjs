@@ -397,6 +397,40 @@ try {
     return [falsch.length === 0, falsch.join(', ')]
   })
 
+  // Die Box führt es aus, antwortet aber wie bei voller Karte: Die Liste muss trotzdem zeigen, was gilt
+  await fall('Entscheidung gilt, ist aber nicht gespeichert: Der Wunsch steht nicht mehr unter „offen“', async () => {
+    const vollekarte = async (r) => {
+      const antwort = await r.fetch()
+      return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: antwort.ok() ? 'Deine Entscheidung gilt, ist aber nicht gespeichert.' : 'abgelehnt' }) })
+    }
+    await page.route('**/api/suche/wuensche', (r) => (r.request().method() === 'POST' ? vollekarte(r) : r.continue()))
+    await geh('wuensche', 800)
+    const offen = page.locator('#rows-open [data-w-no]')
+    const vorher = await offen.count()
+    await offen.first().click()
+    await page.waitForTimeout(1200)
+    const nachher = await offen.count()
+    const meldung = await page.locator('.toast').allInnerTexts()
+    await page.unroute('**/api/suche/wuensche')
+    return [vorher > 0 && nachher === vorher - 1 && meldung.filter((t) => t.includes('gilt, ist aber nicht gespeichert')).length === 1, JSON.stringify({ vorher, nachher, meldung })]
+  })
+
+  await fall('Gleiche Meldungen stapeln sich nicht, Zwischenstände gehen von selbst', async () => {
+    await geh('passwort')
+    await page.fill('#pw1', 'kurz')
+    for (let i = 0; i < 3; i++) await page.click('#pw-save')
+    const gleich = await page.locator('.toast', { hasText: 'Mindestens 6 Zeichen' }).count()
+    await geh('startbilder', 800)
+    await page.route('**/api/bilder-foto', () => {})
+    await page.setInputFiles('#boot-file', 'web/logo.svg')
+    const stand = page.locator('.toast', { hasText: 'Foto wird übertragen' })
+    await stand.waitFor({ timeout: 5000 })
+    await warte(4200)
+    const danach = await stand.count()
+    await page.unroute('**/api/bilder-foto')
+    return [gleich === 1 && danach === 0, JSON.stringify({ gleich, danach })]
+  })
+
   await fall('Gast: Alltägliches geht, Heikles erst nach dem Anmelden', async () => {
     const aus = await api('/api/login-required', { method: 'POST', body: { required: false, confirmed: true } })
     const gastCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'de-DE' })

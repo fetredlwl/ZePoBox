@@ -93,7 +93,10 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     const r = await api('/api/suche/vorrat', { method: 'POST', body: id ? { action: 'remove', id } : { action: 'add', title: h.title, artist: h.artist || '', cover: h.cover || '', source: h.source } })
     if (!r.ok) {
       toast(errText(r), 'info')
-      return false
+      if (r.status < 500) return false
+      // (es gilt vielleicht, ließ sich aber nicht speichern: nachsehen, wie es jetzt ist)
+      await loadKnown().catch(() => {})
+      return know.pool.has(key) === !id
     }
     await loadKnown().catch(() => {})
     toast(id ? `Aus der Suche genommen: ${h.title}` : key.startsWith('artist:') ? `In der Suche: ${h.title} – die Alben lädt die Box im Hintergrund nach` : `In der Suche: ${h.title}`)

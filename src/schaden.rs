@@ -113,8 +113,8 @@ fn mit_kopie(config: &Config, was: Was, bibliothek_aelter: bool) -> Option<Strin
         Was::Abos => {
             let list = MediaList::load(&config.media_file()).unwrap_or_default();
             let passt = |b: &[u8]| serde_json::from_slice::<SyncSettings>(b).is_ok_and(|s| kennt_alle(&s, &list));
-            let kopie = kopie.filter(|b| passt(b));
-            if kopie.is_none() && !eigene_eintraege(config, list.clone()) {
+            // (kennt die Kopie nicht alles, gehört ab jetzt alles den Eltern; dann nimmt auch sie nichts weg)
+            if !kopie.as_deref().is_some_and(passt) && !eigene_eintraege(config, list.clone()) {
                 // (lieber beim nächsten Start noch einmal: Solange die Datei unlesbar ist, ruht der Abgleich)
                 return grund.map(|_| was.name().into());
             }
@@ -321,13 +321,24 @@ mod tests {
         pruefen(&c);
         assert_eq!(offen(&c), ["abos-kopie"]);
         assert_eq!(SyncSettings::lesen(&c.spotify.sync_file).unwrap().known, [uri("a")]);
-        // seitdem kam etwas dazu: Alles bleibt, als eigene Einträge
+        gesehen(&c, "abos-kopie").unwrap();
+        // seitdem kam etwas dazu: Alles bleibt, als eigene Einträge, und die Abos der Kopie gelten
         std::fs::write(c.media_file(), bibliothek(&[("a", MARK), ("n", MARK)])).unwrap();
         std::fs::write(&c.spotify.sync_file, "{").unwrap();
         pruefen(&c);
-        assert_eq!(offen(&c), ["abos"]);
-        let list = MediaList::load(&c.media_file()).unwrap();
+        assert_eq!(offen(&c), ["abos-kopie"]);
+        let mut list = MediaList::load(&c.media_file()).unwrap();
         assert_eq!(list.items.iter().map(|i| (i.id.as_str(), i.sync.as_str())).collect::<Vec<_>>(), [("a", ""), ("n", "")]);
+        // (beim nächsten Start bleibt es dabei, und der nächste Abgleich nimmt nichts weg, auch nichts doppelt dazu)
+        let vorher = std::fs::read(&c.spotify.sync_file).unwrap();
+        pruefen(&c);
+        assert_eq!((offen(&c), std::fs::read(&c.spotify.sync_file).unwrap()), (vec!["abos-kopie".into()], vorher));
+        let mut sync = SyncSettings::lesen(&c.spotify.sync_file).unwrap();
+        for ids in [&["a", "n"][..], &[]] {
+            let wanted: Vec<_> = ids.iter().map(|i| crate::spotify_sync::Wanted { uri: uri(i), title: (*i).into(), artist: String::new(), cover: String::new(), category: "music".into() }).collect();
+            crate::spotify_sync::apply(&mut list, &wanted, &Default::default(), &mut sync, true, 100);
+            assert!(list.items.len() == 2 && sync.hidden.is_empty());
+        }
         // die Karte nimmt nichts an: Die Datei bleibt unlesbar liegen, und niemand gleicht damit ab
         std::fs::write(c.media_file(), bibliothek(&[("n", MARK)])).unwrap();
         std::fs::write(&c.spotify.sync_file, "{").unwrap();

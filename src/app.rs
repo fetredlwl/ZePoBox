@@ -17,6 +17,7 @@ mod folgen;
 mod reihe;
 mod settings;
 mod suche;
+mod taster;
 mod wizard;
 #[cfg(test)]
 mod befund;
@@ -370,9 +371,10 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
 
 pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command>, command_tx: UnboundedSender<Command>, links: Links) {
     // Ein-/Aus-Taster
-    let power = config.power.clone();
-    tokio::spawn(system::watch_power_button(power, move || {
-        let _ = command_tx.send(Command::PowerButton);
+    let c = Arc::new(config.clone());
+    tokio::spawn(system::watch_power_button(config.power.clone(), move || {
+        let (c, tx) = (c.clone(), command_tx.clone());
+        tokio::spawn(async move { taster::gehalten(&c, &tx, || system::power_off(&c.power)).await });
     }));
     let (mut app, Inbox { mut events, mut internal, remote: mut remote_rx }) = build(config, ui, links);
     app.covers.start();
@@ -404,6 +406,25 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
     app.save_progress(true);
     app.save_playtime(true);
     app.save_history();
+}
+
+const UPDATE_TEXT: &str = "Die Box bekommt gerade ein Update.\nDanach geht sie von selbst aus.";
+
+/// Spielt ein Dienst gerade ein Update ein (ZePoBox oder Betriebssystem)?
+async fn update_laeuft(config: &Config) -> Option<&'static str> {
+    // (nach dem Neustart in die neue Version prüft update.sh noch eine Weile, ob sie läuft: nicht abschneiden)
+    if wizard::update_dienst_laeuft(config).await {
+        Some(UPDATE_TEXT)
+    } else if crate::system_update::laeuft(config.simulate).await {
+        Some("Die Box aktualisiert gerade ihr Betriebssystem.\nDanach geht sie von selbst aus.")
+    } else {
+        None
+    }
+}
+
+/// Hier merkt sich die Box, dass sie nach dem Update ausgehen soll
+fn aus_nach_update_datei(config: &Config) -> std::path::PathBuf {
+    config.data_dir.join("aus-nach-update")
 }
 
 /// Heute (Ortszeit) als "JJJJ-MM-TT"
@@ -2481,19 +2502,16 @@ impl App {
 
     /// Läuft gerade ein Update (ZePoBox oder Betriebssystem)? Dann der Hinweis fürs Display.
     async fn update_laeuft(&self) -> Option<&'static str> {
-        // (nach dem Neustart in die neue Version prüft update.sh noch eine Weile, ob sie läuft: nicht abschneiden)
-        if self.wizard.updating || wizard::update_dienst_laeuft(&self.config).await {
-            Some("Die Box bekommt gerade ein Update.\nDanach geht sie von selbst aus.")
-        } else if crate::system_update::laeuft(self.config.simulate).await {
-            Some("Die Box aktualisiert gerade ihr Betriebssystem.\nDanach geht sie von selbst aus.")
+        if self.wizard.updating {
+            Some(UPDATE_TEXT)
         } else {
-            None
+            update_laeuft(&self.config).await
         }
     }
 
     /// Hier merkt sich die Box, dass sie nach dem Update ausgehen soll
     fn aus_nach_update_datei(&self) -> std::path::PathBuf {
-        self.config.data_dir.join("aus-nach-update")
+        aus_nach_update_datei(&self.config)
     }
 
     /// Nach dem Start: wurde während des Updates ausgeschaltet? Dann jetzt (höchstens 30 Minuten alt).

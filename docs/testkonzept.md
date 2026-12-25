@@ -180,7 +180,7 @@ zurücknimmt (Gegenprobe vom 23.12.2026). Alle laufen bei jedem Build.
 
 | Fehler | Test |
 |---|---|
-| 01, 02 Ausschalten (Taster, Schlaftimer, Update) | `src/app/befund.rs` b01_*, b02_* |
+| 01, 02 Ausschalten (Taster, Schlaftimer, Update) | `src/app/befund.rs` b01_*, b02_*; nach einem Absturz des Kerns: `src/app/taster.rs` taster_* |
 | 03 Abriss gilt als gehört | `src/mpv.rs` abriss_verbindet_neu_an_der_stelle, abriss_oder_echtes_ende |
 | 04 Folgen nach Datum | befund.rs b10_feed_alte_zuerst, b10_langer_feed_behaelt_die_neueste |
 | 05, 06 Bonus, Ausblenden | befund.rs b05_*, b06_* |

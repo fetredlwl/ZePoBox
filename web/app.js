@@ -316,21 +316,25 @@ function wireSlider(main, key, fmt, onChange) {
   })
   el.addEventListener('change', () => onChange(Number(el.value)))
 }
+// „ok“ gelungen, „info“ Fehler, „stand“ Zwischenstand (Foto wird übertragen …)
 function toast(text, kind = 'ok') {
   // (steht schon im Fenster „Bitte erst anmelden“)
   if (kind !== 'ok' && $('#anmelden') && $('#sheet').textContent.includes(text)) return
+  // (mehrmals getippt: dieselbe Meldung steht nur einmal da)
+  for (const alt of $$('.toast')) if (alt.textContent === text) alt.remove()
+  const fehler = kind === 'info'
   const el = document.createElement('div')
-  el.className = `toast ${kind}`
+  el.className = `toast ${kind === 'ok' ? 'ok' : 'info'}`
   el.innerHTML = `${icon(kind === 'ok' ? 'check' : 'info', 18)}<span>${esc(text)}</span>`
   // (Fehler bleiben, bis man sie gelesen hat: neun Sekunden, ein Tipp darauf oder eine Taste)
-  if (kind !== 'ok') {
+  if (fehler) {
     el.setAttribute('role', 'alert')
     el.tabIndex = 0
     el.onkeydown = (e) => ['Enter', ' ', 'Escape'].includes(e.key) && (e.preventDefault(), el.remove())
   }
   el.onclick = () => el.remove()
   $('#toasts').append(el)
-  setTimeout(() => el.remove(), kind === 'ok' ? 3500 : 9000)
+  setTimeout(() => el.remove(), fehler ? 9000 : 3500)
 }
 const mins = (s) => (s >= 60 ? `${Math.ceil(s / 60)} min` : `${s} s`)
 const fmtTime = (ms) => {
@@ -2786,7 +2790,7 @@ async function pageWifi(main) {
   }
 }
 async function wifiConnect(main, body) {
-  toast(`Verbinde mit „${body.ssid}“ …`, 'info')
+  toast(`Verbinde mit „${body.ssid}“ …`, 'stand')
   const r = await api('/api/wifi/connect', { method: 'POST', body })
   if (r.ok) toast('Verbunden')
   else toast(errText(r), 'info')

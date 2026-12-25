@@ -495,7 +495,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       $('#boot-file', main).onchange = async (e) => {
         const file = e.target.files?.[0]
         if (!file) return
-        toast('Foto wird übertragen …', 'info')
+        toast('Foto wird übertragen …', 'stand')
         const res = await fetch('/api/bilder-foto', { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF': app.csrf }, body: await shrinkPhoto(file) }).catch(() => null)
         if (!res?.ok) return toast((await res?.json().catch(() => null))?.error || 'Das hat nicht geklappt.', 'info')
         photo = true
