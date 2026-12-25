@@ -615,6 +615,25 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
         }
     }
 
+    let mut haenger: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    for z in berichte.iter().flat_map(|b| &b.zeilen) {
+        if let Inhalt::Ereignis(Ereignis::UiHaengt { ms, bei, stelle, faden, nachgeladen, system_ms, .. }) = &z.inhalt {
+            let text = |x: Option<String>| x.unwrap_or_else(|| "–".into());
+            // (Bereiche statt einzelner Zahlen, sonst stünde jeder Hänger für sich)
+            let seiten = nachgeladen.map(|n| match n { 0 => "keine", 1..=99 => "1–99", _ => "ab 100" }.to_string());
+            let system = if system_ms.is_some() { "ja" } else { "–" };
+            let zeile = format!("{} | {} | {} | {} | {system}", text(stelle.as_ref().map(name)), text(bei.as_ref().map(name)), text(faden.as_ref().map(name)), text(seiten));
+            haenger.entry(zeile).or_default().push(*ms);
+        }
+    }
+    if !haenger.is_empty() {
+        let _ = writeln!(o, "\n## Anzeige hing: wo und wobei\n");
+        let _ = writeln!(o, "| Stelle | längste Arbeit | Faden | von der Karte nachgeladen | ganzes System stand | Anzahl | Dauer |\n|---|---|---|---|---|---:|---|");
+        for (k, v) in &haenger {
+            let _ = writeln!(o, "| {k} | {} | {} |", v.len(), median(v.clone()));
+        }
+    }
+
     let _ = writeln!(o, "\n## Zusammenhänge\n");
     let _ = writeln!(o, "Anteil der Befunde mit diesem Umstand, verglichen mit allen gemessenen Zuständen (Grundrate).\n");
     let alle: Vec<&str> = ["WLAN schwach", "kein WLAN", "kein Internet", "Unterspannung", "Speicher knapp", "warm (≥ 70 °C)"].to_vec();
@@ -789,6 +808,24 @@ mod tests {
         // das erste Beispiel stammt aus der neuesten Version
         let ablauf = o.split("### MPV_ABSTURZ (2)").nth(1).expect("Abschnitt fehlt");
         assert!(ablauf.find("Version bbbbbb2") < ablauf.find("Version aaaaaa1"), "{ablauf}");
+    }
+
+    #[test]
+    fn haenger_nach_stelle() {
+        let text = [
+            r#"{"lauf":1,"t":50000,"art":"ereignis","e":"UI_HAENGT","ms":9000,"stelle":"ausgabe","faden":"wartet","nachgeladen":0}"#,
+            r#"{"lauf":1,"t":60000,"art":"ereignis","e":"UI_HAENGT","ms":9200,"stelle":"ausgabe","faden":"wartet","nachgeladen":0}"#,
+            r#"{"lauf":1,"t":90000,"art":"ereignis","e":"UI_HAENGT","ms":4000,"bei":"cover","bei_ms":3900,"stelle":"meldung","faden":"system","nachgeladen":240,"system_ms":1500}"#,
+            // (aus einer älteren Version)
+            r#"{"lauf":1,"t":99000,"art":"ereignis","e":"UI_HAENGT","ms":3500}"#,
+        ];
+        let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
+        let o = bericht(&[Bericht { name: "h.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new());
+        assert!(o.contains("| ausgabe | – | wartet | keine | – | 2 |"), "{o}");
+        assert!(o.contains("| meldung | cover | system | ab 100 | ja | 1 |"), "{o}");
+        assert!(o.contains("| – | – | – | – | – | 1 |"), "{o}");
+        assert!(!bericht(&[], 0, &Alter::new()).contains("## Anzeige hing"));
+        assert!(pruefen(r#"{"lauf":1,"t":1,"art":"ereignis","e":"UI_HAENGT","ms":1,"stelle":"Leas Lied"}"#).is_none());
     }
 
     #[test]

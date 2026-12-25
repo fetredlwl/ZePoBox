@@ -32,7 +32,7 @@ use crate::player::{EngineKind, SpotifyState};
 use crate::remote::Shared;
 use datei::Ablage;
 use ereignis::{
-    Ausgang, Befund, BefundZeile, DateiArt, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Herkunft, Inhalt, Kopf, Muster, Quelle, SpotifyZ, UiArbeit, Vorher, Zaehler, Zeile, Zustand,
+    Ausgang, Befund, BefundZeile, DateiArt, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Herkunft, Inhalt, Kopf, Muster, Quelle, SpotifyZ, UiArbeit, UiFaden, UiStelle, Vorher, Zaehler, Zeile, Zustand,
 };
 use regeln::{Beobachter, Ergebnis, Signal};
 
@@ -124,6 +124,8 @@ pub fn init(config: &Config) {
         return;
     }
     waechter();
+    // (vor dem ersten Schreiben: es merkt den Bericht des letzten Tages vor)
+    senden::erlaubnis_lesen(config);
     ereignis(Ereignis::AppStart { vorher, hochgefahren });
     // (der Tag von heute: beim ersten Schreiben)
     schreiben();
@@ -164,8 +166,24 @@ pub fn ui_arbeit(art: UiArbeit, dauer: Duration) {
     }
 }
 
+/// Wo die Oberfläche gerade ist (`UiStelle` als Zahl, für den Wächter)
+static STELLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(UiStelle::Sonstiges as u8);
+
+pub fn ui_stelle(s: UiStelle) {
+    STELLE.store(s as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn stelle_jetzt() -> UiStelle {
+    stelle_aus(STELLE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn stelle_aus(n: u8) -> UiStelle {
+    [UiStelle::Meldung, UiStelle::Zeichnen, UiStelle::Ausgabe].into_iter().find(|s| *s as u8 == n).unwrap_or(UiStelle::Sonstiges)
+}
+
 /// Aus dem Slint-Timer: Die Oberfläche lebt
 pub fn herzschlag() {
+    ui_stelle(UiStelle::Sonstiges);
     if let Some(d) = D.get() {
         let arbeit = ARBEIT.lock().unwrap_or_else(|e| e.into_inner()).take();
         let t = d.t().max(1);
@@ -178,24 +196,108 @@ pub fn herzschlag() {
     }
 }
 
+/// Aus `/proc/…/stat` eines Fadens: was er gerade tut und wie oft er Seiten von der Karte nachladen musste
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn faden_stand(stat: &str) -> Option<(UiFaden, u64)> {
+    // (davor steht der Name in Klammern, er darf Leerzeichen enthalten)
+    let mut felder = stat.rsplit_once(')')?.1.split_whitespace();
+    let tut = match felder.next()? {
+        "R" => UiFaden::Rechnet,
+        "D" => UiFaden::System,
+        _ => UiFaden::Wartet,
+    };
+    Some((tut, felder.nth(8)?.parse().ok()?))
+}
+
+/// Der Faden der Oberfläche ist der erste des Programms: Seine Nummer ist die des Programms
+#[cfg(target_os = "linux")]
+fn ui_faden() -> Option<(UiFaden, u64)> {
+    let pid = std::process::id();
+    faden_stand(&std::fs::read_to_string(format!("/proc/self/task/{pid}/stat")).ok()?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn ui_faden() -> Option<(UiFaden, u64)> {
+    None
+}
+
+/// Was der Wächter sammelt, während die Oberfläche keinen Herzschlag schickt
+#[derive(Default)]
+struct Spur {
+    stelle: Option<UiStelle>,
+    /// Wie oft rechnete, wartete, hing der Faden im System?
+    gesehen: [u32; 3],
+    nachgeladen_vorher: Option<u64>,
+    nachgeladen: Option<u64>,
+    system_ms: u64,
+}
+
+impl Spur {
+    /// Neuer Herzschlag: von vorn (der Zähler läuft von hier an)
+    fn neu(faden: Option<(UiFaden, u64)>) -> Spur {
+        Spur { nachgeladen_vorher: faden.map(|f| f.1), ..Spur::default() }
+    }
+
+    /// Ein Blick, solange sie hängt
+    fn blick(&mut self, stelle: UiStelle, faden: Option<(UiFaden, u64)>) {
+        self.stelle.get_or_insert(stelle);
+        if let Some((tut, n)) = faden {
+            self.gesehen[tut as usize] += 1;
+            self.nachgeladen = self.nachgeladen_vorher.map(|v| n.saturating_sub(v));
+        }
+    }
+
+    fn faden(&self) -> Option<UiFaden> {
+        [UiFaden::Rechnet, UiFaden::Wartet, UiFaden::System].into_iter().filter(|f| self.gesehen[*f as usize] > 0).max_by_key(|f| self.gesehen[*f as usize])
+    }
+
+    fn ereignis(&self, ms: u64, arbeit: Option<(UiArbeit, u64)>) -> Ereignis {
+        Ereignis::UiHaengt {
+            ms,
+            bei: arbeit.map(|a| a.0),
+            bei_ms: arbeit.map(|a| a.1),
+            stelle: self.stelle,
+            faden: self.faden(),
+            nachgeladen: self.nachgeladen,
+            system_ms: (self.system_ms >= SYSTEM_STAND_MS).then_some(self.system_ms),
+        }
+    }
+}
+
+/// So oft sieht der Wächter nach
+const WACHE: Duration = Duration::from_millis(500);
+/// Erst ab dieser Verspätung des Wächters stand das System (kürzere sind normal)
+const SYSTEM_STAND_MS: u64 = 1_000;
+
 /// Eigener Faden (nicht tokio, nicht Slint): misst, wie lange die Oberfläche hing, und meldet es danach
 fn waechter() {
     let _ = std::thread::Builder::new().name("diagnose-ui".into()).spawn(|| {
         let mut haengt_seit: Option<u64> = None;
+        let (mut spur, mut spur_ab) = (Spur::default(), 0);
         loop {
-            std::thread::sleep(Duration::from_millis(500));
+            let vor = Instant::now();
+            std::thread::sleep(WACHE);
+            let spaet = vor.elapsed().saturating_sub(WACHE).as_millis() as u64;
             let Some(d) = D.get() else { continue };
             let letzt = HERZ.load(std::sync::atomic::Ordering::Acquire);
             if letzt == 0 {
                 continue;
             }
             let jetzt = d.t();
+            spur.system_ms = spur.system_ms.max(spaet);
+            if haengt_seit.is_none() && letzt != spur_ab {
+                (spur, spur_ab) = (Spur::neu(ui_faden()), letzt);
+            }
             match haengt_seit {
-                None if jetzt.saturating_sub(letzt) > UI_HAENGT_MS => haengt_seit = Some(letzt),
+                None if jetzt.saturating_sub(letzt) > UI_HAENGT_MS => {
+                    haengt_seit = Some(letzt);
+                    spur.blick(stelle_jetzt(), ui_faden());
+                }
+                Some(seit) if letzt == seit => spur.blick(stelle_jetzt(), ui_faden()),
                 Some(seit) if letzt > seit => {
                     haengt_seit = None;
                     let arbeit = BEIM_HAENGEN.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    ereignis(Ereignis::UiHaengt { ms: letzt - seit, bei: arbeit.map(|a| a.0), bei_ms: arbeit.map(|a| a.1) });
+                    ereignis(spur.ereignis(letzt - seit, arbeit));
                 }
                 _ => {}
             }
@@ -700,14 +802,57 @@ mod tests {
         assert_eq!(neu_hochgefahren("aaaa-1", ""), None);
     }
 
+    #[test]
+    fn haenger_sagt_wo_und_warum() {
+        // Zustand und nachgeladene Seiten stehen hinter dem Namen, auch wenn er Klammern und Leerzeichen hat
+        let stat = |tut: &str, seiten: u32| format!("812 (zepo) box) {tut} 1 812 812 0 -1 4194560 5210 0 {seiten} 0 950 210 0 0 20 0");
+        assert_eq!(faden_stand(&stat("D", 37)), Some((UiFaden::System, 37)));
+        assert_eq!(faden_stand(&stat("R", 0)), Some((UiFaden::Rechnet, 0)));
+        assert_eq!(faden_stand(&stat("S", 1)), Some((UiFaden::Wartet, 1)));
+        assert_eq!(faden_stand("812 (zepobox) R 1"), None);
+
+        let mut spur = Spur::neu(Some((UiFaden::Wartet, 30)));
+        spur.blick(UiStelle::Ausgabe, Some((UiFaden::System, 34)));
+        spur.blick(UiStelle::Sonstiges, Some((UiFaden::Rechnet, 36)));
+        spur.blick(UiStelle::Sonstiges, Some((UiFaden::System, 37)));
+        spur.system_ms = 300;
+        let e = spur.ereignis(9_100, None);
+        // (die erste Stelle zählt; 300 ms Verspätung sind normal)
+        assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"e":"UI_HAENGT","ms":9100,"stelle":"ausgabe","faden":"system","nachgeladen":7}"#);
+        spur.system_ms = 8_000;
+        assert!(serde_json::to_string(&spur.ereignis(9_100, Some((UiArbeit::Cover, 400)))).unwrap().contains(r#""system_ms":8000"#));
+        // Am PC gibt es die Werte nicht
+        let mut leer = Spur::neu(None);
+        leer.blick(UiStelle::Zeichnen, None);
+        assert_eq!(serde_json::to_string(&leer.ereignis(4_000, None)).unwrap(), r#"{"e":"UI_HAENGT","ms":4000,"stelle":"zeichnen"}"#);
+        #[cfg(target_os = "linux")]
+        assert!(ui_faden().is_some());
+    }
+
+    #[test]
+    fn stelle_der_oberflaeche() {
+        for s in [UiStelle::Meldung, UiStelle::Zeichnen, UiStelle::Ausgabe, UiStelle::Sonstiges] {
+            // (ohne `STELLE`: Die Display-Tests laufen gleichzeitig und schreiben dort hinein)
+            assert_eq!(stelle_aus(s as u8), s);
+        }
+    }
+
     /// Lockvögel: erfundene Namen, Titel, WLAN, Adressen und Kennungen gehen durch alle Text-Eingänge der Diagnose.
     /// Nichts davon darf in der Diagnose-Datei (= das, was gesendet würde) wieder auftauchen.
     #[test]
     fn lockvoegel_kommen_nie_in_die_datei() {
         let dir = std::env::temp_dir().join(format!("zepobox-diag-lockvogel-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let config = Config { data_dir: dir.clone(), ..Config::default() };
+        let config = Config { data_dir: dir.clone(), simulate: false, ..Config::default() };
+        // Die Box war über Nacht aus: Beim Einschalten ist noch die Datei eines früheren Tages die von „heute“
+        // (hier, weil `init` je Programm nur einmal geht)
+        let ablage = Ablage::new(dir.join("diagnose"));
+        ablage.stand_speichern(&datei::Stand { lauf: 1, datum: "2020-01-01".into(), update: 0 });
+        std::fs::write(ablage.tag(0), "{\"lauf\":1,\"t\":5,\"art\":\"ereignis\",\"e\":\"SOLOIST_START\"}\n").unwrap();
         init(&config);
+        let vorgemerkt: Vec<String> = std::fs::read_dir(dir.join("diagnose/ausgang")).into_iter().flatten().flatten().filter_map(|d| std::fs::read_to_string(d.path()).ok()).collect();
+        assert_eq!(vorgemerkt.len(), 1, "der Bericht des letzten Tages wird beim Einschalten vorgemerkt");
+        assert!(vorgemerkt[0].contains("SOLOIST_START"));
 
         let lockvoegel = [
             "Wolkenschloss",                                     // Name der Box

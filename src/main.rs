@@ -146,6 +146,7 @@ fn main() -> anyhow::Result<()> {
     }
     #[cfg(not(feature = "poweruser"))]
     ui::bind(&window, command_tx.clone());
+    ui::zeichnen_melden(&window);
     let handle = ui::Ui::new(&window);
 
     // Kern in tokio (zwei Threads reichen), Oberfläche im Haupt-Thread

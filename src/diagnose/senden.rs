@@ -27,6 +27,11 @@ const AUFHEBEN: Duration = Duration::from_secs(3 * 86_400);
 /// Dürfen Berichte gesendet werden? (Einstellung der Eltern; wird mit jeder Runde neu gelesen)
 static ERLAUBT: AtomicBool = AtomicBool::new(false);
 
+/// Beim Programmstart, vor dem ersten Schreiben: War die Box über Nacht aus, wird dabei der letzte Tag vorgemerkt
+pub fn erlaubnis_lesen(config: &Config) {
+    ERLAUBT.store(erlaubt(config), Ordering::Relaxed);
+}
+
 pub fn bereit() -> bool {
     ZIEL.starts_with("https://") && SCHLUESSEL.starts_with("age1")
 }
@@ -91,7 +96,6 @@ pub fn zuletzt(dir: &Path) -> Option<String> {
 
 /// Hintergrund: alle 15 Minuten nachsehen, ob etwas zu senden ist (das erste Mal 10–40 min nach dem Start)
 pub async fn schleife(config: Config, dir: PathBuf) {
-    ERLAUBT.store(erlaubt(&config), Ordering::Relaxed);
     let mut zufall = [0u8; 2];
     let _ = getrandom::fill(&mut zufall);
     let erst = 600 + u64::from(u16::from_le_bytes(zufall)) % 1800;

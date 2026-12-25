@@ -10,7 +10,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::diagnose::ereignis::UiArbeit;
+use crate::diagnose::ereignis::{UiArbeit, UiStelle};
 use crate::{AppWindow, BtRow, Key, KeyRow, NetRow, Opt, StageItem, T, TrackRow};
 
 /// Was die Oberfläche dem Kern meldet
@@ -892,9 +892,28 @@ fn apply_theme(w: &AppWindow, id: &str) {
 
 /// Zeigt eine Meldung an (nur im Oberflächen-Thread)
 pub fn apply_now(w: &AppWindow, msg: UiMsg) {
-    let (art, seit) = (arbeit(&msg), std::time::Instant::now());
-    anzeigen(w, msg);
+    gemessen(arbeit(&msg), || anzeigen(w, msg));
+}
+
+/// Für die Diagnose: Hängt die Oberfläche, soll sie wissen, wobei
+fn gemessen(art: UiArbeit, tun: impl FnOnce()) {
+    let seit = std::time::Instant::now();
+    crate::diagnose::ui_stelle(UiStelle::Meldung);
+    tun();
+    crate::diagnose::ui_stelle(UiStelle::Sonstiges);
     crate::diagnose::ui_arbeit(art, seit.elapsed());
+}
+
+/// Für die Diagnose: Wann wird gezeichnet, wann geht das Bild an das Display? (Ohne Grafikeinheit meldet Slint das nicht)
+pub fn zeichnen_melden(w: &AppWindow) {
+    let ergebnis = w.window().set_rendering_notifier(|wann, _| match wann {
+        slint::RenderingState::BeforeRendering => crate::diagnose::ui_stelle(UiStelle::Zeichnen),
+        slint::RenderingState::AfterRendering => crate::diagnose::ui_stelle(UiStelle::Ausgabe),
+        _ => {}
+    });
+    if let Err(e) = ergebnis {
+        log::debug!("Diagnose: Zeichnen wird nicht gemessen ({e})");
+    }
 }
 
 /// Für die Diagnose: welche Art Arbeit eine Meldung macht
@@ -1284,7 +1303,7 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
         let weak = weak.clone();
         slint::Timer::single_shot(std::time::Duration::ZERO, move || {
             if let Some(w) = weak.upgrade() {
-                bilder_nachladen(&w);
+                gemessen(UiArbeit::Cover, || bilder_nachladen(&w));
             }
         });
     });

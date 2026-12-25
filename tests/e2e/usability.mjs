@@ -544,7 +544,7 @@ try {
       }
     }
     // die Titel aller Seiten, auch am kleinsten Handy
-    for (const width of [320, 375, 390]) {
+    for (const width of [320, 375, 390, 430]) {
       await page.setViewportSize({ width, height: 844 })
       for (const id of ['spielzeit', 'bibliothek', 'einstellungen', 'lautstaerke', 'bluetooth', 'suche', 'sprachausgabe', 'texte', 'display', 'aussehen', 'ansicht', 'startbilder', 'wlan', 'spotify', 'ueber', 'autoaus', 'neustart', 'updates', 'backup', 'passwort', 'handbuch', 'zustand', 'rechtliches', 'https', 'homeassistant', 'inhalte', 'freigaben', 'verwaltet', 'wuensche', 'verlauf']) {
         await geh(id, 250)

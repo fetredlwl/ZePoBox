@@ -712,8 +712,12 @@ try {
   await page.evaluate(() => (location.hash = '#/spotify'))
   await page.selectOption('#s-bg', '45', { timeout: 5000 })
   await page.locator('label.switch:has(#stall)').click()
-  await warte(700)
-  const fein = await page.evaluate(async () => [(await (await fetch('/api/suche')).json()).settings.background_seconds, (await (await fetch('/api/settings')).json()).display.stall_retry])
+  // (bis beides gespeichert ist, höchstens 5 s)
+  let fein = []
+  for (let i = 0; i < 25 && !(fein[0] === 45 && fein[1] === false); i++) {
+    await warte(200)
+    fein = await page.evaluate(async () => [(await (await fetch('/api/suche')).json()).settings.background_seconds, (await (await fetch('/api/settings')).json()).display.stall_retry])
+  }
   pruefe(fein[0] === 45 && fein[1] === false, `Spotify: Abstand der Anfragen und „Hängenden Titel neu laden“ gespeichert (${fein})`)
   await page.unroute('**/api/spotify')
 

@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 6;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145,6 +145,31 @@ pub enum UiArbeit {
     /// Seite wechseln
     Seite,
     Sonstiges,
+}
+
+/// An welcher Stelle die Oberfläche gerade hängt
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiStelle {
+    /// Eine Meldung anzeigen (welche: `UiArbeit`)
+    Meldung,
+    /// Das Bild wird gezeichnet
+    Zeichnen,
+    /// Gezeichnet ist es; es geht an das Display
+    Ausgabe,
+    /// Dazwischen (Berührung, Zeitgeber, Warten auf Neues)
+    Sonstiges,
+}
+
+/// Was der Faden der Oberfläche dabei meistens tat
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiFaden {
+    Rechnet,
+    /// Wartet auf etwas (Treiber, Sperre, anderer Faden)
+    Wartet,
+    /// Wartet fest im System, meist auf die Speicherkarte
+    System,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -482,6 +507,16 @@ pub enum Ereignis {
         bei: Option<UiArbeit>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bei_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stelle: Option<UiStelle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faden: Option<UiFaden>,
+        /// So oft musste die Oberfläche dabei Speicherseiten von der Karte nachladen
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nachgeladen: Option<u64>,
+        /// So lange kam dabei auch der Wächter nicht dran (dann stand das ganze System)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system_ms: Option<u64>,
     },
     SdFehler { datei: DateiArt },
 

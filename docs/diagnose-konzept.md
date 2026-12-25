@@ -79,7 +79,7 @@ Beispiele für Ereignisse (Auswahl, vollständige Liste im Code):
 | mpv | `MPV_START`, `MPV_BEREIT`, `MPV_ENDE` (Code/Signal), `STREAM_PUFFERT` (+ Dauer), `STREAM_FEHLER` (Art: Netz / HTTP-Status-Klasse / Format) |
 | Ton | `AUSGANG` (Lautsprecher/Bluetooth), `PW_KNOTEN_FEHLT`, `TON_STILL` (Wiedergabe läuft, aber kein Signal) |
 | Netz | `WLAN_WEG`, `WLAN_DA` (+ Signalstufe), `INTERNET_WEG`, `DNS_FEHLER`, `INTERNET_DA` |
-| System | `UNTERSPANNUNG`, `DROSSELUNG`, `SPEICHER_KNAPP`, `OOM_KILL` (welcher Prozess: ZePoBox/Soloist/mpv), `SD_FEHLER` (Datei-Art), `APP_START` (vorher sauber beendet; nach „unsauber“: `hochgefahren` ja/nein, also Strom weg oder nur das Programm), `APP_ABSTURZ` (Code-Stelle), `UI_HAENGT` (+ ms; `bei`: längste einzelne Arbeit der Oberfläche aus fester Liste, `bei_ms`: ihre Dauer) |
+| System | `UNTERSPANNUNG`, `DROSSELUNG`, `SPEICHER_KNAPP`, `OOM_KILL` (welcher Prozess: ZePoBox/Soloist/mpv), `SD_FEHLER` (Datei-Art), `APP_START` (vorher sauber beendet; nach „unsauber“: `hochgefahren` ja/nein, also Strom weg oder nur das Programm), `APP_ABSTURZ` (Code-Stelle), `UI_HAENGT` (+ ms; `bei`: längste einzelne Arbeit der Oberfläche aus fester Liste, `bei_ms`: ihre Dauer; `stelle`: Meldung, Zeichnen, Ausgabe ans Display oder Sonstiges; `faden`: rechnet, wartet oder hängt im System; `nachgeladen`: Zahl der von der Karte nachgeladenen Speicherseiten; `system_ms`: so lange stand das ganze System) |
 | WLAN | `WLAN_VERBINDEN` (Ergebnis: ok / Passwort / nicht gefunden / Adresse / kein Empfänger / gesperrt / Zeit), `WPS` (Ergebnis) |
 | Dienste | `DIENST_FEHLER` (welcher Dienst: Spotify, Google-Stimme, Apple, ARD, Radio-Verzeichnis, Podcast, Cover-Suche, GitHub; Art: kein Netz / Zeit / Status + Nummer / Antwort) – nie, wonach gefragt wurde |
 | Ansagen | `ANSAGE_STUMM` (der Ton ließ sich nicht abspielen) |
@@ -418,6 +418,7 @@ eigenes Zielverzeichnis im Konto. Damit liegt der Eingang automatisch außerhalb
 
 - `src/diagnose/senden.rs`: Am Tageswechsel wird die Datei des Vortags als Bericht vorgemerkt
   (`diagnose/ausgang/`), höchstens 240 KB (gekürzt wird zuerst der Ablauf, Kopf/Befunde/Zähler bleiben).
+  War die Box da aus, geschieht das beim nächsten Einschalten.
 - Erster Versuch 10–40 Minuten nach dem Start (zufällig, damit nicht alle Boxen gleichzeitig senden), dann alle
   15 Minuten. Vor jedem Versuch wird die Einstellung neu gelesen; ist sie aus, wird gelöscht statt gesendet.
 - Unverschlüsselt verlässt nichts die Box. Kein Folgen von Weiterleitungen, Zeitlimit 30 s, User-Agent ohne
