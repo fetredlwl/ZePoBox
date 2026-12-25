@@ -1,0 +1,41 @@
+name: Testbox
+
+# Digitale Testbox: ein Debian Trixie mit eigenem systemd auf einem ARM-Rechner von GitHub. Darauf kommt ein fertiges
+# Paket mit dem echten install.sh, mit den echten Diensten und dem echten Abspieler für Radio (Ton ins Leere).
+# Startet nur beim Hochladen des Zweigs „testbox“ und veröffentlicht nichts.
+
+on:
+  push:
+    branches: [testbox]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testbox
+  cancel-in-progress: false
+
+env:
+  # (dieses veröffentlichte Paket wird geprüft)
+  STAND: dev-0.0.17
+
+jobs:
+  testbox:
+    name: Installieren, starten, Radio spielen
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Paket holen
+        run: curl -fL --retry 3 -o paket.tar.gz "https://github.com/${GITHUB_REPOSITORY}/releases/download/${STAND}/zepobox-aarch64.tar.gz"
+      - name: Testbox einrichten
+        run: sudo bash tests/testbox/testbox.sh einrichten
+      - name: Installieren, starten, Radio spielen
+        run: sudo bash tests/testbox/testbox.sh pruefen paket.tar.gz
+      - name: Gegenprobe – ein kaputtes Paket fällt auf
+        run: sudo bash tests/testbox/testbox.sh gegenprobe paket.tar.gz
+      - name: Protokoll der Testbox
+        if: failure()
+        run: sudo bash tests/testbox/testbox.sh protokoll
