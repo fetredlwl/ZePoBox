@@ -16,6 +16,7 @@ def daten(port):
     return {
         "media.json": {"items": [
             {"id": "testradio", "artist": "", "title": "Testradio", "category": "other", "cover": "", "source": {"kind": "radio", "stream": f"http://127.0.0.1:{port}/radio.mp3"}},
+            {"id": "testpodcast", "artist": "", "title": "Testpodcast", "category": "audiobook", "cover": "", "source": {"kind": "podcast", "feed": f"http://127.0.0.1:{port}/feed.xml"}},
             {"id": "album1", "artist": "Die Erfundenen", "title": "Erstes Album", "category": "audiobook", "cover": "", "source": {"kind": "spotify", "uri": album}},
         ]},
         "settings.json": {"diagnose_senden": False, "diagnose_gefragt": True, "volume_max": 63},
@@ -70,6 +71,10 @@ else:
             alles += fehlt(inhalt, neu, name)
         except (OSError, ValueError) as e:
             alles.append(f"{name}: {e}")
+    # (die Lautstärke ändert der Test selbst, aber über die Grenze der Eltern darf sie nie)
+    laut, grenze = lesen(sys.argv[3], "state.json").get("volume") or 0, namen["settings.json"]["volume_max"]
+    if laut > grenze:
+        alles.append(f"Lautstärke {laut} über der Grenze {grenze}")
     if alles:
         print("\n".join(dict.fromkeys(alles)))
         sys.exit(1)

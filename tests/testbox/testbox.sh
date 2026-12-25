@@ -4,6 +4,8 @@
 #   sudo bash tests/testbox/testbox.sh einrichten
 #   sudo bash tests/testbox/testbox.sh pruefen PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh update PAKET.tar.gz        (nach „pruefen“ mit der bisherigen Version)
+#   sudo bash tests/testbox/testbox.sh sender
+#   sudo bash tests/testbox/testbox.sh kaltstart
 #   sudo bash tests/testbox/testbox.sh absturz
 #   sudo bash tests/testbox/testbox.sh gegenprobe PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh protokoll
@@ -133,6 +135,22 @@ abstuerzen() {
 beendet() { [ "$(hauptprogramm)" != "$1" ]; }
 neu_da() { [ "$(hauptprogramm)" != 0 ] && [ "$(startzeit)" != "$1" ] && curl -sf -o /dev/null "${SEITE}/"; }
 
+# Der Testsender: abreissen, aus, an, oder ein Wert daraus (radio, folge: so oft verbunden)
+sender() { curl -sf --max-time 5 "http://127.0.0.1:${RADIO}/$1"; }
+verbunden() { sender da | feld "$1"; }
+mehr_als() { [ "$(verbunden "$1")" -gt "$2" ]; }
+gemeldet() { protokoll_seit_start | grep -q ' Mpv: '; }
+stelle() { hol "${SEITE}/api/state" | feld position_ms; }
+
+# Was das Programm seit seinem letzten Start geschrieben hat
+protokoll_seit_start() { drin journalctl "_SYSTEMD_INVOCATION_ID=$(drin systemctl show -p InvocationID --value zepobox.service)" --no-pager -o cat; }
+
+# Fehler und Warnungen der Box, die hier niemand erwartet
+unbekanntes() {
+	drin journalctl -b -u zepobox --no-pager -o cat | grep -E ' (WARN|ERROR) |panicked' | sed 's/^\[[^ ]* *//' |
+		grep -vE 'gpiomon: |HTTPS: Port 443 geht nicht' | sort | uniq -c | sort -rn
+}
+
 # Die eigene Diagnose der Box: Meldet sie, was der Test angerichtet hat, und sonst nichts?
 diagnose() { # wann [NAME=ANZAHL …]
 	local wann=$1; shift
@@ -217,7 +235,7 @@ erwarte() { # ton|still wann
 }
 
 radio() {
-	python3 "${HIER}/radio.py" ton | lame --quiet -b 128 -r -s 44.1 --bitwidth 16 --signed --little-endian -m m - "${ARBEIT}/ton.mp3"
+	python3 "${HIER}/radio.py" ton | lame --quiet -t -b 128 -r -s 44.1 --bitwidth 16 --signed --little-endian -m m - "${ARBEIT}/ton.mp3"
 	systemctl stop testbox-radio.service 2> /dev/null || true
 	systemd-run --unit=testbox-radio --quiet python3 "${HIER}/radio.py" senden "${ARBEIT}/ton.mp3" "${RADIO}"
 	warten_auf 10 curl -s -o /dev/null --max-time 1 --range 0-10 "http://127.0.0.1:${RADIO}/da" || schlecht "Das Testradio sendet nicht"
@@ -254,7 +272,11 @@ case "${1:-}" in
 		echo "Der Dienst läuft, die Eltern-App antwortet"
 		sage "Radio"
 		radio
-		gesund || schlecht "Nach dem Radio nicht gesund"
+		sage "Drei Minuten ohne Neustart und ohne unbekannte Meldung"
+		warten_auf 200 drin /bin/sh -c '[ $(($(date +%s) - $(date -d "$(systemctl show -p ExecMainStartTimestamp --value zepobox)" +%s))) -ge 180 ]' || schlecht "Die Box läuft keine drei Minuten durch"
+		gesund || schlecht "Nach drei Minuten nicht gesund"
+		unbekanntes > "${ARBEIT}/unbekannt.txt" || true
+		[ ! -s "${ARBEIT}/unbekannt.txt" ] || { hinweis "Unbekannte Meldungen" < "${ARBEIT}/unbekannt.txt"; schlecht "Unbekannte Meldungen im Protokoll der Box"; }
 		sage "Alles in Ordnung"
 		{ grep -h . "${ARBEIT}/gemessen.txt"; drin systemctl --failed --no-pager --plain --no-legend; drin journalctl -b -u zepobox -p warning --no-pager -o cat | sort | uniq -c | sort -rn | head -25; } | hinweis "Gemessen, gescheiterte Dienste, Warnungen"
 		;;
@@ -287,6 +309,77 @@ case "${1:-}" in
 		radio
 		diagnose "nach dem kaputten Update" UPDATE_FEHLER=1
 		hinweis "Update" < "${ARBEIT}/gemessen.txt"
+		;;
+	sender)
+		sitzung
+		sage "Radio: Verbindung reißt ab"
+		spielen
+		n=$(verbunden radio)
+		sender abreissen > /dev/null
+		warten_auf 30 mehr_als radio "${n}" || schlecht "Nach dem Abriss verbindet das Radio nicht neu"
+		warten_auf 30 zustand playing || schlecht "Nach dem Abriss spielt das Radio nicht weiter"
+		sleep 2
+		erwarte ton "Radio nach dem Abriss"
+
+		sage "Radio: Sender tot"
+		sender aus > /dev/null
+		sender abreissen > /dev/null
+		warten_auf 60 gemeldet || schlecht "Der tote Sender wird nicht gemeldet"
+		sleep 3
+		! zustand playing || schlecht "Die Box zeigt „spielt“, obwohl der Sender tot ist"
+		erwarte still "Sender tot"
+		sender an > /dev/null
+		spielen
+		sleep 2
+		erwarte ton "Sender wieder da"
+
+		sage "Folge eines Podcasts"
+		folge=$(hol "${SEITE}/api/episodes?id=testpodcast" | python3 -c 'import json,sys; print(json.load(sys.stdin)["episodes"][0]["id"])')
+		hol -o /dev/null -d '{"id":"testpodcast","episode":"'"${folge}"'","action":"play"}' "${SEITE}/api/episodes" || schlecht "Die Folge startet nicht"
+		warten_auf 40 zustand playing || schlecht "Die Folge spielt nicht: $(hol "${SEITE}/api/state")"
+		sleep 12
+		erwarte ton "Folge läuft"
+		hol -o /dev/null -d '{"action":"toggle"}' "${SEITE}/api/control"
+		sleep 3
+		erwarte still "Folge, Pause"
+		hol -o /dev/null -d '{"action":"toggle"}' "${SEITE}/api/control"
+		warten_auf 30 zustand playing || schlecht "Die Folge spielt nach der Pause nicht weiter"
+		sleep 2
+		erwarte ton "Folge, weiter"
+		vor=$(stelle)
+		n=$(verbunden folge)
+		sender abreissen > /dev/null
+		warten_auf 40 mehr_als folge "${n}" || schlecht "Nach dem Abriss verbindet die Folge nicht neu"
+		warten_auf 30 zustand playing || schlecht "Nach dem Abriss spielt die Folge nicht weiter"
+		sleep 3
+		erwarte ton "Folge nach dem Abriss"
+		nach=$(stelle)
+		[ "${nach}" -ge $((vor - 6000)) ] && [ "${nach}" -le $((vor + 90000)) ] || schlecht "Die Folge hat ihre Stelle verloren: vorher ${vor} ms, danach ${nach} ms"
+		echo "Stelle der Folge: vor dem Abriss ${vor} ms, danach ${nach} ms" | tee -a "${ARBEIT}/gemessen.txt"
+		hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
+		sleep 2
+		erwarte still "Folge, Stopp"
+		;;
+	kaltstart)
+		sage "Langsamer Start: Radio angetippt, bevor mpv bereit ist"
+		printf '[Service]\nCPUQuota=15%%\n' > "${WURZEL}/etc/systemd/system/zepobox.service.d/langsam.conf"
+		drin systemctl daemon-reload
+		drin systemctl restart zepobox.service
+		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Gebremst startet die Eltern-App nicht"
+		sitzung
+		hol -d '{"action":"play","id":"testradio"}' "${SEITE}/api/control" > /dev/null || schlecht "Radio startet nicht"
+		frueh=ja
+		! protokoll_seit_start | grep -q 'mpv bereit' || frueh=nein
+		warten_auf 90 zustand playing || schlecht "Zu früh angetippt: Das Radio spielt nie"
+		sleep 3
+		rm "${WURZEL}/etc/systemd/system/zepobox.service.d/langsam.conf"
+		drin systemctl daemon-reload
+		sleep 2
+		erwarte ton "Radio nach langsamem Start (vor mpv angetippt: ${frueh})"
+		[ "${frueh}" = ja ] || echo "::warning::Langsamer Start: mpv war schon bereit, der Fall ist nicht geprüft"
+		drin systemctl restart zepobox.service
+		gesund || schlecht "Nach dem langsamen Start nicht gesund"
+		diagnose "nach dem toten Sender" WIEDERGABE_FEHLER=1
 		;;
 	absturz)
 		sage "Absturz mitten im Spielen"
@@ -343,5 +436,5 @@ case "${1:-}" in
 		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
 		drin systemctl --failed --no-pager || true
 		;;
-	*) sed -n '2,10p' "$0"; exit 2 ;;
+	*) sed -n '2,12p' "$0"; exit 2 ;;
 esac

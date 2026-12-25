@@ -46,7 +46,7 @@ ende = time.time() + (120 if erwartet else 0)
 while True:
     alle = zeilen()
     ist = gefunden(alle[ab:])
-    ernst = {n: z for n, z in ist.items() if n in ERNST}
+    ernst = {n: z for n, z in ist.items() if n in ERNST or n in erwartet}
     if ernst == erwartet or time.time() > ende:
         break
     time.sleep(2)

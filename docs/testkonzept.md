@@ -105,6 +105,9 @@ sie nacheinander, dazu `tests/e2e/usability.mjs` (Punkte aus dem Usability-Repor
 spielt das veröffentlichte Paket wie auf einer Box ein: erfundene Familie, stummer Ausgang, eigenes Testradio.
 
 - **Installieren und Radio:** Der Ton wird am Ausgang gemessen (440 Hz), Pause und Stopp sind still.
+- **Drei Minuten Betrieb:** kein Neustart, keine unbekannte Warnung im Protokoll.
+- **Radio reißt ab, Sender tot, Folge eines Podcasts:** verbindet neu, meldet den Fehler, die Folge behält ihre Stelle.
+- **Langsamer Start** (gebremster Prozessor): Radio, angetippt bevor mpv bereit ist, spielt trotzdem.
 - **Update über die Eltern-App,** danach Neustart: Alle Daten sind gleich. Kaputtes Update: Die vorige Version kommt zurück.
 - **Absturz mitten im Spielen:** systemd startet neu, der alte Abspieler ist beendet, die Daten sind da.
 - **Eigene Diagnose der Box:** Sie muss die beiden Abstürze und das kaputte Update melden und darf sonst nichts Ernstes
