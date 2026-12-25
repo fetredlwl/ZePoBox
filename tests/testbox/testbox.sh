@@ -4,6 +4,7 @@
 #   sudo bash tests/testbox/testbox.sh einrichten
 #   sudo bash tests/testbox/testbox.sh pruefen PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh update PAKET.tar.gz        (nach „pruefen“ mit der bisherigen Version)
+#   sudo bash tests/testbox/testbox.sh absturz
 #   sudo bash tests/testbox/testbox.sh gegenprobe PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh protokoll
 #
@@ -112,6 +113,17 @@ neu_starten() {
 	warten_auf 90 hochgefahren || schlecht "Die Testbox fährt nach dem Neustart nicht hoch"
 	[ "${vorher}" != "$(drin cat /proc/sys/kernel/random/boot_id; drin systemctl show -p UserspaceTimestampMonotonic --value)" ] || schlecht "Die Testbox hat nicht neu gestartet"
 }
+
+# Das Programm mitten im Spielen mit einem Fehler enden lassen
+hauptprogramm() { drin systemctl show -p MainPID --value zepobox.service; }
+startzeit() { drin systemctl show -p ExecMainStartTimestampMonotonic --value zepobox.service; }
+spielen() {
+	sitzung
+	hol -d '{"action":"play","id":"testradio"}' "${SEITE}/api/control" > /dev/null || schlecht "Radio startet nicht"
+	warten_auf 40 zustand playing || schlecht "Radio spielt nicht"
+}
+abstuerzen() { drin kill -SEGV "$(hauptprogramm)"; }
+neu_da() { [ "$(hauptprogramm)" != 0 ] && [ "$(startzeit)" != "$1" ] && curl -sf -o /dev/null "${SEITE}/"; }
 
 # Der Dienst läuft, bleibt oben, und die Eltern-App antwortet
 gesund() {
@@ -258,6 +270,37 @@ case "${1:-}" in
 		radio
 		hinweis "Update" < "${ARBEIT}/gemessen.txt"
 		;;
+	absturz)
+		sage "Absturz mitten im Spielen"
+		spielen
+		alt=$(startzeit)
+		mpv=$(drin pgrep -x mpv | tr '\n' ' ')
+		[ -n "${mpv}" ] || schlecht "Kein mpv, obwohl das Radio spielt"
+		abstuerzen
+		warten_auf 40 neu_da "${alt}" || schlecht "Nach dem Absturz startet die Box nicht neu"
+		for p in ${mpv}; do
+			! drin kill -0 "${p}" 2> /dev/null || schlecht "Der alte Abspieler (${p}) läuft nach dem Absturz weiter"
+		done
+		sleep 3
+		erwarte still "Nach dem Absturz"
+		python3 "${HIER}/daten.py" vergleichen "${WURZEL}/var/lib/zepobox" "${WURZEL}/var/lib/zepobox" || schlecht "Nach dem Absturz fehlen Daten"
+		spielen
+		sleep 2
+		erwarte ton "Radio nach dem Absturz"
+		echo "Absturz: Neustart durch systemd, alter Abspieler beendet (Soloist läuft hier ohne Schlüssel nicht)" | tee -a "${ARBEIT}/gemessen.txt"
+
+		sage "Gegenprobe: ohne Restart= darf das nicht gelingen"
+		printf '[Service]\nRestart=no\n' > "${WURZEL}/etc/systemd/system/zepobox.service.d/ohne-neustart.conf"
+		drin systemctl daemon-reload
+		alt=$(startzeit)
+		abstuerzen
+		! warten_auf 25 neu_da "${alt}" || schlecht "Der Absturz-Test fällt ohne Restart= nicht auf"
+		rm "${WURZEL}/etc/systemd/system/zepobox.service.d/ohne-neustart.conf"
+		drin systemctl daemon-reload
+		drin systemctl start zepobox.service
+		gesund || schlecht "Nach dem Absturz-Test nicht gesund"
+		hinweis "Absturz" < "${ARBEIT}/gemessen.txt"
+		;;
 	gegenprobe)
 		# Ein Programm, das gleich wieder endet: Die Prüfung muss es merken
 		kaputt "$2"
@@ -276,5 +319,5 @@ case "${1:-}" in
 		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
 		drin systemctl --failed --no-pager || true
 		;;
-	*) sed -n '2,9p' "$0"; exit 2 ;;
+	*) sed -n '2,10p' "$0"; exit 2 ;;
 esac
