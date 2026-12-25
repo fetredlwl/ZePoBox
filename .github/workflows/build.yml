@@ -150,6 +150,9 @@ jobs:
       - name: "Poweruser-Modus: an, zurück, Stromausfall an jeder Stelle (Box in einem Ordner)"
         run: bash tests/poweruser.sh && bash tests/adresse.sh
 
+      - name: "Wache: Nichts erscheint ohne die digitale Testbox"
+        run: python3 tests/veroeffentlichen.py
+
       - name: "Update-Kanäle: Was holt sich die Box?"
         run: bash tests/kanal.sh
 
@@ -221,11 +224,21 @@ jobs:
           path: zepobox-aarch64.tar.gz
           retention-days: 1
 
+  testbox:
+    name: Digitale Testbox
+    # Genau dieses Paket auf einem ganzen Linux: installieren, Radio hören, aktualisieren, abstürzen (tests/testbox/).
+    # Ist sie rot, wird nichts veröffentlicht, in keinem Kanal.
+    needs: [box]
+    if: needs.box.outputs.art != 'nichts'
+    uses: ./.github/workflows/testbox.yml
+    with:
+      paket: zepobox-aarch64
+
   veroeffentlichen:
     name: Veröffentlichen
     # Eigener kleiner Job mit Schreibrecht: nur das fertige, geprüfte Paket, keine fremden Build-Schritte.
-    # Erst wenn auch die Runde des Selbsttests bestanden ist (Job „poweruser“): Vorher bekommt keine Box das Update.
-    needs: [box, poweruser]
+    # Erst wenn auch Selbsttest und digitale Testbox bestanden sind (Jobs „poweruser“ und „testbox“): Vorher bekommt keine Box das Update.
+    needs: [box, poweruser, testbox]
     if: needs.box.outputs.art != 'nichts'
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -405,7 +418,7 @@ jobs:
 
   poweruser-veroeffentlichen:
     name: Testpaket veröffentlichen
-    needs: [box, poweruser]
+    needs: [box, poweruser, testbox]
     if: needs.poweruser.outputs.schluessel == 'ja' && needs.box.outputs.art == 'dev' && github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
     permissions:

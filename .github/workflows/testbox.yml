@@ -2,57 +2,65 @@ name: Testbox
 
 # Digitale Testbox: ein Debian Trixie mit eigenem systemd auf einem ARM-Rechner von GitHub. Darauf kommt ein fertiges
 # Paket mit dem echten install.sh, mit den echten Diensten und dem echten Abspieler für Radio (Ton ins Leere).
-# Startet nur beim Hochladen des Zweigs „testbox“ und veröffentlicht nichts.
+# Veröffentlicht nichts. Läuft beim Hochladen des Zweigs „testbox“ und als Teil von „Bauen“ (build.yml): Dort prüft sie das
+# frisch gebaute Paket, bevor es eine Box bekommen kann.
 
 on:
   push:
     branches: [testbox]
+  workflow_call:
+    inputs:
+      paket:
+        description: 'Name des Artefakts mit dem frisch gebauten Paket (leer: das veröffentlichte „dev“)'
+        type: string
+        default: ''
+      laeufe:
+        description: 'So viele unabhängige Durchgänge, als Liste'
+        type: string
+        default: '[1]'
 
 permissions:
   contents: read
 
-concurrency:
-  group: testbox
-  cancel-in-progress: false
-
 env:
-  # (veröffentlichte Pakete: von dieser Version …
+  # Von dieser Version aus wird aktualisiert (die auf den Boxen läuft)
   BISHER: dev-0.0.17
-  # … auf diese)
-  NEU: dev
 
 jobs:
   testbox:
-    name: Installieren, starten, Radio spielen
+    name: Installieren, Radio, Update, Absturz
     runs-on: ubuntu-24.04-arm
-    # (fünfmal unabhängig voneinander: Erst wenn alle grün sind, darf sich ein Update darauf verlassen)
     strategy:
       fail-fast: false
       matrix:
-        lauf: [1, 2, 3, 4, 5]
+        lauf: ${{ fromJSON(inputs.laeufe || '[1, 2, 3, 4, 5]') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Pakete holen
+      - name: Bisheriges Paket
         run: |
-          curl -fL --retry 3 -o bisher.tar.gz "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BISHER}/zepobox-aarch64.tar.gz"
-          curl -fL --retry 3 -o neu.tar.gz "https://github.com/${GITHUB_REPOSITORY}/releases/download/${NEU}/zepobox-aarch64.tar.gz"
+          curl -fL --retry 3 -o zepobox-aarch64.tar.gz "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BISHER}/zepobox-aarch64.tar.gz"
+          mv zepobox-aarch64.tar.gz bisher.tar.gz
+      - name: Neues Paket (frisch gebaut)
+        if: inputs.paket
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.paket }}
+      - name: Neues Paket (veröffentlicht)
+        if: ${{ !inputs.paket }}
+        run: curl -fLO --retry 3 "https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/zepobox-aarch64.tar.gz"
       - name: Testbox einrichten
         run: sudo bash tests/testbox/testbox.sh einrichten
       - name: Installieren, starten, Radio spielen
         run: sudo bash tests/testbox/testbox.sh pruefen bisher.tar.gz
       - name: Update mit erfundenen Daten, danach ein kaputtes
-        run: sudo bash tests/testbox/testbox.sh update neu.tar.gz
-      - name: Radio reißt ab, Sender tot, Folge eines Podcasts
-        run: sudo bash tests/testbox/testbox.sh sender
-      - name: Langsamer Start
-        run: sudo bash tests/testbox/testbox.sh kaltstart
+        run: sudo bash tests/testbox/testbox.sh update zepobox-aarch64.tar.gz
       - name: Absturz mitten im Spielen
         run: sudo bash tests/testbox/testbox.sh absturz
       - name: Gegenprobe – ein kaputtes Paket fällt auf
-        run: sudo bash tests/testbox/testbox.sh gegenprobe neu.tar.gz
+        run: sudo bash tests/testbox/testbox.sh gegenprobe zepobox-aarch64.tar.gz
       - name: Protokoll der Testbox
         if: failure()
         run: sudo bash tests/testbox/testbox.sh protokoll

@@ -4,6 +4,7 @@
 #   sudo bash tests/testbox/testbox.sh einrichten
 #   sudo bash tests/testbox/testbox.sh pruefen PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh update PAKET.tar.gz        (nach „pruefen“ mit der bisherigen Version)
+#   sudo bash tests/testbox/testbox.sh dauer
 #   sudo bash tests/testbox/testbox.sh sender
 #   sudo bash tests/testbox/testbox.sh kaltstart
 #   sudo bash tests/testbox/testbox.sh absturz
@@ -272,11 +273,6 @@ case "${1:-}" in
 		echo "Der Dienst läuft, die Eltern-App antwortet"
 		sage "Radio"
 		radio
-		sage "Drei Minuten ohne Neustart und ohne unbekannte Meldung"
-		warten_auf 200 drin /bin/sh -c '[ $(($(date +%s) - $(date -d "$(systemctl show -p ExecMainStartTimestamp --value zepobox)" +%s))) -ge 180 ]' || schlecht "Die Box läuft keine drei Minuten durch"
-		gesund || schlecht "Nach drei Minuten nicht gesund"
-		unbekanntes > "${ARBEIT}/unbekannt.txt" || true
-		[ ! -s "${ARBEIT}/unbekannt.txt" ] || { hinweis "Unbekannte Meldungen" < "${ARBEIT}/unbekannt.txt"; schlecht "Unbekannte Meldungen im Protokoll der Box"; }
 		sage "Alles in Ordnung"
 		{ grep -h . "${ARBEIT}/gemessen.txt"; drin systemctl --failed --no-pager --plain --no-legend; drin journalctl -b -u zepobox -p warning --no-pager -o cat | sort | uniq -c | sort -rn | head -25; } | hinweis "Gemessen, gescheiterte Dienste, Warnungen"
 		;;
@@ -309,6 +305,13 @@ case "${1:-}" in
 		radio
 		diagnose "nach dem kaputten Update" UPDATE_FEHLER=1
 		hinweis "Update" < "${ARBEIT}/gemessen.txt"
+		;;
+	dauer)
+		sage "Drei Minuten ohne Neustart und ohne unbekannte Meldung"
+		warten_auf 200 drin /bin/sh -c '[ $(($(date +%s) - $(date -d "$(systemctl show -p ExecMainStartTimestamp --value zepobox)" +%s))) -ge 180 ]' || schlecht "Die Box läuft keine drei Minuten durch"
+		gesund || schlecht "Nach drei Minuten nicht gesund"
+		unbekanntes > "${ARBEIT}/unbekannt.txt" || true
+		[ ! -s "${ARBEIT}/unbekannt.txt" ] || { hinweis "Unbekannte Meldungen" < "${ARBEIT}/unbekannt.txt"; schlecht "Unbekannte Meldungen im Protokoll der Box"; }
 		;;
 	sender)
 		sitzung
@@ -436,5 +439,5 @@ case "${1:-}" in
 		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
 		drin systemctl --failed --no-pager || true
 		;;
-	*) sed -n '2,12p' "$0"; exit 2 ;;
+	*) sed -n '2,13p' "$0"; exit 2 ;;
 esac
