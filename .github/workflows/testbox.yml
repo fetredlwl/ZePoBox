@@ -16,26 +16,32 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # (dieses veröffentlichte Paket wird geprüft)
-  STAND: dev-0.0.17
+  # (veröffentlichte Pakete: von dieser Version …
+  BISHER: dev-0.0.17
+  # … auf diese)
+  NEU: dev
 
 jobs:
   testbox:
     name: Installieren, starten, Radio spielen
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Paket holen
-        run: curl -fL --retry 3 -o paket.tar.gz "https://github.com/${GITHUB_REPOSITORY}/releases/download/${STAND}/zepobox-aarch64.tar.gz"
+      - name: Pakete holen
+        run: |
+          curl -fL --retry 3 -o bisher.tar.gz "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BISHER}/zepobox-aarch64.tar.gz"
+          curl -fL --retry 3 -o neu.tar.gz "https://github.com/${GITHUB_REPOSITORY}/releases/download/${NEU}/zepobox-aarch64.tar.gz"
       - name: Testbox einrichten
         run: sudo bash tests/testbox/testbox.sh einrichten
       - name: Installieren, starten, Radio spielen
-        run: sudo bash tests/testbox/testbox.sh pruefen paket.tar.gz
+        run: sudo bash tests/testbox/testbox.sh pruefen bisher.tar.gz
+      - name: Update mit erfundenen Daten, danach ein kaputtes
+        run: sudo bash tests/testbox/testbox.sh update neu.tar.gz
       - name: Gegenprobe – ein kaputtes Paket fällt auf
-        run: sudo bash tests/testbox/testbox.sh gegenprobe paket.tar.gz
+        run: sudo bash tests/testbox/testbox.sh gegenprobe neu.tar.gz
       - name: Protokoll der Testbox
         if: failure()
         run: sudo bash tests/testbox/testbox.sh protokoll

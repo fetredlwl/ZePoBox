@@ -3,6 +3,7 @@
 #
 #   sudo bash tests/testbox/testbox.sh einrichten
 #   sudo bash tests/testbox/testbox.sh pruefen PAKET.tar.gz
+#   sudo bash tests/testbox/testbox.sh update PAKET.tar.gz        (nach „pruefen“ mit der bisherigen Version)
 #   sudo bash tests/testbox/testbox.sh gegenprobe PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh protokoll
 #
@@ -84,10 +85,8 @@ daten() {
 		  }
 		]
 	ENDE
-	echo '{"items":[{"id":"testradio","artist":"","title":"Testradio","category":"other","cover":"","source":{"kind":"radio","stream":"http://127.0.0.1:'"${RADIO}"'/radio.mp3"}}]}' > "${WURZEL}/var/lib/zepobox/media.json"
-	# Ohne Anmeldung bedienbar, und kein Fehlerbericht verlässt die Testbox
-	echo '{"open":true}' > "${WURZEL}/var/lib/zepobox/auth.json"
-	echo '{"diagnose_senden":false,"diagnose_gefragt":true}' > "${WURZEL}/var/lib/zepobox/settings.json"
+	# Erfundene Familie. Ohne Anmeldung bedienbar, und kein Fehlerbericht verlässt die Testbox
+	python3 "${HIER}/daten.py" anlegen "${WURZEL}/var/lib/zepobox" "${RADIO}"
 	drin chown -R zepobox:zepobox /var/lib/zepobox
 }
 
@@ -96,6 +95,13 @@ installieren() { # Paket
 	cp "$1" "${WURZEL}/root/neu/paket.tar.gz"
 	tar -xzf "$1" -C "${WURZEL}/root/neu"
 	drin /bin/bash /root/neu/install.sh --display ws-43 --mupihat --paket /root/neu/paket.tar.gz
+}
+
+# Ein Paket, dessen Programm gleich wieder endet
+kaputt() { # Paket
+	rm -rf "${ARBEIT}/kaputt" && mkdir -p "${ARBEIT}/kaputt"
+	tar -xzf "$1" -C "${ARBEIT}/kaputt"
+	printf '#!/bin/sh\nexit 1\n' > "${ARBEIT}/kaputt/zepobox"
 }
 
 neu_starten() {
@@ -115,7 +121,41 @@ gesund() {
 	[ "$(drin systemctl show -p NRestarts --value zepobox.service)" = 0 ] || { echo "Der Dienst ist neu gestartet"; return 1; }
 }
 
+# Das Update holt sein Paket wie auf der Box von „GitHub“: Hier antwortet dieser Rechner mit dem Paket, das geprüft wird
+github_hier() { # Paket
+	mkdir -p "${ARBEIT}/github"
+	cp "$1" "${ARBEIT}/github/zepobox-aarch64.tar.gz"
+	[ -f "${ARBEIT}/github.pem" ] || openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=github.com -addext subjectAltName=DNS:github.com \
+		-keyout "${ARBEIT}/github.schluessel" -out "${ARBEIT}/github.pem" 2> /dev/null
+	cp "${ARBEIT}/github.pem" "${WURZEL}/root/github.pem"
+	printf 'connect-to = "github.com:443:127.0.0.1:9443"\ncacert = "/root/github.pem"\n' > "${WURZEL}/root/.curlrc"
+	systemctl stop testbox-github.service 2> /dev/null || true
+	systemd-run --unit=testbox-github --quiet python3 "${HIER}/github.py" "${ARBEIT}/github/zepobox-aarch64.tar.gz" "${ARBEIT}/github.pem" "${ARBEIT}/github.schluessel" 9443
+}
+wort() { cat "${WURZEL}/opt/zepobox/$1" 2> /dev/null || true; }
+fertig_mit_update() { [ -n "$(wort update-ergebnis)" ] && hochgefahren && ! drin systemctl is-active zepobox-update.service; }
+# Wie in der Eltern-App: Version wählen, warten, bis der Dienst fertig ist (und die Box vielleicht neu gestartet hat)
+aktualisieren() { # Paket Name
+	github_hier "$1"
+	sitzung
+	rm -f "${WURZEL}/opt/zepobox/update-ergebnis"
+	hol -o /dev/null -d '{"channel":"tag","name":"'"$2"'"}' "${SEITE}/api/update" || schlecht "Die Eltern-App startet das Update nicht"
+	warten_auf 420 fertig_mit_update || schlecht "Das Update wird nicht fertig (Ergebnis: $(wort update-ergebnis))"
+	sleep 5
+	warten_auf 90 hochgefahren || schlecht "Nach dem Update fährt die Testbox nicht hoch"
+	echo "Update auf $2: $(wort update-ergebnis), Kennung $(wort VERSION)" | tee -a "${ARBEIT}/gemessen.txt"
+}
+behalten() { # wann
+	python3 "${HIER}/daten.py" vergleichen "${ARBEIT}/vorher" "${WURZEL}/var/lib/zepobox" > "${ARBEIT}/vergleich.txt" || { cat "${ARBEIT}/vergleich.txt"; schlecht "$1: Daten verloren – $(tr '\n' ' ' < "${ARBEIT}/vergleich.txt")"; }
+	echo "$1: $(cat "${ARBEIT}/vergleich.txt")" | tee -a "${ARBEIT}/gemessen.txt"
+}
+
 CSRF=""
+sitzung() {
+	rm -f "${ARBEIT}/kekse"
+	CSRF=$(hol "${SEITE}/api/session" | feld csrf)
+	[ -n "${CSRF}" ] || schlecht "Keine Sitzung in der Eltern-App"
+}
 hol() { curl -sf -b "${ARBEIT}/kekse" -c "${ARBEIT}/kekse" -H "X-CSRF: ${CSRF}" -H 'Content-Type: application/json' "$@"; }
 feld() { python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], ""))' "$1"; }
 zustand() { [ "$(hol "${SEITE}/api/state" | feld state)" = "$1" ]; }
@@ -139,9 +179,7 @@ radio() {
 	systemctl stop testbox-radio.service 2> /dev/null || true
 	systemd-run --unit=testbox-radio --quiet python3 "${HIER}/radio.py" senden "${ARBEIT}/ton.mp3" "${RADIO}"
 	warten_auf 10 curl -s -o /dev/null --max-time 1 --range 0-10 "http://127.0.0.1:${RADIO}/da" || schlecht "Das Testradio sendet nicht"
-	rm -f "${ARBEIT}/kekse"
-	CSRF=$(hol "${SEITE}/api/session" | feld csrf)
-	[ -n "${CSRF}" ] || schlecht "Keine Sitzung in der Eltern-App"
+	sitzung
 	hol -o /dev/null -d '{"action":"volume","value":60}' "${SEITE}/api/control"
 	erwarte still "Vor dem Start"
 	hol -d '{"action":"play","id":"testradio"}' "${SEITE}/api/control" > /dev/null || schlecht "Radio startet nicht"
@@ -178,11 +216,37 @@ case "${1:-}" in
 		sage "Alles in Ordnung"
 		{ grep -h . "${ARBEIT}/gemessen.txt"; drin systemctl --failed --no-pager --plain --no-legend; drin journalctl -b -u zepobox -p warning --no-pager -o cat | sort | uniq -c | sort -rn | head -25; } | hinweis "Gemessen, gescheiterte Dienste, Warnungen"
 		;;
+	update)
+		sage "Update auf die neue Version"
+		rm -rf "${ARBEIT}/vorher"
+		python3 "${HIER}/daten.py" vergleichen "${WURZEL}/var/lib/zepobox" "${WURZEL}/var/lib/zepobox" > /dev/null || schlecht "Die erfundenen Daten fehlen schon vor dem Update"
+		cp -r "${WURZEL}/var/lib/zepobox" "${ARBEIT}/vorher"
+		mkdir -p "${ARBEIT}/neu" && tar -xzf "$2" -C "${ARBEIT}/neu"
+		aktualisieren "$2" dev-9.9.8
+		[ "$(wort update-ergebnis)" = ok ] || schlecht "Das Update ist nicht gelungen: $(wort update-ergebnis)"
+		cmp -s "${ARBEIT}/neu/VERSION" "${WURZEL}/opt/zepobox/VERSION" || schlecht "Nach dem Update läuft nicht die neue Version"
+		gesund || schlecht "Nach dem Update nicht gesund"
+		behalten "Nach dem Update"
+		neu_starten
+		gesund || schlecht "Nach Update und Neustart nicht gesund"
+		behalten "Nach Update und Neustart"
+		radio
+
+		sage "Update auf ein kaputtes Paket: Die vorige Version kommt zurück"
+		kaputt "$2"
+		echo 0123456789abcdef > "${ARBEIT}/kaputt/VERSION"
+		tar -czf "${ARBEIT}/kaputt.tar.gz" -C "${ARBEIT}/kaputt" .
+		aktualisieren "${ARBEIT}/kaputt.tar.gz" dev-9.9.9
+		[ "$(wort update-ergebnis)" = zurueck ] || schlecht "Kaputtes Update: Ergebnis „$(wort update-ergebnis)“ statt „zurueck“"
+		cmp -s "${ARBEIT}/neu/VERSION" "${WURZEL}/opt/zepobox/VERSION" || schlecht "Die vorige Version ist nicht zurück"
+		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Nach dem kaputten Update antwortet die Eltern-App nicht"
+		behalten "Nach dem kaputten Update"
+		radio
+		hinweis "Update" < "${ARBEIT}/gemessen.txt"
+		;;
 	gegenprobe)
 		# Ein Programm, das gleich wieder endet: Die Prüfung muss es merken
-		rm -rf "${ARBEIT}/kaputt" && mkdir -p "${ARBEIT}/kaputt"
-		tar -xzf "$2" -C "${ARBEIT}/kaputt"
-		printf '#!/bin/sh\nexit 1\n' > "${ARBEIT}/kaputt/zepobox"
+		kaputt "$2"
 		tar -czf "${ARBEIT}/kaputt.tar.gz" -C "${ARBEIT}/kaputt" .
 		cp "${WURZEL}/boot/firmware/config.txt" "${ARBEIT}/config.vorher"
 		installieren "${ARBEIT}/kaputt.tar.gz" | tee "${ARBEIT}/zweite.txt"
@@ -198,5 +262,5 @@ case "${1:-}" in
 		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
 		drin systemctl --failed --no-pager || true
 		;;
-	*) sed -n '2,8p' "$0"; exit 2 ;;
+	*) sed -n '2,9p' "$0"; exit 2 ;;
 esac

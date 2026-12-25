@@ -1,0 +1,71 @@
+"""Erfundene Daten einer Familie für die digitale Testbox.
+
+daten.py anlegen ORDNER RADIO_PORT    in den Datenordner der Box schreiben
+daten.py vergleichen VORHER NACHHER   Ist alles noch da? (Neues darf dazukommen, nichts darf fehlen oder anders sein)
+"""
+
+import json
+import os
+import sys
+import time
+
+
+def daten(port):
+    album = "spotify:album:0123456789abcdefghijkl"
+    return {
+        "media.json": {"items": [
+            {"id": "testradio", "artist": "", "title": "Testradio", "category": "other", "cover": "", "source": {"kind": "radio", "stream": f"http://127.0.0.1:{port}/radio.mp3"}},
+            {"id": "album1", "artist": "Die Erfundenen", "title": "Erstes Album", "category": "audiobook", "cover": "", "source": {"kind": "spotify", "uri": album}},
+        ]},
+        "settings.json": {"diagnose_senden": False, "diagnose_gefragt": True, "volume_max": 63},
+        "auth.json": {"open": True},
+        "playtime.json": {"limit": {"enabled": True, "minutes": [240, 240, 240, 240, 240, 300, 300]}},
+        "state.json": {"volume": 23, "resume": {
+            "album1": {"track": 3, "episode": None, "position_ms": 77000, "updated": int(time.time()) - 3600},
+            "folge": {"track": 0, "episode": "f1", "episode_title": "Folge", "episode_url": "https://feed.example/1.mp3", "position_ms": 5000, "updated": int(time.time()) - 7200},
+        }},
+        "spotify-sync.json": {"enabled": False, "abos": [{"id": "0123456789abcdefghijkl", "name": "Erfunden", "category": "music"}], "known": [album], "hidden": ["spotify:album:lkjihgfedcba9876543210"]},
+        "startreihenfolge.json": {"music": ["artist:Die Erfundenen"]},
+    }
+
+
+# (ändert sich mit jeder Benutzung)
+EGAL = {"last_used", "volume", "sessions"}
+
+
+def fehlt(alt, neu, wo):
+    """Alles aus `alt`, das in `neu` fehlt oder anders ist"""
+    if isinstance(alt, dict) and isinstance(neu, dict):
+        return [f for k, v in alt.items() if k not in EGAL for f in (fehlt(v, neu[k], f"{wo}.{k}") if k in neu else [f"{wo}.{k} fehlt"])]
+    if isinstance(alt, list) and isinstance(neu, list) and len(alt) == len(neu):
+        return [f for i, (a, n) in enumerate(zip(alt, neu)) for f in fehlt(a, n, f"{wo}[{i}]")]
+    return [] if alt == neu else [f"{wo} ist anders"]
+
+
+def lesen(ordner, name):
+    with open(os.path.join(ordner, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+if sys.argv[1] == "anlegen":
+    for name, inhalt in daten(sys.argv[3]).items():
+        with open(os.path.join(sys.argv[2], name), "w", encoding="utf-8") as f:
+            json.dump(inhalt, f, ensure_ascii=False)
+else:
+    # (auch gegen das Erfundene selbst: Sonst fiele nicht auf, wenn es schon vorher weg war)
+    namen, alles = daten(9100), []
+    zeiten = lesen(sys.argv[2], "state.json").get("resume", {})
+    for name, inhalt in namen.items():
+        try:
+            neu = lesen(sys.argv[3], name)
+            alles += fehlt(lesen(sys.argv[2], name), neu, name)
+            if name == "state.json":
+                for k in inhalt["resume"]:
+                    inhalt["resume"][k]["updated"] = zeiten.get(k, {}).get("updated")
+            alles += fehlt(inhalt, neu, name)
+        except (OSError, ValueError) as e:
+            alles.append(f"{name}: {e}")
+    if alles:
+        print("\n".join(dict.fromkeys(alles)))
+        sys.exit(1)
+    print(f"{len(namen)} Dateien, nichts fehlt")
