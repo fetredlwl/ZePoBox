@@ -771,6 +771,21 @@ try {
   })
 
   await fall('F-02 „Ruhe sofort“ fragt nach der Dauer; „bis 7 Uhr“ nach der Uhr der Box', async () => {
+    // (auf dem Prüfrechner von GitHub gilt die Uhr als nicht abgeglichen: Dann nennt die Box kein „bis 7 Uhr“, und der
+    // Test rechnet es selbst aus)
+    const { status, morgen: echt } = (await api('/api/playtime')).b
+    if (!!echt !== status.clock_synced) return [false, `Uhr abgeglichen: ${status.clock_synced}, „bis 7 Uhr“: ${JSON.stringify(echt)}`]
+    const ziel = new Date()
+    const heute = ziel.getHours() < 7
+    ziel.setDate(ziel.getDate() + (heute ? 0 : 1))
+    ziel.setHours(7, 0, 0, 0)
+    const morgen = echt || { minuten: Math.min(1440, Math.ceil((ziel - Date.now()) / 60000)), heute }
+    const nenne = (m) =>
+      page.route('**/api/playtime', async (r) => {
+        const a = await r.fetch()
+        return r.fulfill({ response: a, json: { ...(await a.json()), morgen: m } })
+      })
+    if (!echt) await nenne(morgen)
     await geh('spielzeit', 300)
     await geh('start', 1500)
     await page.click('#q-quiet')
@@ -779,7 +794,6 @@ try {
     await page.click('#sheet [data-close]')
     await warte(400)
     const nichts = (await api('/api/playtime')).b.status.block_until
-    const { morgen } = (await api('/api/playtime')).b
     await page.click('#q-quiet')
     await page.click('#sheet [data-ruhe="2"]')
     await warte(900)
@@ -787,13 +801,11 @@ try {
     // (auf die Minute aufgerundet)
     const sieben = bis.getHours() === 7 && bis.getMinutes() <= 1
     await api('/api/playtime/action', { method: 'POST', body: { action: 'clear' } })
+    await page.unroute('**/api/playtime')
     // nach Mitternacht ist es heute früh; stimmt die Uhr der Box nicht, fehlt der Knopf
     const anders = []
     for (const m of [{ minuten: 90, heute: true }, null]) {
-      await page.route('**/api/playtime', async (r) => {
-        const a = await r.fetch()
-        return r.fulfill({ response: a, json: { ...(await a.json()), morgen: m } })
-      })
+      await nenne(m)
       await geh('spielzeit', 300)
       await geh('start', 1500)
       await page.click('#q-quiet')
