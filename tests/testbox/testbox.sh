@@ -482,8 +482,8 @@ case "${1:-}" in
 		sed -i 's/monitor.channel-volumes = false/monitor.channel-volumes = true/' "${WURZEL}/var/lib/zepobox/.config/pipewire/pipewire.conf.d/testton.conf"
 		neu_starten
 		gesund || schlecht "Nach dem Neustart nicht gesund"
-		# Die Grenze dieser Box: Der volle Ton hat rund 11300, PipeWire rechnet 40 % als 0,4 hoch 3
-		HOECHSTENS=$((11314 * 64 / 1000 * 11 / 10))
+		# Die Grenze dieser Box: Der volle Ton hat rund 7600 (gemessen), PipeWire rechnet 40 % als 0,4 hoch 3
+		HOECHSTENS=$((7600 * 64 / 1000 * 11 / 10))
 		sitzung
 		hol -o /dev/null -X PUT -d '{"volume_max":40}' "${SEITE}/api/settings" || schlecht "Die Grenze lässt sich nicht einstellen"
 		spielen
