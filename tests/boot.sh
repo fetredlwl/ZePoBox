@@ -25,6 +25,24 @@ lampe "${C}"
 cp "${C}" "${W}/davor"
 pruefe "zweites Mal, dahinter die Lampe: kein Neustart" "$(einspielen "${C}" 1 ws-43)" 0
 pruefe "die Datei ist gleich geblieben" "$(cmp -s "${C}" "${W}/davor" && echo gleich)" gleich
+# Die Eltern stellen die Lampe um (das echte led.sh hängt seinen Block neu an), danach zwei Updates hintereinander
+C2="${W}/zwei.txt"
+frisch "${C2}"
+einspielen "${C2}" 1 ws-43 > /dev/null
+sed "s#/var/lib/zepobox/led-pin#${W}/led-pin#" packaging/led.sh > "${W}/led.sh"
+lampe_stellen() { echo "$1" > "${W}/led-pin"; BOOT_CONFIG="${C2}" sh "${W}/led.sh" --config; }
+pruefe "Lampe eingeschaltet" "$(lampe_stellen 13)" geaendert
+for wann in "nach der neuen Lampe" "zweites Update in Folge"; do
+	cp "${C2}" "${W}/davor2"
+	pruefe "${wann}: kein Neustart" "$(einspielen "${C2}" 1 ws-43)$(lampe_stellen 13)" 0
+	pruefe "${wann}: Inhalt gleich" "$(cmp -s "${C2}" "${W}/davor2" && echo gleich)" gleich
+done
+pruefe "Lampe umgestellt" "$(lampe_stellen 24)" geaendert
+cp "${C2}" "${W}/davor2"
+pruefe "nach der umgestellten Lampe: kein Neustart" "$(einspielen "${C2}" 1 ws-43)$(lampe_stellen 24)" 0
+pruefe "nach der umgestellten Lampe: Inhalt gleich" "$(cmp -s "${C2}" "${W}/davor2" && echo gleich)" gleich
+# (der Platz der eigenen Blöcke ist nur gleichgültig, wenn jeder für alle Geräte gilt)
+pruefe "beide Blöcke beginnen mit [all]" "$(grep -A1 '^# >>> ' "${C2}" | grep -c '^\[all\]$')" 2
 # Boxen, auf denen eine frühere Version die Blöcke schon vertauscht hat
 { sed '/^# >>> ZePoBox/,/^# <<< ZePoBox/d' "${W}/davor"; sed -n '/^# >>> ZePoBox/,/^# <<< ZePoBox/p' "${W}/davor"; } > "${C}"
 pruefe "vertauschte Blöcke: kein Neustart" "$(einspielen "${C}" 1 ws-43)" 0
