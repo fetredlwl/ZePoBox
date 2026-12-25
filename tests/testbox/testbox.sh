@@ -8,6 +8,7 @@
 #   sudo bash tests/testbox/testbox.sh sender
 #   sudo bash tests/testbox/testbox.sh kaltstart
 #   sudo bash tests/testbox/testbox.sh absturz
+#   sudo bash tests/testbox/testbox.sh schutz PAKET.tar.gz       (Lautstärke-Grenze, Tageslimit, Ruhezeit)
 #   sudo bash tests/testbox/testbox.sh gegenprobe PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh protokoll
 #
@@ -259,6 +260,47 @@ radio() {
 	erwarte still "Stopp"
 }
 
+# Schutz der Kinder: Was die Eltern eingestellt haben, muss wirken, nicht nur in der Datei stehen
+lauter_als_erlaubt() { # wann: 100 verlangt, am Ausgang höchstens die Grenze
+	local ist pegel
+	hol -o /dev/null -d '{"action":"volume","value":100}' "${SEITE}/api/control"
+	sleep 2
+	ist=$(messen)
+	pegel=$(sed -n 's/^ton (Pegel \([0-9]*\),.*/\1/p' <<< "${ist}")
+	echo "$1, Grenze 40, 100 verlangt: ${ist}, höchstens ${HOECHSTENS}" | tee -a "${ARBEIT}/schutz.txt"
+	[ -n "${pegel}" ] || schlecht "$1: Am Ausgang ist kein Ton: ${ist}"
+	[ "${pegel}" -gt "${HOECHSTENS}" ]
+}
+sperren() { # limit|ruhe
+	sitzung
+	case "$1" in
+		limit) hol -o /dev/null -X PUT -d '{"limit":{"enabled":true,"minutes":[0,0,0,0,0,0,0]}}' "${SEITE}/api/playtime" ;;
+		ruhe) hol -o /dev/null -X PUT -d "$(python3 -c 'import json; print(json.dumps({"quiet": {"enabled": True, "schedule": [[{"from": "00:00", "to": "23:59"}]] * 7}}))')" "${SEITE}/api/playtime" ;;
+	esac || schlecht "Die Regel „$1“ lässt sich nicht einstellen"
+	sleep 2
+}
+freigeben() {
+	sitzung
+	hol -o /dev/null -X PUT -d '{"limit":{"enabled":true,"minutes":[240,240,240,240,240,300,300]},"quiet":{"enabled":false}}' "${SEITE}/api/playtime" || schlecht "Die Regeln lassen sich nicht zurückstellen"
+	sleep 2
+}
+gesperrt() { # wann
+	local code
+	sitzung
+	code=$(hol -o /dev/null -w '%{http_code}' -d '{"action":"play","id":"testradio"}' "${SEITE}/api/control" || true)
+	sleep 5
+	echo "$1: Radio angetippt, Antwort ${code}, $(messen)" | tee -a "${ARBEIT}/schutz.txt"
+	[ "${code}" = 409 ] || schlecht "$1: Das Radio wird nicht abgelehnt (Antwort ${code})"
+	erwarte still "$1"
+}
+# Dasselbe Paket mit anderer Kennung (sonst wäre das Update nicht zu erkennen)
+umbenannt() { # Paket Kennung Ziel
+	rm -rf "${ARBEIT}/anders" && mkdir -p "${ARBEIT}/anders"
+	tar -xzf "$1" -C "${ARBEIT}/anders"
+	echo "$2" > "${ARBEIT}/anders/VERSION"
+	tar -czf "$3" -C "${ARBEIT}/anders" .
+}
+
 case "${1:-}" in
 	einrichten) einrichten ;;
 	pruefen)
@@ -421,6 +463,62 @@ case "${1:-}" in
 		grep -q ', 0 verworfen' "${WURZEL}/root/bericht.md" || schlecht "Die Auswertung versteht Zeilen der Diagnose nicht: $(grep verworfen "${WURZEL}/root/bericht.md")"
 		hinweis "Absturz" < "${ARBEIT}/gemessen.txt"
 		;;
+	schutz)
+		sage "Schutz der Kinder: Lautstärke, Tageslimit, Ruhezeit"
+		: > "${ARBEIT}/schutz.txt"
+		# (ab hier misst der stumme Ausgang so laut, wie es am Lautsprecher wäre)
+		sed -i 's/monitor.channel-volumes = false/monitor.channel-volumes = true/' "${WURZEL}/var/lib/zepobox/.config/pipewire/pipewire.conf.d/testton.conf"
+		neu_starten
+		gesund || schlecht "Nach dem Neustart nicht gesund"
+		# Die Grenze dieser Box: Der volle Ton hat rund 11300, PipeWire rechnet 40 % als 0,4 hoch 3
+		HOECHSTENS=$((11314 * 64 / 1000 * 11 / 10))
+		sitzung
+		hol -o /dev/null -X PUT -d '{"volume_max":40}' "${SEITE}/api/settings" || schlecht "Die Grenze lässt sich nicht einstellen"
+		spielen
+		! lauter_als_erlaubt "Vorher" || schlecht "Die Lautstärke geht über die Grenze"
+		sperren limit
+		umbenannt "$2" abcdef1 "${ARBEIT}/anders.tar.gz"
+		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.7
+		[ "$(wort update-ergebnis)" = ok ] || schlecht "Das Update ist nicht gelungen: $(wort update-ergebnis)"
+		gesund || schlecht "Nach dem Update nicht gesund"
+		gesperrt "Tageslimit erreicht, nach dem Update"
+		freigeben
+		spielen
+		! lauter_als_erlaubt "Nach dem Update" || schlecht "Nach dem Update geht die Lautstärke über die Grenze"
+
+		sperren ruhe
+		kaputt "$2"
+		echo 0123456789abcdef > "${ARBEIT}/kaputt/VERSION"
+		tar -czf "${ARBEIT}/kaputt.tar.gz" -C "${ARBEIT}/kaputt" .
+		aktualisieren "${ARBEIT}/kaputt.tar.gz" dev-9.9.9
+		[ "$(wort update-ergebnis)" = zurueck ] || schlecht "Kaputtes Update: Ergebnis „$(wort update-ergebnis)“ statt „zurueck“"
+		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Nach der Rückkehr antwortet die Eltern-App nicht"
+		sleep 5
+		gesperrt "Ruhezeit, nach der Rückkehr"
+		freigeben
+		spielen
+		! lauter_als_erlaubt "Nach der Rückkehr" || schlecht "Nach der Rückkehr geht die Lautstärke über die Grenze"
+
+		alt=$(startzeit)
+		abstuerzen
+		warten_auf 40 neu_da "${alt}" || schlecht "Nach dem Absturz startet die Box nicht neu"
+		spielen
+		! lauter_als_erlaubt "Nach dem Absturz" || schlecht "Nach dem Absturz geht die Lautstärke über die Grenze"
+		sperren ruhe
+		alt=$(startzeit)
+		abstuerzen
+		warten_auf 40 neu_da "${alt}" || schlecht "Nach dem Absturz startet die Box nicht neu"
+		sleep 5
+		gesperrt "Ruhezeit, nach dem Absturz"
+		freigeben
+
+		sage "Gegenprobe: Mit höherer Grenze muss die Messung anschlagen"
+		sitzung
+		hol -o /dev/null -X PUT -d '{"volume_max":80}' "${SEITE}/api/settings"
+		spielen
+		lauter_als_erlaubt "Gegenprobe mit Grenze 80" || schlecht "Zu laut fällt nicht auf"
+		hinweis "Schutz der Kinder" < "${ARBEIT}/schutz.txt"
+		;;
 	gegenprobe)
 		# Ein Programm, das gleich wieder endet: Die Prüfung muss es merken
 		kaputt "$2"
@@ -439,5 +537,5 @@ case "${1:-}" in
 		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
 		drin systemctl --failed --no-pager || true
 		;;
-	*) sed -n '2,13p' "$0"; exit 2 ;;
+	*) sed -n '2,14p' "$0"; exit 2 ;;
 esac
