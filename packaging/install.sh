@@ -273,11 +273,20 @@ if [ "${ABBILD}" = 0 ]; then
 fi
 
 # ------------------------------------------------------------------------------------------------
+# Den eigenen Block dort ersetzen, wo er steht, sonst hinten anfügen. Nie verschieben: Eine andere Reihenfolge sähe wie eine Änderung
+# aus, die Box startete neu, bevor das Update die neue Version geprüft hat, und eine kaputte bliebe drauf
+block_einsetzen() { # Datei Block
+	awk -v block="$2" '
+		function ausgeben(z) { while ((getline z < block) > 0) print z; close(block); da = 1 }
+		/^# >>> ZePoBox/ { drin = 1; if (!da) ausgeben(); next }
+		/^# <<< ZePoBox/ { drin = 0; next }
+		!drin { print }
+		END { if (!da) ausgeben() }' "$1"
+}
 schritt "Boot-Einstellungen (${BOOT_CONFIG})"
 [ -f "${BOOT_CONFIG}.vor-zepobox" ] || cp -p "${BOOT_CONFIG}" "${BOOT_CONFIG}.vor-zepobox"
-NEU=$(mktemp)
-# Den eigenen Block neu schreiben (der alte fliegt raus)
-sed '/^# >>> ZePoBox/,/^# <<< ZePoBox/d' "${BOOT_CONFIG}" > "${NEU}"
+NEU=$(mktemp) BLOCK=$(mktemp)
+cp "${BOOT_CONFIG}" "${NEU}"
 if [ "${MUPIHAT}" = 1 ]; then
 	# Nur der Verstärker des MupiHAT als Tonausgabe: Ton über HDMI und den Klinkenstecker aus
 	sed -i -E 's/^[[:space:]]*dtoverlay=vc4-kms-v3d[[:space:]]*$/dtoverlay=vc4-kms-v3d,noaudio/' "${NEU}"
@@ -289,7 +298,9 @@ if [ "${DISPLAY_MODEL}" = ws-43 ]; then
 	# und das Bild verwischt (die MuPiBox hat diese Zeile nicht)
 	sed -i -E 's/^[[:space:]]*display_auto_detect=1[[:space:]]*$/display_auto_detect=0/' "${NEU}"
 fi
-grep -qE '^[[:space:]]*dtoverlay=vc4-kms-v3d' "${NEU}" || KMS_FEHLT=1
+# (ohne den eigenen Block: Was darin steht, zählt nicht als schon vorhanden)
+OHNE=$(sed '/^# >>> ZePoBox/,/^# <<< ZePoBox/d' "${NEU}")
+grep -qE '^[[:space:]]*dtoverlay=vc4-kms-v3d' <<< "${OHNE}" || KMS_FEHLT=1
 {
 	echo "# >>> ZePoBox (install.sh schreibt diesen Block neu)"
 	echo "[all]"
@@ -308,10 +319,11 @@ grep -qE '^[[:space:]]*dtoverlay=vc4-kms-v3d' "${NEU}" || KMS_FEHLT=1
 		echo "dtparam=i2c_arm_baudrate=50000"
 		echo "dtoverlay=max98357a,sdmode-pin=16"
 		echo "dtoverlay=i2s-mmap"
-		grep -qE '^[[:space:]]*dtoverlay=.*gpio-(poweroff|shutdown)' "${NEU}" || echo "dtoverlay=gpio-poweroff,gpiopin=4,active_low=1"
+		grep -qE '^[[:space:]]*dtoverlay=.*gpio-(poweroff|shutdown)' <<< "${OHNE}" || echo "dtoverlay=gpio-poweroff,gpiopin=4,active_low=1"
 	fi
 	echo "# <<< ZePoBox"
-} >> "${NEU}"
+} > "${BLOCK}"
+block_einsetzen "${NEU}" "${BLOCK}" > "${BLOCK}.ganz" && mv "${BLOCK}.ganz" "${NEU}"
 if ! cmp -s "${NEU}" "${BOOT_CONFIG}"; then
 	cp "${NEU}" "${BOOT_CONFIG}"
 	NEUSTART=1
@@ -319,7 +331,7 @@ if ! cmp -s "${NEU}" "${BOOT_CONFIG}"; then
 else
 	echo "unverändert"
 fi
-rm -f "${NEU}"
+rm -f "${NEU}" "${BLOCK}"
 # Adresse der Box im Heimnetz (Eltern-App › Über die Box)
 if [ -f "${ARBEIT}/inhalt/adresse.sh" ]; then
 	install -m 0755 "${ARBEIT}/inhalt/adresse.sh" /opt/zepobox/adresse.sh

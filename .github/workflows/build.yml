@@ -150,6 +150,9 @@ jobs:
       - name: "Poweruser-Modus: an, zurück, Stromausfall an jeder Stelle (Box in einem Ordner)"
         run: bash tests/poweruser.sh && bash tests/adresse.sh
 
+      - name: "Boot-Einstellungen: Ein Update startet die Box nicht ohne Grund neu"
+        run: bash tests/boot.sh
+
       - name: "Update-Kanäle: Was holt sich die Box?"
         run: bash tests/kanal.sh
 
