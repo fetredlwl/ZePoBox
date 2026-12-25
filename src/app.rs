@@ -522,8 +522,12 @@ impl App {
     }
 
     /// Einfache Ansicht: Einträge ohne Bild bekommen eine eigene Zeichnung, immer dieselbe
-    fn zeichnung(&self, id: &str, cover: &str) -> Option<crate::ui::Tile> {
-        (self.config.display.simple_view && cover.is_empty()).then(|| einfach::zeichnung(id))
+    /// (jede Folge ihre eigene, sonst sähe ein Podcast ohne Bilder überall gleich aus)
+    fn zeichnung(&self, id: &str, folge: Option<&str>, cover: &str) -> Option<crate::ui::Tile> {
+        (self.config.display.simple_view && cover.is_empty()).then(|| match folge {
+            Some(folge) => einfach::zeichnung(&State::episode_key(id, folge)),
+            None => einfach::zeichnung(id),
+        })
     }
 
     /// Was das Kind nur mit Lesen bedienen kann (Suche, Sortieren), ruht in der Einfachen Ansicht
@@ -559,7 +563,7 @@ impl App {
             .iter()
             .map(|a| {
                 let cover = self.artist_cover(a);
-                let tile = self.zeichnung(a.items.first().map_or("", String::as_str), &cover);
+                let tile = self.zeichnung(a.items.first().map_or("", String::as_str), None, &cover);
                 StageData { name: a.name.clone(), cover, tile, round: true, fresh: self.has_new_episode(&a.items), ..StageData::default() }
             })
             .collect();
@@ -623,7 +627,7 @@ impl App {
                 Entry::Item(id) => {
                     let Some(item) = self.media.item(id).cloned() else { continue };
                     let cover = self.item_cover(&item);
-                    let tile = self.zeichnung(id, &cover);
+                    let tile = self.zeichnung(id, None, &cover);
                     items.push(StageData { name: item.title.clone(), cover, tile, ..StageData::default() });
                 }
                 Entry::Episode(id, i) => {
@@ -632,7 +636,7 @@ impl App {
                     let fallback = self.media.item(id).map(|item| self.item_cover(item)).unwrap_or_default();
                     let cover = [episode.image.clone(), show.image.clone(), fallback].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
                     let (progress, done) = self.episode_progress(id, &episode);
-                    let tile = self.zeichnung(id, &cover);
+                    let tile = self.zeichnung(id, Some(&episode.id), &cover);
                     items.push(StageData { name: episode.title.clone(), cover, tile, progress, done, fresh: self.episode_is_new(id, &episode), ..StageData::default() });
                 }
             }
@@ -685,7 +689,7 @@ impl App {
                     (item.title.clone(), self.item_cover(&item))
                 };
                 let progress = if r.duration_ms > 0 { (r.position_ms as f32 / r.duration_ms as f32).clamp(0.02, 1.0) } else { 0.0 };
-                let tile = self.zeichnung(id, &cover);
+                let tile = self.zeichnung(id, r.episode.as_deref(), &cover);
                 Some(StageData { name, cover, tile, progress, ..StageData::default() })
             })
             .collect();
@@ -750,7 +754,7 @@ impl App {
             String::new()
         };
         let data = NowData {
-            tile: self.zeichnung(&current.item, &cover_source),
+            tile: self.zeichnung(&current.item, current.episode.as_ref().map(|e| e.id.as_str()), &cover_source),
             active: true,
             state: match self.now.status {
                 Status::Playing => NowState::Playing,

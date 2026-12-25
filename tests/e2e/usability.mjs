@@ -256,51 +256,66 @@ try {
     return [alt.felder === soll && neu.felder === soll && alt.knopf && neu.knopf && !alt.adresse && !neu.adresse && allein === 1, JSON.stringify({ alt, neu, allein })]
   })
 
-  await fall('Einfache Ansicht: Nachfrage nur mit Suche oder Sortieren, Abbrechen ändert nichts, danach gilt alles wieder', async () => {
+  await fall('Einfache Ansicht: fragt immer nach, Abbrechen ändert nichts, was nicht wirkt ist weg und kommt zurück', async () => {
     const st = async () => (await api('/api/settings')).b
     const setze = (body) => api('/api/settings', { method: 'PUT', body })
     const schalter = () => page.locator('label.switch:has(#vw-simple)').click()
-    const anfang = await st()
-    try {
-      // ohne Suche und Sortieren: keine Frage
-      await setze({ search: { display: false, sort_start: false, playlist_sort: false }, display: { simple_view: false } })
-      await geh('ansicht')
-      const erste = await page.locator('#content .card').first().innerText()
-      await schalter()
-      await warte(900)
-      const direkt = (await st()).display.simple_view && !(await page.locator('#c-yes').count())
-      const ohne = await text('#vw-ohne')
-      await schalter()
-      await warte(900)
-      const aus = !(await st()).display.simple_view && !(await page.locator('#vw-bar button').first().isDisabled())
-      // mit Suche: erst die Frage
-      await setze({ search: { display: true, sort_start: true } })
-      const vorher = await st()
+    const da = async (...wo) => (await Promise.all(wo.map((w) => page.locator(w).count()))).map((n) => (n ? 1 : 0)).join('')
+    // Aufbau einer Seite mit allen Ständen
+    const bild = () => page.evaluate(() => {
+      const el = document.querySelector('#content')
+      return el.innerHTML + [...el.querySelectorAll('input, select')].map((e) => `${e.checked}|${e.value}|${e.disabled}`).join()
+    })
+    const seite = async (id) => {
       await geh('start', 300)
-      await geh('ansicht')
-      await schalter()
-      await warte(300)
-      const frage = await text('#sheet')
-      await page.click('#c-no')
-      await warte(300)
-      const abgebrochen = JSON.stringify(await st()) === JSON.stringify(vorher) && !(await page.locator('#vw-simple').isChecked())
-      await schalter()
-      await page.click('#c-yes')
-      await warte(900)
-      const an = await st()
-      const gleich = JSON.stringify({ ...an, display: { ...an.display, simple_view: false } }) === JSON.stringify(vorher)
-      const gesperrt = (await page.locator('#vw-stage').isDisabled()) && (await page.locator('#vw-bar button').first().isDisabled()) && (await text()).split('Gilt wieder, wenn die Einfache Ansicht aus ist.').length === 3
-      await geh('suche')
-      const seite = await text()
-      const suche = (await page.locator('[data-s="display"]').isChecked()) && (await page.locator('[data-s]:not(:disabled)').count()) === 0
-      await page.locator('#content .btn', { hasText: 'Einfache Ansicht' }).click()
-      await warte(700)
-      const hin = page.url().endsWith('#/ansicht')
-      const gut = erste.includes('Einfache Ansicht') && direkt && /kein eigenes Cover/.test(ohne) && aus && frage.includes('Zum Suchen und Sortieren muss man lesen können.') && abgebrochen && an.display.simple_view && gleich && gesperrt && seite.includes('Dein Kind sieht gerade keine Suche.') && suche && hin
-      return [gut, JSON.stringify({ direkt, ohne, aus, frage, abgebrochen, gleich, gesperrt, suche, hin })]
+      await geh(id, 900)
+      return bild()
+    }
+    const anfang = await st()
+    const falsch = []
+    const soll = (was, ok) => ok || falsch.push(was)
+    try {
+      for (const suche of [false, true]) {
+        const name = suche ? 'mit Suche' : 'ohne Suche'
+        const alle = { display: suche, wishes: suche, playlists: suche, sort_start: suche, playlist_sort: suche }
+        await setze({ search: alle, display: { simple_view: false, stage: !suche, scrollbar: suche ? 'full' : 'standard' } })
+        const vorher = JSON.stringify(await st())
+        const aus = { suche: await seite('suche'), ansicht: await seite('ansicht') }
+        soll(`${name}: aus, alles da`, (await da('#vw-stage', '#vw-bar')) === '11' && !(await text()).includes('solange ausgeblendet'))
+        // die Frage kommt immer; Abbrechen ändert nichts
+        await schalter()
+        await warte(300)
+        const frage = await text('#sheet')
+        soll(`${name}: Frage „${frage}“`, ['Einfache Ansicht einschalten?', 'Auf der Box: große Bilder und Knöpfe, kaum Text. Suchen und Sortieren sind ausgeblendet.', 'In der Eltern-App: Einstellungen, die dann nicht wirken, sind ausgeblendet.', 'Alles bleibt gespeichert und kommt beim Ausschalten zurück.'].every((t) => frage.includes(t)))
+        await page.click('#c-no')
+        await warte(300)
+        soll(`${name}: Abbrechen`, JSON.stringify(await st()) === vorher && !(await page.locator('#vw-simple').isChecked()))
+        await schalter()
+        await page.click('#c-yes')
+        await warte(900)
+        const an = await st()
+        soll(`${name}: eingeschaltet, sonst nichts geändert`, an.display.simple_view && JSON.stringify({ ...an, display: { ...an.display, simple_view: false } }) === vorher)
+        const t = await text()
+        soll(`${name}: Startseite & Player`, (await da('#vw-stage', '#vw-bar', '#vw-band', '#vw-panel', '#vw-ohne')) === '00111' && t.includes('Cover im Bogen und Scrollleiste sind solange ausgeblendet.') && !t.includes('Gilt wieder'))
+        await seite('suche')
+        const s = await text()
+        // „Nur in der Suche“ wirkt in der Bibliothek der Eltern-App: bleibt und lässt sich bedienen
+        const schalterDa = await page.locator('[data-s]').evaluateAll((l) => l.map((e) => `${e.dataset.s}:${e.disabled}`).join())
+        soll(`${name}: Suche & Wünsche ${schalterDa}`, s.includes('Dein Kind sieht gerade keine Suche.') && schalterDa === 'pool:false' && (await da('[data-go="wuensche"]', '[data-go="freigaben"]')) === '11')
+        await page.locator('#content .btn', { hasText: 'Einfache Ansicht' }).click()
+        await warte(900)
+        soll(`${name}: Knopf führt hin`, page.url().endsWith('#/ansicht'))
+        // Ausschalten: ohne Frage, beide Seiten wie zuvor
+        await schalter()
+        await warte(900)
+        soll(`${name}: aus ohne Frage`, !(await page.locator('#c-yes').count()) && JSON.stringify(await st()) === vorher)
+        soll(`${name}: Seite Suche wie vorher`, (await seite('suche')) === aus.suche)
+        soll(`${name}: Seite Ansicht wie vorher`, (await seite('ansicht')) === aus.ansicht)
+      }
+      return [!falsch.length, falsch.join(' / ')]
     } finally {
       await schliessen()
-      await setze({ search: anfang.search, display: { simple_view: false } })
+      await setze({ search: anfang.search, display: { simple_view: false, stage: anfang.display.stage, scrollbar: anfang.display.scrollbar } })
     }
   })
 
@@ -319,12 +334,22 @@ try {
       }
       for (const width of [320, 390, 430, 1280]) {
         await page.setViewportSize({ width, height: 844 })
-        for (const id of ['ansicht', 'suche']) {
+        for (const id of ['ansicht', 'suche', 'frage']) {
           await geh('start', 300)
-          await geh(id, 800)
+          if (id === 'frage') {
+            // (die Rückfrage gibt es nur beim Einschalten)
+            await setze({ display: { simple_view: false } })
+            await geh('ansicht', 800)
+            await page.locator('label.switch:has(#vw-simple)').click()
+            await warte(300)
+            const passt = await page.locator('#c-no').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight)
+            if (!passt) schlecht.push(`Rückfrage ${width}`)
+          } else await geh(id, 800)
           const m = await page.evaluate(() => ({ quer: document.documentElement.scrollWidth - innerWidth, ab: [...document.querySelectorAll('#content .btn, #content .seg button, #content .lbl b')].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline').map((e) => e.textContent) }))
           if (m.quer > 0 || m.ab.length) schlecht.push(`${id} ${width}: ${JSON.stringify(m)}`)
         }
+        await schliessen()
+        await setze({ display: { simple_view: true } })
       }
     } finally {
       await page.setViewportSize({ width: 390, height: 844 })

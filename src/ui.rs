@@ -443,21 +443,30 @@ pub struct Look {
 #[derive(Clone)]
 pub struct Ui {
     weak: slint::Weak<AppWindow>,
+    /// Was das Display bekommen hätte
+    #[cfg(test)]
+    pub gesendet: std::sync::Arc<std::sync::Mutex<Vec<UiMsg>>>,
 }
 
 impl Ui {
     pub fn new(window: &AppWindow) -> Ui {
-        Ui { weak: window.as_weak() }
+        Ui {
+            weak: window.as_weak(),
+            #[cfg(test)]
+            gesendet: Default::default(),
+        }
     }
 
     pub fn send(&self, msg: UiMsg) {
+        #[cfg(test)]
+        self.gesendet.lock().unwrap().push(msg.clone());
         let _ = self.weak.upgrade_in_event_loop(move |w| apply_now(&w, msg));
     }
 
-    /// Ohne Display (Tests): Nachrichten gehen ins Leere
+    /// Ohne Display (Tests): Nachrichten landen nur in `gesendet`
     #[cfg(test)]
     pub fn detached() -> Ui {
-        Ui { weak: slint::Weak::default() }
+        Ui { weak: slint::Weak::default(), gesendet: Default::default() }
     }
 
     /// Bild vom Display als PNG für Home Assistant. Err(true): das Display zeigt gerade etwas Geheimes (Code zum

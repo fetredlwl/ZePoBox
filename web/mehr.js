@@ -8,8 +8,8 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
   const sw = (id, label, help, on, off = false) =>
     `<div class="row"><span class="lbl"><b>${esc(label)}</b>${help ? `<small>${esc(help)}</small>` : ''}</span><label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} ${off ? 'disabled' : ''} aria-label="${esc(label)}"><span></span></label></div>`
   // Auswahl nebeneinander
-  const seg = (id, options, value, off = false) =>
-    `<div class="seg" id="${id}">${options.map(([v, l]) => `<button type="button" ${off ? 'disabled' : ''} data-v="${esc(v)}" aria-pressed="${String(v) === String(value)}">${esc(l)}</button>`).join('')}</div>`
+  const seg = (id, options, value) =>
+    `<div class="seg" id="${id}">${options.map(([v, l]) => `<button type="button" data-v="${esc(v)}" aria-pressed="${String(v) === String(value)}">${esc(l)}</button>`).join('')}</div>`
   const onSeg = (root, id, fn) => {
     for (const b of $$(`#${id} button`, root))
       b.onclick = () => {
@@ -130,21 +130,24 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       if (saved) Object.assign(d, saved.display)
     }
     const einfach = d.simple_view
-    const ruht = 'Gilt wieder, wenn die Einfache Ansicht aus ist.'
     const ohne = (snap.ok && snap.body.without_cover) || 0
     main.innerHTML =
       card(
         '',
         sw('vw-simple', 'Einfache Ansicht', 'Für Kinder, die noch nicht lesen (3–7 Jahre): große Bilder und Knöpfe, kaum Text.', einfach) +
+          (einfach ? '<p class="help">Cover im Bogen und Scrollleiste sind solange ausgeblendet.</p>' : '') +
           (einfach && ohne
             ? `<div id="vw-ohne">${note(`${ohne === 1 ? '1 Eintrag hat' : `${ohne} Einträge haben`} kein eigenes Cover. Mit Bild findet dein Kind ${ohne === 1 ? 'ihn' : 'sie'} leichter.`)}<div class="btns"><button class="btn" data-go="bibliothek">Zur Bibliothek</button></div></div>`
             : ''),
       ) +
-      card(
-        'Startseite',
-        sw('vw-stage', 'Cover im Bogen (Bühne)', einfach ? ruht : 'Ein großes Cover in der Mitte. Aus: drei gleich große nebeneinander.', d.stage, einfach) +
-          `<div class="field"><label>Scrollleiste unter den Covern</label>${seg('vw-bar', [['standard', 'Standard'], ['full', 'Breit'], ['hide', 'Keine']], d.scrollbar, einfach)}<small>${einfach ? ruht : 'Breit: über die ganze Seite und dicker, leichter zu treffen.'}</small></div>`,
-      ) +
+      // (beides wirkt in der Einfachen Ansicht nicht)
+      (einfach
+        ? ''
+        : card(
+            'Startseite',
+            sw('vw-stage', 'Cover im Bogen (Bühne)', 'Ein großes Cover in der Mitte. Aus: drei gleich große nebeneinander.', d.stage) +
+              `<div class="field"><label>Scrollleiste unter den Covern</label>${seg('vw-bar', [['standard', 'Standard'], ['full', 'Breit'], ['hide', 'Keine']], d.scrollbar)}<small>Breit: über die ganze Seite und dicker, leichter zu treffen.</small></div>`,
+          )) +
       card(
         'Einfarbige Farben',
         `<p class="help">Gilt für Farben ohne Bild (Blau, Schokolade, Mint …), nicht für die mit Bild.</p>
@@ -153,19 +156,22 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       ) +
       card('', `<div class="btns"><button class="btn" data-go="aussehen">${icon('pal', 18)}Farben wählen</button><button class="btn" data-go="sprachausgabe">${icon('vol', 18)}Namen vorlesen</button></div>`)
     links(main)
-    for (const [id, key] of [['vw-stage', 'stage'], ['vw-band', 'header_band'], ['vw-panel', 'player_panel']]) $(`#${id}`, main).onchange = (e) => save({ [key]: e.target.checked })
-    onSeg(main, 'vw-bar', (v) => save({ scrollbar: v }))
+    for (const [id, key] of [...(einfach ? [] : [['vw-stage', 'stage']]), ['vw-band', 'header_band'], ['vw-panel', 'player_panel']]) $(`#${id}`, main).onchange = (e) => save({ [key]: e.target.checked })
+    if (!einfach) onSeg(main, 'vw-bar', (v) => save({ scrollbar: v }))
     const schalten = async (an) => {
       await save({ simple_view: an })
       if (currentId() === 'ansicht') await pageView(main)
     }
     $('#vw-simple', main).onchange = (e) => {
       const an = e.target.checked
-      const s = st.search || {}
-      if (!an || !(s.display || s.sort_start || s.playlist_sort)) return schalten(an)
+      if (!an) return schalten(false)
       // (erst nach „Einschalten“ gilt es; Abbrechen ändert nichts)
       e.target.checked = false
-      confirmSheet('Einfache Ansicht einschalten?', 'Zum Suchen und Sortieren muss man lesen können. Solange die Einfache Ansicht an ist, blendet die Box beides aus. Deine Einstellungen bleiben gespeichert.', 'Einschalten', () => schalten(true), false)
+      confirmSheet('Einfache Ansicht einschalten?', [
+        'Auf der Box: große Bilder und Knöpfe, kaum Text. Suchen und Sortieren sind ausgeblendet.',
+        'In der Eltern-App: Einstellungen, die dann nicht wirken, sind ausgeblendet.',
+        'Alles bleibt gespeichert und kommt beim Ausschalten zurück.',
+      ], 'Einschalten', () => schalten(true), false)
     }
   }
 

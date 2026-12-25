@@ -236,7 +236,7 @@ input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius
 .btn.accent { background: var(--mp-accent); border-color: var(--mp-accent); color: var(--mp-on-accent); }
 .btn.danger { background: var(--mp-danger-soft); border-color: transparent; color: var(--mp-danger); }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
-.seg button:disabled { opacity: .5; cursor: not-allowed; }
+#vw-ohne { display: contents; }
 .btn.block { width: 100%; }
 
 /* navigation rows */

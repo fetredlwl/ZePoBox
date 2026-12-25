@@ -210,19 +210,25 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
   async function pageSearch(main) {
     const [d, st] = await Promise.all([load(), api('/api/settings')])
     const s = d.settings
-    // Einfache Ansicht: Suche und Sortieren ruhen. Die Schalter zeigen weiter, was danach wieder gilt
+    // Einfache Ansicht: Suche und Sortieren ruhen, zu sehen ist nur, was auch dann wirkt
     const einfach = st.ok && st.body.display.simple_view
     const again = () => pageSearch(main)
     const lists = s.playlists && s.playlist_create
-    const sw = (key, label, help, off = false) => `<div class="row"><span class="lbl"><b>${esc(label)}</b><small>${help}</small></span><label class="switch"><input type="checkbox" data-s="${key}" ${s[key] ? 'checked' : ''} ${off || einfach ? 'disabled' : ''} aria-label="${esc(label)}"><span></span></label></div>`
+    const sw = (key, label, help, off = false) => `<div class="row"><span class="lbl"><b>${esc(label)}</b><small>${help}</small></span><label class="switch"><input type="checkbox" data-s="${key}" ${s[key] ? 'checked' : ''} ${off ? 'disabled' : ''} aria-label="${esc(label)}"><span></span></label></div>`
     const spotifyOff = !s.display
-    main.innerHTML =
-      (einfach ? card('', `${note('Die Einfache Ansicht ist an. Dein Kind sieht gerade keine Suche.', true)}<div class="btns"><button class="btn" data-go="ansicht">Einfache Ansicht</button></div>`) : '') +
+    // (blendet in der Bibliothek der Eltern-App einen Knopf ein)
+    const pool = sw('pool', '„Nur in der Suche“ in der App', 'Du kannst Einträge freigeben, die das Kind sich selbst holt.') +
+      `<div class="btns"><button class="btn" data-go="wuensche">Wünsche</button><button class="btn" data-go="freigaben">Freigaben</button></div>`
+    const ruhig = () =>
+      card('', `${note('Die Einfache Ansicht ist an. Dein Kind sieht gerade keine Suche.', true)}<div class="btns"><button class="btn" data-go="ansicht">Einfache Ansicht</button></div>`) +
+      card('Freigeben', pool) +
+      // (damit sucht auch die Eltern-App selbst)
+      (d.keys ? '' : card('Spotify', `${note('Damit du in der Eltern-App bei Spotify suchen kannst, fehlt noch die Spotify-Suche.', true)}<div class="btns"><button class="btn primary" data-go="spotify">Spotify-Suche einrichten</button></div>`))
+    main.innerHTML = einfach ? ruhig() :
       card(
         'Suche',
         sw('display', 'Suche auf dem Display', 'Eine Lupe auf der Startseite. Das Kind findet, was schon auf der Box ist.') +
-          sw('pool', '„Nur in der Suche“ in der App', 'Du kannst Einträge freigeben, die das Kind sich selbst holt.') +
-          `<div class="btns"><button class="btn" data-go="wuensche">Wünsche</button><button class="btn" data-go="freigaben">Freigaben</button></div>`,
+          pool,
       ) +
       card(
         'Spotify',
@@ -233,7 +239,7 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
           sw('playlist_create', 'Kind darf Playlists anlegen', 'Neue Playlists landen privat im Spotify-Konto der Box.', spotifyOff || !s.playlists) +
           (lists
             ? sw('playlist_delete', 'Kind darf eigene Playlists löschen', 'Nur, was es am Display selbst angelegt hat. Aus: nur von der Startseite nehmen.', spotifyOff) +
-              `<div class="field"><label for="s-day">Neue Playlists pro Tag</label><select class="input" id="s-day" ${einfach ? 'disabled' : ''}>${Array.from({ length: 20 }, (_, i) => `<option ${i + 1 === s.playlists_per_day ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></div>`
+              `<div class="field"><label for="s-day">Neue Playlists pro Tag</label><select class="input" id="s-day">${Array.from({ length: 20 }, (_, i) => `<option ${i + 1 === s.playlists_per_day ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></div>`
             : '') +
           sw('playlist_sort', 'Kind darf eigene Playlists sortieren', 'Im Player in der Titelliste: Lied lange drücken und ziehen. Gilt auch bei Spotify.') +
           (d.keys && (d.missing || ((s.tracks || s.playlists || s.playlist_sort) && !d.konto))

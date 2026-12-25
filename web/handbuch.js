@@ -165,7 +165,8 @@ export const KAPITEL = [
         '<b>Tageslimit erreicht</b>: Tippt dein Kind auf die Figur, liest die Box den Text vor.',
         '<b>Ohne Cover</b>: Die Box malt ein einfaches Bild, für jeden Eintrag immer dasselbe.',
       ) +
-      p('Suche, Sortieren, Titelliste und Spulen sind dann ausgeblendet. Alle deine Einstellungen bleiben gespeichert und gelten wieder, sobald du die Einfache Ansicht ausschaltest.'),
+      p('Suche, Sortieren, Titelliste und Spulen sind dann auf der Box ausgeblendet. In der Eltern-App fehlen solange die Einstellungen, die nicht wirken: die Schalter für Suche, Wünsche und Sortieren, „Cover im Bogen“ und die Scrollleiste. Offene Wünsche kannst du weiter freigeben.') +
+      p('Alles bleibt gespeichert und kommt zurück, sobald du die Einfache Ansicht ausschaltest.'),
   ],
   [
     'aussehen',

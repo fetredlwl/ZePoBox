@@ -374,7 +374,7 @@ function closeSheet() {
 }
 document.addEventListener('keydown', (e) => e.key === 'Escape' && closeSheet())
 function confirmSheet(title, text, yes, onYes, danger = true) {
-  openSheet(`<h2>${esc(title)}</h2><p class="help tight">${esc(text)}</p>
+  openSheet(`<h2>${esc(title)}</h2>${[text].flat().map((t) => `<p class="help tight">${esc(t)}</p>`).join('')}
     <div class="btns"><button class="btn ${danger ? 'danger' : 'primary'}" id="c-yes">${esc(yes)}</button><button class="btn" id="c-no">Abbrechen</button></div>`, (s, close) => {
     $('#c-no', s).onclick = close
     $('#c-yes', s).onclick = async () => {

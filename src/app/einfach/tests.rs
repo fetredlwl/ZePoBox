@@ -104,9 +104,47 @@ async fn einfache_ansicht_beim_hoeren_umschalten() {
         assert!(app.screen == Screen::Player && app.current.as_ref().is_some_and(|c| c.item == "r1"));
     }
     // eigene Zeichnung nur in der Einfachen Ansicht und nur ohne Bild
-    assert!(app.zeichnung("a1", "").is_none());
+    assert!(app.zeichnung("a1", None, "").is_none());
     schalten(app, true).await;
-    assert!(app.zeichnung("a1", "").is_some() && app.zeichnung("a1", "https://bilder.example/1.jpg").is_none());
+    assert!(app.zeichnung("a1", None, "").is_some() && app.zeichnung("a1", None, "https://bilder.example/1.jpg").is_none());
+}
+
+/// Podcast ganz ohne Bilder: Die Folgen sind zu unterscheiden, und jede sieht in der Liste, im Player und unter
+/// „Weiterhören“ gleich aus, auch nach einem Neustart
+#[tokio::test]
+async fn folgen_ohne_bild_haben_eigene_zeichnungen() {
+    let mut p = play("einfach-folgen", SearchConfig::default());
+    let app = &mut p.app;
+    let folgen: Vec<Episode> = (1..=8).map(|i| Episode { id: format!("folge-{i}"), title: format!("Folge {i}"), url: format!("https://feed.example/{i}.mp3"), duration: 1000, ..Episode::default() }).collect();
+    let mut item = app.media.item("r1").unwrap().clone();
+    (item.id, item.title, item.cover, item.source) = ("p1".into(), "Forscherfunk".into(), String::new(), Source::Podcast { feed: "https://feed.example/rss".into() });
+    app.media.items.push(item);
+    app.shows.insert("p1".into(), Some(Show { title: "Forscherfunk".into(), episodes: folgen.clone(), ..Show::default() }));
+    let bilder = |app: &mut App| {
+        app.ui.gesendet.lock().unwrap().clear();
+        app.list = Some(OpenList { artist: Artist { name: "Forscherfunk".into(), items: vec!["p1".into()], ..app.home[0].clone() }, entries: (0..8).map(|i| Entry::Episode("p1".into(), i)).collect() });
+        app.push_list(true);
+        app.ui.gesendet.lock().unwrap().iter().rev().find_map(|m| if let UiMsg::List { items, .. } = m { Some(items.iter().map(|i| i.tile.clone()).collect::<Vec<_>>()) } else { None }).expect("Liste")
+    };
+    assert!(bilder(app).iter().all(Option::is_none), "ohne Einfache Ansicht wie immer");
+    app.config.display.simple_view = true;
+    let liste = bilder(app);
+    let verschieden: std::collections::HashSet<_> = liste.iter().map(|t| t.as_ref().expect("Zeichnung").icon).collect();
+    assert!(verschieden.len() >= 4, "die Folgen sehen gleich aus: {}", verschieden.len());
+    // Folge 3 im Player und unter „Weiterhören“
+    app.play_episode("p1", folgen[2].clone(), "Forscherfunk".into(), Screen::List);
+    app.push_now();
+    let player = app.ui.gesendet.lock().unwrap().iter().rev().find_map(|m| if let UiMsg::Now(n) = m { Some(n.tile.clone()) } else { None }).expect("Player");
+    assert_eq!(player, liste[2]);
+    (app.now.status, app.now.position_ms, app.now.duration_ms) = (Status::Playing, 60_000, 1_000_000);
+    app.save_progress(true);
+    // Neustart: nur, was auf der Karte steht
+    app.state = State::load(&app.config.state_file());
+    app.build_resume_page();
+    app.push_resume();
+    let weiter = app.ui.gesendet.lock().unwrap().iter().rev().find_map(|m| if let UiMsg::Resume(i) = m { Some(i[0].tile.clone()) } else { None }).expect("Weiterhören");
+    assert_eq!(weiter, liste[2]);
+    assert_eq!(bilder(app), liste);
 }
 
 /// Sperrbild: Ein Tipp auf die Figur liest beim Tageslimit einmal in der Minute vor, in der Ruhezeit nie; ohne
