@@ -78,16 +78,33 @@ BOOT_CONFIG=/boot/firmware/config.txt
 # ------------------------------------------------------------------------------------------------
 schritt "Pakete installieren"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -q
-apt-get install -y -q --no-install-recommends \
+# Nur was fehlt: Ein Update der ZePoBox erneuert nicht nebenbei PipeWire oder mpv (die Rückkehr zur vorigen Version holte sie
+# nicht zurück). Das macht „Betriebssystem aktualisieren“. Fehlt nichts, braucht es auch keine Paketquellen.
+fehlende() { # Paket …
+	local p
+	for p in "$@"; do
+		[ "$(dpkg-query -W -f='${db:Status-Status}' "${p}" 2>/dev/null || true)" = installed ] || echo "${p}"
+	done
+}
+mapfile -t FEHLT < <(fehlende \
 	pipewire wireplumber pipewire-pulse pipewire-alsa libspa-0.2-bluetooth dbus-user-session \
 	mpv libinput10 libxkbcommon0 libudev1 libssl3t64 libfontconfig1 fonts-dejavu-core avahi-daemon avahi-utils \
 	network-manager bluez rfkill \
 	gpiod polkitd ca-certificates curl tar \
-	libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri
+	libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri)
 # Firmware für WLAN-Sticks (Realtek, MediaTek, Atheros); ohne sie bleibt ein Stick stumm, obwohl der Treiber da ist
-apt-get install -y -q --no-install-recommends firmware-realtek firmware-misc-nonfree firmware-atheros 2>/dev/null \
-	|| warnung "Firmware für WLAN-Sticks nicht verfügbar (non-free-firmware fehlt in den Paketquellen?)"
+mapfile -t FIRMWARE < <(fehlende firmware-realtek firmware-misc-nonfree firmware-atheros)
+if [ "${#FEHLT[@]}" -gt 0 ]; then
+	echo "Es fehlen: ${FEHLT[*]}"
+	if ! { apt-get update -q && apt-get install -y -q --no-install-recommends "${FEHLT[@]}"; }; then
+		echo "Diese Pakete ließen sich nicht holen: ${FEHLT[*]}. Ist die Box online? Es bleibt alles, wie es ist." >&2
+		exit 1
+	fi
+fi
+if [ "${#FIRMWARE[@]}" -gt 0 ]; then
+	{ [ "${#FEHLT[@]}" -gt 0 ] || apt-get update -q; } && apt-get install -y -q --no-install-recommends "${FIRMWARE[@]}" 2>/dev/null \
+		|| warnung "Firmware für WLAN-Sticks nicht verfügbar (non-free-firmware fehlt in den Paketquellen?)"
+fi
 
 # ------------------------------------------------------------------------------------------------
 schritt "Benutzer zepobox"
@@ -273,11 +290,20 @@ if [ "${ABBILD}" = 0 ]; then
 fi
 
 # ------------------------------------------------------------------------------------------------
+# Den eigenen Block dort ersetzen, wo er steht, sonst hinten anfügen. Nie verschieben: Eine andere Reihenfolge sähe wie eine Änderung
+# aus, die Box startete neu, bevor das Update die neue Version geprüft hat, und eine kaputte bliebe drauf
+block_einsetzen() { # Datei Block
+	awk -v block="$2" '
+		function ausgeben(z) { while ((getline z < block) > 0) print z; close(block); da = 1 }
+		/^# >>> ZePoBox/ { drin = 1; if (!da) ausgeben(); next }
+		/^# <<< ZePoBox/ { drin = 0; next }
+		!drin { print }
+		END { if (!da) ausgeben() }' "$1"
+}
 schritt "Boot-Einstellungen (${BOOT_CONFIG})"
 [ -f "${BOOT_CONFIG}.vor-zepobox" ] || cp -p "${BOOT_CONFIG}" "${BOOT_CONFIG}.vor-zepobox"
-NEU=$(mktemp)
-# Den eigenen Block neu schreiben (der alte fliegt raus)
-sed '/^# >>> ZePoBox/,/^# <<< ZePoBox/d' "${BOOT_CONFIG}" > "${NEU}"
+NEU=$(mktemp) BLOCK=$(mktemp)
+cp "${BOOT_CONFIG}" "${NEU}"
 if [ "${MUPIHAT}" = 1 ]; then
 	# Nur der Verstärker des MupiHAT als Tonausgabe: Ton über HDMI und den Klinkenstecker aus
 	sed -i -E 's/^[[:space:]]*dtoverlay=vc4-kms-v3d[[:space:]]*$/dtoverlay=vc4-kms-v3d,noaudio/' "${NEU}"
@@ -289,7 +315,9 @@ if [ "${DISPLAY_MODEL}" = ws-43 ]; then
 	# und das Bild verwischt (die MuPiBox hat diese Zeile nicht)
 	sed -i -E 's/^[[:space:]]*display_auto_detect=1[[:space:]]*$/display_auto_detect=0/' "${NEU}"
 fi
-grep -qE '^[[:space:]]*dtoverlay=vc4-kms-v3d' "${NEU}" || KMS_FEHLT=1
+# (ohne den eigenen Block: Was darin steht, zählt nicht als schon vorhanden)
+OHNE=$(sed '/^# >>> ZePoBox/,/^# <<< ZePoBox/d' "${NEU}")
+grep -qE '^[[:space:]]*dtoverlay=vc4-kms-v3d' <<< "${OHNE}" || KMS_FEHLT=1
 {
 	echo "# >>> ZePoBox (install.sh schreibt diesen Block neu)"
 	echo "[all]"
@@ -308,10 +336,11 @@ grep -qE '^[[:space:]]*dtoverlay=vc4-kms-v3d' "${NEU}" || KMS_FEHLT=1
 		echo "dtparam=i2c_arm_baudrate=50000"
 		echo "dtoverlay=max98357a,sdmode-pin=16"
 		echo "dtoverlay=i2s-mmap"
-		grep -qE '^[[:space:]]*dtoverlay=.*gpio-(poweroff|shutdown)' "${NEU}" || echo "dtoverlay=gpio-poweroff,gpiopin=4,active_low=1"
+		grep -qE '^[[:space:]]*dtoverlay=.*gpio-(poweroff|shutdown)' <<< "${OHNE}" || echo "dtoverlay=gpio-poweroff,gpiopin=4,active_low=1"
 	fi
 	echo "# <<< ZePoBox"
-} >> "${NEU}"
+} > "${BLOCK}"
+block_einsetzen "${NEU}" "${BLOCK}" > "${BLOCK}.ganz" && mv "${BLOCK}.ganz" "${NEU}"
 if ! cmp -s "${NEU}" "${BOOT_CONFIG}"; then
 	cp "${NEU}" "${BOOT_CONFIG}"
 	NEUSTART=1
@@ -319,7 +348,7 @@ if ! cmp -s "${NEU}" "${BOOT_CONFIG}"; then
 else
 	echo "unverändert"
 fi
-rm -f "${NEU}"
+rm -f "${NEU}" "${BLOCK}"
 # Adresse der Box im Heimnetz (Eltern-App › Über die Box)
 if [ -f "${ARBEIT}/inhalt/adresse.sh" ]; then
 	install -m 0755 "${ARBEIT}/inhalt/adresse.sh" /opt/zepobox/adresse.sh

@@ -192,6 +192,8 @@ fertig_mit_update() { # Kennung im Paket
 	[ -n "$(wort update-ergebnis)" ] || [ "$(wort VERSION)" = "$1" ]
 }
 update_protokoll() { drin journalctl -u zepobox-update --no-pager -o cat | tail -n 40 | cut -c1-200; }
+# Nur das letzte Update, ganz
+dieses_update() { drin journalctl "_SYSTEMD_INVOCATION_ID=$(drin systemctl show -p InvocationID --value zepobox-update.service)" --no-pager -o cat; }
 # Wie in der Eltern-App: Version wählen, warten, bis der Dienst fertig ist (und die Box vielleicht neu gestartet hat)
 aktualisieren() { # Paket Name
 	github_hier "$1"
@@ -592,13 +594,29 @@ case "${1:-}" in
 		hinweis "Schutz der Kinder" < "${ARBEIT}/schutz.txt"
 		;;
 	pakete)
-		sage "Paketquellen weg, nichts fehlt: Das Update gelingt, die Programme des Systems bleiben"
 		vor=$(paketstand)
 		echo "${vor}" | hinweis "Programme des Systems (Debian; auf der Box: Raspberry Pi OS)"
+		sage "Es fehlt nur die Firmware für WLAN-Sticks, Quellen weg: eine Warnung, das Update gelingt"
+		# (Debian hat sie in den üblichen Quellen nicht, sie fehlt hier also von selbst)
 		quellen weg
+		umbenannt "$2" abcdef1 "${ARBEIT}/anders.tar.gz"
+		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.7
+		[ "$(wort update-ergebnis)" = ok ] || schlecht "Ohne Firmware für WLAN-Sticks gelingt das Update nicht: $(wort update-ergebnis)"
+		dieses_update | grep -q 'Firmware für WLAN-Sticks nicht verfügbar' || schlecht "Die Warnung zur Firmware fehlt"
+		[ "$(paketstand)" = "${vor}" ] || schlecht "Das Update hat Programme des Systems verändert"
+
+		sage "Nichts fehlt, Quellen weg: Das Update gelingt, die Programme des Systems bleiben"
+		for p in firmware-realtek firmware-misc-nonfree firmware-atheros; do
+			# (leere Pakete mit diesen Namen)
+			mkdir -p "${WURZEL}/root/leer/DEBIAN"
+			printf 'Package: %s\nVersion: 1\nArchitecture: all\nMaintainer: Testbox <test@example.org>\nDescription: leer\n' "${p}" > "${WURZEL}/root/leer/DEBIAN/control"
+			drin dpkg-deb --build /root/leer /root/leer.deb > /dev/null
+			drin dpkg --install /root/leer.deb > /dev/null
+		done
 		umbenannt "$2" abcdef2 "${ARBEIT}/anders.tar.gz"
 		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.6
 		[ "$(wort update-ergebnis)" = ok ] || { update_protokoll | hinweis "Protokoll des Updates"; schlecht "Ohne Paketquellen gelingt das Update nicht: $(wort update-ergebnis)"; }
+		! dieses_update | grep -q 'Firmware für WLAN-Sticks\|Es fehlen' || schlecht "Es fehlt nichts, trotzdem sucht das Update nach Paketen"
 		[ "$(paketstand)" = "${vor}" ] || schlecht "Das Update hat Programme des Systems verändert"
 
 		sage "Paketquellen da, eine neuere Fassung liegt bereit: Das Update lässt sie liegen"
@@ -617,7 +635,7 @@ case "${1:-}" in
 		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.4
 		[ "$(wort update-ergebnis)" = einspielen ] || schlecht "Fehlendes Paket: Ergebnis „$(wort update-ergebnis)“ statt „einspielen“"
 		[ "$(wort VERSION)" = abcdef3 ] || schlecht "Fehlendes Paket: Es läuft $(wort VERSION) statt der vorigen Version"
-		update_protokoll | grep -q 'Diese Pakete ließen sich nicht holen: rfkill' || schlecht "Das Protokoll nennt das fehlende Paket nicht"
+		dieses_update | grep -q 'Diese Pakete ließen sich nicht holen: rfkill' || schlecht "Das Protokoll nennt das fehlende Paket nicht"
 		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Danach antwortet die Eltern-App nicht"
 
 		sage "Quellen wieder da: Das Fehlende kommt, das Update gelingt"
@@ -625,6 +643,7 @@ case "${1:-}" in
 		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.4
 		[ "$(wort update-ergebnis)" = ok ] || schlecht "Mit Paketquellen gelingt das Update nicht: $(wort update-ergebnis)"
 		drin dpkg-query -W -f='${Version}' rfkill | grep -q . || schlecht "Das fehlende Paket ist nicht gekommen"
+		[ "$(paketstand)" = "${vor}" ] || schlecht "Das Update hat Programme des Systems verändert"
 		;;
 	gegenprobe)
 		# Ein Programm, das gleich wieder endet: Die Prüfung muss es merken

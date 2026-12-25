@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pruefung: [dauer, sender, kaltstart, schutz]
+        pruefung: [erstes, pakete]
         lauf: [1, 2, 3, 4, 5]
     timeout-minutes: 45
     steps:
@@ -29,12 +29,20 @@ jobs:
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download"
           curl -fL --retry 3 -o bisher.tar.gz "${url}/$(cat tests/testbox/version-der-boxen.txt)/zepobox-aarch64.tar.gz"
           curl -fL --retry 3 -o neu.tar.gz "${url}/dev/zepobox-aarch64.tar.gz"
+      # (das Programm ist das veröffentlichte, nur install.sh kommt von diesem Zweig)
+      - name: install.sh dieses Zweigs einsetzen
+        run: |
+          mkdir p && tar -xzf neu.tar.gz -C p
+          cp packaging/install.sh p/install.sh
+          tar -czf neu.tar.gz -C p .
       - name: Einrichten, installieren, aktualisieren
         run: |
           sudo bash tests/testbox/testbox.sh einrichten
           sudo bash tests/testbox/testbox.sh pruefen bisher.tar.gz
+          if [ "${{ matrix.pruefung }}" = erstes ]; then sudo bash tests/testbox/testbox.sh erstes neu.tar.gz; fi
           sudo bash tests/testbox/testbox.sh update neu.tar.gz
       - name: ${{ matrix.pruefung }}
+        if: matrix.pruefung != 'erstes'
         run: sudo bash tests/testbox/testbox.sh ${{ matrix.pruefung }} neu.tar.gz
       - name: Protokoll der Testbox
         if: failure()
