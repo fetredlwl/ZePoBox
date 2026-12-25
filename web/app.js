@@ -1660,7 +1660,7 @@ const SP_SCHRITTE = [
     bild: () =>
       `<svg class="skizze" viewBox="0 0 320 130" role="img" aria-label="Skizze: Die Box bekommt zwei Codes von der Spotify-Seite"><rect x="16" y="26" width="96" height="78" rx="14" class="fenster"/><circle cx="64" cy="65" r="22" class="hier"/><path d="M58 54v22l18-11z" class="voll"/><path d="M204 65H132m12-10-12 10 12 10" class="pfeil"/><rect x="208" y="14" width="96" height="102" rx="12" class="fenster"/>${skText(256, 40, 'Client ID', 'mitte')}${skFeld(220, 47, 72, 14)}${skText(256, 80, 'Client Secret', 'mitte klein')}${skFeld(220, 87, 72, 14)}</svg>`,
     text: () =>
-      '<p class="help">Das <b>Spotify-Konto der Box</b> und einige Minuten Zeit. Du legst bei Spotify einmal eine kostenlose „App“ an und kopierst zwei Codes hierher: Client ID und Client Secret.</p>',
+      '<p class="help">Das <b>Spotify-Konto der Box</b> (mit Premium) und einige Minuten Zeit. Du legst bei Spotify einmal eine kostenlose „App“ an und kopierst zwei Codes hierher: Client ID und Client Secret.</p>',
     weiter: 'Los geht’s',
   },
   {
@@ -1675,23 +1675,23 @@ const SP_SCHRITTE = [
     bild: () =>
       skizze('Skizze: drei Felder ausfüllen, nach der Adresse auf „Add“ tippen', `${skText(20, 44, 'App name')}${skFeld(20, 50, 280)}${skText(20, 90, 'App description')}${skFeld(20, 96, 280)}${skText(20, 138, 'Redirect URIs')}${skFeld(20, 145, 190, 28)}${skHier(222, 145, 72, 'Add')}`),
     text: (redirect) =>
-      `<p class="help">Im Formular „Create app“ diese drei Felder ausfüllen. Antippen kopiert den Text:</p>
+      `<p class="help">Im Formular „Create app“ diese drei Felder ausfüllen, „Website“ bleibt leer. Antippen kopiert den Text:</p>
       <div class="sp-copy">${spApp(redirect).map(([label, text]) => `<div><small>${esc(label)}</small><button type="button" class="btn" data-copy="${esc(text)}">${icon('copy', 16)}<span class="mono">${esc(text)}</span></button></div>`).join('')}</div>
-      <p class="help">Nach der Adresse bei „Redirect URIs“ auf <b>„Add“</b> tippen. Über sie kommst du später zur Box zurück, wenn die Box Playlists automatisch von Spotify holen soll.</p>`,
+      <p class="help">Nach der Adresse bei „Redirect URIs“ auf <b>„Add“</b> tippen, wenn dort ein solcher Knopf ist. Über sie kommst du später zur Box zurück, wenn die Box Playlists automatisch von Spotify holen soll.</p>`,
   },
   {
     titel: '„Web API“ ankreuzen und speichern',
     bild: () =>
       skizze('Skizze: „Web API“ ankreuzen, den Bedingungen zustimmen, „Save“ tippen', `${skHaken(20, 46)}${skText(48, 60, 'Web API', 'fett')}<rect x="20" y="76" width="18" height="18" rx="4" class="feld"/><path d="M48 85H170" class="grau"/>${skHaken(20, 106)}<path d="M48 111H290M48 121H220" class="grau"/>${skHier(20, 146, 90, 'Save')}`),
     text: () =>
-      '<p class="help">Bei der Frage nach der Schnittstelle („Which API/SDKs…“) <b>„Web API“</b> ankreuzen. Darunter den Bedingungen zustimmen und <b>„Save“</b> tippen.</p>',
+      '<p class="help">Fragt Spotify nach der Schnittstelle („Which API/SDKs…“), <b>„Web API“</b> ankreuzen. Fragt es nicht, ist das auch richtig. Darunter den Bedingungen zustimmen und <b>„Save“</b> tippen.</p>',
   },
   {
     titel: 'Zwei Codes einfügen',
     bild: () =>
       skizze('Skizze: Client ID kopieren, dann „View client secret“ antippen', `${skText(20, 48, 'Client ID')}${skFeld(20, 55, 220, 24)}${skText(30, 71, '0a1b2c3d…')}<rect x="252" y="55" width="24" height="24" rx="6" class="hier"/><path d="M259 62h7v7h-7zM263 66h7v7h-7z" class="haken"/>${skText(20, 108, 'Client Secret')}${skHier(20, 118, 176, 'View client secret')}`),
     text: () =>
-      `<p class="help">Auf der Seite der neuen App steht die <b>Client ID</b>: kopieren und hier einfügen. Dann „View client secret“ antippen und das <b>Client Secret</b> genauso.</p>
+      `<p class="help">Auf der Seite der neuen App steht die <b>Client ID</b> (wenn nicht: „Settings“ antippen): kopieren und hier einfügen. Dann „View client secret“ antippen und das <b>Client Secret</b> genauso.</p>
       <div class="field"><label for="sp-id">Client ID (Kennung der App)</label><input class="input mono" id="sp-id" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="32 Zeichen" aria-describedby="sp-id-msg"><small class="feld-fehler" id="sp-id-msg" role="alert"></small></div>
       <div class="field"><label for="sp-secret">Client Secret</label><input class="input mono" id="sp-secret" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="32 Zeichen" aria-describedby="sp-secret-msg"><small class="feld-fehler" id="sp-secret-msg" role="alert"></small></div>`,
   },
@@ -1893,7 +1893,7 @@ function spotifySyncHtml(sp) {
       `<p class="help">Playlists in deinem Spotify-Konto, deren Name mit <b>„${esc(s.prefix)}“</b> beginnt (z. B. „${esc(s.prefix)} Hörspiele“), landen von selbst auf der Box – jedes Album darin als eigener Eintrag. Neue Alben in der Playlist kommen dazu, entfernte gehen. Dafür verbindest du das Spotify-Konto einmal mit der Box.</p>
       ${sp.redirectChanged ? note('Die Adresse der Box hat sich geändert. Bitte die neue Adresse aus Schritt 1 bei Spotify eintragen.', true) : ''}
       <ol class="help steps">
-        <li>Auf der Spotify-Seite deine App öffnen (z. B. „ZePoBox Suche“), „Settings“ › „Edit“. Bei „Redirect URIs“ diese Adresse eintragen, „Add“ und ganz unten „Save“ tippen. Steht sie schon dort: weiter mit Schritt 2.
+        <li>Auf der Spotify-Seite deine App öffnen (z. B. „ZePoBox Suche“), dann „Settings“ (falls vorhanden) und „Edit“ antippen. Bei „Redirect URIs“ diese Adresse eintragen, „Add“ (falls vorhanden) und ganz unten „Save“ tippen. Steht sie schon dort: weiter mit Schritt 2.
           <div class="sp-copy"><div><button class="btn" data-copy="${esc(sp.redirect)}">${icon('copy', 16)}<span class="mono">${esc(sp.redirect)}</span></button></div></div>
           <div class="btns"><a class="btn" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a></div></li>
         <li>„Mit Spotify verbinden“ antippen, mit dem Konto anmelden, dessen Playlists auf die Box sollen, und „Zustimmen“ tippen. Danach kommst du von selbst hierher zurück.

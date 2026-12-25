@@ -36,8 +36,8 @@ Hörspiel und zeigt danach, wie ihr die Box im Alltag nutzt. Vorwissen brauchst 
 - **Eine microSD-Karte** mit mindestens 8 GB. Alles, was darauf ist, wird gelöscht.
 - **Einen PC oder Mac** mit SD-Kartenleser.
 - **Ein Handy** im selben WLAN wie die Box (nicht im Gast-WLAN) und dein WLAN-Passwort.
-- **Ein Spotify-Konto mit Premium**, wenn die Box Spotify spielen soll. Ohne geht es auch: Podcasts, die ARD Audiothek
-  und Radio brauchen kein Konto.
+- **Ein Spotify-Konto mit Premium**, wenn die Box Spotify spielen soll. Ohne geht es auch: Podcasts, ARD Sounds
+  (früher ARD Audiothek) und Radio brauchen kein Konto.
 
 Plane etwa eine Dreiviertelstunde ein. Das meiste davon ist Warten, während etwas lädt.
 
@@ -56,9 +56,9 @@ Plane etwa eine Dreiviertelstunde ein. Das meiste davon ist Warten, während etw
 2. Installiere den [Raspberry Pi Imager](https://www.raspberrypi.com/software/) und öffne ihn.
 3. Wähle nacheinander:
    - **Gerät:** Raspberry Pi 3
-   - **Betriebssystem:** ganz unten „Eigenes Image verwenden“, dann die heruntergeladene Datei
+   - **Betriebssystem:** ganz unten „Eigenes Image“, dann die heruntergeladene Datei
    - **Speicher:** deine SD-Karte
-4. Fragt der Imager nach Anpassungen wie Benutzer oder WLAN, **überspringe** sie. Danach fragt dich die Box selbst.
+4. Fragt der Imager nach Anpassungen wie Benutzer oder WLAN, **überspringe** sie („Anpassung überspringen“). Danach fragt dich die Box selbst.
 5. Lass die Karte schreiben und nimm sie heraus, wenn der Imager fertig ist.
 
 ## 3. Die Box zum ersten Mal einschalten
@@ -101,19 +101,24 @@ tippe auf „Eltern-App“ und scanne den Code. Auf einem angemeldeten Gerät ge
 
 *Ohne Spotify Premium überspringst du diesen Schritt.*
 
-Spotify gibt jeder Box einen eigenen Schlüssel. Den holst du einmal ab:
+Damit die Box Spotify spielen darf, braucht sie einen Schlüssel. Er gehört zu dem Spotify-Konto, mit dem du ihn abholst,
+und ist nur für dich: Gib ihn nicht weiter.
 
 1. Tippe in der Eltern-App auf **„Spotify verbinden“**.
 2. Öffne von dort die Spotify-Seite und melde dich mit dem Konto an, das **die Box** benutzen soll.
-3. Tippe auf „Generate API key“, kopiere den Schlüssel und füge ihn in der Eltern-App ein.
+3. Stimme den Bedingungen zu, falls Spotify danach fragt. Tippe auf „Generate API key“, kopiere den Schlüssel und füge ihn in der Eltern-App ein.
 4. Öffne die Spotify-App auf dem Handy, tippe auf das Geräte-Symbol, wähle den Namen deiner Box und spiele kurz etwas ab.
 
 Sobald die Box Musik bekommt, wird die Seite in der Eltern-App grün. Geschafft!
 
-**Willst du in der Eltern-App auch auf Spotify suchen?** Das ist ein zweiter, einmaliger Schritt von etwa 3 Minuten. Er
-kostet nichts, und du brauchst ihn auch für Künstler-Abos und für Playlists, die von selbst auf die Box kommen. Du
-findest ihn unter **Einstellungen › Spotify** bei „Suchen“, mit allen Texten zum Kopieren. Bis dahin kannst du
-Alben mit einem Link hinzufügen.
+**Willst du in der Eltern-App auch auf Spotify suchen?** Das ist ein zweiter, einmaliger Schritt von einigen
+Minuten. Du brauchst ihn auch für Künstler-Abos und für Playlists, die von selbst auf die Box kommen. Unter
+**Einstellungen › Spotify** führt dich die Eltern-App bei „Suchen“ in fünf Schritten hindurch, mit Skizzen und allen
+Texten zum Kopieren. Du legst dabei bei Spotify eine eigene kleine „App“ an, wieder mit dem Konto **der Box**. Das kostet
+nichts extra, das Konto braucht aber auch hierfür Premium. Bis dahin kannst du Alben mit einem Link hinzufügen.
+
+Die Spotify-Seiten sind auf Englisch und ändern sich ab und zu. Sieht dort etwas anders aus als beschrieben, zählt die
+Seite von Spotify.
 
 ## 6. Die ersten Hörspiele hinzufügen
 
@@ -228,6 +233,9 @@ Die Box lässt sich als Player in Home Assistant einbinden: Wiedergabe, Lautstä
 
 # Von der MuPiBox zur ZePoBox und zurück
 
+> Gemeint ist hier die klassische MuPiBox. Es gibt inzwischen auch **MuPiBox NG**, eine Neuentwicklung. Der Kartentausch
+> geht mit ihr genauso, das Mitnehmen von Hörspielen und Einstellungen ist mit NG aber nicht erprobt.
+
 **Die ZePoBox bekommt immer ihre eigene SD-Karte.** Auf der Karte deiner MuPiBox ändert sich dadurch nichts. Du musst dich
 also nicht entscheiden, sondern kannst beide in Ruhe vergleichen.
 
@@ -279,7 +287,7 @@ Auf der ZePoBox öffnest du **Bibliothek › Ideen und Anleitung** und wählst d
 | Was du siehst | Was hilft |
 |---|---|
 | Das Display bleibt länger als 5 Minuten schwarz | Strom abziehen, kurz warten, wieder einstecken. Bleibt es dunkel, schreibe die Karte neu und prüfe, ob deine Bauteile [passen](#1-alles-bereitlegen). |
-| Der Imager bietet „Eigenes Image verwenden“ nicht an | Den Imager auf die neueste Version bringen. |
+| Der Imager bietet „Eigenes Image“ nicht an | Den Imager auf die neueste Version bringen. |
 | Dein WLAN steht nicht in der Liste | Die Box näher an den Router stellen. Ein WLAN mit verstecktem Namen trägst du mit „Netz hinzufügen“ ein. |
 | WPS: „Kein Router hat sich gemeldet“ | WPS am Router einschalten. Mit reinem WPA3 geht WPS nicht, dann das WLAN antippen und das Passwort eingeben. |
 | Die Eltern-App öffnet sich nicht | Ist das Handy im selben WLAN, nicht im Gast-WLAN? Ist ein VPN an? Schalte es kurz aus. |

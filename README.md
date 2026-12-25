@@ -2,7 +2,7 @@
 
 **Eine Hörbox, die Kinder selbst bedienen und Eltern vom Handy aus einrichten.**
 
-Hörspiele und Musik von Spotify, Podcasts, die ARD Audiothek und Radio: Dein Kind sieht Cover, tippt eins an, und es
+Hörspiele und Musik von Spotify, Podcasts, ARD Sounds und Radio: Dein Kind sieht Cover, tippt eins an, und es
 geht los. Was auf der Box ist, wie laut sie wird und wann Schluss ist, bestimmst du.
 
 ![Startseite der Box: ein großes Cover in der Mitte, darunter läuft gerade ein Hörspiel](docs/bilder/start.png)
@@ -54,7 +54,8 @@ Das fertige Abbild für die SD-Karte ist genau für diese Bauteile eingerichtet.
 Dazu ein WLAN, ein Handy und für den Anfang ein PC mit Kartenleser. Es sind dieselben Teile wie in vielen
 MuPiBoxen. Hast du so eine, brauchst du nur eine zweite SD-Karte.
 
-**Spotify** ist freiwillig und braucht ein Konto mit **Premium**. Podcasts, ARD Audiothek und Radio gehen ohne Konto.
+**Spotify** ist freiwillig und braucht ein Konto mit **Premium**. Podcasts, ARD Sounds (früher ARD Audiothek) und
+Radio gehen ohne Konto.
 
 <details>
 <summary>Geht es auch mit einem anderen Raspberry Pi oder Display?</summary>
