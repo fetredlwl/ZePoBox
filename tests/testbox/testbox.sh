@@ -119,12 +119,15 @@ neu_starten() {
 	machinectl reboot "${NAME}"
 	sleep 5
 	warten_auf 90 hochgefahren || schlecht "Die Testbox fährt nach dem Neustart nicht hoch"
+	[ -n "${vorher}" ] || schlecht "Der Zeitpunkt des Starts ist nicht zu lesen"
 	[ "${vorher}" != "$(drin cat /proc/sys/kernel/random/boot_id; drin systemctl show -p UserspaceTimestampMonotonic --value)" ] || schlecht "Die Testbox hat nicht neu gestartet"
 }
 
 # Das Programm mitten im Spielen mit einem Fehler enden lassen
-hauptprogramm() { drin systemctl show -p MainPID --value zepobox.service; }
-startzeit() { drin systemctl show -p ExecMainStartTimestampMonotonic --value zepobox.service; }
+# (nur eine Zahl gilt als Antwort: „nichts“ wäre sonst etwas anderes als vorher, also ein Neustart)
+zahl() { local z; z=$(drin systemctl show -p "$1" --value zepobox.service); [[ "${z}" =~ ^[0-9]+$ ]] && echo "${z}"; }
+hauptprogramm() { zahl MainPID; }
+startzeit() { zahl ExecMainStartTimestampMonotonic; }
 spielen() {
 	sitzung
 	hol -d '{"action":"play","id":"testradio"}' "${SEITE}/api/control" > /dev/null || schlecht "Radio startet nicht"
@@ -137,14 +140,16 @@ abstuerzen() {
 	drin kill -ABRT "${pid}"
 	warten_auf 10 beendet "${pid}" || schlecht "Das Programm (${pid}) endet nicht"
 }
-beendet() { [ "$(hauptprogramm)" != "$1" ]; }
-neu_da() { [ "$(hauptprogramm)" != 0 ] && [ "$(startzeit)" != "$1" ] && curl -sf -o /dev/null "${SEITE}/"; }
+beendet() { local p; p=$(hauptprogramm) && [ "${p}" != "$1" ]; }
+neu_da() { local p s; p=$(hauptprogramm) && s=$(startzeit) && [ "${p}" != 0 ] && [ "${s}" != "$1" ] && curl -sf -o /dev/null "${SEITE}/"; }
 
 # Steht MUSTER in der Ausgabe von BEFEHL? (erst ganz lesen, dann suchen: grep -q hört beim ersten Treffer auf, der Befehl davor
 # scheitert dann am Schreiben, und mit pipefail gälte der Fund als keiner)
 steht_in() { # BEFEHL MUSTER
 	local alles
 	alles=$("$1")
+	# (in einem leeren Protokoll steht nie etwas: Das beweist nicht, dass etwas ausblieb)
+	[ -n "${alles}" ] || schlecht "Das Protokoll ist leer ($1)"
 	grep -q "$2" <<< "${alles}"
 }
 
@@ -161,7 +166,10 @@ protokoll_seit_start() { drin journalctl "_SYSTEMD_INVOCATION_ID=$(drin systemct
 # Fehler und Warnungen der Box, die hier niemand erwartet. Bekannt: keine Tasten, Port 443 gehört dem Rechner, sein Bildspeicher
 # ist tabu, und das absichtlich kaputte Update steht in der Diagnose
 unbekanntes() {
-	drin journalctl -b -u zepobox --no-pager -o cat | grep -E ' (WARN|ERROR) |panicked' | sed 's/^\[[^ ]* *//' |
+	local alles
+	alles=$(drin journalctl -b -u zepobox --no-pager -o cat)
+	grep -q 'Eltern-App auf Port' <<< "${alles}" || { echo "Das Protokoll der Box ist nicht zu lesen"; return; }
+	grep -E ' (WARN|ERROR) |panicked' <<< "${alles}" | sed 's/^\[[^ ]* *//' |
 		grep -vE 'gpiomon: |HTTPS: Port 443 geht nicht|bilder\] Bildspeicher: Permission denied|Diagnose: UpdateFehler' | sort | uniq -c | sort -rn
 }
 
@@ -182,7 +190,7 @@ gesund() {
 }
 
 # Das Update holt sein Paket wie auf der Box von „GitHub“: Hier antwortet dieser Rechner mit dem Paket, das geprüft wird
-github_hier() { # Paket [Paket der vorigen Version, Name]
+github_hier() { # Paket [Paket der vorigen Version, Name, Kennung]
 	mkdir -p "${ARBEIT}/github"
 	cp "$1" "${ARBEIT}/github/zepobox-aarch64.tar.gz"
 	[ -f "${ARBEIT}/github.pem" ] || openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=github.com -addext subjectAltName=DNS:github.com,DNS:api.github.com \
@@ -192,6 +200,8 @@ github_hier() { # Paket [Paket der vorigen Version, Name]
 	systemctl stop testbox-github.service 2> /dev/null || true
 	systemd-run --unit=testbox-github --quiet python3 "${HIER}/github.py" "${ARBEIT}/github/zepobox-aarch64.tar.gz" "${ARBEIT}/github.pem" "${ARBEIT}/github.schluessel" 9443 "${@:2}"
 }
+# Kennung eines Pakets
+kennung() { local k; k=$(tar -xzOf "$1" ./VERSION | tr -d '[:space:]'); [[ "${k}" =~ ^[0-9a-f]{7,40}$ ]] || schlecht "Im Paket $1 steht keine Kennung"; echo "${k}"; }
 wort() { cat "${WURZEL}/opt/zepobox/$1" 2> /dev/null || true; }
 # (VERSION allein reicht nicht: Während des Updates steht dort schon die neue Kennung)
 fertig_mit_update() { # Kennung im Paket
@@ -212,7 +222,9 @@ aktualisieren() { # Paket Name
 	abwarten "$1" "$2"
 }
 abwarten() { # Paket Name
-	warten_auf 420 fertig_mit_update "$(tar -xzOf "$1" ./VERSION)" || {
+	local soll
+	soll=$(kennung "$1") || { echo "${soll}"; exit 1; }
+	warten_auf 420 fertig_mit_update "${soll}" || {
 		{ drin systemctl list-jobs --no-pager; drin systemctl status zepobox-update --no-pager -n 0; update_protokoll; } | hinweis "Protokoll des Updates" || true
 		schlecht "Das Update wird nicht fertig (Ergebnis: $(wort update-ergebnis), Kennung: $(wort VERSION))"
 	}
@@ -225,8 +237,8 @@ abwarten() { # Paket Name
 	fi
 	echo "Update auf $2: $(wort update-ergebnis), Kennung $(wort VERSION)" | tee -a "${ARBEIT}/gemessen.txt"
 }
-behalten() { # wann
-	python3 "${HIER}/daten.py" vergleichen "${ARBEIT}/vorher" "${WURZEL}/var/lib/zepobox" > "${ARBEIT}/vergleich.txt" || { cat "${ARBEIT}/vergleich.txt"; schlecht "$1: Daten verloren – $(tr '\n' ' ' < "${ARBEIT}/vergleich.txt")"; }
+behalten() { # wann [geaendert]
+	python3 "${HIER}/daten.py" vergleichen "${ARBEIT}/vorher" "${WURZEL}/var/lib/zepobox" "${@:2}" > "${ARBEIT}/vergleich.txt" || { cat "${ARBEIT}/vergleich.txt"; schlecht "$1: Daten verloren – $(tr '\n' ' ' < "${ARBEIT}/vergleich.txt")"; }
 	echo "$1: $(cat "${ARBEIT}/vergleich.txt")" | tee -a "${ARBEIT}/gemessen.txt"
 }
 
@@ -319,6 +331,29 @@ umbenannt() { # Paket Kennung Ziel
 	tar -czf "$3" -C "${ARBEIT}/anders" .
 }
 
+folge_spielen() {
+	sitzung
+	hol "${SEITE}/api/episodes?id=testpodcast" > /dev/null || schlecht "Die Folgen des Podcasts fehlen"
+	hol -o /dev/null -d '{"id":"testpodcast","episode":"testfolge","action":"play"}' "${SEITE}/api/episodes" || schlecht "Die Folge startet nicht"
+	warten_auf 40 zustand playing || schlecht "Die Folge spielt nicht: $(hol "${SEITE}/api/state")"
+}
+# Die Familie benutzt die Box: ein neues Radio, andere Grenzen, eine angefangene Folge (muss zu daten.py „geaendert“ passen)
+neues_eintragen() {
+	sitzung
+	hol "${SEITE}/api/media" | python3 -c 'import json, sys; m = json.load(sys.stdin); n = json.loads(json.dumps(m["items"][0])); n.update(id="neuradio", title="Neues Radio"); m["items"].append(n); json.dump(m, sys.stdout)' > "${ARBEIT}/bibliothek.json"
+	hol -o /dev/null -X PUT -d "@${ARBEIT}/bibliothek.json" "${SEITE}/api/media" || schlecht "Das neue Radio lässt sich nicht eintragen"
+	hol -o /dev/null -X PUT -d '{"volume_max":57}' "${SEITE}/api/settings" || schlecht "Die Grenze lässt sich nicht einstellen"
+	hol -o /dev/null -X PUT -d '{"limit":{"enabled":true,"minutes":[210,240,240,240,240,300,300]}}' "${SEITE}/api/playtime" || schlecht "Das Limit lässt sich nicht einstellen"
+	folge_spielen
+	sleep 15
+	hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
+	sleep 2
+	# (sauber beenden: So schreibt sie auf, was noch im Speicher steht)
+	drin systemctl restart zepobox.service
+	gesund || schlecht "Nach den Änderungen nicht gesund"
+}
+merken() { rm -rf "${ARBEIT}/vorher" && cp -r "${WURZEL}/var/lib/zepobox" "${ARBEIT}/vorher"; }
+
 # Programme des Systems
 paketstand() { drin dpkg-query -W -f='${Package} ${Version}\n' pipewire wireplumber libspa-0.2-bluetooth mpv bluez network-manager; }
 quellen() { # weg|da
@@ -388,21 +423,35 @@ case "${1:-}" in
 		echo 0123456789abcdef > "${ARBEIT}/kaputt/VERSION"
 		tar -czf "${ARBEIT}/kaputt.tar.gz" -C "${ARBEIT}/kaputt" .
 		aktualisieren "${ARBEIT}/kaputt.tar.gz" dev-9.9.9
-		[ "${an}" = "$(drin systemctl show -p UserspaceTimestampMonotonic --value)" ] || schlecht "Das Update startet die Box neu, niemand prüft die neue Version"
+		[ -n "${an}" ] && [ "${an}" = "$(drin systemctl show -p UserspaceTimestampMonotonic --value)" ] || schlecht "Das Update startet die Box neu, niemand prüft die neue Version"
 		for f in config.txt cmdline.txt; do
 			cmp -s "${ARBEIT}/boot/${f}" "${WURZEL}/boot/firmware/${f}" || schlecht "Das Update ändert ${f}: $(diff "${ARBEIT}/boot/${f}" "${WURZEL}/boot/firmware/${f}" | tr '\n' ' ' | cut -c1-300)"
 		done
 		[ "$(wort update-ergebnis)" = zurueck ] || schlecht "Kaputtes erstes Update: Ergebnis „$(wort update-ergebnis)“ statt „zurueck“"
-		[ "$(wort VERSION)" = "${alt}" ] || schlecht "Kaputtes erstes Update: Es läuft $(wort VERSION) statt ${alt}"
+		[ -n "${alt}" ] && [ "$(wort VERSION)" = "${alt}" ] || schlecht "Kaputtes erstes Update: Es läuft $(wort VERSION) statt ${alt}"
 		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Danach antwortet die Eltern-App nicht"
 		echo "Erstes Update: kein Neustart der Box, die vorige Version kam zurück" | tee -a "${ARBEIT}/gemessen.txt"
 		radio
 		diagnose "nach dem kaputten ersten Update" UPDATE_FEHLER=1
 		;;
 	rueckweg)
+		alt=$(kennung "$3") || { echo "${alt}"; exit 1; }
+		# Wie auf den Boxen der Kinder: erst die bisherige Version, von ihr aus das Update
+		sage "Ausgangslage: $4, darauf das Update"
+		aktualisieren "$3" "$4"
+		[ "$(wort VERSION)" = "${alt}" ] || schlecht "Ausgangslage: Es läuft $(wort VERSION) statt ${alt}"
+		aktualisieren "$2" dev-9.9.8
+		[ "$(wort update-ergebnis)" = ok ] || schlecht "Das Update ist nicht gelungen: $(wort update-ergebnis)"
+		[ "$(wort VERSION.vorher)" = "${alt}" ] || schlecht "Die Box merkt sich nicht, was davor lief: $(wort VERSION.vorher)"
+		gesund || schlecht "Nach dem Update nicht gesund"
+		sage "Die neue Version schreibt Daten"
+		neues_eintragen
+		merken
+		behalten "In der neuen Version geändert" geaendert
+
 		sage "Zurück zur vorigen Version, wie Eltern es tun: Liste, Knopf, Rückfrage"
 		# Die Liste der Versionen kommt sonst von api.github.com (begrenzt auf 60 Anfragen je Stunde): auch das übernimmt dieser Rechner
-		github_hier "$2" "$3" "$4"
+		github_hier "$2" "$3" "$4" "${alt}"
 		iptables -t nat -A OUTPUT -p tcp -d 127.0.0.2 --dport 443 -j REDIRECT --to-ports 9443
 		echo '127.0.0.2 api.github.com' >> "${WURZEL}/etc/hosts"
 		cp "${ARBEIT}/github.pem" "${WURZEL}/usr/local/share/ca-certificates/testbox.crt"
@@ -413,15 +462,28 @@ case "${1:-}" in
 		(cd "${HIER}/../e2e" && BASE="${SEITE}" ANMELDUNG=$(cat "${ARBEIT}/anmeldung") ZURUECK="$4" node ../testbox/rueckweg.mjs) || schlecht "Eltern kommen über die Update-Seite nicht zurück"
 		abwarten "$3" "$4"
 		[ "$(wort update-ergebnis)" = ok ] || schlecht "Der Rückweg ist nicht gelungen: $(wort update-ergebnis)"
-		[ "$(wort VERSION)" = "$(tar -xzOf "$3" ./VERSION)" ] || schlecht "Nach dem Rückweg läuft $(wort VERSION)"
+		[ "$(wort VERSION)" = "${alt}" ] || schlecht "Nach dem Rückweg läuft $(wort VERSION) statt ${alt}"
 		gesund || schlecht "Nach dem Rückweg nicht gesund"
-		behalten "Nach dem Rückweg"
+		behalten "Nach dem Rückweg zu $4" geaendert
 		radio
+		# Der Hörstand steht nicht nur in der Datei, die alte Version macht auch dort weiter
+		bis=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["resume"]["testpodcast"]["position_ms"])' "${ARBEIT}/vorher/state.json")
+		folge_spielen
+		sleep 3
+		ab=$(stelle)
+		[ "${ab}" -ge $((bis - 6000)) ] && [ "${ab}" -le $((bis + 60000)) ] || schlecht "Nach dem Rückweg beginnt die Folge bei ${ab} ms statt bei ${bis} ms"
+		erwarte ton "Folge nach dem Rückweg, weiter ab ${bis} ms (jetzt ${ab} ms)"
+		hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
+		sleep 2
+		drin systemctl restart zepobox.service
+		gesund || schlecht "Nach der Folge nicht gesund"
+		merken
 		sage "Und wieder vor: Die nächsten Prüfungen gelten der neuen Version"
 		aktualisieren "$2" dev-9.9.8
 		[ "$(wort update-ergebnis)" = ok ] || schlecht "Das Update nach dem Rückweg ist nicht gelungen: $(wort update-ergebnis)"
 		gesund || schlecht "Nach dem zweiten Update nicht gesund"
-		behalten "Nach Rückweg und neuem Update"
+		behalten "Nach Rückweg und neuem Update" geaendert
+		hinweis "Rückweg" < "${ARBEIT}/gemessen.txt"
 		;;
 	dauer)
 		sage "Drei Minuten ohne Neustart und ohne unbekannte Meldung"

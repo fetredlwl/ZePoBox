@@ -1,7 +1,8 @@
 """Erfundene Daten einer Familie für die digitale Testbox.
 
 daten.py anlegen ORDNER RADIO_PORT ANMELDUNG    in den Datenordner der Box schreiben
-daten.py vergleichen VORHER NACHHER   Ist alles noch da? (Neues darf dazukommen, nichts darf fehlen oder anders sein)
+daten.py vergleichen VORHER NACHHER [geaendert]   Ist alles noch da? (Neues darf dazukommen, nichts darf fehlen oder anders sein)
+                                      geaendert: mit dem, was die Eltern und das Kind in der neuen Version getan haben
 """
 
 import hashlib
@@ -29,6 +30,17 @@ def daten(port):
         "spotify-sync.json": {"enabled": False, "abos": [{"id": "0123456789abcdefghijkl", "name": "Erfunden", "category": "music"}], "known": [album], "hidden": ["spotify:album:lkjihgfedcba9876543210"]},
         "startreihenfolge.json": {"music": ["artist:Die Erfundenen"]},
     }
+
+
+def geaendert(alles):
+    """So muss es aussehen, nachdem testbox.sh in der neuen Version etwas geändert hat (neues_eintragen)"""
+    neu = dict(alles["media.json"]["items"][0], id="neuradio", title="Neues Radio")
+    alles["media.json"]["items"].append(neu)
+    alles["settings.json"]["volume_max"] = 57
+    alles["playtime.json"]["limit"]["minutes"][0] = 210
+    # (die Stelle selbst vergleicht `fehlt` mit VORHER)
+    alles["state.json"]["resume"]["testpodcast"] = {"episode": "testfolge"}
+    return alles
 
 
 # (ändert sich mit jeder Benutzung)
@@ -60,6 +72,10 @@ if sys.argv[1] == "anlegen":
 else:
     # (auch gegen das Erfundene selbst: Sonst fiele nicht auf, wenn es schon vorher weg war)
     namen, alles = daten(9100), []
+    if "geaendert" in sys.argv[4:]:
+        namen = geaendert(namen)
+        if lesen(sys.argv[2], "state.json")["resume"].get("testpodcast", {}).get("position_ms", 0) < 10000:
+            alles.append("Die Stelle in der Folge steht schon vorher nicht in den Daten")
     zeiten = lesen(sys.argv[2], "state.json").get("resume", {})
     for name, inhalt in namen.items():
         try:

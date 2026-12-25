@@ -1,4 +1,7 @@
-"""Ist in der Aufnahme (WAV, 16 Bit) der Testton mit 440 Hz zu hören? Ausgabe: „ton …“, „still …“ oder „anderes …“."""
+"""Ist in der Aufnahme (WAV, 16 Bit) der Testton mit 440 Hz zu hören? Ausgabe: „ton …“, „still …“ oder „anderes …“.
+
+Eine leere oder zu kurze Aufnahme ist nicht „still“: Dann hat die Messung nicht geklappt.
+"""
 
 import array
 import math
@@ -13,8 +16,7 @@ stelle = roh.find(b"data")
 roh = roh[stelle + 8 :] if stelle >= 0 else b""
 links = array.array("h", roh[: len(roh) // 4 * 4])[::2]
 if len(links) < RATE:
-    # (ohne Ton schläft der Ausgang und liefert nichts)
-    print(f"still ({len(links)} Werte)")
+    print(f"anderes (nichts gemessen, nur {len(links)} Werte)")
     sys.exit()
 laut = math.sqrt(sum(x * x for x in links) / len(links))
 if laut < 5:
