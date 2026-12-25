@@ -26,6 +26,7 @@ Hörspiel und zeigt danach, wie ihr die Box im Alltag nutzt. Vorwissen brauchst 
 
 - [Von der MuPiBox zur ZePoBox und zurück](#von-der-mupibox-zur-zepobox-und-zurück)
 - [Wenn etwas nicht klappt](#wenn-etwas-nicht-klappt)
+- [Die Box startet nicht oder nichts geht mehr](#die-box-startet-nicht-oder-nichts-geht-mehr)
 
 ---
 
@@ -313,6 +314,34 @@ Auf der ZePoBox öffnest du **Bibliothek › Ideen und Anleitung** und wählst d
 | „Bitte erst anmelden“ | Wichtiges wie Updates oder Zurücksetzen geht nur angemeldet: Code am Display unter „Eltern-App“ oder dein Passwort. |
 | „Update hat nicht geklappt“ | Die Box läuft mit der bisherigen Version weiter. Versuche es später noch einmal. |
 | Home Assistant: „Kopplung nicht erlaubt“ | Erst in der Eltern-App „Koppeln erlauben (60 s)“ antippen, dann innerhalb einer Minute in Home Assistant auf „Weiter“. |
+
+### Die Box startet nicht oder nichts geht mehr
+
+Geh die Schritte der Reihe nach durch, bis die Box wieder läuft.
+
+1. **Kurz warten.** Zeigt das Display ein Update an, lass die Box bis zu 30 Minuten in Ruhe. Ist es nur dunkel, tippe es an:
+   Vielleicht hat es sich nur ausgeschaltet.
+2. **Neu starten.** Halte den Taster 3 Sekunden gedrückt. Rührt sich nichts, zieh das Netzteil, warte eine Minute und stecke es
+   wieder ein. Geht die Box nicht von selbst an, drücke kurz den Taster. Warte dann 5 Minuten.
+3. **Strom prüfen.** Sitzt der Stecker fest? Probiere eine andere Steckdose.
+4. **Karte prüfen.** Zieh das Netzteil, nimm die SD-Karte heraus, stecke sie fest wieder ein und starte noch einmal.
+5. **Neue Karte nehmen.** Bleibt die Box dunkel oder hängt sie immer wieder, ist vielleicht die Karte kaputt. Nimm eine andere
+   Karte und richte sie ein wie [am Anfang](#2-die-sd-karte-schreiben). Hebe die alte auf, sie wird dabei nicht verändert.
+
+**Nach dem Einrichten der neuen Karte:**
+
+- Spiele unter **Einstellungen › Backup & Zurücksetzen** dein Backup ein. Bibliothek, eigene Cover, Einstellungen, Spielzeit
+  und die Stellen der Hörspiele sind dann wieder da, so wie am Tag des Backups.
+- Diese Dinge machst du neu, weil sie nicht im Backup stehen: WLAN, Name, [Spotify verbinden](#5-spotify-verbinden),
+  Kopfhörer koppeln, Passwort der Eltern-App und Home Assistant.
+
+Startet die Box auch mit der neuen Karte nicht, liegt es wohl am Netzteil oder an einem Bauteil.
+
+> **Damit es schnell geht:** Lade ab und zu ein Backup herunter, am besten nach größeren Änderungen, und lege eine zweite
+> SD-Karte bereit. Ohne Backup musst du alles neu hinzufügen.
+>
+> **Hattest du vorher eine MuPiBox?** Mit ihrer alten Karte kann dein Kind sofort weiterhören, und du kümmerst dich später in
+> Ruhe um die neue.
 
 ### Immer noch nicht?
 
