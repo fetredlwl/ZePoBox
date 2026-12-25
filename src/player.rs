@@ -32,6 +32,8 @@ pub struct NowPlaying {
     pub track_index: Option<u32>,
     /// Spotify: die Titel des Albums / der Playlist (für die Titelliste), leer = unbekannt
     pub tracks: Vec<String>,
+    /// `tracks` ist das ganze Album: Seine Länge ist die Gesamtzahl
+    pub tracks_ganz: bool,
 }
 
 /// Wie weit Spotify bereit ist

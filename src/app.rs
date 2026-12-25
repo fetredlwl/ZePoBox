@@ -749,7 +749,7 @@ impl App {
             track.clone_from(name);
         }
         let counter = if current.engine == EngineKind::Spotify && current.list {
-            if tracks.is_empty() || self.titel.unklar { format!("{}", index + 1) } else { format!("{} / {}", index + 1, tracks.len()) }
+            if tracks.is_empty() || self.gesamtzahl_unklar() { format!("{}", index + 1) } else { format!("{} / {}", index + 1, tracks.len()) }
         } else {
             String::new()
         };
@@ -770,7 +770,7 @@ impl App {
             duration: if dur > 0 { fmt_time(dur) } else { String::new() },
             live: current.live,
             counter,
-            total_unknown: self.titel.unklar,
+            total_unknown: self.gesamtzahl_unklar(),
             tracks,
             track_index: index,
             can_skip: current.engine == EngineKind::Spotify && current.list,
@@ -1275,10 +1275,16 @@ impl App {
         }
     }
 
+    /// Weder Spotify noch Soloist sagen sicher, wie viele Titel es sind: Dann steht dort keine Zahl
+    fn gesamtzahl_unklar(&self) -> bool {
+        self.titel.unklar && !self.now.tracks_ganz
+    }
+
     /// Titelliste und der laufende Titel darin
     fn titelliste(&self, liste: bool) -> (Vec<String>, usize) {
         let index = self.now.track_index.unwrap_or(0) as usize;
-        if !liste || self.titel.laedt {
+        // (kennt Soloist schon das ganze Album, muss niemand auf die Antwort von Spotify warten)
+        if !liste || self.titel.laedt && !self.now.tracks_ganz {
             return (Vec::new(), index);
         }
         let alle = &self.titel.alle;
@@ -1303,6 +1309,7 @@ impl App {
             None => {}
         }
         self.current = None;
+        self.titel.nachholen = None;
         self.now = NowPlaying::default();
         self.push_now();
     }
@@ -1626,7 +1633,10 @@ impl App {
         if let Some(id) = titel::playlist_id(uri) {
             return self.playlist_holen(uri, id);
         }
-        let Some(id) = titel::album_id(uri).map(str::to_string) else { return };
+        let Some(id) = titel::album_id(uri).map(str::to_string) else {
+            self.titel.unklar = !self.config.simulate;
+            return;
+        };
         if let Some(alle) = titel::gemerkt(&self.config.cache_dir, &id) {
             self.titel.alle = alle;
             return;
@@ -1644,6 +1654,27 @@ impl App {
             });
             let _ = tx.send(Internal::TitelGeladen { uri, alle });
         });
+    }
+
+    /// Die ganze Liste kam nicht: weiter versuchen, solange dieses Album oder diese Playlist läuft
+    fn titel_nachholen(&mut self) {
+        use crate::titel::{self, Nachholen};
+        if self.current.is_none() || self.titel.nachholen.is_some() {
+            return;
+        }
+        let (http, cache, tx, uri) = (self.http.clone(), self.config.cache_dir.clone(), self.internal.clone(), self.titel.uri.clone());
+        let aufgabe = tokio::spawn(async move {
+            if let Some(id) = titel::playlist_id(&uri) {
+                if let Some(p) = titel::playlist_nachholen(&http, id).await {
+                    let _ = tx.send(Internal::PlaylistGeladen { uri, playlist: Some(p) });
+                }
+            } else if let Some(id) = titel::album_id(&uri)
+                && let Some(alle) = titel::album_nachholen(&http, &cache, id).await
+            {
+                let _ = tx.send(Internal::TitelGeladen { uri, alle });
+            }
+        });
+        self.titel.nachholen = Some(Nachholen(aufgabe.abort_handle()));
     }
 
     /// Spielt einen Eintrag (Album, Playlist, Sender). `resume`: an der gemerkten Stelle weiter
@@ -1960,6 +1991,9 @@ impl App {
                 if self.titel.uri == uri {
                     self.titel.unklar = alle.is_empty() && !self.config.simulate;
                     (self.titel.laedt, self.titel.alle) = (false, alle);
+                    if self.titel.unklar {
+                        self.titel_nachholen();
+                    }
                     self.push_now();
                 }
             }

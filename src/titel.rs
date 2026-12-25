@@ -18,6 +18,14 @@ use crate::spotify_search::{self, Keys};
 /// So lange wartet die Anzeige höchstens auf die ganze Liste
 const WARTEN: Duration = Duration::from_secs(8);
 const WARTEN_SEITE: Duration = Duration::from_secs(4);
+/// … und nebenbei, wenn niemand darauf wartet
+const WARTEN_NEBENBEI: Duration = Duration::from_secs(15);
+/// Hat es nicht geklappt: Pausen vor den nächsten Versuchen in Sekunden, die letzte wiederholt sich
+const PAUSEN: [u64; 4] = [10, 30, 120, 300];
+const VERSUCHE: usize = 12;
+/// Vorrat: so oft noch einmal für die Alben, die nicht zu bekommen waren, mit dieser Pause davor
+const VORRAT_RUNDEN: usize = 4;
+const VORRAT_PAUSE: Duration = Duration::from_secs(15 * 60);
 const MAX_SEITEN: usize = 20;
 /// Mehr Titel nennt die öffentliche Seite nicht: So viele heißt „vielleicht noch mehr“
 const SEITE_HOECHSTENS: usize = 100;
@@ -128,7 +136,11 @@ pub async fn fremde_playlist(http: &reqwest::Client, id: &str) -> Option<Playlis
     if crate::spotify_api::simulated() || cfg!(test) {
         return None;
     }
-    let namen = oeffentlich(http, "playlist", id).await?;
+    playlist_seite(http, id, WARTEN_SEITE).await
+}
+
+async fn playlist_seite(http: &reqwest::Client, id: &str, warten: Duration) -> Option<Playlist> {
+    let namen = oeffentlich(http, "playlist", id, warten).await?;
     let lieder = namen.into_iter().enumerate().map(|(n, name)| Lied { name, platz: n as u32 }).collect();
     Some(Playlist { lieder, geprueft: crate::state::now_secs(), ..Playlist::default() })
 }
@@ -167,12 +179,49 @@ pub struct Titel {
     pub sortiert: Option<Sortiert>,
     /// Die ganze Liste war nicht zu bekommen: Titel zeigen, aber keine Gesamtzahl (es ständen die ersten 4 da)
     pub unklar: bool,
+    /// Weitere Versuche im Hintergrund; enden mit dem Abspielen
+    pub nachholen: Option<Nachholen>,
     pub uri: String,
     /// Die Antwort steht noch aus: so lange keine Gesamtzahl zeigen (sie wäre zu klein)
     pub laedt: bool,
     pub alle: Vec<String>,
     /// In diesem Abspielen war einmal „Zufall“ an: Dann gilt die Reihenfolge von Soloist
     pub gemischt: bool,
+}
+
+/// Eine Aufgabe im Hintergrund, die endet, sobald sie niemand mehr braucht
+#[derive(Debug)]
+pub struct Nachholen(pub tokio::task::AbortHandle);
+
+impl Drop for Nachholen {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Es noch einmal versuchen, mit wachsendem Abstand und einer Obergrenze
+async fn erneut<T, F: Future<Output = Option<T>>>(mut versuch: impl FnMut() -> F) -> Option<T> {
+    for n in 0..VERSUCHE {
+        tokio::time::sleep(Duration::from_secs(PAUSEN[n.min(PAUSEN.len() - 1)])).await;
+        if let Some(da) = versuch().await {
+            log::info!("Titelliste beim {}. Versuch bekommen", n + 2);
+            return Some(da);
+        }
+    }
+    None
+}
+
+/// Titel des laufenden Albums nachholen: nur von der öffentlichen Seite, damit keine Anfragen dazukommen, die Spotify
+/// bremst
+pub async fn album_nachholen(http: &reqwest::Client, cache_dir: &Path, id: &str) -> Option<Vec<String>> {
+    let titel = erneut(|| oeffentlich(http, "album", id, WARTEN_NEBENBEI)).await?;
+    merken(cache_dir, id, &titel);
+    Some(titel)
+}
+
+/// Dasselbe für eine Playlist. Gemerkt wird sie nicht: Ob sie dem Konto der Box gehört, sagt die Seite nicht
+pub async fn playlist_nachholen(http: &reqwest::Client, id: &str) -> Option<Playlist> {
+    erneut(|| playlist_seite(http, id, WARTEN_NEBENBEI)).await
 }
 
 /// Nummer des Albums, wenn die Adresse eins ist
@@ -214,19 +263,23 @@ fn aus_seite(html: &str) -> Option<Vec<String>> {
 }
 
 /// Titel eines Albums von der öffentlichen Seite (ohne Zugang, zählt nicht zu den Anfragen, die Spotify bremst)
-async fn oeffentlich(http: &reqwest::Client, art: &str, id: &str) -> Option<Vec<String>> {
+async fn oeffentlich(http: &reqwest::Client, art: &str, id: &str, warten: Duration) -> Option<Vec<String>> {
+    #[cfg(test)]
+    if let Some(antwort) = tests::seite() {
+        return antwort;
+    }
     let seite = async {
         let antwort = http.get(format!("https://open.spotify.com/embed/{art}/{id}")).send().await.ok()?.error_for_status().ok()?;
         crate::episodes::read_limited(antwort, 4 * 1024 * 1024).await.ok()
     };
-    let bytes = tokio::time::timeout(WARTEN_SEITE, seite).await.ok()??;
+    let bytes = tokio::time::timeout(warten, seite).await.ok()??;
     aus_seite(&String::from_utf8_lossy(&bytes))
 }
 
 /// Alle Titel holen und merken
 pub async fn holen(http: &reqwest::Client, keys: Option<&Keys>, cache_dir: &Path, id: &str) -> Result<Vec<String>, ApiError> {
     // (am PC wird nur so getan: nichts ins Internet)
-    let titel = match if crate::spotify_api::simulated() || cfg!(test) { None } else { oeffentlich(http, "album", id).await } {
+    let titel = match if crate::spotify_api::simulated() || cfg!(test) { None } else { oeffentlich(http, "album", id, WARTEN_SEITE).await } {
         Some(titel) => titel,
         None => mit_zugang(http, keys.ok_or(ApiError::Offline)?, id).await?,
     };
@@ -236,15 +289,27 @@ pub async fn holen(http: &reqwest::Client, keys: Option<&Keys>, cache_dir: &Path
 
 /// Nebenbei die Titel aller Alben der Bibliothek holen: Dann stimmt die Anzahl schon beim ersten Antippen
 pub async fn vorrat(http: &reqwest::Client, cache_dir: &Path, ids: Vec<String>) {
-    for id in ids {
-        if gemerkt(cache_dir, &id).is_some() {
-            continue;
+    let mut offen = ids;
+    for runde in 0..=VORRAT_RUNDEN {
+        if runde > 0 {
+            tokio::time::sleep(VORRAT_PAUSE).await;
         }
-        if let Some(titel) = oeffentlich(http, "album", &id).await {
-            merken(cache_dir, &id, &titel);
+        let mut fehlt = Vec::new();
+        for id in offen {
+            if gemerkt(cache_dir, &id).is_some() {
+                continue;
+            }
+            match oeffentlich(http, "album", &id, WARTEN_NEBENBEI).await {
+                Some(titel) => merken(cache_dir, &id, &titel),
+                None => fehlt.push(id),
+            }
+            // (langsam: Es eilt nicht, und die Box hat anderes zu tun)
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
-        // (langsam: Es eilt nicht, und die Box hat anderes zu tun)
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        if fehlt.is_empty() {
+            return;
+        }
+        offen = fehlt;
     }
 }
 
@@ -301,8 +366,58 @@ pub fn zeigen(gemeldet: &[String], alle: &[String], gemischt: bool) -> Vec<Strin
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    type Seite = Option<Vec<String>>;
+
+    thread_local! {
+        /// Erfundene Antworten der öffentlichen Seite, der Reihe nach (leer: keine), und wie oft gefragt wurde
+        static SEITEN: RefCell<Option<(Vec<Seite>, usize)>> = const { RefCell::new(None) };
+    }
+
+    pub fn seiten(antworten: Vec<Seite>) {
+        SEITEN.set(Some((antworten, 0)));
+    }
+
+    pub fn gefragt() -> usize {
+        SEITEN.with_borrow(|s| s.as_ref().map_or(0, |s| s.1))
+    }
+
+    pub(super) fn seite() -> Option<Seite> {
+        SEITEN.with_borrow_mut(|s| {
+            let (antworten, n) = s.as_mut()?;
+            *n += 1;
+            Some(if antworten.is_empty() { None } else { antworten.remove(0) })
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nachholen_hoert_irgendwann_auf() {
+        let (http, dir) = (reqwest::Client::new(), std::env::temp_dir().join(format!("zepobox-nachholen-{}", std::process::id())));
+        seiten(vec![]);
+        let start = tokio::time::Instant::now();
+        assert_eq!(album_nachholen(&http, &dir, "Nie").await, None);
+        assert_eq!(gefragt(), VERSUCHE);
+        assert!(start.elapsed() > Duration::from_secs(30 * 60) && start.elapsed() < Duration::from_secs(3600));
+        seiten(vec![None, Some(liste(0..24))]);
+        assert_eq!(album_nachholen(&http, &dir, "Spaeter").await.unwrap().len(), 24);
+        assert_eq!((gefragt(), gemerkt(&dir, "Spaeter").unwrap().len()), (2, 24));
+    }
+
+    /// Ein Album war beim ersten Mal nicht zu bekommen: später noch einmal, nicht erst nach dem nächsten Einschalten
+    #[tokio::test(start_paused = true)]
+    async fn vorrat_versucht_es_spaeter_noch_einmal() {
+        let (http, dir) = (reqwest::Client::new(), std::env::temp_dir().join(format!("zepobox-vorrat-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir);
+        seiten(vec![None, Some(liste(0..3)), Some(liste(0..24))]);
+        vorrat(&http, &dir, vec!["A".into(), "B".into()]).await;
+        assert_eq!((gemerkt(&dir, "B").unwrap().len(), gemerkt(&dir, "A").unwrap().len(), gefragt()), (3, 24, 3));
+        seiten(vec![]);
+        vorrat(&http, &dir, vec!["C".into()]).await;
+        assert_eq!(gefragt(), 1 + VORRAT_RUNDEN);
+    }
 
     fn liste(n: std::ops::Range<usize>) -> Vec<String> {
         n.map(|n| format!("Titel {n}")).collect()

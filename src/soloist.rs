@@ -581,6 +581,7 @@ struct Session {
     queue_requested: bool,
     /// Wieder nach der ganzen Titelliste fragen: (abgespielt seit, wie oft schon)
     liste_fragen: Option<(u64, usize)>,
+    ganz: Ganz,
     /// Was zuletzt gestartet wurde (Album / Playlist), für „Titel n“
     context_uri: Option<String>,
     /// „play“ gesendet, Antwort steht aus: (seit, Befehl, Versuch)
@@ -632,6 +633,42 @@ fn liste_uebernehmen(alt: &[String], neu: Vec<String>, zufall: bool) -> Option<V
     (nur_fuellen && alt != neu.as_slice()).then_some(neu)
 }
 
+/// Ist die Titelliste von Soloist das ganze Album? Anfangs kennt er nur die nächsten paar Titel. Sicher ist es erst, wenn
+/// alle Nachfragen beantwortet sind, die Liste seit dem Anfang gewachsen ist und zwischen den letzten beiden Antworten
+/// nicht mehr. Blieb sie von Anfang an gleich kurz, kann sie auch stecken geblieben sein: Dann bestätigt sie nur Spotify.
+#[derive(Default)]
+struct Ganz {
+    /// Eine Nachfrage aus `LISTE_FRAGEN_MS` ist noch offen
+    offen: bool,
+    antworten: usize,
+    /// So viele Titel nannte die letzte erfragte Antwort
+    zuletzt: usize,
+    /// So lang war die Liste beim ersten Mal
+    erste: usize,
+    /// In diesem Abspielen war „Zufall“ an oder wurde gesprungen: „zuletzt gespielt“ ist dann nicht mehr der Anfang des
+    /// Albums, ein Titel kann doppelt vorkommen
+    gemischt: bool,
+    gesprungen: bool,
+}
+
+impl Ganz {
+    /// Eine erfragte Antwort mit `anzahl` Titeln ist da; `liste` zeigt die Box, `bisher` galt sie als ganz
+    fn antwort(&mut self, anzahl: usize, liste: &[String], bisher: bool) -> bool {
+        if std::mem::take(&mut self.offen) {
+            self.antworten += 1;
+        }
+        let gleich = std::mem::replace(&mut self.zuletzt, anzahl) == anzahl && anzahl == liste.len();
+        let sicher = bisher || gleich && anzahl > self.erste && self.antworten >= LISTE_FRAGEN_MS.len();
+        sicher && !self.gemischt && (!self.gesprungen || eindeutig(liste))
+    }
+}
+
+/// Jeder Titel hat einen Namen und kommt nur einmal vor
+fn eindeutig(liste: &[String]) -> bool {
+    let namen: std::collections::HashSet<_> = liste.iter().filter(|t| !t.is_empty()).collect();
+    namen.len() == liste.len()
+}
+
 impl Session {
     fn new(events: Events) -> Session {
         Session {
@@ -649,6 +686,7 @@ impl Session {
             sprung: None,
             queue_requested: false,
             liste_fragen: None,
+            ganz: Ganz::default(),
             context_uri: None,
             warte: None,
             neustart: None,
@@ -770,6 +808,7 @@ impl Session {
             return vec![];
         }
         self.liste_fragen = Some((seit, mal + 1));
+        self.ganz.offen = true;
         self.queue_requested = true;
         vec![cmd_with("get_queue", "limit", json!(0))]
     }
@@ -1009,6 +1048,7 @@ impl Session {
                 }
                 self.context_uri = Some(uri.clone());
                 self.liste_fragen = is_list.then(|| (now_ms(), 0));
+                self.ganz = Ganz { gemischt: shuffle, ..Ganz::default() };
                 self.now = NowPlaying { status: Status::Loading, track_index: Some(0), ..NowPlaying::default() };
                 self.emit();
                 out.push(cmd_with("play", "uri", json!(uri)));
@@ -1020,7 +1060,10 @@ impl Session {
             }
             SpotifyCmd::Resume => vec![cmd("play")],
             SpotifyCmd::Next => vec![cmd("skip_next")],
-            SpotifyCmd::Prev => vec![cmd("skip_prev")],
+            SpotifyCmd::Prev => {
+                self.ganz.gesprungen = true;
+                vec![cmd("skip_prev")]
+            }
             SpotifyCmd::Seek(ms) => {
                 self.now.position_ms = ms;
                 self.position_anchor = (ms, now_ms(), self.position_anchor.2);
@@ -1049,6 +1092,7 @@ impl Session {
                     }
                     let restore_volume = self.eigentliche_lautstaerke();
                     self.duck_from = None;
+                    self.ganz.gesprungen = true;
                     self.sprung = Some(Sprung { ziel: n, restore_volume, seit: now_ms(), gefragt: false, zweiter: false });
                     self.emit();
                     out.push(self.laut(0));
@@ -1064,6 +1108,8 @@ impl Session {
             }
             SpotifyCmd::Shuffle(on) => {
                 self.shuffle = on;
+                self.ganz.gemischt |= on;
+                self.now.tracks_ganz = false;
                 self.danach_mischen = false;
                 if !on {
                     // (sonst bliebe die gemischte Reihenfolge stehen)
@@ -1242,9 +1288,17 @@ impl Session {
                     let mut tracks: Vec<String> = previous.iter().rev().filter(from_context).map(name).collect();
                     tracks.push(self.now.title.clone());
                     tracks.extend(upcoming.iter().filter(from_context).map(name));
+                    let anzahl = tracks.len();
                     if let Some(tracks) = liste_uebernehmen(&self.now.tracks, tracks, self.shuffle) {
+                        if self.now.tracks.is_empty() {
+                            self.ganz.erste = anzahl;
+                        }
                         self.now.tracks = tracks;
                         changed = true;
+                    }
+                    if requested {
+                        let ganz = self.ganz.antwort(anzahl, &self.now.tracks, self.now.tracks_ganz);
+                        changed |= std::mem::replace(&mut self.now.tracks_ganz, ganz) != ganz;
                     }
                 }
                 if trusted {
@@ -1679,6 +1733,103 @@ mod tests {
         let gefragt = (0..10).filter(|_| names(&s.on_tick()).contains(&"get_queue".into())).count();
         assert_eq!(gefragt, 3);
         assert!(s.liste_fragen.is_none());
+    }
+
+    /// Alle Nachfragen nach der Titelliste stellen und beantworten; Ergebnis: die Gesamtzahl nach jeder Antwort
+    fn nachfragen(s: &mut Session, antworten: [usize; 4]) -> Vec<Option<usize>> {
+        s.now.title = "Titel 0".into();
+        s.warte = None;
+        s.now.tracks.clear();
+        s.on_message(&schlange(0, 4));
+        let zahl = |s: &Session| s.now.tracks_ganz.then_some(s.now.tracks.len());
+        assert_eq!(zahl(s), None, "die ersten vier sind nicht das Album");
+        s.liste_fragen.as_mut().unwrap().0 -= 60_000;
+        antworten
+            .map(|n| {
+                assert!(names(&s.on_tick()).contains(&"get_queue".into()));
+                s.on_message(&schlange(0, n));
+                zahl(s)
+            })
+            .to_vec()
+    }
+
+    /// Rückmeldung 25.12.2026: Die Liste war vollständig zu sehen, die Zahl fehlte
+    #[test]
+    fn gesamtzahl_aus_der_vollstaendigen_liste() {
+        let (mut s, _rx) = album(0);
+        assert_eq!(nachfragen(&mut s, [4, 4, 24, 24]), [None, None, None, Some(24)], "nie 4");
+        // sie wächst doch noch: die Zahl wächst mit
+        s.queue_requested = true;
+        s.on_message(&schlange(0, 25));
+        assert!(s.now.tracks_ganz && s.now.tracks.len() == 25);
+        // von Anfang an vier und nie mehr: vielleicht stecken geblieben, lieber keine Zahl
+        let (mut s, _rx) = album(0);
+        assert_eq!(nachfragen(&mut s, [4; 4]), [None; 4]);
+        // bis zuletzt gewachsen: noch keine Zahl; der nächste Titel bringt die Bestätigung
+        let (mut s, _rx) = album(0);
+        assert_eq!(nachfragen(&mut s, [4, 4, 4, 24]), [None; 4]);
+        s.now.title = "Titel 1".into();
+        s.queue_requested = true;
+        s.on_message(&schlange(1, 24));
+        assert!(s.now.tracks_ganz && s.now.tracks.len() == 24);
+        // etwas anderes angetippt: wieder unbekannt
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:anderes".into(), track: 0, position_ms: 0, shuffle: false });
+        assert!(!s.now.tracks_ganz);
+        // eine ungefragt geschickte Liste (auf 10 gekürzt) zählt nie als Antwort
+        let (mut s, _rx) = album(0);
+        nachfragen(&mut s, [4, 4, 4, 5]);
+        s.on_message(&schlange(0, 5));
+        assert!(!s.now.tracks_ganz);
+    }
+
+    /// Weiterhören bei Titel 10 von 24: die richtige Nummer und die richtige Zahl
+    #[test]
+    fn gesamtzahl_beim_weiterhoeren() {
+        let (mut s, _rx) = session();
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 9, position_ms: 0, shuffle: false });
+        s.on_message(r#"{"type":"playback_state","status":"playing","volume":80,"position":{"position_ms":0,"timestamp_ms":0,"speed":1.0}}"#);
+        for n in 0..=9 {
+            s.on_message(r#"{"type":"track_changed"}"#);
+            s.on_message(&schlange(n, (n + 4).min(24)));
+        }
+        assert!(!s.stumm());
+        s.now.title = "Titel 9".into();
+        s.liste_fragen.as_mut().unwrap().0 -= 60_000;
+        for (alle, ganz) in [(13, false), (24, false), (24, false), (24, true)] {
+            assert!(names(&s.on_tick()).contains(&"get_queue".into()));
+            s.on_message(&schlange(9, alle));
+            assert_eq!(s.now.tracks_ganz, ganz);
+        }
+        assert_eq!((s.now.track_index, s.now.tracks.len()), (Some(9), 24));
+    }
+
+    #[test]
+    fn gesamtzahl_bei_zufall_und_nach_spruengen_lieber_keine() {
+        let (mut s, _rx) = album(0);
+        nachfragen(&mut s, [24; 4]);
+        assert!(s.now.tracks_ganz);
+        // Sprung: Die Zahl bleibt
+        s.on_command(SpotifyCmd::Track(5));
+        s.now.title = "Titel 5".into();
+        s.queue_requested = true;
+        s.on_message(&schlange(5, 24));
+        assert!(s.now.tracks_ganz && s.now.tracks.len() == 24);
+        // … ein Titel steht danach doppelt in der Liste: lieber keine
+        let e = |n: usize| json!({ "source": "context", "item": { "decorations": { "identity": { "name": format!("Titel {n}") } } } });
+        s.queue_requested = true;
+        s.on_message(&json!({ "type": "queue_changed", "previous": [e(1)], "upcoming": (1..24).map(e).collect::<Vec<_>>() }).to_string());
+        assert_eq!((s.now.tracks.len(), s.now.tracks_ganz), (25, false));
+        // Zufall: keine, auch nicht nach dem Ausschalten
+        let (mut s, _rx) = album(0);
+        nachfragen(&mut s, [24; 4]);
+        for an in [true, false] {
+            s.on_command(SpotifyCmd::Shuffle(an));
+            for _ in 0..3 {
+                s.queue_requested = true;
+                s.on_message(&schlange(0, 7));
+                assert!(!s.now.tracks_ganz);
+            }
+        }
     }
 
     #[test]

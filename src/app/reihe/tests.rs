@@ -80,6 +80,121 @@ async fn ohne_ganze_liste_keine_gesamtzahl() {
     assert_eq!(p.app.titelliste(true).0.len(), 4);
 }
 
+/// Was am Display steht: „3 / 24“ oder nur „3“, und ob die Titelliste „von 24“ zeigt
+fn anzeige(app: &mut App) -> (String, bool) {
+    app.push_now();
+    app.ui.gesendet.lock().unwrap().iter().rev().find_map(|m| if let UiMsg::Now(n) = m { Some((n.counter.clone(), !n.total_unknown)) } else { None }).expect("Player")
+}
+
+/// Ein Album läuft, Spotify hat nicht geantwortet, Soloist kennt vier Titel
+async fn album_ohne_liste(name: &str) -> (Play, Rx) {
+    let (mut p, rx) = spielt(name).await;
+    p.app.config.simulate = false;
+    let uri = format!("spotify:album:{name}");
+    p.app.titel = crate::titel::Titel { uri: uri.clone(), laedt: true, ..Default::default() };
+    p.app.on_internal(Internal::TitelGeladen { uri, alle: vec![] });
+    (p, rx)
+}
+
+/// Rückmeldung 25.12.2026: Klappte es beim ersten Mal nicht, blieb die Gesamtzahl für das ganze Album weg
+#[tokio::test]
+async fn gesamtzahl_erscheint_im_laufenden_album() {
+    use crate::titel::tests::{gefragt, seiten};
+    let namen: Vec<String> = (1..=24).map(|n| format!("Lied {n}")).collect();
+    seiten(vec![None, Some(namen.clone())]);
+    let (mut p, _rx) = album_ohne_liste("Spaeter").await;
+    assert_eq!(anzeige(&mut p.app), ("2".into(), false), "keine falsche 4");
+    assert_eq!(p.app.titelliste(true).0.len(), 4, "die Liste bleibt nicht leer");
+    tokio::time::pause();
+    while p.app.titel.unklar {
+        let m = tokio::time::timeout(Duration::from_secs(7200), p.inbox.internal.recv()).await.expect("die Zahl kommt nie").unwrap();
+        p.app.on_internal(m);
+    }
+    tokio::time::resume();
+    assert_eq!((anzeige(&mut p.app), gefragt()), (("2 / 24".into(), true), 2));
+
+    // Inzwischen läuft etwas anderes: Die alte Antwort ändert nichts, und die Versuche enden
+    seiten(vec![]);
+    let (mut p, _rx) = album_ohne_liste("Vorher").await;
+    p.app.titel = crate::titel::Titel { uri: "spotify:album:Nachher".into(), unklar: true, ..Default::default() };
+    p.app.on_internal(Internal::TitelGeladen { uri: "spotify:album:Vorher".into(), alle: namen });
+    assert_eq!(anzeige(&mut p.app), ("2".into(), false));
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(gefragt(), 0);
+    tokio::time::resume();
+
+    // Ebenso bei Playlists
+    seiten(vec![Some(vec!["A".into(), "B".into(), "C".into()])]);
+    let (mut p, _rx) = spielt("FremdSpaeter").await;
+    p.app.config.simulate = false;
+    let uri = p.app.titel.uri.clone();
+    p.app.playlist_geladen(&uri, None);
+    assert!(p.app.titel.nachholen.is_some());
+    p.app.playlist_geladen(&uri, Some(Playlist { lieder: crate::titel::lieder(&[serde_json::json!({"item":{"name":"A"}})]), ..Playlist::default() }));
+    assert!(!p.app.titel.unklar);
+    p.app.stop_playing();
+    assert!(p.app.titel.nachholen.is_none(), "nichts läuft: nicht weiter fragen");
+}
+
+/// Die Liste kommt mitten im Titel an: Die Musik läuft ungestört weiter, der Player bleibt, und ein Tipp trifft danach den
+/// richtigen Titel
+#[tokio::test]
+async fn gesamtzahl_stoert_die_musik_nicht() {
+    crate::titel::tests::seiten(vec![]);
+    let namen: Vec<String> = (1..=24).map(|n| format!("Lied {n}")).collect();
+    for (name, zufall) in [("Ruhig1", false), ("Ruhig2", true)] {
+        let (mut p, mut rx) = album_ohne_liste(name).await;
+        if zufall {
+            p.app.on_command(Command::Shuffle).await;
+            let gemischt = NowPlaying { tracks: vec!["Lied 2".into(), "Lied 7".into()], ..stand("Lied 2", 0, 0, Status::Playing) };
+            p.app.on_event(EngineEvent::Now(EngineKind::Spotify, gemischt));
+        }
+        alles(&mut rx);
+        let vorher = (p.app.screen, p.app.now.clone());
+        let gesendet = p.app.ui.gesendet.lock().unwrap().len();
+        p.app.on_internal(Internal::TitelGeladen { uri: format!("spotify:album:{name}"), alle: namen.clone() });
+        assert!(alles(&mut rx).is_empty(), "kein Neustart, kein Spulen");
+        assert_eq!((p.app.screen, p.app.now.clone()), vorher);
+        assert!(p.app.ui.gesendet.lock().unwrap()[gesendet..].iter().all(|m| matches!(m, UiMsg::Now(_))), "die offene Titelliste bleibt");
+        let (liste, bei) = p.app.titelliste(true);
+        assert_eq!((liste.len(), liste[bei].as_str()), (24, "Lied 2"));
+        // Lied 9 antippen
+        let n = liste.iter().position(|t| t == "Lied 9").unwrap();
+        p.app.on_command(Command::Track(n)).await;
+        assert_eq!(alles(&mut rx), [if zufall { "AlbumTitel(8)" } else { "Track(8)" }]);
+    }
+    // Playlist
+    let (mut p, mut rx) = spielt("FremdRuhig").await;
+    p.app.config.simulate = false;
+    let uri = p.app.titel.uri.clone();
+    p.app.playlist_geladen(&uri, None);
+    alles(&mut rx);
+    let lieder = namen.iter().zip(0..).map(|(name, platz)| crate::titel::Lied { name: name.clone(), platz }).collect();
+    p.app.on_internal(Internal::PlaylistGeladen { uri, playlist: Some(Playlist { lieder, ..Playlist::default() }) });
+    assert!(alles(&mut rx).is_empty());
+    assert_eq!(anzeige(&mut p.app), ("2 / 24".into(), true));
+    p.app.on_command(Command::Track(8)).await;
+    assert_eq!(alles(&mut rx), ["Track(8)"]);
+}
+
+/// Spotify antwortet nie: Die Zahl kommt aus der Liste von Soloist, sobald sie vollständig ist
+#[tokio::test]
+async fn gesamtzahl_ohne_spotify() {
+    crate::titel::tests::seiten(vec![]);
+    let (mut p, _rx) = album_ohne_liste("Nie").await;
+    let mut melden = |bekannt, ganz| {
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { tracks_ganz: ganz, ..stand("Lied 2", 1, bekannt, Status::Playing) }));
+        anzeige(&mut p.app)
+    };
+    assert_eq!(melden(4, false), ("2".into(), false));
+    assert_eq!(melden(24, false), ("2".into(), false));
+    assert_eq!(melden(24, true), ("2 / 24".into(), true));
+    // (noch während die Box auf Spotify wartet)
+    p.app.titel.laedt = true;
+    assert_eq!(p.app.titelliste(true).0.len(), 24);
+}
+
 #[tokio::test]
 async fn eigene_playlist_sortieren_auch_bei_spotify() {
     let (mut p, mut rx) = spielt("EigeneSortieren").await;

@@ -289,10 +289,16 @@ impl App {
         self.titel.laedt = false;
         match p {
             Some(p) => {
+                self.titel.unklar = false;
                 self.titel.alle = p.namen();
                 self.titel.playlist = Some(p);
             }
-            None => self.titel.unklar = self.titel.alle.is_empty() && !self.config.simulate,
+            None => {
+                self.titel.unklar = self.titel.alle.is_empty() && !self.config.simulate;
+                if self.titel.unklar {
+                    self.titel_nachholen();
+                }
+            }
         }
         self.push_now();
     }
