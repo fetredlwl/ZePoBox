@@ -384,6 +384,8 @@ case "${1:-}" in
 		[ "$(wort VERSION)" = "${alt}" ] || schlecht "Kaputtes erstes Update: Es läuft $(wort VERSION) statt ${alt}"
 		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Danach antwortet die Eltern-App nicht"
 		echo "Erstes Update: kein Neustart der Box, die vorige Version kam zurück" | tee -a "${ARBEIT}/gemessen.txt"
+		radio
+		diagnose "nach dem kaputten ersten Update" UPDATE_FEHLER=1
 		;;
 	rueckweg)
 		sage "Zurück zur vorigen Version, wie Eltern es tun: Liste, Knopf, Rückfrage"
