@@ -164,4 +164,11 @@ Das fertige Programm für die Box enthält Slint, das für solche Geräte unter 
 Spotify Soloist gehört nicht zu diesem Projekt. Die Box lädt ihn bei der Einrichtung direkt von Spotify. Die ZePoBox ist
 unabhängig und nicht mit Spotify, der ARD oder den anderen genannten Anbietern verbunden.
 
-Danke an das Team der [MuPiBox](https://github.com/splitti/MuPiBox), ohne das es diese Box nicht gäbe.
+## Danke, MuPiBox!
+
+Die Idee, das Aussehen und ganz viel Herzblut stammen vom Team der [MuPiBox](https://github.com/splitti/MuPiBox). Ihm
+gebührt die Anerkennung, ohne die MuPiBox gäbe es diese Box nicht. Die ZePoBox ist nur mein privates Bastelprojekt.
+
+Möchtest du etwas spenden? Dann bitte [dort](https://mupibox.de/spenden/). Auch die Community ist bei der MuPiBox zu
+Hause: auf [mupibox.de](https://mupibox.de) und im [Discord](https://discord.gg/4EjCgpCbbe). Nur Fragen zur ZePoBox stell
+bitte [hier](https://github.com/fetredlwl/ZePoBox/issues), denn das Team betreut sie nicht.
