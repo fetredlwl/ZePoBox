@@ -5,7 +5,7 @@
 //! - Auf der Box steht kein Passwort und kein Zugang: nur Adresse und öffentlicher Schlüssel.
 //! - Entschlüsseln kann nur, wer den privaten Schlüssel hat (liegt nie auf der Box oder dem Webspace).
 //! - Kein Rückkanal: Die Antwort wird nur als „angekommen ja/nein“ gelesen. Keine Weiterleitungen.
-//! - Keine Kennung der Box, keine Cookies. Klappt es 3 Tage nicht, wird der Bericht verworfen.
+//! - Keine Kennung der Box, keine Cookies. Klappt es 7 Tage nicht, wird der Bericht verworfen.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,8 +21,8 @@ pub const SCHLUESSEL: &str = "age1pq18dxrjaae3au8cad0qqcmrzma3rzr0gw4vav9jpy02dy
 
 /// Größter Bericht (die Empfangsstelle nimmt bis 256 KB an)
 const MAX_BERICHT: usize = 240 * 1024;
-/// So lange bleibt ein Bericht, der nicht gesendet werden konnte
-const AUFHEBEN: Duration = Duration::from_secs(3 * 86_400);
+/// So lange bleibt ein Bericht, der nicht gesendet werden konnte (so lange wie die Diagnose selbst)
+const AUFHEBEN: Duration = Duration::from_secs(7 * 86_400);
 
 /// Dürfen Berichte gesendet werden? (Einstellung der Eltern; wird mit jeder Runde neu gelesen)
 static ERLAUBT: AtomicBool = AtomicBool::new(false);
@@ -199,14 +199,25 @@ fn erlaubt(config: &Config) -> bool {
     c.diagnose.senden
 }
 
-async fn runde(http: &reqwest::Client, dir: &Path, darf: bool) {
-    let Ok(liste) = std::fs::read_dir(ausgang(dir)) else { return };
+/// Vorgemerkte Berichte, der älteste zuerst: Die Empfangsstelle nimmt je Anschluss nur wenige am Tag, und er
+/// verfällt als Erster. Zu alte (oder ohne Erlaubnis: alle) werden gelöscht.
+fn vorgemerkt(dir: &Path, darf: bool) -> Vec<PathBuf> {
+    let Ok(liste) = std::fs::read_dir(ausgang(dir)) else { return Vec::new() };
+    let mut bleibt = Vec::new();
     for datei in liste.flatten().map(|e| e.path()).filter(|p| ist_bericht(p)) {
-        let alt = std::fs::metadata(&datei).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > AUFHEBEN);
-        if !darf || !bereit() || alt {
+        let seit = std::fs::metadata(&datei).and_then(|m| m.modified()).ok();
+        if !darf || seit.and_then(|t| t.elapsed().ok()).is_some_and(|a| a > AUFHEBEN) {
             let _ = std::fs::remove_file(&datei);
-            continue;
+        } else {
+            bleibt.push((seit, datei));
         }
+    }
+    bleibt.sort();
+    bleibt.into_iter().map(|(_, datei)| datei).collect()
+}
+
+async fn runde(http: &reqwest::Client, dir: &Path, darf: bool) {
+    for datei in vorgemerkt(dir, darf && bereit()) {
         let Ok(text) = std::fs::read(&datei) else { continue };
         let Ok(daten) = verschluesseln(&text, SCHLUESSEL) else { continue };
         let antwort = http.post(ZIEL).header("Content-Type", "application/octet-stream").body(daten).send().await;
@@ -266,6 +277,24 @@ mod tests {
         let text = testbericht_text();
         assert_eq!(text.lines().count(), 5);
         assert!(text.lines().all(|z| super::super::auswerten::pruefen(z).is_some()));
+    }
+
+    #[test]
+    fn eine_woche_ohne_internet_geht_nichts_verloren() {
+        let dir = std::env::temp_dir().join(format!("zepobox-diag-ausgang-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(ausgang(&dir)).unwrap();
+        // (die Namen sind Zufall: Sie sagen nichts über das Alter)
+        for (name, stunden) in [("c", 6 * 24 + 20), ("a", 1), ("d", 7 * 24 + 1), ("b", 4 * 24)] {
+            let f = std::fs::File::create(ausgang(&dir).join(format!("{name}.jsonl"))).unwrap();
+            f.set_modified(std::time::SystemTime::now() - Duration::from_secs(stunden * 3_600)).unwrap();
+        }
+        let namen = |darf: bool| vorgemerkt(&dir, darf).iter().map(|p| p.file_stem().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(namen(true), ["c", "b", "a"], "sieben Tage bleiben, der älteste zuerst");
+        assert!(!ausgang(&dir).join("d.jsonl").exists(), "danach gelöscht");
+        // Eltern haben das Senden ausgeschaltet: alles weg
+        assert!(namen(false).is_empty() && std::fs::read_dir(ausgang(&dir)).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

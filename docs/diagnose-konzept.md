@@ -422,7 +422,8 @@ eigenes Zielverzeichnis im Konto. Damit liegt der Eingang automatisch außerhalb
 - Erster Versuch 10–40 Minuten nach dem Start (zufällig, damit nicht alle Boxen gleichzeitig senden), dann alle
   15 Minuten. Vor jedem Versuch wird die Einstellung neu gelesen; ist sie aus, wird gelöscht statt gesendet.
 - Unverschlüsselt verlässt nichts die Box. Kein Folgen von Weiterleitungen, Zeitlimit 30 s, User-Agent ohne
-  Version, keine Cookies, keine Kennung. Nicht zustellbare Berichte werden nach 3 Tagen gelöscht.
+  Version, keine Cookies, keine Kennung. Nicht zustellbare Berichte werden nach 7 Tagen
+  gelöscht; gesendet wird der älteste zuerst.
 
 ## 9. Absicherung im Code
 
