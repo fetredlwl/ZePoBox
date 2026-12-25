@@ -35,11 +35,13 @@ mod player;
 mod poweruser;
 mod playtime;
 mod remote;
+mod schaden;
 mod search;
 mod setup;
 mod shots;
 mod sim;
 mod soloist;
+mod spotify_anfragen;
 mod spotify_api;
 mod spotify_konto;
 mod spotify_search;
@@ -130,6 +132,7 @@ fn main() -> anyhow::Result<()> {
         config = config::Config::load(&config_path)?;
         poweruser::nur_testordner(&mut config);
     }
+    schaden::pruefen(&config);
     // Diagnose: ab hier zeichnet die Box auf, wo es hakt (ohne Namen und Inhalte)
     diagnose::init(&config);
 
@@ -154,7 +157,7 @@ fn main() -> anyhow::Result<()> {
     // Eltern-App und Kern teilen sich Anmeldung, WLAN, Bluetooth und den Zustand der Box
     let auth = auth::Auth::load(Some(config.auth_file()));
     if config.simulate {
-        // (nur am PC: Anmelde-Link fürs Ausprobieren, 60 Sekunden gültig)
+        // (nur am PC: Anmelde-Link fürs Ausprobieren, drei Minuten gültig)
         log::info!("Eltern-App zum Ausprobieren: http://localhost:{}/#login={}", config.web.port, auth.magic_link());
     }
     let shared = remote::Shared::default();
@@ -171,7 +174,7 @@ fn main() -> anyhow::Result<()> {
     // Suche am Display: Vorrat, Wünsche, Playlists des Kindes (von Display und Eltern-App gemeinsam benutzt)
     let media_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
     let suche = std::sync::Arc::new(suche::Suche::new(config.clone(), http.clone(), remote_tx.clone(), media_lock.clone()));
-    runtime.spawn(suche.clone().run());
+    runtime.spawn(spotify_anfragen::fuer(diagnose::ereignis::SpotifyVon::Vorrat, suche.clone().run()));
     runtime.spawn(suche.offline.clone().run());
     // Home Assistant (eigener HTTPS-Port, nur wenn die Eltern es einschalten)
     let ha = ha::Ha::new(config.clone(), shared.clone(), remote_tx.clone(), bt.clone(), http.clone(), handle.clone(), suche.clone());
@@ -192,7 +195,7 @@ fn main() -> anyhow::Result<()> {
         https: https.clone(),
     });
     runtime.spawn(https.clone().serve(web::router(web_state.clone())));
-    runtime.spawn(spotify_sync::run(web_state.clone()));
+    runtime.spawn(spotify_anfragen::fuer(diagnose::ereignis::SpotifyVon::Abgleich, spotify_sync::run(web_state.clone())));
     runtime.spawn(spotify_konto::auffrischen(web_state.http.clone(), config.spotify.search_file.clone(), config.spotify.konto_file.clone()));
     runtime.spawn(web::serve(web_state, config.web.port));
     runtime.spawn(diagnose::laufen(config.clone(), shared.clone()));

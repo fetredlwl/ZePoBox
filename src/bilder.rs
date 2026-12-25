@@ -443,8 +443,12 @@ pub fn foto_speichern(dir: &Path, daten: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn foto_datei(dir: &Path) -> PathBuf {
+    dir.join(EIGENE_DATEI)
+}
+
 pub fn foto_lesen(dir: &Path) -> Option<Vec<u8>> {
-    std::fs::read(dir.join(EIGENE_DATEI)).ok()
+    std::fs::read(foto_datei(dir)).ok()
 }
 
 pub fn foto_loeschen(dir: &Path) {

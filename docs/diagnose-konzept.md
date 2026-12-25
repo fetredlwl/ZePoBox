@@ -84,6 +84,7 @@ Beispiele für Ereignisse (Auswahl, vollständige Liste im Code):
 | System | `UNTERSPANNUNG`, `DROSSELUNG`, `SPEICHER_KNAPP`, `OOM_KILL` (welcher Prozess: ZePoBox/Soloist/mpv), `SD_FEHLER` (Datei-Art), `APP_START` (vorher sauber beendet; nach „unsauber“: `hochgefahren` ja/nein, also Strom weg oder nur das Programm), `APP_ABSTURZ` (Code-Stelle), `UI_HAENGT` (+ ms; `bei`: längste einzelne Arbeit der Oberfläche aus fester Liste, `bei_ms`: ihre Dauer; `stelle`: Meldung, Zeichnen, Ausgabe ans Display oder Sonstiges; `faden`: rechnet, wartet oder hängt im System; `nachgeladen`: Zahl der von der Karte nachgeladenen Speicherseiten; `system_ms`: so lange stand das ganze System) |
 | WLAN | `WLAN_VERBINDEN` (Ergebnis: ok / Passwort / nicht gefunden / Adresse / kein Empfänger / gesperrt / Zeit), `WPS` (Ergebnis) |
 | Dienste | `DIENST_FEHLER` (welcher Dienst: Spotify, Google-Stimme, Apple, ARD, Radio-Verzeichnis, Podcast, Cover-Suche, GitHub; Art: kein Netz / Zeit / Status + Nummer / Antwort) – nie, wonach gefragt wurde |
+| Spotify bremst | `SPOTIFY_BREMST` (seit Format 7: Dauer der Pause in Minuten, dazu die Anfragen der 24 Stunden davor als Anzahl je Art – Künstler-Alben, Suche, Playlists, Album, Konto, Sonstiges – und Anlass – Abgleich, Vorrat, Wunsch) – nie, wonach gefragt wurde |
 | Ansagen | `ANSAGE_STUMM` (der Ton ließ sich nicht abspielen) |
 | Eltern-App | `SEITE_FEHLER` (Datei aus fester Liste, Zeile) – nie die Meldung selbst |
 | Wartung | `UPDATE_GESTARTET`, `UPDATE_ERGEBNIS` (ok / laden / einspielen / zurück zur vorigen Version) |

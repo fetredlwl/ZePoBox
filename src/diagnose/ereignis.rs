@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 6;
+pub const FORMAT: u32 = 7;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -405,6 +405,34 @@ pub enum Dienst {
     Github,
 }
 
+/// Welche Art Anfrage an Spotify (nie, wonach)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotifyWas {
+    KuenstlerAlben,
+    Suche,
+    Playlists,
+    Album,
+    Konto,
+    Sonstiges,
+}
+
+/// Warum die Box fragte: täglicher Abgleich, Vorrat für die Suche am Display, oder jemand hat etwas angetippt
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotifyVon {
+    Abgleich,
+    Vorrat,
+    Wunsch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpotifyAnfragen {
+    pub was: SpotifyWas,
+    pub von: SpotifyVon,
+    pub n: u32,
+}
+
 /// Was nicht klappte: keine Verbindung, zu langsam, Fehler-Status, unverständliche Antwort
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -604,6 +632,8 @@ pub enum Ereignis {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<u16>,
     },
+    /// Spotify nimmt so lange keine Anfragen an. `davor`: die Anfragen der 24 Stunden vorher (seit Format 7)
+    SpotifyBremst { minuten: u64, davor: Vec<SpotifyAnfragen> },
     /// Der Ton einer Ansage ließ sich nicht abspielen
     AnsageStumm,
     /// Programmfehler in der Eltern-App (Datei und Zeile)

@@ -1,6 +1,6 @@
 //! Anmeldung an der Eltern-App.
 //!
-//! - **Einmal-Link vom Display** (wie der „Eltern-WebApp“-QR-Code der MuPiBox): gilt 60 Sekunden und nur einmal.
+//! - **Einmal-Link vom Display** (wie der „Eltern-WebApp“-QR-Code der MuPiBox): gilt drei Minuten (`MAGIC_VALID`) und nur einmal.
 //!   Wer ihn öffnet, ist angemeldet. Dafür muss man an der Box stehen; ein Standard-Passwort gibt es nicht.
 //! - **Passwort** (freiwillig, für den PC ohne Kamera): gespeichert nur als Argon2-Hash.
 //! - **Sitzungen**: zufälliges Token (256 Bit) im Cookie; auf der Box liegt nur sein SHA-256. Unbenutzt läuft eine
@@ -93,6 +93,9 @@ struct Magic {
 #[derive(Clone)]
 pub struct Auth {
     inner: Arc<Mutex<Inner>>,
+    /// Wer etwas ändert, das in der Datei steht, hält diese Sperre bis nach dem Schreiben (wer nur nachsieht, wartet
+    /// so nie auf die Karte)
+    schreibt: Arc<Mutex<()>>,
     file: Option<PathBuf>,
 }
 
@@ -103,6 +106,18 @@ pub enum LoginError {
     /// Zu oft falsch: so viele Sekunden warten
     Wait(u64),
 }
+
+/// Die Änderung ließ sich nicht speichern: Es gilt weiter, was vorher galt
+#[derive(Debug)]
+pub struct NichtGespeichert(pub std::io::Error);
+
+impl std::fmt::Display for NichtGespeichert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "nicht gespeichert: {}", self.0)
+    }
+}
+
+impl std::error::Error for NichtGespeichert {}
 
 fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -154,19 +169,38 @@ impl Auth {
             .and_then(|f| std::fs::read_to_string(f).ok())
             .and_then(|t| serde_json::from_str::<Stored>(&t).ok())
             .unwrap_or_default();
-        Auth { inner: Arc::new(Mutex::new(Inner { stored, ..Inner::default() })), file }
+        Auth { inner: Arc::new(Mutex::new(Inner { stored, ..Inner::default() })), schreibt: Arc::default(), file }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn save(&self, stored: &Stored) {
-        let Some(file) = &self.file else { return };
-        let text = serde_json::to_string_pretty(stored).unwrap_or_default();
-        if let Err(e) = crate::state::write_private(file, text.as_bytes()) {
-            log::warn!("auth.json nicht geschrieben: {e}");
-        }
+    fn save(&self, stored: &Stored) -> std::io::Result<()> {
+        let Some(file) = &self.file else { return Ok(()) };
+        crate::state::write_private(file, &serde_json::to_vec_pretty(stored).map_err(std::io::Error::other)?).inspect_err(|e| log::warn!("auth.json nicht geschrieben: {e}"))
+    }
+
+    /// Ändern, was in der Datei steht: erst schreiben, dann gilt es. Geht das Schreiben nicht, bleibt alles, wie es
+    /// war (sonst wäre die Änderung nach dem nächsten Start still wieder weg).
+    fn aendern<T>(&self, tun: impl FnOnce(&mut Stored) -> T) -> std::io::Result<T> {
+        let _schreibt = self.schreibt.lock().unwrap_or_else(|e| e.into_inner());
+        let mut neu = self.lock().stored.clone();
+        let r = tun(&mut neu);
+        self.save(&neu)?;
+        self.lock().stored = neu;
+        Ok(r)
+    }
+
+    /// Wie `aendern`, gilt aber auch, wenn das Schreiben nicht geht: An- und Abmelden müssen auch mit voller oder
+    /// defekter Karte gehen (dann eben nur bis zum nächsten Start), auch das eines verlorenen Handys
+    fn aendern_trotzdem(&self, tun: impl FnOnce(&mut Stored)) -> std::io::Result<()> {
+        let _schreibt = self.schreibt.lock().unwrap_or_else(|e| e.into_inner());
+        let mut neu = self.lock().stored.clone();
+        tun(&mut neu);
+        let r = self.save(&neu);
+        self.lock().stored = neu;
+        r
     }
 
     pub fn has_password(&self) -> bool {
@@ -207,15 +241,13 @@ impl Auth {
 
     fn new_session(&self) -> String {
         let token = random_token();
-        let mut inner = self.lock();
         let now = now_secs();
-        inner.stored.sessions.retain(|s| now.saturating_sub(s.last_used) < SESSION_DAYS * 86400);
-        inner.stored.sessions.sort_by_key(|s| std::cmp::Reverse(s.last_used));
-        inner.stored.sessions.truncate(MAX_SESSIONS - 1);
-        inner.stored.sessions.push(StoredSession { hash: sha256_hex(&token), created: now, last_used: now, device: String::new() });
-        let stored = inner.stored.clone();
-        drop(inner);
-        self.save(&stored);
+        let _ = self.aendern_trotzdem(|stored| {
+            stored.sessions.retain(|s| now.saturating_sub(s.last_used) < SESSION_DAYS * 86400);
+            stored.sessions.sort_by_key(|s| std::cmp::Reverse(s.last_used));
+            stored.sessions.truncate(MAX_SESSIONS - 1);
+            stored.sessions.push(StoredSession { hash: sha256_hex(&token), created: now, last_used: now, device: String::new() });
+        });
         token
     }
 
@@ -298,21 +330,20 @@ impl Auth {
             session.last_used = now;
         }
         inner.seen.insert(hash, now);
+        drop(inner);
         if old {
-            let stored = inner.stored.clone();
-            drop(inner);
-            self.save(&stored);
+            // (nie auf die Karte warten: Schreibt gerade ein anderer, reicht es beim nächsten Mal)
+            if let Ok(_schreibt) = self.schreibt.try_lock() {
+                let stand = self.lock().stored.clone();
+                let _ = self.save(&stand);
+            }
         }
         true
     }
 
     pub fn logout(&self, token: &str) {
         let hash = sha256_hex(token);
-        let mut inner = self.lock();
-        inner.stored.sessions.retain(|s| !same(&s.hash, &hash));
-        let stored = inner.stored.clone();
-        drop(inner);
-        self.save(&stored);
+        let _ = self.aendern_trotzdem(|stored| stored.sessions.retain(|s| !same(&s.hash, &hash)));
     }
 
     /// Passwort setzen oder ändern (leer: entfernen). Alle anderen Sitzungen enden.
@@ -325,39 +356,34 @@ impl Auth {
             hash_password(password)?
         };
         let keep = sha256_hex(keep_session);
+        self.aendern(|stored| {
+            stored.password = phc;
+            stored.sessions.retain(|s| same(&s.hash, &keep));
+        })
+        .map_err(NichtGespeichert)?;
         let mut inner = self.lock();
-        inner.stored.password = phc;
-        inner.stored.sessions.retain(|s| same(&s.hash, &keep));
         inner.failures = 0;
         inner.blocked_until = None;
-        let stored = inner.stored.clone();
-        drop(inner);
-        self.save(&stored);
         Ok(())
     }
 
     /// Alle Geräte abmelden außer diesem
-    pub fn logout_others(&self, keep_session: &str) {
+    pub fn logout_others(&self, keep_session: &str) -> std::io::Result<()> {
         let keep = sha256_hex(keep_session);
-        let mut inner = self.lock();
-        inner.stored.sessions.retain(|s| same(&s.hash, &keep));
-        let stored = inner.stored.clone();
-        drop(inner);
-        self.save(&stored);
+        self.aendern_trotzdem(|stored| stored.sessions.retain(|s| same(&s.hash, &keep)))
     }
 
     /// Das Gerät zu einer neuen Sitzung (aus der Kennung des Browsers)
     pub fn set_device(&self, token: &str, agent: &str) {
         let (hash, device) = (sha256_hex(token), device_name(agent));
-        let mut inner = self.lock();
-        let Some(s) = inner.stored.sessions.iter_mut().find(|s| same(&s.hash, &hash)) else { return };
-        if device.is_empty() || s.device == device {
+        if device.is_empty() || !self.lock().stored.sessions.iter().any(|s| same(&s.hash, &hash) && s.device != device) {
             return;
         }
-        s.device = device;
-        let stored = inner.stored.clone();
-        drop(inner);
-        self.save(&stored);
+        let _ = self.aendern_trotzdem(|stored| {
+            if let Some(s) = stored.sessions.iter_mut().find(|s| same(&s.hash, &hash)) {
+                s.device = device;
+            }
+        });
     }
 
     /// Angemeldete Geräte, das zuletzt benutzte zuerst
@@ -382,18 +408,14 @@ impl Auth {
         list
     }
 
-    /// Ein anderes Gerät abmelden
-    pub fn logout_device(&self, id: &str) -> bool {
-        let mut inner = self.lock();
-        let before = inner.stored.sessions.len();
-        inner.stored.sessions.retain(|s| id.len() != 16 || !s.hash.starts_with(id));
-        if inner.stored.sessions.len() == before {
-            return false;
+    /// Ein anderes Gerät abmelden (false: dieses Gerät ist nicht mehr angemeldet)
+    pub fn logout_device(&self, id: &str) -> std::io::Result<bool> {
+        let gemeint = |s: &StoredSession| id.len() == 16 && s.hash.starts_with(id);
+        if !self.lock().stored.sessions.iter().any(gemeint) {
+            return Ok(false);
         }
-        let stored = inner.stored.clone();
-        drop(inner);
-        self.save(&stored);
-        true
+        self.aendern_trotzdem(|stored| stored.sessions.retain(|s| !gemeint(s)))?;
+        Ok(true)
     }
 
     /// Ohne Anmeldung offen („Anmeldung verlangen“ aus)?
@@ -401,13 +423,13 @@ impl Auth {
         self.lock().stored.open
     }
 
-    pub fn set_open(&self, open: bool) {
-        let mut inner = self.lock();
-        inner.stored.open = open;
-        inner.guests.clear();
-        let stored = inner.stored.clone();
-        drop(inner);
-        self.save(&stored);
+    pub fn set_open(&self, open: bool) -> std::io::Result<()> {
+        // (öffnen erst, wenn es gespeichert ist; wieder verlangen gilt sofort)
+        let r = if open { self.aendern(|stored| stored.open = true) } else { self.aendern_trotzdem(|stored| stored.open = false) };
+        if r.is_ok() || !open {
+            self.lock().guests.clear();
+        }
+        r
     }
 
     /// Sitzung ohne Anmeldung (nur, wenn die Eltern das so eingestellt haben)
@@ -496,15 +518,15 @@ mod tests {
         auth.set_device(&b, "Mozilla/5.0 (Linux; Android 16) Chrome/140.0 Mobile Safari/537.36");
         let list = auth.devices(&a);
         assert_eq!((list.len(), list[0].current, list[1].device.as_str()), (2, true, "Android · Chrome"));
-        assert!(!auth.logout_device("") && !auth.logout_device("abc"));
-        assert!(auth.logout_device(&list[1].id));
+        assert!(!auth.logout_device("").unwrap() && !auth.logout_device("abc").unwrap());
+        assert!(auth.logout_device(&list[1].id).unwrap());
         assert!(auth.check(&a) && !auth.check(&b));
         // ohne Anmeldung: nur, solange die Eltern es so eingestellt haben
         assert!(auth.guest().is_none());
-        auth.set_open(true);
+        auth.set_open(true).unwrap();
         let g = auth.guest().unwrap();
         assert!(auth.check(&g));
-        auth.set_open(false);
+        auth.set_open(false).unwrap();
         assert!(!auth.check(&g) && auth.check(&a));
     }
 
@@ -535,6 +557,44 @@ mod tests {
         assert!(auth.has_password());
         auth.set_password("", &session).unwrap();
         assert!(!auth.has_password());
+    }
+
+    /// Karte voll oder defekt: Nichts wird als gespeichert gemeldet, und es gilt weiter, was vorher galt. Anmelden geht
+    /// trotzdem
+    #[test]
+    fn nicht_gespeichert_heisst_nicht_geaendert() {
+        let dir = std::env::temp_dir().join(format!("zepobox-auth-voll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("auth.json");
+        let auth = Auth::load(Some(file.clone()));
+        let session = auth.redeem(&auth.magic_link()).unwrap();
+        auth.set_password("geheimes-wort", &session).unwrap();
+        let other = auth.login("geheimes-wort").unwrap();
+        let vorher = std::fs::read(&file).unwrap();
+        // (ein Ordner an der Stelle der Zwischendatei: Schreiben geht nicht)
+        let sperre = file.with_extension("neu");
+        std::fs::create_dir_all(sperre.join("x")).unwrap();
+        assert!(auth.set_password("anderes-wort", &session).unwrap_err().is::<NichtGespeichert>());
+        assert!(auth.set_password("", &session).unwrap_err().is::<NichtGespeichert>());
+        let id = auth.devices(&session).iter().find(|d| !d.current).unwrap().id.clone();
+        assert!(auth.logout_device(&id).is_err());
+        assert!(!auth.check(&other), "ein verlorenes Handy ist trotzdem gleich draußen");
+        assert!(auth.set_open(true).is_err() && !auth.is_open());
+        assert_eq!(std::fs::read(&file).unwrap(), vorher);
+        assert_eq!(auth.login("anderes-wort"), Err(LoginError::Wrong));
+        let neu = auth.login("geheimes-wort").expect("Anmelden geht auch jetzt");
+        assert!(auth.check(&neu));
+        assert!(auth.logout_others(&session).is_err() && !auth.check(&neu) && auth.check(&session));
+        let neu = auth.login("geheimes-wort").unwrap();
+        auth.logout(&neu);
+        assert!(!auth.check(&neu), "Abmelden auch");
+        // die Karte geht wieder: nun gilt es, auch nach einem Neustart
+        std::fs::remove_dir_all(&sperre).unwrap();
+        auth.set_password("anderes-wort", &session).unwrap();
+        let danach = Auth::load(Some(file));
+        assert!(danach.login("anderes-wort").is_ok() && danach.check(&session) && !danach.check(&other));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -34,7 +34,7 @@ cargo run
 ```
 
 Das Display der Box geht als Fenster auf. Die Eltern-App läuft unter http://localhost:8080. Zum Anmelden steht im
-Protokoll ein Link mit `#login=…`; er gilt 60 Sekunden und nur einmal. Abgelaufen? Programm neu starten.
+Protokoll ein Link mit `#login=…`; er gilt drei Minuten und nur einmal. Abgelaufen? Programm neu starten.
 
 Alles, was du dabei einstellst, landet im Ordner `dev-data`. Löschst du ihn, beginnst du mit einer frischen Box.
 

@@ -545,6 +545,7 @@ fn load<T: serde::de::DeserializeOwned + Default>(path: PathBuf) -> T {
     match std::fs::read(&path) {
         Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
             log::warn!("{} unlesbar ({e}), beginne leer", path.display());
+            crate::schaden::beiseite(&path);
             T::default()
         }),
         Err(_) => T::default(),
@@ -585,7 +586,9 @@ impl Suche {
         self.data.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn save(&self, d: &Data, files: &[File]) {
+    /// true: alles steht auf der Karte
+    fn save(&self, d: &Data, files: &[File]) -> bool {
+        let mut alles = true;
         let dir = &self.config.data_dir;
         for f in files {
             let list: Vec<(PathBuf, Vec<u8>)> = match f {
@@ -602,9 +605,11 @@ impl Suche {
             for (path, bytes) in list {
                 if let Err(e) = crate::state::write_atomic(&path, &bytes) {
                     log::warn!("{} nicht geschrieben: {e}", path.display());
+                    alles = false;
                 }
             }
         }
+        alles
     }
 
     pub fn settings(&self) -> SearchConfig {
@@ -1644,12 +1649,18 @@ impl Suche {
 
     // ---------- Sichern ----------
 
+    /// Was `restore` ersetzt
+    pub fn dateien(&self) -> Vec<PathBuf> {
+        ["suche-vorrat.json", "wuensche.json", "wuensche-archiv.json", "suche-playlists.json", "startreihenfolge.json"].iter().map(|n| self.config.data_dir.join(n)).collect()
+    }
+
     pub fn backup(&self) -> Value {
         let d = self.data();
         json!({ "pool": d.pool, "wishes": d.wishes, "archive": d.archive, "lists": d.lists, "order": d.order })
     }
 
-    pub fn restore(&self, v: &Value) -> Result<(), String> {
+    /// Err: passt nicht, nichts geändert. Ok(false): gilt, steht aber nicht (ganz) auf der Karte
+    pub fn restore(&self, v: &Value) -> Result<bool, String> {
         fn part<T: serde::de::DeserializeOwned + Default>(v: &Value) -> Result<T, String> {
             if v.is_null() { Ok(T::default()) } else { serde_json::from_value(v.clone()).map_err(|e| format!("Suche: {e}")) }
         }
@@ -1665,8 +1676,7 @@ impl Suche {
         (d.pool, d.wishes, d.archive, d.lists, d.order) = (pool, wishes, archive, lists, order);
         // (die Playlists aus dem Backup gleich einmal prüfen)
         d.lists.geprueft = 0;
-        self.save(&d, &[File::Pool, File::Wishes, File::Lists, File::Order]);
-        Ok(())
+        Ok(self.save(&d, &[File::Pool, File::Wishes, File::Lists, File::Order]))
     }
 
     // ---------- Im Hintergrund ----------
@@ -1767,7 +1777,7 @@ impl Suche {
 
     /// Läuft die ganze Zeit: Alben der freigegebenen Künstler lesen, aufräumen
     pub async fn run(self: Arc<Self>) {
-        let mut reading: Option<(String, Vec<Album>)> = None;
+        let mut reading: Option<String> = None;
         let mut hourly: Option<Instant> = None;
         let mut tried: HashSet<String> = HashSet::new();
         // (erst fertig hochfahren)
@@ -1793,34 +1803,32 @@ impl Suche {
                     }
                     tried.insert(album);
                 }
-                let (artist, mut albums) = match reading.take() {
+                let artist = match reading.take() {
                     Some(r) => r,
                     None => {
                         let next = self.next_artist().unwrap_or_default();
                         if crate::kuenstler::kennt(&self.config.cache_dir, &next) {
                             // schon einmal ganz gelesen: Nachsehen kostet höchstens eine Anfrage statt aller Seiten
                             self.albums_from_cache(&next, u64::from(settings.background_seconds)).await;
-                            (String::new(), Vec::new())
+                            String::new()
                         } else {
-                            (next, Vec::new())
+                            next
                         }
                     }
                 };
-                if !artist.is_empty() {
-                    match self.catalog(&format!("/artists/{artist}/albums?include_groups={}&market=DE&limit={PAGE}&offset={}", crate::spotify_sync::ALLES, albums.len())).await {
-                        Ok(v) => {
-                            let page = v["items"].as_array().cloned().unwrap_or_default();
-                            albums.extend(page.iter().filter_map(crate::kuenstler::album));
-                            if !v["next"].is_string() {
-                                crate::kuenstler::ganz_gelesen(&self.config.cache_dir, &artist, &albums, &v);
-                            }
-                            let more = v["next"].is_string() && !page.is_empty() && albums.len() < MAX_ALBUMS;
-                            self.keep_albums(&artist, albums.clone(), !more);
-                            if more {
-                                reading = Some((artist, albums));
+                if !artist.is_empty()
+                    && let Ok(keys) = self.keys()
+                {
+                    // (was schon gelesen ist, steht auf der Karte: Nach dem Ausschalten geht es dort weiter)
+                    match crate::kuenstler::naechste_seite(&self.http, &keys, &self.config.cache_dir, &artist).await {
+                        Ok((mut albums, complete)) => {
+                            albums.truncate(MAX_ALBUMS);
+                            self.keep_albums(&artist, albums, complete);
+                            if !complete {
+                                reading = Some(artist);
                             }
                         }
-                        Err(Fehler::Gesperrt) => reading = Some((artist, albums)),
+                        Err(ApiError::Blocked(_)) => reading = Some(artist),
                         Err(e) => {
                             log::info!("Alben eines Künstlers: {}", e.text());
                             // (nicht sofort wieder derselbe: morgen noch einmal)

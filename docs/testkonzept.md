@@ -201,7 +201,7 @@ zurücknimmt (Gegenprobe vom 23.12.2026). Alle laufen bei jedem Build.
 | 27 Link kopieren | befunde.mjs |
 | 28 leerer Podcast | befund.rs b28_* |
 | 29 Passwort-Gründe | Einheitentest password_problem |
-| 30 halbes Backup | web.rs halbes_backup_laedt_trotzdem_neu |
+| 30 halbes Backup | web.rs backup_ganz_oder_gar_nicht, backup_ohne_spielzeit_bleibt_ganz_weg |
 | 31 WLAN-Name im Protokoll | befund.rs b31_* (Wache über den ganzen Quelltext) |
 | 32 Uhrzeit „+1:+2“ | Einheitentest hhmm, befunde.mjs |
 | 33 fast fertige Folge | befund.rs b33_* |
@@ -210,6 +210,9 @@ zurücknimmt (Gegenprobe vom 23.12.2026). Alle laufen bei jedem Build.
 | 37 Radio gibt auf | mpv.rs radio_ueber_den_tag_mehrmals_abgerissen, kaputter_sender_gibt_nach_drei_versuchen_auf |
 | 38 Browser-Test | ist selbst ein Test (eltern.mjs) |
 | 39 Ausschalten nach Update | befund.rs b39_nachgeholtes_ausschalten_wartet_auf_die_pruefung |
+
+Querformat (844×390, alle Seiten) und großer Zoom (260 px, wie ein Handy mit 150 %) prüft befunde.mjs. Reine
+Textvergrößerung des Handys (nur die Schrift, nicht die Seite) ist damit nicht abgedeckt, ein Vorleseprogramm auch nicht.
 
 Nicht automatisch: **BUG-25** (Start wartet eventuell auf das WLAN) lässt sich nur auf der echten Box prüfen.
 

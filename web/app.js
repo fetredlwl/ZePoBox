@@ -117,7 +117,7 @@ const errText = (r) => r.body?.error || ([400, 404, 405, 415, 422].includes(r.st
 const suche = suchePages({ connectSpotify: (...a) => connectSpotify(...a), $, $$, esc, api, errText, toast, card: (...a) => card(...a), note: (...a) => note(...a), confirmSheet, go, refreshChrome: async () => (await loadSnap(), renderChrome(currentId())) })
 
 const mehr = mehrPages({
-  $, $$, esc, api, errText, toast, confirmSheet, openSheet, go, every, loadSettings, saveSettings, app,
+  $, $$, esc, api, errText, toast, confirmSheet, stehen, openSheet, go, every, loadSettings, saveSettings, app,
   card: (...a) => card(...a),
   note: (...a) => note(...a),
   currentId: () => currentId(),
@@ -341,10 +341,18 @@ new MutationObserver(() => paint()).observe(document.body, { childList: true, su
 /* ---------- Blatt von unten ---------- */
 
 let sheetClose = null
+let sheetVon = null
 function openSheet(html, onOpen) {
   const sheet = $('#sheet')
   const scrim = $('#sheet-scrim')
+  // (wer mit der Tastatur bedient, landet nach dem Schließen wieder dort, wo er war)
+  if (sheet.hidden) sheetVon = document.activeElement
   sheet.innerHTML = `<div class="grip"></div>${html}`
+  // (Vorlesehilfen nennen das Fenster nach seiner Überschrift)
+  const titel = $('h2', sheet)
+  if (titel) titel.id = 'sheet-titel'
+  if (titel) sheet.setAttribute('aria-labelledby', 'sheet-titel')
+  else sheet.removeAttribute('aria-labelledby')
   sheet.hidden = false
   scrim.hidden = false
   const close = () => {
@@ -352,6 +360,9 @@ function openSheet(html, onOpen) {
     scrim.hidden = true
     sheet.innerHTML = ''
     sheetClose = null
+    // (nicht in ein Textfeld: am Handy spränge die Tastatur auf)
+    if (sheetVon?.isConnected && !sheetVon.matches('input, textarea, body')) sheetVon.focus({ preventScroll: true })
+    sheetVon = null
   }
   sheetClose = close
   scrim.onclick = close
@@ -373,6 +384,12 @@ function closeSheet() {
   sheetClose?.()
 }
 document.addEventListener('keydown', (e) => e.key === 'Escape' && closeSheet())
+// Etwas ließ sich nicht speichern: bleibt oben auf der Seite stehen (eine kurze Meldung wäre zu schnell weg)
+function stehen(main, text) {
+  $('#steht', main)?.remove()
+  main.insertAdjacentHTML('afterbegin', `<div id="steht" role="alert">${note(esc(text), true)}</div>`)
+  $('#steht', main).scrollIntoView({ block: 'center' })
+}
 function confirmSheet(title, text, yes, onYes, danger = true) {
   openSheet(`<h2>${esc(title)}</h2>${[text].flat().map((t) => `<p class="help tight">${esc(t)}</p>`).join('')}
     <div class="btns"><button class="btn ${danger ? 'danger' : 'primary'}" id="c-yes">${esc(yes)}</button><button class="btn" id="c-no">Abbrechen</button></div>`, (s, close) => {
@@ -676,6 +693,11 @@ async function refreshStart() {
   main.innerHTML = html
   renderChrome('start')
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+  for (const el of $$('[data-schaden]', main))
+    el.onclick = () => {
+      api('/api/schaden', { method: 'POST', body: { was: el.dataset.schaden } })
+      go(el.dataset.go)
+    }
   $('#up-close', main)?.addEventListener('click', () => {
     remember('zb-update-weg', newVersion.latest)
     main.dataset.html = ''
@@ -702,6 +724,7 @@ function lockStart(main) {
 const noticeCard = (page, ic, title, text) =>
   `<button class="notice-body notice" id="blocker" data-go="${page}">${icon(ic, 20)}<span class="lbl"><b>${esc(title)}</b><small>${esc(text)}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`
 function blocker(s) {
+  if (s.schaden?.includes('spielzeit')) return noticeCard('spielzeit', 'time', 'Spielzeit-Regeln verloren', 'Die Datei war beschädigt. Zurzeit gilt keine Begrenzung. Bitte stelle die Spielzeit neu ein.')
   if (limitReached(s.playtime)) return unlockCard(s)
   if (s.setup) return noticeCard('einrichten', 'check', 'Einrichtung fortsetzen', 'Noch ein paar Schritte, dann ist die Box bereit.')
   if (!['ready', 'off', 'starting'].includes(s.spotify)) return noticeCard('spotify', 'music', `Spotify: ${SPOTIFY_TEXT[s.spotify] || s.spotify}`, 'Ansehen und einrichten.')
@@ -712,8 +735,16 @@ function blocker(s) {
 // Was auf die Eltern wartet, aber nichts aufhält: je eine Zeile
 const youRow = (page, ic, title, text) =>
   `<button class="navrow" data-go="${page}"><span class="tile">${icon(ic, 18)}</span><span class="lbl"><b>${esc(title)}</b><small>${esc(text)}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`
+// Beschädigte Dateien (SD-Karte): einmal sagen, angetippt ist es weg. Verlorene Spielzeit-Regeln stehen ganz oben
+// (blocker), bis neue gespeichert sind oder jemand auf ihrer Seite „So lassen“ wählt
+const SCHADEN = {
+  einstellungen: ['backup', 'shield', 'Einstellungen verloren', 'Die Datei war beschädigt. Es gelten die Werte ab Werk, auch bei der Lautstärke. Hast du ein Backup, kannst du es einspielen. Es ersetzt auch die Einträge.'],
+  hoerstaende: ['zustand', 'shield', 'Hörstände verloren', 'Die Datei war beschädigt. Hörspiele und Podcasts beginnen einmal von vorn, danach merkt sich die Box die Stellen wieder. Passiert das öfter, ist vielleicht die Speicherkarte defekt.'],
+}
+const schadenRow = (was) => (SCHADEN[was] ? youRow(...SCHADEN[was]).replace('<button ', `<button data-schaden="${was}" `) : '')
 function forYou(s) {
   return [
+    ...(s.schaden || []).map(schadenRow),
     s.wishes_open ? youRow('wuensche', 'bulb', s.wishes_open === 1 ? 'Ein Wunsch wartet' : `${s.wishes_open} Wünsche warten`, 'Ansehen und freigeben') : '',
     s.spotify_blocked_until ? youRow('spotify', 'time', `Spotify macht Pause bis ${whenText(s.spotify_blocked_until)}`, 'So lange keine Suche und nichts Neues. Was auf der Box ist, spielt weiter.') : '',
     s.spotify_login ? youRow('spotify', 'music', LOGIN_TITLE[s.spotify_login.state] || '', loginText(s.spotify_login)) : '',
@@ -859,6 +890,11 @@ function aenderung(alt, neu) {
   return out
 }
 
+// Der Hinweis auf verlorene Regeln hat sich erledigt
+function spielzeitDa() {
+  if (app.snap?.schaden) app.snap.schaden = app.snap.schaden.filter((x) => x !== 'spielzeit')
+  $('#pt-schaden')?.remove()
+}
 async function savePlaytime(rules, okText) {
   const r = await api('/api/playtime', { method: 'PUT', body: aenderung(pt.rules, rules) ?? {} })
   if (!r.ok) {
@@ -866,6 +902,7 @@ async function savePlaytime(rules, okText) {
     return false
   }
   if (r.body?.status) pt.status = r.body.status
+  spielzeitDa()
   // (der Stand der Box: darin auch, was ein anderes Handy inzwischen geändert hat)
   await loadPlaytime().catch(() => (pt.rules = rules))
   toast(okText)
@@ -1174,7 +1211,9 @@ function drawPlaytime(main) {
   const l = pt.rules.limit
   const q = pt.rules.quiet
   const graceText = (m) => GRACE.find(([v]) => v === m)?.[1] || ''
+  const verloren = s.schaden?.includes('spielzeit')
   main.innerHTML = `
+    ${verloren ? `<section class="card" id="pt-schaden">${note('Die Spielzeit-Regeln sind verloren gegangen. Die Datei dazu war beschädigt. Zurzeit gilt keine Begrenzung. Bitte stelle die Spielzeit neu ein.', true)}<div class="btns"><button class="btn" id="pt-schaden-weg">So lassen</button></div></section>` : ''}
     <section class="card hero pt-hero" id="pt-hero"></section>
     ${capCard(l)}
     ${toggleCard(
@@ -1216,6 +1255,13 @@ function drawPlaytime(main) {
   for (const b of $$('[data-sleep]', main)) b.addEventListener('click', () => setTimeout(refreshPlaytime, 400))
   wireCap(main)
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
+  const weg = $('#pt-schaden-weg', main)
+  if (weg)
+    weg.onclick = async () => {
+      const r = await api('/api/schaden', { method: 'POST', body: { was: 'spielzeit' } })
+      if (r.ok) spielzeitDa()
+      else toast(errText(r), 'info')
+    }
   for (const el of $$('[data-day]', main)) el.onclick = () => openDay(Number(el.dataset.day), main)
   $('#days-many', main)?.addEventListener('click', () => openDays(main))
   for (const el of $$('[data-rule]', main)) el.onclick = () => openRule(quietRules()[Number(el.dataset.rule)], main)
@@ -1760,6 +1806,30 @@ function spotifySearchSetup(el, redirect, done) {
   zeigen(schritt, false)
 }
 
+// Wie oft die Box bei Spotify fragt und was einer Pause vorausging (statt im Protokoll zu suchen)
+const SP_WAS = { kuenstler_alben: 'Alben von Künstlern', suche: 'Suche', playlists: 'Playlists', album: 'Einzelne Alben', konto: 'Konto', sonstiges: 'Sonstiges' }
+const SP_VON = { abgleich: 'automatisch geholt', vorrat: 'Künstler der Suche am Display', wunsch: 'am Display oder Handy angetippt' }
+const spSumme = (liste) => liste.reduce((s, a) => s + a.n, 0)
+const spListe = (liste) => (liste.length ? kv(liste.map((a) => [`${SP_WAS[a.was] || SP_WAS.sonstiges} (${SP_VON[a.von] || SP_VON.wunsch})`, String(a.n)])) : '')
+function spotifyAnfragenHtml(sp) {
+  const tag = sp.anfragen?.tag || []
+  const p = sp.anfragen?.pause
+  const jetzt = Date.now() / 1000
+  const laeuft = (sp.blocked_until || 0) > jetzt
+  // (eine Pause von vor diesem Update: Da hat die Box noch nicht mitgezählt)
+  const unbekannt = laeuft && !(p && p.bis > jetzt)
+  const pause = unbekannt
+    ? '<p class="help">Was die laufende Pause ausgelöst hat, ist nicht aufgezeichnet. Ab jetzt zählt die Box mit.</p>'
+    : p
+      ? `<p class="help"><b>${laeuft ? 'Laufende' : 'Letzte'} Pause:</b> seit ${esc(whenText(p.seit))}, bis ${esc(whenText(p.bis))}. In den 24 Stunden davor hat die Box ${spSumme(p.davor)}-mal gefragt:</p>${spListe(p.davor)}`
+      : '<p class="help">Seit die Box mitzählt, hat Spotify noch keine Pause verlangt.</p>'
+  return card(
+    'Anfragen an Spotify',
+    `<p class="help">Fragt die Box zu oft, verlangt Spotify eine Pause. Hier siehst du, wofür sie gefragt hat. Gezählt wird nur, nie wonach.</p>
+    <p class="help"><b>Letzte 24 Stunden:</b> ${tag.length ? `${spSumme(tag)} Anfragen` : 'keine Anfragen'}</p>${spListe(tag)}${pause}`,
+  )
+}
+
 // Ganz unten auf der Spotify-Seite: was man selten braucht
 async function spotifyFine(box) {
   const [st, su] = await Promise.all([api('/api/settings'), api('/api/suche')])
@@ -1801,6 +1871,8 @@ async function pageSpotify(main) {
       if (keepInput && shownReady) {
         const st = $('#sync-status')
         if (st) st.innerHTML = syncStatusHtml(sp)
+        const an = $('#sp-anfragen')
+        if (an) an.innerHTML = spotifyAnfragenHtml(sp)
         return
       }
       shownReady = true
@@ -1815,6 +1887,7 @@ async function pageSpotify(main) {
             : `<p class="help">Der Player spielt nur ab. Zum Suchen braucht die Box einmal eine eigene „App“ bei Spotify (kostet nichts, etwa drei Minuten). Damit gehen dann auch „Automatisch von Spotify holen“ und Künstler-Abos.</p><div id="sp-setup"></div>`,
         ) +
         (sp.search ? spotifySyncHtml(sp) + spotifyAbosHtml(sp) : '') +
+        (sp.search ? `<div id="sp-anfragen">${spotifyAnfragenHtml(sp)}</div>` : '') +
         '<div id="sp-fine"></div>'
       spotifyFine($('#sp-fine', main))
       $('#newkey').onclick = () => {
@@ -2894,6 +2967,8 @@ async function pageBackup(main) {
       if (f.size > 95 * 1024 * 1024) return toast('Die Datei ist zu groß. An der MuPiBox reicht das Backup der Einstellungen (ohne Musik).', 'info')
       return confirmSheet('Backup der MuPiBox einspielen', 'Einträge und Einstellungen dieser Box werden durch die der MuPiBox ersetzt.', 'Einspielen', async () => {
         const r = await api('/api/restore/mupibox', { method: 'POST', raw: f })
+        const err = $('#restore-out')
+        if (r.status >= 500 && err) return void (err.innerHTML = note(esc(errText(r)), true))
         if (!r.ok) return toast(errText(r), 'info')
         const b = r.body
         const lines = [`<b>${b.items}</b> ${b.items === 1 ? 'Eintrag' : 'Einträge'} übernommen, dazu Einstellungen, Spielzeit, Wünsche und was automatisch von Spotify kommt.`]
@@ -2918,7 +2993,9 @@ async function pageBackup(main) {
     }
     confirmSheet('Backup einspielen', 'Einträge und Einstellungen der Box werden ersetzt.', 'Einspielen', async () => {
       const r = await api('/api/restore', { method: 'POST', body: data })
-      toast(r.ok ? 'Backup eingespielt' : errText(r), r.ok ? 'ok' : 'info')
+      const out = $('#restore-out')
+      if (out) out.innerHTML = r.status >= 500 ? note(esc(errText(r)), true) : ''
+      if (r.status < 500) toast(r.ok ? 'Backup eingespielt' : errText(r), r.ok ? 'ok' : 'info')
     })
   }
 }
@@ -2931,7 +3008,7 @@ const DIAG_FRAGE = '<div class="btns even"><button class="btn" data-diag="1">Ja<
 const DIAG_DETAIL = `
   <h2>Was wird gesendet?</h2>
   <p class="help">Geht etwas nicht (z. B. Spotify hört auf), merkt sich die Box, was davor passiert ist. Einmal am Tag sendet sie das verschlüsselt an die Entwickler der ZePoBox, damit die Box besser wird: die Diagnose-Datei des Vortags. Lesen kann sie nur, wer den privaten Schlüssel der Entwickler hat.</p>
-  <p class="help"><b>Enthalten:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“), die Abläufe davor in Millisekunden seit dem Start, gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung), Bildmodus des Displays, Bauart des WLAN-Empfängers, welcher Dienst nicht antwortete (nie, wonach gesucht wurde), die Art des Gespielten (z. B. „Spotify-Album“, „Podcast“), Programmversion und Gerätetyp.</p>
+  <p class="help"><b>Enthalten:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“), die Abläufe davor in Millisekunden seit dem Start, gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung), Bildmodus des Displays, Bauart des WLAN-Empfängers, welcher Dienst nicht antwortete und wie viele Anfragen einer Spotify-Pause vorausgingen (nie, wonach gesucht wurde), die Art des Gespielten (z. B. „Spotify-Album“, „Podcast“), Programmversion und Gerätetyp.</p>
   <p class="help"><b>Nie enthalten:</b> Titel, Sender, Podcasts, Einträge, Suchbegriffe, Namen (auch nicht der Box), WLAN-Name, Adressen, Uhrzeiten, Datum, Spielzeit-Regeln, Lautstärke, Protokolle. Es gibt keine Kennung der Box und keine Seriennummer.</p>
   <p class="help">Die Box nimmt über diesen Weg nichts an – keine Befehle, keinen Fernzugang. Ausschalten löscht noch nicht gesendete Berichte sofort.</p>
   <p class="help">Die Datei kannst du jederzeit selbst herunterladen und ansehen: genau so (unverschlüsselt) wird sie gesendet.</p>`

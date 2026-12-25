@@ -155,7 +155,7 @@ pub fn restore_covers(dir: &FsPath, covers: &HashMap<String, String>) -> Result<
         let name = crate::covers::own_name(&source).ok_or("Ein Cover im Backup hat einen falschen Namen.")?;
         let bytes = base64::engine::general_purpose::STANDARD.decode(text).map_err(|_| "Ein Cover im Backup ist beschädigt.")?;
         let (bytes, _) = crate::covers::shrink(&bytes).ok_or("Ein Cover im Backup ist beschädigt.")?;
-        std::fs::create_dir_all(dir).and_then(|_| std::fs::write(dir.join(name), bytes)).map_err(|_| "Die Cover ließen sich nicht speichern.")?;
+        crate::state::write_atomic(&dir.join(name), &bytes).map_err(|_| "Die Cover ließen sich nicht speichern.")?;
     }
     Ok(())
 }
@@ -178,7 +178,11 @@ pub async fn end_session(State(web): Ctx, headers: HeaderMap, Json(b): Json<Sess
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
-    if web.auth.logout_device(&b.id) { ok() } else { fail(StatusCode::NOT_FOUND, "Dieses Gerät ist nicht mehr angemeldet.") }
+    match web.auth.logout_device(&b.id) {
+        Ok(true) => ok(),
+        Ok(false) => fail(StatusCode::NOT_FOUND, "Dieses Gerät ist nicht mehr angemeldet."),
+        Err(e) => nicht_gespeichert(e, "Abgemeldet, aber nicht gespeichert. Nach einem Neustart könnte das Gerät wieder angemeldet sein. Vielleicht ist die Speicherkarte voll oder defekt."),
+    }
 }
 
 #[derive(Deserialize)]
@@ -200,8 +204,17 @@ pub async fn set_login_required(State(web): Ctx, headers: HeaderMap, Json(b): Js
     if !b.required && !web.auth.devices(&token).iter().any(|d| d.current) {
         return fail(StatusCode::FORBIDDEN, "Dafür bitte erst anmelden.");
     }
+    if let Err(e) = web.auth.set_open(!b.required) {
+        return nicht_gespeichert(
+            e,
+            if b.required {
+                "Eingeschaltet, aber nicht gespeichert. Nach einem Neustart könnte die Anmeldung wieder ausgeschaltet sein. Vielleicht ist die Speicherkarte voll oder defekt."
+            } else {
+                "Nicht gespeichert. Die Anmeldung bleibt eingeschaltet. Vielleicht ist die Speicherkarte voll oder defekt."
+            },
+        );
+    }
     log::warn!("Eltern-App: Anmeldung {}", if b.required { "nötig" } else { "ausgeschaltet" });
-    web.auth.set_open(!b.required);
     ok()
 }
 

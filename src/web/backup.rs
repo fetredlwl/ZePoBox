@@ -4,9 +4,77 @@ use super::*;
 use crate::mupibox::{self, Rest, Stand};
 use crate::spotify_sync::SyncSettings;
 
-/// Bibliothek, Einstellungen und alles Weitere durch die aus einem Backup ersetzen
+const UNVERAENDERT: &str = "Backup nicht eingespielt. Auf der Box ist alles wie vorher. Vielleicht ist die Speicherkarte voll oder defekt.";
+const TEILWEISE: &str = "Backup nur zum Teil eingespielt. Bitte starte die Box neu und spiele das Backup noch einmal ein. Klappt es wieder nicht, ist vielleicht die Speicherkarte defekt.";
+const OHNE_SPIELZEIT: &str = "Das Backup ist eingespielt, nur die Spielzeit-Regeln vielleicht nicht. Bitte unter „Spielzeit“ nachsehen.";
+
+/// Der Stand vor dem Einspielen: Geht mittendrin etwas schief, kommt er zurück. Von jeder Datei liegt so lange eine
+/// Kopie daneben (`….vorher`): Zurückholen ist dann nur ein Umbenennen und geht auch, wenn die Karte voll ist.
+#[derive(Default)]
+pub struct Vorher(Vec<(std::path::PathBuf, bool)>);
+
+fn kopie(datei: &std::path::Path) -> std::path::PathBuf {
+    datei.with_file_name(format!("{}.vorher", datei.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+impl Vorher {
+    /// Diese Dateien sichern (vor dem ersten Schreiben)
+    pub fn merken(&mut self, dateien: impl IntoIterator<Item = std::path::PathBuf>) -> std::io::Result<()> {
+        for datei in dateien {
+            let da = match std::fs::read(&datei) {
+                // (nur für den Benutzer der Box lesbar: Zugangsdaten können dabei sein)
+                Ok(b) => state::write_private(&kopie(&datei), &b).map(|()| true)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e),
+            };
+            self.0.push((datei, da));
+        }
+        Ok(())
+    }
+
+    /// Alles wie vorher (false: ging nicht ganz)
+    fn zurueck(&self) -> bool {
+        let mut alles = true;
+        for (datei, da) in &self.0 {
+            let r = if *da { std::fs::rename(kopie(datei), datei) } else { std::fs::remove_file(datei) };
+            match r {
+                Err(e) if *da || e.kind() != std::io::ErrorKind::NotFound => {
+                    log::error!("Backup: {} nicht wie vorher: {e}", datei.display());
+                    alles = false;
+                }
+                _ => {}
+            }
+        }
+        alles
+    }
+
+    /// Nicht eingespielt: alles zurück und sagen, was nun gilt
+    pub fn abbrechen(&self, web: &Web, e: impl std::fmt::Display) -> Response {
+        let alles = self.zurueck();
+        crate::spotify_search::forget_token();
+        crate::spotify_konto::forget_token();
+        if !alles {
+            // (ein Teil ist schon neu: Die Box zeigt, was nun da ist)
+            let _ = web.remote.send(Remote::Reload);
+        }
+        nicht_gespeichert(format!("Backup: {e}"), if alles { UNVERAENDERT } else { TEILWEISE })
+    }
+}
+
+impl Drop for Vorher {
+    fn drop(&mut self) {
+        for (datei, _) in &self.0 {
+            let _ = std::fs::remove_file(kopie(datei));
+        }
+    }
+}
+
+/// Bibliothek, Einstellungen und alles Weitere durch die aus einem Backup ersetzen: ganz oder gar nicht. `vorher`: was
+/// der Aufrufer schon geschrieben hat, geht bei einem Fehler mit zurück.
+#[allow(clippy::too_many_arguments)]
 pub async fn einspielen(
     web: &Web,
+    mut vorher: Vorher,
     media: &MediaList,
     settings: ParentSettings,
     suche: Option<Value>,
@@ -15,47 +83,70 @@ pub async fn einspielen(
     playtime: Option<crate::playtime::Rules>,
 ) -> Result<(), Response> {
     let _lock = web.media_lock.lock().await;
-    // (zuerst, was abgelehnt werden kann: dann bleibt alles, wie es war)
+    let c = &web.config;
+    if let Err(e) = vorher.merken([c.media_file(), c.parent_settings_file(), c.spotify.sync_file.clone(), c.state_file()].into_iter().chain(web.suche.dateien())) {
+        return Err(vorher.abbrechen(web, e));
+    }
+    let suche_vorher = suche.is_some().then(|| web.suche.backup());
+    let zurueck = |e: String| {
+        if let Some(alt) = &suche_vorher {
+            let _ = web.suche.restore(alt);
+        }
+        Err(vorher.abbrechen(web, e))
+    };
+    // (zuerst, was abgelehnt werden kann)
     if let Some(v) = suche {
-        web.suche.restore(&v).map_err(|e| bad(&e))?;
+        match web.suche.restore(&v) {
+            Ok(true) => {}
+            Ok(false) => return zurueck("Suche nicht geschrieben".into()),
+            Err(e) => {
+                vorher.zurueck();
+                return Err(bad(&e));
+            }
+        }
     }
-    let media = serde_json::to_vec_pretty(media).unwrap_or_default();
-    let settings = serde_json::to_vec_pretty(&settings.clamped()).unwrap_or_default();
-    // Schreiben; klappt ein späterer Teil nicht, muss die Box trotzdem neu laden, was schon ersetzt ist (sonst zeigte
-    // sie bis zum Neustart den alten Stand, obwohl Bibliothek und Einstellungen schon neu sind)
-    // (Err mit true: die Bibliothek ist schon ersetzt)
-    let geschrieben = state::write_atomic(&web.config.media_file(), &media)
-        .map_err(|e| (e.to_string(), false))
-        .and_then(|()| state::write_atomic(&web.config.parent_settings_file(), &settings).map_err(|e| (e.to_string(), true)))
-        .and_then(|()| match sync {
-            Some(sync) => sync.clamped().save(&web.config.spotify.sync_file).map(|()| crate::spotify_sync::trigger()).map_err(|e| (e.to_string(), true)),
-            None => Ok(()),
-        });
-    let teilweise = matches!(geschrieben, Err((_, true)));
-    if let Err((e, _)) = &geschrieben
-        && !teilweise
-    {
-        // (nichts ersetzt: alles bleibt, wie es war)
-        return Err(internal(e));
-    }
-    web.suche.offline.abgleichen();
-    let _ = web.remote.send(match state {
-        Some(st) if !teilweise => Remote::RestoreState(Box::new(st)),
-        _ => Remote::Reload,
-    });
-    if let Err((e, _)) = geschrieben {
-        return Err(internal(format!("Backup nur zum Teil eingespielt: {e}")));
+    let neu_abgleichen = sync.is_some();
+    let geschrieben = serde_json::to_vec_pretty(media)
+        .map_err(std::io::Error::other)
+        .and_then(|b| state::write_atomic(&c.media_file(), &b))
+        .and_then(|()| serde_json::to_vec_pretty(&settings.clamped()).map_err(std::io::Error::other))
+        .and_then(|b| state::write_atomic(&c.parent_settings_file(), &b))
+        .and_then(|()| sync.map_or(Ok(()), |s| s.clamped().save(&c.spotify.sync_file)))
+        // (der Kern schreibt sie gleich noch einmal; hier zeigt sich, ob es geht)
+        .and_then(|()| state.as_ref().map_or(Ok(()), |s| s.save(&c.state_file())));
+    if let Err(e) = geschrieben {
+        return zurueck(e.to_string());
     }
     // (die Spielzeit-Regeln speichert der Kern: auf seine Antwort warten, sonst meldete das Einspielen Erfolg, auch
     // wenn sie nicht gespeichert sind)
+    let mut ohne_antwort = false;
+    let mit_spielzeit = playtime.is_some();
     if let Some(rules) = playtime {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let gesendet = web.remote.send(Remote::Playtime(PlaytimeCmd::Rules(Box::new(rules)), tx)).is_ok();
         match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
             Ok(Ok(Ok(()))) if gesendet => {}
-            Ok(Ok(Err(e))) => return Err(internal(format!("Backup eingespielt, aber die Spielzeit-Regeln nicht: {e}"))),
-            _ => return Err(internal("Backup eingespielt, aber die Spielzeit-Regeln nicht (der Kern antwortet nicht)")),
+            Ok(Ok(Err(e))) => return zurueck(format!("Spielzeit-Regeln: {e}")),
+            // (der Auftrag kann noch ankommen: nichts zurücknehmen, aber sagen)
+            _ => ohne_antwort = true,
         }
+    }
+    if neu_abgleichen {
+        crate::spotify_sync::trigger();
+    }
+    web.suche.offline.abgleichen();
+    // (wieder da: Hinweise auf beschädigte Dateien haben sich erledigt)
+    for (was, dabei) in [("einstellungen", true), ("spielzeit", mit_spielzeit && !ohne_antwort), ("hoerstaende", state.is_some())] {
+        if dabei {
+            let _ = crate::schaden::gesehen(c, was);
+        }
+    }
+    let _ = web.remote.send(match state {
+        Some(st) => Remote::RestoreState(Box::new(st)),
+        None => Remote::Reload,
+    });
+    if ohne_antwort {
+        return Err(nicht_gespeichert("Backup eingespielt, aber der Kern antwortet nicht zu den Spielzeit-Regeln", OHNE_SPIELZEIT));
     }
     Ok(())
 }
@@ -165,28 +256,33 @@ pub async fn von_mupibox(State(web): Ctx, headers: HeaderMap, body: axum::body::
     neu.settings.diagnose_gefragt = jetzt.diagnose.gefragt;
     neu.settings.bt_auto = jetzt.bt_auto;
     neu.settings.display.simple_view = jetzt.display.simple_view;
+    let sp = &web.config.spotify;
+    let mut alt = Vorher::default();
+    if let Err(e) = alt.merken([web.config.mupibox_rest_file(), sp.search_file.clone(), sp.konto_file.clone(), crate::bilder::foto_datei(&web.config.bilder_dir())]) {
+        return alt.abbrechen(&web, e);
+    }
     let rest = serde_json::to_vec(&neu.rest).unwrap_or_default();
     if let Err(e) = state::write_private(&web.config.mupibox_rest_file(), &rest) {
-        return internal(e);
+        return alt.abbrechen(&web, e);
     }
     // Der Spotify-Zugang kommt nur mit, wenn die Box noch keinen hat (ein verbundenes Konto bleibt)
-    let sp = &web.config.spotify;
     let mut spotify = if crate::spotify_search::load(&sp.search_file).is_some() { "bleibt" } else { "fehlt" };
     if spotify == "fehlt"
         && let Some(keys) = &neu.keys
     {
         if let Err(e) = state::write_private(&sp.search_file, &serde_json::to_vec_pretty(keys).unwrap_or_default()) {
-            return internal(e);
+            return alt.abbrechen(&web, e);
         }
         spotify = "neu";
         crate::spotify_search::forget_token();
         if let Some(konto) = neu.konto.as_ref().filter(|_| crate::spotify_konto::load(&sp.konto_file).is_none()) {
             if let Err(e) = state::write_private(&sp.konto_file, &serde_json::to_vec_pretty(konto).unwrap_or_default()) {
-                return internal(e);
+                return alt.abbrechen(&web, e);
             }
             crate::spotify_konto::forget_token();
         }
     }
+    let foto_neu = foto.is_some();
     if let Some(foto) = foto {
         let dir = web.config.bilder_dir();
         match tokio::task::spawn_blocking(move || crate::bilder::foto_speichern(&dir, &foto)).await {
@@ -194,7 +290,10 @@ pub async fn von_mupibox(State(web): Ctx, headers: HeaderMap, body: axum::body::
             _ => neu.settings.display.start_picture = crate::bilder::ZUFALL.into(),
         }
     }
-    if let Err(r) = einspielen(&web, &neu.media, neu.settings, Some(neu.suche), Some(neu.sync), None, Some(neu.playtime)).await {
+    if let Err(r) = einspielen(&web, alt, &neu.media, neu.settings, Some(neu.suche), Some(neu.sync), None, Some(neu.playtime)).await {
+        if foto_neu {
+            let _ = web.remote.send(Remote::StartPicture);
+        }
         return r;
     }
     let skipped: Vec<Value> = neu.ausgelassen.into_iter().map(|(what, n)| json!({ "what": what, "count": n })).collect();

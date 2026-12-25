@@ -328,6 +328,40 @@ try {
     await page.setViewportSize({ width: 390, height: 844 })
     return [breit.length === 0, breit.join(', ')]
   })
+
+  // (260 px: wie ein Handy mit 150 % Zoom)
+  await fall('Querformat und großer Zoom: nichts ragt heraus, der Hauptknopf ist erreichbar', async () => {
+    const falsch = []
+    for (const [b, h, welche] of [[844, 390, seiten], [260, 560, ['start', 'spielzeit', 'bibliothek', 'einstellungen', 'passwort']]]) {
+      await page.setViewportSize({ width: b, height: h })
+      for (const id of welche) {
+        await geh(id, 300)
+        await warte(300)
+        const ueber = await page.evaluate(() => {
+          const e = document.scrollingElement
+          const c = document.querySelector('#content')
+          return Math.max(e.scrollWidth - e.clientWidth, c ? c.scrollWidth - c.clientWidth : 0)
+        })
+        if (ueber > 1) falsch.push(`${id}@${b}px +${ueber}`)
+      }
+      await geh('passwort', 400)
+      await page.locator('#others').click()
+      const knopf = page.locator('#c-yes')
+      await knopf.scrollIntoViewIfNeeded()
+      const k = await knopf.boundingBox()
+      if (!k || k.y < 0 || k.y + k.height > h || k.x < 0 || k.x + k.width > b) falsch.push(`Knopf im Fenster @${b}px ${JSON.stringify(k)}`)
+      await page.keyboard.press('Escape')
+      // … auch in einem langen Fenster (Eintrag bearbeiten)
+      await geh('bibliothek', 900)
+      await page.locator('#lib-list [data-group]', { hasText: 'Ivo' }).first().click()
+      await warte(300)
+      const s = await page.locator('#i-save').boundingBox()
+      if (!s || s.y < 0 || s.y + s.height > h) falsch.push(`Speichern @${b}px ${JSON.stringify(s)}`)
+      await page.keyboard.press('Escape')
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    return [falsch.length === 0, falsch.join(', ')]
+  })
 } catch (e) {
   fehler.push(`Abbruch: ${e.message}`)
 } finally {

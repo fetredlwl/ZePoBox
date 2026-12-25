@@ -27,6 +27,8 @@ const ENDUNGEN: [&str; 6] = ["mp3", "m4a", "mp4", "aac", "ogg", "opus"];
 const RESERVE: u64 = 1024 * 1024 * 1024;
 const MAX_DATEI: u64 = 1024 * 1024 * 1024;
 const FRIST: Duration = Duration::from_secs(3600);
+/// Kommt so lange gar nichts (länger, als ein Router zum Neustart braucht), ist der Server weg: abbrechen, damit die nächste Folge drankommt (langsam darf er sein)
+const STILLSTAND: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 120 });
 /// So viele Folgen je Sendung höchstens von selbst
 pub const MAX_BEHALTEN: usize = 50;
 
@@ -111,6 +113,11 @@ pub fn ladbar(e: &Episode) -> Option<&str> {
     let quelle = if e.id.starts_with("ard:") { e.download.as_str() } else { e.url.as_str() };
     let web = quelle.starts_with("https://") || quelle.starts_with("http://");
     (web && (e.until == 0 || e.until > now_secs())).then_some(quelle)
+}
+
+/// Auf den Server warten, aber höchstens `STILLSTAND` ohne ein Lebenszeichen
+async fn nicht_stehen<T>(f: impl Future<Output = reqwest::Result<T>>) -> anyhow::Result<T> {
+    Ok(tokio::time::timeout(STILLSTAND, f).await.map_err(|_| anyhow::anyhow!("der Server schickt nichts mehr"))??)
 }
 
 impl Offline {
@@ -383,7 +390,7 @@ impl Offline {
         tokio::fs::create_dir_all(&self.dir).await?;
         let platz = frei(&self.dir).await.saturating_sub(RESERVE);
         anyhow::ensure!(platz > 0, KEIN_PLATZ);
-        let mut res = self.http.get(&a.quelle).timeout(FRIST).send().await?.error_for_status()?;
+        let mut res = nicht_stehen(self.http.get(&a.quelle).timeout(FRIST).send()).await?.error_for_status()?;
         let art = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
         anyhow::ensure!(!["text/", "application/json", "application/xml", "application/xhtml"].iter().any(|t| art.starts_with(t)), "keine Tondatei");
         let gross = res.content_length().unwrap_or(0);
@@ -391,7 +398,7 @@ impl Offline {
         anyhow::ensure!(gross <= platz, KEIN_PLATZ);
         let mut datei = tokio::fs::File::create(teil).await?;
         let mut da = 0u64;
-        while let Some(stueck) = res.chunk().await? {
+        while let Some(stueck) = nicht_stehen(res.chunk()).await? {
             anyhow::ensure!(!self.abbruch.load(Ordering::Relaxed), "abgebrochen");
             da += stueck.len() as u64;
             anyhow::ensure!(da <= MAX_DATEI, "Datei zu groß");
@@ -522,6 +529,48 @@ mod tests {
 
     fn folge(n: u32, host: &str) -> Episode {
         Episode { id: format!("f{n}"), title: format!("Folge {n}"), url: format!("{host}/f{n}.mp3?zaehlung={n}"), ..Episode::default() }
+    }
+
+    /// Ein Server, der mitten in der Folge (oder schon vor der Antwort) verstummt, hält die nächsten nicht auf; ein
+    /// langsamer, der immer wieder etwas schickt, wird nicht abgebrochen
+    #[tokio::test]
+    async fn stiller_server_haelt_die_naechsten_nicht_auf() {
+        use tokio::io::AsyncReadExt;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let still = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut anfrage = [0u8; 2048];
+                    let n = s.read(&mut anfrage).await.unwrap();
+                    let anfrage = String::from_utf8_lossy(&anfrage[..n]).to_string();
+                    if !anfrage.contains("/stumm") {
+                        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 6\r\n\r\n1").await.unwrap();
+                    }
+                    if anfrage.contains("/langsam") {
+                        for _ in 0..5 {
+                            tokio::time::sleep(Duration::from_millis(600)).await;
+                            s.write_all(b"1").await.unwrap();
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                });
+            }
+        });
+        let host = server().await;
+        let (o, config) = neu("still");
+        let folge = |url: String| Episode { id: url.clone(), title: "Folge".into(), url, ..Episode::default() };
+        let (stumm, halb, langsam, gut) = (format!("{still}/stumm.mp3"), format!("{still}/halb.mp3"), format!("{still}/langsam.mp3"), format!("{host}/gut.mp3"));
+        for url in [&stumm, &halb, &langsam, &gut] {
+            o.behalten("feed", &folge(url.clone()), true).unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(30), alles_laden(&o)).await.expect("die Warteschlange steht");
+        assert!(o.datei(&stumm).is_none() && o.datei(&halb).is_none());
+        assert!(o.datei(&langsam).is_some(), "langsam ist nicht still");
+        assert!(o.datei(&gut).is_some(), "die nächste Folge kam nicht dran");
+        assert!(!std::fs::read_dir(&o.dir).unwrap().flatten().any(|d| d.file_name().to_string_lossy().ends_with(".part")));
+        let _ = std::fs::remove_dir_all(config.data_dir);
     }
 
     /// Kleiner Webserver nur auf diesem Rechner: jede Adresse liefert denselben „Ton“, `/text` eine Seite

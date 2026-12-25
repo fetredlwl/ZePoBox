@@ -83,6 +83,7 @@ pub fn init(file: PathBuf, simulate: bool) {
     let until = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["until"].as_u64()).unwrap_or(0);
     // (nie länger als eine Woche im Voraus, falls die Uhr beim Speichern falsch ging)
     let until = until.min(now_secs() + SPERRE_MAX);
+    crate::spotify_anfragen::init(&file.with_file_name("spotify-anfragen.json"));
     *BLOCK.lock().expect("sperre") = Block { until, file: Some(file) };
 }
 
@@ -176,6 +177,7 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
         return Err(ApiError::Blocked(left));
     }
     zaehlen(&url);
+    crate::spotify_anfragen::zaehlen(&art(&url));
     let mut req = http.request(method, &url).bearer_auth(token).timeout(Duration::from_secs(15));
     if let Some(b) = body {
         req = req.json(&b);
@@ -203,6 +205,7 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
         429 => {
             let secs = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(60).clamp(1, SPERRE_MAX);
             block(secs);
+            crate::spotify_anfragen::gebremst(secs);
             Err(ApiError::Blocked(secs))
         }
         401 => Err(ApiError::Unauthorized),

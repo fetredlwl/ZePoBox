@@ -473,6 +473,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     let mut meldungen: BTreeMap<String, usize> = BTreeMap::new();
     let mut geraete: BTreeMap<String, usize> = BTreeMap::new();
     let mut stoerungen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut bremsen: Vec<(String, u64, Vec<super::ereignis::SpotifyAnfragen>)> = Vec::new();
     let mut befunde_je_version: BTreeMap<String, usize> = BTreeMap::new();
     // Von Eltern gemeldet: (Bericht, Lauf, Zeit, Bereich, Ereignisse der 5 Minuten davor)
     let mut gemeldet: Vec<Gemeldet> = Vec::new();
@@ -508,6 +509,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
                         Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::WlanWaechter { .. } | Ereignis::SystemUpdate { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } => {
                             *stoerungen.entry(kurz(e)).or_default() += 1;
                         }
+                        Ereignis::SpotifyBremst { minuten, davor } => bremsen.push((version.clone(), *minuten, davor.clone())),
                         Ereignis::WlanVerbinden { ergebnis, .. } => *stoerungen.entry(format!("WLAN_VERBINDEN {}", name(ergebnis))).or_default() += 1,
                         _ => {}
                     }
@@ -612,6 +614,15 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
         s.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
         for (k, n) in s.iter().take(40) {
             let _ = writeln!(o, "- {n} × {k}");
+        }
+    }
+
+    if !bremsen.is_empty() {
+        let _ = writeln!(o, "\n## Spotify bremst die Box\n\nAnfragen der 24 Stunden davor, je Art und Anlass:\n");
+        for (version, minuten, davor) in &bremsen {
+            let summe: u32 = davor.iter().map(|a| a.n).sum();
+            let teile: Vec<String> = davor.iter().map(|a| format!("{} × {} ({})", a.n, name(&a.was), name(&a.von))).collect();
+            let _ = writeln!(o, "- {version}: Pause {minuten} min nach {summe} Anfragen: {}", if teile.is_empty() { "keine gezählt".into() } else { teile.join(", ") });
         }
     }
 
@@ -851,11 +862,15 @@ mod tests {
             r#"{"lauf":1,"t":40000,"art":"ereignis","e":"DIENST_FEHLER","dienst":"google_stimme","was":"status","status":403}"#,
             r#"{"lauf":1,"t":41000,"art":"ereignis","e":"WLAN_VERBINDEN","ergebnis":"passwort","ms":9000}"#,
             r#"{"lauf":1,"t":42000,"art":"ereignis","e":"SEITE_FEHLER","stelle":"app","zeile":120}"#,
+            r#"{"lauf":1,"t":43000,"art":"ereignis","e":"SPOTIFY_BREMST","minuten":60,"davor":[{"was":"kuenstler_alben","von":"vorrat","n":240},{"was":"suche","von":"wunsch","n":12}]}"#,
         ];
+        // (nur Wörter aus der festen Liste)
+        assert!(pruefen(r#"{"lauf":1,"t":5,"art":"ereignis","e":"SPOTIFY_BREMST","minuten":60,"davor":[{"was":"Lea","von":"vorrat","n":1}]}"#).is_none());
         let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
         let o = bericht(&[Bericht { name: "c.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new());
         assert!(o.contains("- 1 × `{\"breite\":800,\"hoehe\":480,\"hz\":60"));
         assert!(o.contains("DIENST_FEHLER") && o.contains("dienst=google_stimme") && o.contains("status=403"));
+        assert!(o.contains("Pause 60 min nach 252 Anfragen: 240 × kuenstler_alben (vorrat), 12 × suche (wunsch)"), "{o}");
         assert!(o.contains("- 1 × WLAN_VERBINDEN passwort"));
         // Texte, wo keine sein dürfen
         assert!(pruefen(r#"{"lauf":1,"t":1,"art":"geraet","overlay":"Leas Display"}"#).is_none());

@@ -3,6 +3,7 @@
 //! Die ARD-Abfrage folgt `ard-sounds.ts` der MuPiBox (Copyright MuPiBox.de, MIT).
 
 use crate::diagnose::{dienst, ereignis::Dienst};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -47,11 +48,56 @@ pub struct Episode {
 }
 
 pub fn http_client() -> reqwest::Client {
+    bauen().build().expect("HTTP-Client")
+}
+
+fn bauen() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .user_agent(concat!("ZePoBox/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(20))
-        .build()
-        .expect("HTTP-Client")
+        .redirect(reqwest::redirect::Policy::custom(|a| {
+            // (wie sonst höchstens zehn; nur nicht aus dem Internet ins Heimnetz)
+            if a.previous().len() > 10 {
+                a.error("zu viele Umleitungen")
+            } else if im_heimnetz(a.url()) && !a.previous().last().is_some_and(im_heimnetz) {
+                a.error("Umleitung ins Heimnetz")
+            } else {
+                a.follow()
+            }
+        }))
+}
+
+/// Zeigt die Adresse auf die Box selbst oder ins Heimnetz? Nur nach dem, was darin steht (Zahlen und Namen, die es im
+/// Internet nicht gibt), ohne den Namen nachzuschlagen
+pub fn im_heimnetz(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
+    match host.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_broadcast() || a == 0 || (a == 100 && (64..128).contains(&b))
+        }
+        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unspecified() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        Err(_) => !host.contains('.') || host == "fritz.box" || [".localhost", ".local", ".lan", ".home", ".internal", ".home.arpa", ".fritz.box"].iter().any(|e| host.ends_with(e)),
+    }
+}
+
+/// Ein Podcast aus dem Internet darf die Box nicht auf Geräte im Heimnetz schicken (Folgen und Bilder dort fallen weg).
+/// Einen Podcast, den die Eltern selbst im Heimnetz haben, betrifft das nicht.
+fn nur_internet(feed: &str, show: &mut Show) {
+    let heim = |u: &str| reqwest::Url::parse(u).is_ok_and(|u| im_heimnetz(&u));
+    if !(feed.starts_with("http://") || feed.starts_with("https://")) || heim(feed) {
+        return;
+    }
+    let vorher = show.episodes.len();
+    show.episodes.retain(|e| !heim(&e.url));
+    if show.episodes.len() < vorher {
+        log::warn!("Podcast: {} Folgen mit Adressen im Heimnetz ausgelassen", vorher - show.episodes.len());
+    }
+    for bild in show.episodes.iter_mut().map(|e| &mut e.image).chain([&mut show.image]) {
+        if heim(bild) {
+            bild.clear();
+        }
+    }
 }
 
 /// Antwort lesen, aber höchstens `max` Bytes: Eine fremde Adresse (Podcast-Feed, Folgenbild) könnte sonst
@@ -80,7 +126,9 @@ pub async fn load_podcast(client: &reqwest::Client, feed: &str, cache_dir: &Path
         };
         parse_rss(&bytes)
     };
-    with_cache(dienst(Dienst::Podcast, fresh.await), &cache).await
+    let mut show = with_cache(dienst(Dienst::Podcast, fresh.await), &cache).await?;
+    nur_internet(feed, &mut show);
+    Ok(show)
 }
 
 pub async fn load_ard(client: &reqwest::Client, show_id: &str, cache_dir: &Path) -> anyhow::Result<Show> {
@@ -411,6 +459,63 @@ async fn fetch_ard(client: &reqwest::Client, show_id: &str) -> anyhow::Result<Sh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adressen_im_heimnetz() {
+        let heim = |u: &str| im_heimnetz(&reqwest::Url::parse(u).unwrap());
+        for u in [
+            "http://127.0.0.1/a", "http://127.1/a", "http://2130706433/a", "http://0x7f.0.0.1/a", "http://0.0.0.0/a", "http://10.1.2.3/a", "http://172.16.0.1/a",
+            "http://172.31.255.1/a", "https://192.168.178.1/a", "http://169.254.1.1/a", "http://100.64.0.1/a", "http://[::1]/a", "http://[::ffff:192.168.1.1]/a",
+            "http://[fd00::1]/a", "http://[fe80::1]/a", "http://localhost:8080/a", "http://LOCALHOST./a", "http://fritz.box/a", "http://nas.fritz.box/a", "http://nas/a", "http://nas.local/a",
+        ] {
+            assert!(heim(u), "{u}");
+        }
+        for u in ["https://podcast.example/a", "http://8.8.8.8/a", "http://172.32.0.1/a", "http://100.128.0.1/a", "http://[2001:db8::1]/a", "https://10.example/a", "https://local.example/a"] {
+            assert!(!heim(u), "{u}");
+        }
+    }
+
+    /// Ein Podcast aus dem Internet schickt die Box nicht ins Heimnetz; einer im Heimnetz der Eltern geht wie bisher
+    #[test]
+    fn fremder_podcast_zeigt_nicht_ins_heimnetz() {
+        let folge = |url: &str, image: &str| Episode { url: url.into(), image: image.into(), ..Episode::default() };
+        let show = Show {
+            image: "http://192.168.178.1/logo.png".into(),
+            episodes: vec![folge("https://a.example/1.mp3", "http://localhost/1.png"), folge("http://192.168.178.1/reboot", ""), folge("https://a.example/2.mp3", "https://a.example/2.png")],
+            ..Show::default()
+        };
+        let mut fremd = show.clone();
+        nur_internet("https://a.example/feed", &mut fremd);
+        assert_eq!(fremd.episodes, [folge("https://a.example/1.mp3", ""), folge("https://a.example/2.mp3", "https://a.example/2.png")]);
+        assert_eq!(fremd.image, "");
+        for eigener in ["http://192.168.178.20/feed", "http://nas.local/feed", "/home/kind/feed.xml"] {
+            let mut s = show.clone();
+            nur_internet(eigener, &mut s);
+            assert_eq!(s, show, "{eigener}");
+        }
+    }
+
+    /// Umleitungen: aus dem Internet ins Heimnetz nicht, sonst wie immer
+    #[tokio::test]
+    async fn keine_umleitung_ins_heimnetz() {
+        use axum::{response::Redirect, routing::get};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let port = addr.port();
+        let app = axum::Router::new()
+            .route("/ziel", get(|| async { "da" }))
+            .route("/heim", get(move || async move { Redirect::temporary(&format!("http://127.0.0.1:{port}/ziel")) }))
+            .route("/weiter", get(move || async move { Redirect::temporary(&format!("http://b.example:{port}/ziel")) }))
+            .route("/kreis", get(|| async { Redirect::temporary("/kreis") }));
+        tokio::spawn(async move { axum::serve(l, app).await });
+        // (zwei erfundene Namen im Internet, beide führen hierher)
+        let http = bauen().no_proxy().resolve("a.example", addr).resolve("b.example", addr).build().unwrap();
+        let hole = |u: String| http.get(u).send();
+        assert!(hole(format!("http://a.example:{port}/heim")).await.is_err_and(|e| e.is_redirect()));
+        assert_eq!(hole(format!("http://a.example:{port}/weiter")).await.unwrap().text().await.unwrap(), "da");
+        assert_eq!(hole(format!("http://127.0.0.1:{port}/heim")).await.unwrap().text().await.unwrap(), "da");
+        assert!(hole(format!("http://a.example:{port}/kreis")).await.is_err_and(|e| e.is_redirect()));
+    }
 
     #[test]
     fn parses_invented_feed() {

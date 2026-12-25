@@ -3,7 +3,7 @@
 // app.js gibt seine Bausteine hinein.
 import { icon } from './icons.js'
 
-export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirmSheet, openSheet, go, every, loadSettings, saveSettings, currentId, pages, app }) {
+export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirmSheet, stehen, openSheet, go, every, loadSettings, saveSettings, currentId, pages, app }) {
   // Zeile mit Schalter
   const sw = (id, label, help, on, off = false) =>
     `<div class="row"><span class="lbl"><b>${esc(label)}</b>${help ? `<small>${esc(help)}</small>` : ''}</span><label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} ${off ? 'disabled' : ''} aria-label="${esc(label)}"><span></span></label></div>`
@@ -245,11 +245,17 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     const d = r.body
     app.hasPassword = d.hasPassword
     const again = () => pageSecurity(main)
+    // (die Seite zeigt danach den echten Stand; was nicht gespeichert ist, bleibt darüber stehen)
+    const fertig = async (res, text) => {
+      if (res.status < 500) toast(res.ok ? text : errText(res), res.ok ? 'ok' : 'info')
+      await again()
+      if (res.status >= 500) stehen(main, errText(res))
+    }
     main.innerHTML =
       card(
         'Passwort',
         `<p class="help">Ohne Passwort meldest du dich mit dem QR-Code am Display an (lange auf das WLAN-Zeichen drücken › „Eltern-App“). Mit Passwort geht es auch am PC ohne Kamera.</p>
-        <div class="field"><label for="pw1">${d.hasPassword ? 'Neues Passwort' : 'Passwort (mindestens 6 Zeichen)'}</label><input class="input" id="pw1" type="password" autocomplete="new-password" maxlength="200"></div>
+        <div class="field"><label for="pw1">${d.hasPassword ? 'Neues Passwort (mindestens 6 Zeichen)' : 'Passwort (mindestens 6 Zeichen)'}</label><input class="input" id="pw1" type="password" autocomplete="new-password" maxlength="200"></div>
         <div class="field"><label for="pw2">Noch einmal</label><input class="input" id="pw2" type="password" autocomplete="new-password" maxlength="200"></div>
         <div class="btns"><button class="btn primary" id="pw-save">${d.hasPassword ? 'Passwort ändern' : 'Passwort festlegen'}</button>${d.hasPassword ? '<button class="btn danger" id="pw-del">Passwort entfernen</button>' : ''}</div>
         <p class="help">Ein geändertes Passwort meldet alle anderen Geräte ab. Vergessen? Mit dem QR-Code am Display hereinkommen und hier ein neues festlegen.</p>`,
@@ -276,34 +282,29 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       if (a.length < 6) return toast('Mindestens 6 Zeichen', 'info')
       if (a !== $('#pw2', main).value) return toast('Die beiden Passwörter sind verschieden.', 'info')
       const res = await api('/api/password', { method: 'POST', body: { password: a } })
-      if (!res.ok) return toast(errText(res), 'info')
+      if (!res.ok) return res.status >= 500 ? stehen(main, errText(res)) : toast(errText(res), 'info')
       toast('Passwort gespeichert')
       again()
     }
     $('#pw-del', main)?.addEventListener('click', () =>
       confirmSheet('Passwort entfernen', 'Danach geht die Anmeldung nur noch mit dem QR-Code am Display.', 'Entfernen', async () => {
         const res = await api('/api/password', { method: 'POST', body: { password: '' } })
-        if (res.ok) toast('Passwort entfernt')
-        again()
+        await fertig(res, 'Passwort entfernt')
       }),
     )
     for (const b of $$('[data-out]', main))
       b.onclick = async () => {
         const res = await api('/api/sessions', { method: 'POST', body: { id: b.dataset.out } })
-        toast(res.ok ? 'Abgemeldet' : errText(res), res.ok ? 'ok' : 'info')
-        again()
+        await fertig(res, 'Abgemeldet')
       }
     $('#others', main).onclick = () =>
       confirmSheet('Alle anderen Geräte abmelden?', 'Sie müssen sich danach neu anmelden. Dieses Gerät bleibt angemeldet.', 'Abmelden', async () => {
         const res = await api('/api/logout-others', { method: 'POST' })
-        toast(res.ok ? 'Alle anderen Geräte sind abgemeldet' : errText(res), res.ok ? 'ok' : 'info')
-        again()
+        await fertig(res, 'Alle anderen Geräte sind abgemeldet')
       })
     const required = async (on) => {
       const res = await api('/api/login-required', { method: 'POST', body: { required: on, confirmed: !on } })
-      if (!res.ok) toast(errText(res), 'info')
-      else toast(on ? 'Anmeldung eingeschaltet' : 'Anmeldung ausgeschaltet')
-      again()
+      await fertig(res, on ? 'Anmeldung eingeschaltet' : 'Anmeldung ausgeschaltet')
     }
     $('#sec-login', main).onchange = (e) => {
       if (e.target.checked) return required(true)

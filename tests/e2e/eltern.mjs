@@ -38,15 +38,19 @@ const PUNKT = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQ
 const HIER = new URL(BASE).hostname
 await page.route((u) => u.protocol.startsWith('http') && u.hostname !== HIER, (r) => (r.request().resourceType() === 'image' ? r.fulfill({ contentType: 'image/png', body: PUNKT }) : r.continue()))
 page.on('pageerror', (e) => fehler.push(`JavaScript-Fehler: ${e.message}`))
+// (nur solange eine Prüfung selbst mit einem Fehler der Box antwortet)
+let absicht = ''
 page.on('console', (m) => {
   // (abgewiesene Anfragen 4xx gehören zu den Prüfungen; alles andere ist ein Fehler)
   // (die übergroße Anfrage unten: die Box darf die Leitung trennen, bevor alles gesendet ist)
   const getrennt = m.location().url.endsWith('/api/media/resolve') && /ERR_CONNECTION/.test(m.text())
   // (die Seite Verschlüsselung probiert, ob das Gerät dem Zertifikat der Box traut: hier noch nicht)
   const probe = m.location().url.endsWith('/manifest.webmanifest') && /ERR_CERT_AUTHORITY_INVALID/.test(m.text())
+  if (absicht && m.location().url.endsWith(absicht) && /status of 500/.test(m.text())) return
   if (m.type() === 'error' && !getrennt && !probe && !/status of 4\d\d/.test(m.text())) fehler.push(`Konsole: ${m.text()} (${m.location().url.replace(BASE, '')})`)
 })
 page.on('response', (r) => {
+  if (absicht && r.url().endsWith(absicht)) return
   if (r.status() >= 500 && !r.url().includes('/api/diagnose/senden')) fehler.push(`Antwort ${r.status()}: ${new URL(r.url()).pathname}`)
 })
 
@@ -666,12 +670,56 @@ try {
   morgen.setHours(1, 15, 0, 0)
   const sperre = Math.floor(morgen / 1000)
 
+  const anfragen = { tag: [{ was: 'suche', von: 'wunsch', n: 7 }], pause: { seit: sperre - 86400, bis: sperre, davor: [{ was: 'kuenstler_alben', von: 'vorrat', n: 240 }, { was: 'suche', von: 'wunsch', n: 12 }] } }
   let gesichert = null
+  // Beschädigte Spielzeit-Regeln: Der Hinweis steht auf „Start“, führt zur Spielzeit und gilt dann als gesehen
+  let gesehen = null
+  await page.route('**/api/schaden', (r) => {
+    gesehen = r.request().postDataJSON()
+    return r.fulfill({ json: { ok: true } })
+  })
+  await page.route('**/api/state', async (r) => {
+    const antwort = await r.fetch()
+    return r.fulfill({ response: antwort, json: { ...(await antwort.json()), schaden: gesehen?.was === 'spielzeit' ? [] : ['spielzeit'] } })
+  })
+  await page.evaluate(() => (location.hash = '#/start'))
+  await page.waitForSelector('#blocker[data-go="spielzeit"]', { timeout: 8000 }).catch(() => {})
+  const verloren = await text('#blocker')
+  await page.locator('#blocker').click({ timeout: 3000 }).catch(() => {})
+  await page.waitForSelector('#pt-schaden', { timeout: 5000 }).catch(() => {})
+  const bleibt = (await text('#pt-schaden')).includes('Bitte stelle die Spielzeit neu ein') && !gesehen
+  await page.locator('#pt-schaden-weg').click({ timeout: 3000 }).catch(() => {})
+  await warte(400)
+  pruefe(verloren.includes('Zurzeit gilt keine Begrenzung') && bleibt && gesehen?.was === 'spielzeit' && !(await page.locator('#pt-schaden').count()), 'Beschädigte Spielzeit-Regeln: Hinweis führt zur Spielzeit')
+
+  // Karte voll oder defekt: Die Meldung bleibt stehen, und die Eingaben auch
+  absicht = '/api/password'
+  await page.route('**/api/password', (r) => r.fulfill({ status: 500, json: { error: 'Nicht gespeichert. Es gilt weiter das bisherige Passwort.' } }))
+  await page.evaluate(() => (location.hash = '#/passwort'))
+  await page.waitForSelector('#pw1', { timeout: 5000 }).catch(() => {})
+  await page.fill('#pw1', 'erfunden-123').catch(() => {})
+  await page.fill('#pw2', 'erfunden-123').catch(() => {})
+  await page.locator('#pw-save').click({ timeout: 3000 }).catch(() => {})
+  // (eine kurze Meldung wäre nach 3,5 s weg)
+  await warte(4000)
+  pruefe((await text('#steht')).includes('Es gilt weiter das bisherige Passwort') && (await page.inputValue('#pw1')) === 'erfunden-123', 'Passwort nicht gespeichert: Meldung bleibt stehen')
+  await page.unroute('**/api/password')
+  absicht = ''
+
+  // Tastatur und Vorlesehilfe: Das Fenster hat einen Namen, und nach Escape geht es dort weiter, wo man war
+  await page.locator('#others').focus().catch(() => {})
+  await page.keyboard.press('Enter')
+  await warte(200)
+  const fenster = await page.getByRole('dialog', { name: 'Alle anderen Geräte abmelden?' }).count()
+  await page.keyboard.press('Escape')
+  pruefe(fenster === 1 && (await page.evaluate(() => document.activeElement?.id)) === 'others', 'Tastatur: Fenster mit Namen, danach zurück an dieselbe Stelle')
+  await page.unroute('**/api/state')
+  await page.unroute('**/api/schaden')
   await page.route('**/api/spotify/sync', (r) => {
     gesichert = r.request().postDataJSON()
     return r.fulfill({ json: { ok: true } })
   })
-  await page.route('**/api/spotify', (r) => r.fulfill({ json: { state: 'ready', detail: '', hasKey: true, search: true, deviceName: 'Wolkenschloss', konto: { name: '', since: 1, login: { state: 'ok', until: sperre + 9e6 } }, redirect: 'https://zepobox.local/spotify-callback', redirectChanged: false, sync: { enabled: true, prefix: 'Wolkenschloss', earlier: 'MuPiBox', interval: 1440, abos: [], hidden: 0, items: 3 }, status: { running: false, last: sperre - 86400, text: 'Spotify nimmt …', ok: false, playlists: [], next: sperre + 60 }, conflicts: [], blocked_until: sperre } }))
+  await page.route('**/api/spotify', (r) => r.fulfill({ json: { state: 'ready', detail: '', hasKey: true, search: true, deviceName: 'Wolkenschloss', konto: { name: '', since: 1, login: { state: 'ok', until: sperre + 9e6 } }, redirect: 'https://zepobox.local/spotify-callback', redirectChanged: false, sync: { enabled: true, prefix: 'Wolkenschloss', earlier: 'MuPiBox', interval: 1440, abos: [], hidden: 0, items: 3 }, status: { running: false, last: sperre - 86400, text: 'Spotify nimmt …', ok: false, playlists: [], next: sperre + 60 }, conflicts: [], blocked_until: sperre, anfragen } }))
   // … die Seite steht auch unter Einstellungen
   await page.evaluate(() => (location.hash = '#/einstellungen'))
   await warte(400)
@@ -680,6 +728,9 @@ try {
   await page.waitForSelector('#sync-status', { timeout: 5000 }).catch(() => {})
   const stand1 = await text('#sync-status')
   pruefe(/bis morgen, 1:15 Uhr/.test(stand1) && stand1.includes('Zeit gibt Spotify vor') && !/Minuten/.test(stand1), 'Spotify bremst: Ende mit Tag und Uhrzeit')
+  // … und was der Pause vorausging
+  const wofuer = await text('#sp-anfragen')
+  pruefe(/Laufende Pause:\s*seit heute, 1:15 Uhr, bis morgen, 1:15 Uhr/.test(wofuer) && wofuer.includes('252-mal') && /Alben von Künstlern \(Künstler der Suche am Display\)\s+240/.test(wofuer) && wofuer.includes('7 Anfragen'), 'Spotify bremst: wofür die Box gefragt hat')
   pruefe(/Zuletzt geholt\s+heute, 1:1[45] Uhr/.test(stand1) && /Das nächste Mal\s+morgen, 1:1[56] Uhr/.test(stand1), 'Abgleich: letzter und nächster mit Uhrzeit')
   pruefe((await page.inputValue('#sync-prefix')) === 'Wolkenschloss' && (await text()).includes('Playlists mit „MuPiBox“ am Anfang gehen weiter'), 'Abgleich: Wörter am Anfang sind der Name der Box')
   pruefe((await page.inputValue('#sync-int')) === '1440' && (await page.locator('#sync-int option').first().getAttribute('value')) === '360', 'Abgleich: einmal am Tag, höchstens alle sechs Stunden')

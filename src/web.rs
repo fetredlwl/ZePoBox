@@ -84,6 +84,14 @@ fn internal(e: impl std::fmt::Display) -> Response {
     fail(StatusCode::INTERNAL_SERVER_ERROR, "Das hat nicht geklappt.")
 }
 
+/// Die Karte nimmt nichts an: sagen, was nun gilt
+fn nicht_gespeichert(e: impl std::fmt::Display, text: &str) -> Response {
+    internal(e);
+    fail(StatusCode::INTERNAL_SERVER_ERROR, text)
+}
+
+const NICHT_ABGEMELDET: &str = "Abgemeldet, aber nicht gespeichert. Nach einem Neustart könnten die Geräte wieder angemeldet sein. Vielleicht ist die Speicherkarte voll oder defekt.";
+
 // ---------- Anmeldung ----------
 
 /// Alle Sitzungs-Cookies der Anfrage (nach dem Umschalten auf „Nur sichere Verbindung“ können es zwei sein)
@@ -233,8 +241,14 @@ async fn set_password(State(web): Ctx, headers: HeaderMap, Json(b): Json<Passwor
         Err(r) => return r,
     };
     let auth = web.auth.clone();
+    let weiter = match (web.auth.has_password(), b.password.is_empty()) {
+        (true, false) => "Nicht gespeichert. Es gilt weiter das bisherige Passwort. Vielleicht ist die Speicherkarte voll oder defekt.",
+        (true, true) => "Nicht gespeichert. Das Passwort gilt weiter. Vielleicht ist die Speicherkarte voll oder defekt.",
+        (false, _) => "Nicht gespeichert. Die Box hat weiter kein Passwort. Vielleicht ist die Speicherkarte voll oder defekt.",
+    };
     match tokio::task::spawn_blocking(move || auth.set_password(&b.password, &token)).await {
         Ok(Ok(())) => ok(),
+        Ok(Err(e)) if e.is::<auth::NichtGespeichert>() => nicht_gespeichert(e, weiter),
         Ok(Err(e)) => bad(&e.to_string()),
         Err(e) => internal(e),
     }
@@ -242,10 +256,10 @@ async fn set_password(State(web): Ctx, headers: HeaderMap, Json(b): Json<Passwor
 
 async fn logout_others(State(web): Ctx, headers: HeaderMap) -> Response {
     match guard(&web, &headers, true) {
-        Ok(token) => {
-            web.auth.logout_others(&token);
-            ok()
-        }
+        Ok(token) => match web.auth.logout_others(&token) {
+            Ok(()) => ok(),
+            Err(e) => nicht_gespeichert(e, NICHT_ABGEMELDET),
+        },
         Err(r) => r,
     }
 }
@@ -260,10 +274,27 @@ async fn get_state(State(web): Ctx, headers: HeaderMap) -> Response {
     let mut state = serde_json::to_value(&snapshot).unwrap_or_default();
     state["wishes_open"] = json!(web.suche.open_wishes());
     state["tls_warning"] = json!(web.https.warning());
+    state["schaden"] = json!(crate::schaden::offen(&web.config));
     // (nur wenn die Eltern etwas tun müssen)
     state["spotify_blocked_until"] = json!(crate::spotify_api::gesperrt_bis().unwrap_or(0));
     state["spotify_login"] = json!(crate::spotify_konto::load(&web.config.spotify.konto_file).map(|k| crate::spotify_konto::anmeldung(&k, crate::spotify_konto::jetzt())).filter(|a| a.state != "ok"));
     Json(state).into_response()
+}
+
+#[derive(Deserialize)]
+struct SchadenBody {
+    was: String,
+}
+
+/// Der Hinweis auf eine beschädigte Datei ist angetippt: nicht mehr zeigen
+async fn schaden_gesehen(State(web): Ctx, headers: HeaderMap, Json(b): Json<SchadenBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    match crate::schaden::gesehen(&web.config, &b.was) {
+        Ok(()) => ok(),
+        Err(e) => internal(e),
+    }
 }
 
 #[derive(Deserialize)]
@@ -859,6 +890,8 @@ async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
         "status": status, "conflicts": conflicts,
         // (Spotify nimmt bis dahin keine Anfragen an; Sekunden seit 1970, 0: frei)
         "blocked_until": crate::spotify_api::gesperrt_bis().unwrap_or(0),
+        // (wie viele Anfragen es waren und was der jüngsten Pause vorausging: nur Art, Anlass, Anzahl)
+        "anfragen": crate::spotify_anfragen::uebersicht(),
     }))
     .into_response()
 }
@@ -1570,7 +1603,7 @@ async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> 
     if let Err(e) = mehr::restore_covers(&web.config.own_cover_dir(), &b.covers) {
         return bad(e);
     }
-    match backup::einspielen(&web, &b.media, b.settings, b.suche, b.spotify_sync, b.state, playtime).await {
+    match backup::einspielen(&web, backup::Vorher::default(), &b.media, b.settings, b.suche, b.spotify_sync, b.state, playtime).await {
         Ok(()) => ok(),
         Err(r) => r,
     }
@@ -1763,7 +1796,14 @@ async fn put_playtime(State(web): Ctx, headers: HeaderMap, Json(change): Json<Va
         }
     };
     match rules.checked() {
-        Ok(rules) => playtime_send(&web, PlaytimeCmd::Rules(Box::new(rules))).await,
+        Ok(rules) => {
+            let r = playtime_send(&web, PlaytimeCmd::Rules(Box::new(rules))).await;
+            if r.status().is_success() {
+                // (neu eingestellt: der Hinweis auf verlorene Regeln hat sich erledigt)
+                let _ = crate::schaden::gesehen(&web.config, "spielzeit");
+            }
+            r
+        }
         Err(e) => bad(&e),
     }
 }
@@ -2114,6 +2154,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/cover-suche", post(mehr::search_cover))
         .route("/api/cover-holen", post(mehr::take_cover))
         .route("/api/sessions", get(mehr::get_sessions).post(mehr::end_session))
+        .route("/api/schaden", post(schaden_gesehen))
         .route("/api/login-required", post(mehr::set_login_required))
         .route("/api/reset", post(mehr::reset))
         .route("/api/diagnose", get(get_diagnose))
@@ -2337,26 +2378,100 @@ mod tests {
         });
     }
 
-    /// BUG-30: Backup nur zum Teil eingespielt (die Bibliothek ist schon ersetzt, die Einstellungen nicht): Die Box
-    /// lädt trotzdem neu und die Seite erfährt es
+    /// BUG-30: Geht beim Einspielen etwas schief, ist danach alles wie vorher, egal an welcher Stelle, und die Seite
+    /// erfährt es
     #[tokio::test]
-    async fn halbes_backup_laedt_trotzdem_neu() {
-        let mut b = test_box("halbes-backup");
+    async fn backup_ganz_oder_gar_nicht() {
+        let mut b = test_box("ganz-oder-gar-nicht");
+        let (session, csrf) = log_in(&b);
+        let c = b.web.config.clone();
+        let backup = json!({ "format": "zepobox-backup-1", "media": { "items": [{ "id": "neu", "artist": "", "title": "Neuer Sender", "category": "other", "cover": "", "source": { "kind": "radio", "stream": "https://radio.example/1" } }] },
+            "settings": { "volume_max": 33 }, "spotifySync": { "enabled": false }, "suche": { "order": {} }, "state": { "volume": 12 } })
+        .to_string();
+        std::fs::write(c.media_file(), r#"{"items":[]}"#).unwrap();
+        std::fs::write(c.parent_settings_file(), r#"{"volume_max":77}"#).unwrap();
+        let _ = std::fs::remove_file(&c.spotify.sync_file);
+        std::fs::write(c.data_dir.join("suche-vorrat.json"), "[]").unwrap();
+        let stand = || [c.media_file(), c.parent_settings_file(), c.spotify.sync_file.clone(), c.state_file(), c.data_dir.join("suche-vorrat.json")].map(|f| std::fs::read(f).ok());
+        let vorher = stand();
+        assert!(vorher[2].is_none());
+        for datei in [c.data_dir.join("suche-vorrat.json"), c.media_file(), c.parent_settings_file(), c.spotify.sync_file.clone(), c.state_file(), c.media_file().with_file_name("media.json.vorher")] {
+            // (ein Ordner an der Stelle der Zwischendatei: Schreiben geht nicht)
+            let sperre = datei.with_extension("neu");
+            std::fs::create_dir_all(sperre.join("x")).unwrap();
+            while b.remote.try_recv().is_ok() {}
+            let (status, _, text) = send(&b, req("POST", "/api/restore", Some(&session), Some(&csrf), Some(&backup))).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{}: {text}", datei.display());
+            assert!(text.contains("alles wie vorher"), "{text}");
+            assert_eq!(stand(), vorher, "{}", datei.display());
+            assert!(b.remote.try_recv().is_err(), "nichts ist neu, also auch nichts zu laden");
+            std::fs::remove_dir_all(&sperre).unwrap();
+        }
+        // die Karte geht wieder: nun ganz
+        let (status, _, text) = send(&b, req("POST", "/api/restore", Some(&session), Some(&csrf), Some(&backup))).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert!(matches!(b.remote.try_recv(), Ok(Remote::RestoreState(s)) if s.volume == Some(12)));
+        assert_eq!(MediaList::load(&c.media_file()).unwrap().items[0].title, "Neuer Sender");
+        assert!(stand()[2].is_some());
+        let reste: Vec<_> = std::fs::read_dir(&c.data_dir).unwrap().flatten().map(|d| d.file_name()).filter(|n| n.to_string_lossy().ends_with(".vorher")).collect();
+        assert!(reste.is_empty(), "{reste:?}");
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Speichert der Kern die Spielzeit-Regeln nicht, bleibt auch der Rest, wie er war
+    #[tokio::test]
+    async fn backup_ohne_spielzeit_bleibt_ganz_weg() {
+        let mut b = test_box("ohne-spielzeit");
         let (session, csrf) = log_in(&b);
         let (_, _, backup) = send(&b, req("GET", "/api/backup", Some(&session), None, None)).await;
-        assert!(backup.contains("zepobox-backup-1"));
-        // (die Einstellungen lassen sich nicht schreiben: ein Ordner an ihrer Stelle)
-        let einstellungen = b.web.config.parent_settings_file();
-        let _ = std::fs::remove_file(&einstellungen);
-        std::fs::create_dir_all(&einstellungen).unwrap();
-        while b.remote.try_recv().is_ok() {}
+        assert!(backup.contains("playtime"));
+        let datei = b.web.config.media_file();
+        std::fs::write(&datei, r#"{"items":[] }"#).unwrap();
+        let (_, dummy) = tokio::sync::mpsc::unbounded_channel();
+        let mut rx = std::mem::replace(&mut b.remote, dummy);
+        tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                if let Remote::Playtime(_, reply) = r {
+                    let _ = reply.send(Err("Nicht gespeichert: Karte voll".into()));
+                }
+            }
+        });
         let (status, _, text) = send(&b, req("POST", "/api/restore", Some(&session), Some(&csrf), Some(&backup))).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
-        let mut neu_geladen = false;
-        while let Ok(r) = b.remote.try_recv() {
-            neu_geladen |= matches!(r, Remote::Reload);
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(text.contains("alles wie vorher"), "{text}");
+        assert_eq!(std::fs::read(&datei).unwrap(), br#"{"items":[] }"#);
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Beschädigte Spielzeit-Regeln: Der Hinweis steht im Zustand der Box, bis ein Elternteil ihn angetippt hat
+    #[tokio::test]
+    async fn schaden_steht_da_bis_er_gesehen_ist() {
+        let b = test_box("schaden");
+        let (session, csrf) = log_in(&b);
+        std::fs::write(b.web.config.playtime_file(), "{").unwrap();
+        crate::schaden::pruefen(&b.web.config);
+        let offen = async || serde_json::from_str::<Value>(&send(&b, req("GET", "/api/state", Some(&session), None, None)).await.2).unwrap()["schaden"].clone();
+        assert_eq!(offen().await, json!(["spielzeit"]));
+        let (status, _, text) = send(&b, req("POST", "/api/schaden", Some(&session), Some(&csrf), Some(r#"{"was":"spielzeit"}"#))).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(offen().await, json!([]));
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Die Karte nimmt nichts an: Die Seite meldet keinen Erfolg
+    #[tokio::test]
+    async fn anmeldung_nicht_gespeichert_wird_gemeldet() {
+        let b = test_box("anmeldung-voll");
+        let file = b.dir.join("auth.json");
+        let (session, csrf) = log_in(&b);
+        std::fs::create_dir_all(file.with_extension("neu").join("x")).unwrap();
+        for (weg, body) in [("/api/password", Some(r#"{"password":"geheimes-wort"}"#)), ("/api/logout-others", None), ("/api/login-required", Some(r#"{"required":false,"confirmed":true}"#))] {
+            let (status, _, text) = send(&b, req("POST", weg, Some(&session), Some(&csrf), body)).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{weg}: {text}");
+            assert!(text.to_lowercase().contains("nicht gespeichert"), "{weg}: {text}");
         }
-        assert!(neu_geladen, "Bibliothek ersetzt, aber die Box lädt nicht neu");
+        assert!(!b.web.auth.has_password() && !b.web.auth.is_open());
+        let _ = std::fs::remove_dir_all(&b.dir);
     }
 
     /// U-14: WPS geht auch vom Handy: die Box wartet dann wie am Display auf die Taste am Router
@@ -3128,11 +3243,22 @@ mod tests {
         assert_eq!((s.volume_max, s.display.brightness, s.led.pin, s.diagnose_gefragt), (45, 60, 12, true));
         assert!(s.display.simple_view, "die Einfache Ansicht bleibt an");
         assert_eq!(s.bt_auto, ParentSettings::default().bt_auto, "das gibt es auf der MuPiBox nicht: bleibt, wie es hier ist");
-        let mut neu_geladen = false;
-        while let Ok(r) = b.remote.try_recv() {
-            neu_geladen |= matches!(r, Remote::Reload);
-        }
-        assert!(neu_geladen, "das Display zeigt gleich die neue Bibliothek");
+        // (der Auftrag läuft im Test über den Ersatz-Kern: kurz auf ihn warten)
+        let neu_geladen = async { while !matches!(b.remote.recv().await, Some(Remote::Reload)) {} };
+        tokio::time::timeout(std::time::Duration::from_secs(5), neu_geladen).await.expect("das Display zeigt gleich die neue Bibliothek");
+        // geht das Speichern nicht, bleibt alles, auch der Zugang und was nur die MuPiBox kennt
+        std::fs::remove_file(&b.web.config.spotify.search_file).unwrap();
+        std::fs::write(b.dir.join("media.json"), r#"{"items":[]}"#).unwrap();
+        let sperre = b.web.config.parent_settings_file().with_extension("neu");
+        std::fs::create_dir_all(sperre.join("x")).unwrap();
+        let rest = std::fs::read(b.web.config.mupibox_rest_file()).unwrap();
+        let (status, _, body) = einspielen(&b, zip.to_vec(), Some(&csrf)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(body.contains("alles wie vorher"), "{body}");
+        assert!(!b.web.config.spotify.search_file.exists() && MediaList::load(&b.dir.join("media.json")).unwrap().items.is_empty());
+        assert_eq!(std::fs::read(b.web.config.mupibox_rest_file()).unwrap(), rest);
+        std::fs::remove_dir_all(&sperre).unwrap();
+        assert_eq!(einspielen(&b, zip.to_vec(), Some(&csrf)).await.0, StatusCode::OK);
         // noch einmal: der Zugang der Box bleibt ihrer
         let (_, _, body) = einspielen(&b, laden(&b).await.to_vec(), Some(&csrf)).await;
         assert!(body.contains("\"spotify\":\"bleibt\""), "{body}");
