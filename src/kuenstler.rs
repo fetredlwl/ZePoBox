@@ -226,10 +226,19 @@ fn teil_datei(datei: &Path) -> PathBuf {
     datei.with_extension("teil.json")
 }
 
+fn teil_gemerkt(datei: &Path) -> Option<Teil> {
+    let gemerkt = TEILE.lock().expect("teile").get_or_insert_default().get(datei).cloned();
+    gemerkt.or_else(|| serde_json::from_slice(&std::fs::read(teil_datei(datei)).ok()?).ok())
+}
+
+fn teil_vergessen(datei: &Path) {
+    TEILE.lock().expect("teile").get_or_insert_default().remove(datei);
+    let _ = std::fs::remove_file(teil_datei(datei));
+}
+
 /// Was von dieser Liste schon da ist. `seit`: wann zuletzt die ganze gelesen wurde (ein älterer Rest gilt nicht mehr)
 fn teil_lesen(datei: &Path, seit: u64) -> Option<Teil> {
-    let gemerkt = TEILE.lock().expect("teile").get_or_insert_default().get(datei).cloned();
-    let t = gemerkt.or_else(|| serde_json::from_slice(&std::fs::read(teil_datei(datei)).ok()?).ok())?;
+    let t = teil_gemerkt(datei)?;
     let jetzt = now_secs();
     (t.offset > 0 && t.begonnen >= seit && t.begonnen <= jetzt && jetzt - t.begonnen < TEIL_GILT).then_some(t)
 }
@@ -249,15 +258,17 @@ fn teil_merken(datei: &Path, mut t: Teil) {
     TEILE.lock().expect("teile").get_or_insert_default().insert(datei.to_path_buf(), t);
 }
 
+fn schloss(datei: &Path) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let mut alle = SEITE.lock().expect("seite");
+    let alle = alle.get_or_insert_default();
+    alle.retain(|_, s| std::sync::Arc::strong_count(s) > 1);
+    alle.entry(datei.to_path_buf()).or_default().clone()
+}
+
 /// Die nächste Seite der ganzen Liste (`erste`: schon geholt). Ergebnis: alles bis hierher und, am Ende, die fertige
 /// Liste; sie ist dann gemerkt.
 async fn weiterlesen(http: &reqwest::Client, keys: &Keys, datei: &Path, woher: &Woher, seit: u64, erste: Option<Seite>) -> Result<(Vec<Album>, Option<Gemerkt>), ApiError> {
-    let schloss = {
-        let mut alle = SEITE.lock().expect("seite");
-        let alle = alle.get_or_insert_default();
-        alle.retain(|_, s| std::sync::Arc::strong_count(s) > 1);
-        alle.entry(datei.to_path_buf()).or_default().clone()
-    };
+    let schloss = schloss(datei);
     let _einer = schloss.lock().await;
     // (inzwischen hat ein anderer die ganze Liste gelesen)
     if let Some(g) = lesen(datei).filter(|g| g.arten && g.alles > seit && g.alles <= now_secs()) {
@@ -288,25 +299,56 @@ async fn weiterlesen(http: &reqwest::Client, keys: &Keys, datei: &Path, woher: &
     }
     let g = Gemerkt { gesamt: t.gesamt.unwrap_or(t.alben.len()), alben: t.alben, alles: t.begonnen, name: t.name, arten: true, gesehen: now_secs() };
     merken(datei, g.clone(), true);
-    TEILE.lock().expect("teile").get_or_insert_default().remove(datei);
-    let _ = std::fs::remove_file(teil_datei(datei));
+    teil_vergessen(datei);
     Ok((g.alben.clone(), Some(g)))
 }
 
-/// Vorrat der Suche: von einem Künstler, den die Box noch nicht kennt, die nächste Seite lesen. Ergebnis: alle Alben bis
-/// hierher und ob es alle sind.
+/// Das Kind hat einen freigegebenen Künstler geöffnet: die nächste Seite lesen. Ergebnis: alle Alben bis hierher und ob
+/// es alle sind. (Wartet nicht auf den Hintergrund)
 pub async fn naechste_seite(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, id: &str) -> Result<(Vec<Album>, bool), ApiError> {
     if !crate::spotify_sync::valid_spotify_id(id) {
         return Err(ApiError::NotFound);
     }
-    // (liest ein Abo gerade denselben Künstler, ist die Liste danach schon da)
-    let _einer = HINTERGRUND.lock().await;
     let woher = Woher::Kuenstler(id.into());
     let datei = datei(cache_dir, &woher);
     if let Some(g) = lesen(&datei).filter(|g| g.arten) {
         return Ok((g.alben, true));
     }
     let (alben, fertig) = weiterlesen(http, keys, &datei, &woher, 0, None).await?;
+    Ok((alben, fertig.is_some()))
+}
+
+/// Vorrat der Suche: nachsehen, was es Neues gibt, möglichst mit einer Anfrage. Von einem Künstler, den die Box noch nicht
+/// ganz kennt, liest sie nur die erste Seite; die weiteren holt sie, wenn das Kind ihn öffnet. Ergebnis wie oben.
+pub async fn fuer_den_vorrat(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, id: &str, pause: Duration) -> Result<(Vec<Album>, bool), ApiError> {
+    if !crate::spotify_sync::valid_spotify_id(id) {
+        return Err(ApiError::NotFound);
+    }
+    if kennt(cache_dir, id) {
+        return im_hintergrund(http, keys, cache_dir, id, pause).await.map(|(alben, _)| (alben, true));
+    }
+    let woher = Woher::Kuenstler(id.into());
+    let datei = datei(cache_dir, &woher);
+    let _hintergrund = HINTERGRUND.lock().await;
+    let erste = seite(http, keys, &woher, 0).await?;
+    {
+        let schloss = schloss(&datei);
+        let _einer = schloss.lock().await;
+        if let Some(mut t) = teil_gemerkt(&datei).filter(|t| t.offset > 0) {
+            let da: HashSet<&str> = t.alben.iter().map(|a| a.id.as_str()).collect();
+            let mut neu: Vec<Album> = erste.alben.iter().filter(|a| !da.contains(a.id.as_str())).cloned().collect();
+            if erste.gesamt.is_some() && erste.gesamt == t.gesamt.map(|g| g + neu.len()) {
+                // (nur vorn etwas dazu: Was das Kind schon weiter gelesen hat, gilt weiter)
+                t.offset += neu.len();
+                neu.append(&mut t.alben);
+                let t = Teil { alben: neu, gesamt: erste.gesamt, begonnen: now_secs(), geschrieben: None, ..t };
+                teil_merken(&datei, t.clone());
+                return Ok((t.alben, false));
+            }
+            teil_vergessen(&datei);
+        }
+    }
+    let (alben, fertig) = weiterlesen(http, keys, &datei, &woher, 0, Some(erste)).await?;
     Ok((alben, fertig.is_some()))
 }
 
@@ -336,6 +378,8 @@ async fn besorgen(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, woher: 
     }
     match holen(http, keys, &datei, woher, alt.as_ref(), pause).await {
         Ok(g) => Ok(g),
+        // (das Budget ist aufgebraucht: später weiter, nicht so tun, als wäre nachgesehen)
+        Err(ApiError::Spaeter) => Err(ApiError::Spaeter),
         Err(e) => match alt {
             Some(mut g) => {
                 // (nicht bei jedem Öffnen wieder fragen)

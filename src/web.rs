@@ -303,6 +303,7 @@ async fn get_state(State(web): Ctx, headers: HeaderMap) -> Response {
     state["schaden"] = json!(crate::schaden::offen(&web.config));
     // (nur wenn die Eltern etwas tun müssen)
     state["spotify_blocked_until"] = json!(crate::spotify_api::gesperrt_bis().unwrap_or(0));
+    state["spotify_pausen"] = pausen();
     state["spotify_login"] = json!(crate::spotify_konto::load(&web.config.spotify.konto_file).map(|k| crate::spotify_konto::anmeldung(&k, crate::spotify_konto::jetzt())).filter(|a| a.state != "ok"));
     Json(state).into_response()
 }
@@ -898,6 +899,11 @@ pub fn clean_key(key: &str) -> Option<String> {
     ((8..=512).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())).then_some(key)
 }
 
+/// Welche Bereiche bei Spotify gerade einzeln ruhen und bis wann
+fn pausen() -> Value {
+    crate::spotify_api::pausen().into_iter().map(|(was, bis)| json!({ "was": was, "bis": bis })).collect()
+}
+
 async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
     if let Err(r) = guard(&web, &headers, false) {
         return r;
@@ -919,6 +925,8 @@ async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
         "status": status, "conflicts": conflicts,
         // (Spotify nimmt bis dahin keine Anfragen an; Sekunden seit 1970, 0: frei)
         "blocked_until": crate::spotify_api::gesperrt_bis().unwrap_or(0),
+        // (ruhen nur einzelne Bereiche: welche; leer: alles oder nichts)
+        "pausen": pausen(),
         // (wie viele Anfragen es waren und was der jüngsten Pause vorausging: nur Art, Anlass, Anzahl)
         "anfragen": crate::spotify_anfragen::uebersicht(),
     }))

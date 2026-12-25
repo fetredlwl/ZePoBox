@@ -22,12 +22,20 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::config::{Config, SearchConfig};
 use crate::media::{CATEGORIES, Kid, MediaItem, MediaList, Source};
 use crate::remote::Remote;
+use crate::diagnose::ereignis::SpotifyBereich as Bereich;
 use crate::spotify_api::{self, ApiError, PAGE};
 use crate::spotify_search::{self, Keys};
 use crate::spotify_sync::{Abo, SyncSettings, Wanted, valid_spotify_id};
 use crate::state::now_secs;
 
 const DAY: u64 = 86_400;
+/// Freigegebene Künstler: So oft sieht die Box nach neuen Alben. Und so lange gelten gemerkte Suchseiten, solange Spotify
+/// Pause macht (sonst einen Tag)
+const WOCHE: u64 = 7 * DAY;
+/// Playlists des Kontos beim Öffnen der Suche: so lange gemerkt
+const MEINE_GELTEN: Duration = Duration::from_secs(6 * 3600);
+/// … und wo es genau stimmen soll (Eltern-App, Aufräumen)
+const MEINE_FRISCH: Duration = Duration::from_secs(600);
 const MAX_POOL: usize = 1000;
 const MAX_ITEMS: usize = 2000;
 const MAX_OPEN: usize = 200;
@@ -186,6 +194,9 @@ pub struct PoolEntry {
     /// Die Liste ist mit Singles und EPs gelesen (ältere ohne: gleich noch einmal lesen)
     #[serde(default)]
     pub singles: bool,
+    /// Es gibt noch mehr Alben: Die nächsten holt die Box, wenn das Kind den Künstler öffnet
+    #[serde(default)]
+    pub mehr: bool,
     /// Playlist des eigenen Kontos
     #[serde(default)]
     pub own: bool,
@@ -335,6 +346,8 @@ pub enum Wished {
 pub enum Fehler {
     /// Spotify bremst
     Gesperrt,
+    /// Das Budget des Hintergrunds ist aufgebraucht: später weiter
+    Spaeter,
     /// Heute keine neue Playlist mehr
     Grenze,
     Text(String),
@@ -344,6 +357,7 @@ impl Fehler {
     pub fn text(&self) -> String {
         match self {
             Fehler::Gesperrt => spotify_api::gesperrt_bis().map_or_else(|| "Spotify bremst gerade. Bitte gleich noch einmal.".into(), spotify_api::gesperrt_text),
+            Fehler::Spaeter => ApiError::Spaeter.text(),
             Fehler::Grenze => "Heute keine neue Playlist mehr.".into(),
             Fehler::Text(t) => t.clone(),
         }
@@ -354,6 +368,7 @@ impl From<ApiError> for Fehler {
     fn from(e: ApiError) -> Fehler {
         match e {
             ApiError::Blocked(_) => Fehler::Gesperrt,
+            ApiError::Spaeter => Fehler::Spaeter,
             e => Fehler::Text(e.text()),
         }
     }
@@ -372,6 +387,10 @@ pub type Order = BTreeMap<String, Vec<String>>;
 #[derive(Clone)]
 struct Mine {
     at: Instant,
+    /// Wann das Konto verbunden wurde (ein anderes hat andere Playlists)
+    konto: u64,
+    /// Playlists, die da schon auf der Box oder freigegeben waren
+    kannte: HashSet<String>,
     /// (Nummer, darf hinein)
     lists: Vec<(String, bool)>,
     /// … für die Eltern, die eigenen zuerst
@@ -606,7 +625,7 @@ impl Suche {
             pages: load(config.cache_dir.join("suche-seiten.json")),
             ..Data::default()
         };
-        data.pages.retain(|_, p| p.at + DAY > now_secs());
+        data.pages.retain(|_, p| p.at + WOCHE > now_secs());
         let offline = crate::offline::Offline::new(&config, http.clone());
         Suche { offline, config, http, remote, media_lock, data: Mutex::new(data), nicht_geschrieben: Default::default(), work: tokio::sync::Mutex::new(()), wake: tokio::sync::Notify::new() }
     }
@@ -772,7 +791,7 @@ impl Suche {
         if d.pool.len() >= MAX_POOL {
             return err("Es sind schon sehr viele Sachen freigegeben.");
         }
-        d.pool.push(PoolEntry { id: new_id("p_"), ding, added: now_secs(), albums: None, albums_at: 0, singles: false, own: false });
+        d.pool.push(PoolEntry { id: new_id("p_"), ding, added: now_secs(), albums: None, albums_at: 0, singles: false, mehr: false, own: false });
         self.save(&d, &[File::Pool], Grund::Freigabe);
         self.wake.notify_one();
         Ok(Put::Added)
@@ -975,8 +994,24 @@ impl Suche {
 
     // ---------- Suchen ----------
 
-    fn page(&self, key: &str) -> Option<Page> {
-        self.data().pages.get(key).filter(|p| p.at + DAY > now_secs()).cloned()
+    /// Eine gemerkte Seite: einen Tag lang, und solange Spotify diesen Bereich bremst, eine Woche
+    fn page(&self, key: &str, bereich: Bereich) -> Option<Page> {
+        let gilt = if spotify_api::gesperrt(bereich).is_some() { WOCHE } else { DAY };
+        self.seite_bis(key, gilt)
+    }
+
+    fn seite_bis(&self, key: &str, gilt: u64) -> Option<Page> {
+        self.data().pages.get(key).filter(|p| p.at + gilt > now_secs()).cloned()
+    }
+
+    /// Lässt sich dieser Treffer trotz einer Pause holen oder wünschen? Bei einem Album prüft die Box vorher, ob es für
+    /// Kinder ist: Weiß sie das noch nicht, braucht sie Spotify dafür
+    pub fn geht_gerade(&self, ding: &Ding) -> bool {
+        match ding.art {
+            Art::Track => spotify_api::gesperrt(Bereich::Playlists).is_none(),
+            Art::Album => spotify_api::gesperrt(Bereich::Rest).is_none() || self.page(&format!("l|{}", ding.key), Bereich::Rest).is_some() || self.pool_for(ding).is_some(),
+            _ => true,
+        }
     }
 
     fn keep_page(&self, key: String, page: Page) {
@@ -1021,7 +1056,7 @@ impl Suche {
             return Ok((Vec::new(), false));
         }
         let key = format!("suche|{q}|{offset}");
-        let page = match self.page(&key) {
+        let page = match self.page(&key, Bereich::Suche) {
             Some(p) => p,
             None => {
                 let (limit, off) = (PAGE.to_string(), offset.min(990).to_string());
@@ -1042,7 +1077,7 @@ impl Suche {
             return err("Unbekannter Künstler");
         }
         let key = format!("alben|{id}|{offset}");
-        let page = match self.page(&key) {
+        let page = match self.page(&key, Bereich::KuenstlerAlben) {
             Some(p) => p,
             None => {
                 let v = self.catalog(&format!("/artists/{id}/albums?include_groups={}&market=DE&limit={PAGE}&offset={offset}", crate::spotify_sync::ALLES)).await?;
@@ -1060,7 +1095,7 @@ impl Suche {
             return err("Unbekanntes Album");
         }
         let key = format!("l|{id}");
-        if let Some(p) = self.page(&key) {
+        if let Some(p) = self.page(&key, Bereich::Rest) {
             return Ok(p);
         }
         let v = self.catalog(&format!("/albums/{id}?market=DE")).await?;
@@ -1098,7 +1133,7 @@ impl Suche {
         }
         let q = norm(&crate::search::clean(q, 100)).trim().to_string();
         let key = format!("k|{radio}|{q}");
-        let (found, max) = match (q.is_empty(), self.page(&key)) {
+        let (found, max) = match (q.is_empty(), self.seite_bis(&key, DAY)) {
             (false, Some(p)) => (p.items, 24),
             (tips, _) => {
                 let hits = self.directory(radio, &q).await?;
@@ -1211,8 +1246,13 @@ impl Suche {
         if ding.art != Art::Track && self.pool_for(&ding).is_some() {
             return Ok(Wished::Allowed);
         }
-        if ding.art == Art::Album && self.album_explicit(&ding.key).await.unwrap_or(false) {
-            return Ok(Wished::Explicit);
+        if ding.art == Art::Album {
+            match self.album_explicit(&ding.key).await {
+                Ok(true) => return Ok(Wished::Explicit),
+                // (ob es für Kinder ist, weiß die Box erst nach der Pause)
+                Err(Fehler::Gesperrt) => return Err(Fehler::Gesperrt),
+                _ => {}
+            }
         }
         let mut d = self.data();
         let same = |w: &Wish| w.stand == Stand::Open && w.ding.ident() == ident && w.playlist.as_ref().map(|p| &p.id) == target.as_ref().map(|p| &p.id);
@@ -1368,8 +1408,20 @@ impl Suche {
     // ---------- Playlists ----------
 
     /// Playlists des Kontos (höchstens alle zehn Minuten neu)
-    async fn refresh_mine(&self) -> R<()> {
-        if self.data().mine.as_ref().is_some_and(|m| m.at.elapsed() < Duration::from_secs(600)) {
+    /// Nummern der Playlists auf der Box und im Vorrat
+    fn playlists_der_box(&self) -> HashSet<String> {
+        let media = self.library().0;
+        let box_ = media.items.iter().filter_map(|i| Ding::from_source(&i.source, "", "", "")).filter(|d| d.art == Art::Playlist).map(|d| d.key);
+        box_.chain(self.data().pool.iter().filter(|p| p.ding.art == Art::Playlist).map(|p| p.ding.key.clone())).collect()
+    }
+
+    async fn refresh_mine(&self, gilt: Duration) -> R<()> {
+        let konto = crate::spotify_konto::load(&self.config.spotify.konto_file).map_or(0, |k| k.verbunden);
+        let kannte = self.playlists_der_box();
+        // (kam seitdem eine dazu, sieht die Box nach, ob sie zum Konto gehört)
+        if self.data().mine.as_ref().is_some_and(|m| {
+            m.konto == konto && m.at.elapsed() < gilt && (m.at.elapsed() < MEINE_FRISCH || kannte.iter().all(|k| m.kannte.contains(k) || m.lists.iter().any(|(i, _)| i == k)))
+        }) {
             return Ok(());
         }
         let me = self.ich().await?;
@@ -1395,7 +1447,7 @@ impl Suche {
             }
             if !v["next"].is_string() {
                 all.sort_by_key(|l| !l.own);
-                self.data().mine = Some(Mine { at: Instant::now(), lists, all });
+                self.data().mine = Some(Mine { at: Instant::now(), konto, kannte, lists, all });
                 return Ok(());
             }
         }
@@ -1405,7 +1457,7 @@ impl Suche {
 
     /// Eltern: „Meine Playlists“, die eigenen zuerst
     pub async fn my_playlists(&self) -> R<Vec<MyList>> {
-        self.refresh_mine().await?;
+        self.refresh_mine(MEINE_FRISCH).await?;
         let sync = crate::spotify_sync::SyncSettings::load(&self.config.spotify.sync_file).clamped();
         let prefix = sync.prefix.to_lowercase();
         let mut lists: Vec<MyList> = self.data().mine.iter().flat_map(|m| m.all.iter()).cloned().collect();
@@ -1420,7 +1472,7 @@ impl Suche {
         if !s.playlists && !s.tracks {
             return ListsInfo::default();
         }
-        if let Err(e) = self.refresh_mine().await {
+        if let Err(e) = self.refresh_mine(MEINE_GELTEN).await {
             log::info!("Playlists des Kontos: {}", e.text());
         }
         let (media, _) = self.library();
@@ -1482,7 +1534,7 @@ impl Suche {
         {
             let mut d = self.data();
             d.lists.created.push(Created { id: id.clone(), name: name.clone(), at: now_secs(), gone: false });
-            d.pool.push(PoolEntry { id: pool_id.clone(), ding: ding.clone(), added: now_secs(), albums: None, albums_at: 0, singles: false, own: true });
+            d.pool.push(PoolEntry { id: pool_id.clone(), ding: ding.clone(), added: now_secs(), albums: None, albums_at: 0, singles: false, mehr: false, own: true });
             if let Some(m) = &mut d.mine {
                 m.lists.push((id.clone(), true));
             }
@@ -1739,28 +1791,45 @@ impl Suche {
     // ---------- Im Hintergrund ----------
 
     /// Der nächste Künstler im Vorrat, dessen Alben fehlen oder älter als ein Tag sind
+    /// Wessen Alben als Nächstes dran sind: erst neue Künstler, dann der, bei dem es am längsten her ist
     fn next_artist(&self) -> Option<String> {
         let now = now_secs();
-        self.data().pool.iter().filter(|p| p.ding.art == Art::Artist && (!p.singles || p.albums_at + DAY < now)).min_by_key(|p| (p.singles, p.albums_at)).map(|p| p.ding.key.clone())
+        self.data().pool.iter().filter(|p| p.ding.art == Art::Artist && (!p.singles || p.albums_at + WOCHE < now)).min_by_key(|p| (p.singles, p.albums_at)).map(|p| p.ding.key.clone())
     }
 
-    pub(crate) fn keep_albums(&self, artist: &str, albums: Vec<Album>, complete: bool) {
+    /// `complete`: Das sind alle Alben. Sonst bleiben die, die schon da waren.
+    pub(crate) fn keep_albums(&self, artist: &str, mut albums: Vec<Album>, complete: bool) {
         let mut d = self.data();
         let Some(p) = d.pool.iter_mut().find(|p| p.ding.art == Art::Artist && p.ding.key == artist) else { return };
-        // (beim ersten Lesen schon zeigen, was da ist; beim Auffrischen erst die fertige Liste)
-        if complete || p.albums_at == 0 {
-            p.albums = Some(albums);
+        if !complete {
+            let da: HashSet<String> = albums.iter().map(|a| a.id.clone()).collect();
+            albums.extend(p.albums.take().unwrap_or_default().into_iter().filter(|a| !da.contains(&a.id)));
         }
-        if complete {
-            p.singles = true;
-            p.albums_at = now_secs();
-        }
+        albums.truncate(MAX_ALBUMS);
+        (p.mehr, p.singles, p.albums_at) = (!complete && albums.len() < MAX_ALBUMS, true, now_secs());
+        p.albums = Some(albums);
         self.save(&d, &[File::Pool], Grund::Freigabe);
+    }
+
+    /// Das Kind hat einen freigegebenen Künstler geöffnet oder ist am Ende seiner Alben: die nächsten holen
+    pub async fn mehr_alben(&self, artist: &str) -> R<PoolEntry> {
+        let eintrag = || self.data().pool.iter().find(|p| p.ding.art == Art::Artist && p.ding.key == artist).cloned();
+        let zahl = |p: &PoolEntry| p.albums.as_ref().map_or(0, Vec::len);
+        let Some(vorher) = eintrag() else { return err("Nicht mehr freigegeben") };
+        // (ist der angefangene Rest zu alt, beginnt er von vorn: Dann bringt die erste Seite nichts Neues)
+        for _ in 0..3 {
+            let (alben, alle) = crate::kuenstler::naechste_seite(&self.http, &self.keys()?, &self.config.cache_dir, artist).await?;
+            self.keep_albums(artist, alben, alle);
+            if alle || eintrag().is_none_or(|p| !p.mehr || zahl(&p) > zahl(&vorher)) {
+                break;
+            }
+        }
+        eintrag().ok_or(Fehler::Text("Nicht mehr freigegeben".into()))
     }
 
     /// Selbst angelegte Playlists, die im Konto fehlen, auch von der Box nehmen
     async fn prune(&self) -> R<()> {
-        self.refresh_mine().await?;
+        self.refresh_mine(MEINE_FRISCH).await?;
         let missing: Vec<String> = {
             let d = self.data();
             let Some(m) = &d.mine else { return Ok(()) };
@@ -1782,7 +1851,7 @@ impl Suche {
     }
 
     async fn taeglich_pruefen(&self) {
-        if !self.pruefen_faellig() || spotify_api::blocked().is_some() {
+        if !self.pruefen_faellig() || spotify_api::gesperrt(Bereich::Playlists).is_some() || !crate::spotify_anfragen::frei() {
             return;
         }
         match self.prune().await {
@@ -1820,21 +1889,47 @@ impl Suche {
         .await
     }
 
-    /// Alben eines Künstlers, den die Box schon ganz gelesen hat
-    async fn albums_from_cache(&self, artist: &str, seconds: u64) {
+    /// Ein Schritt des Vorrats: neue Alben eines freigegebenen Künstlers, sonst die Titelzahl eines Albums. Geht es gerade
+    /// nicht (Budget, Pause), bleibt er still und beim nächsten Mal dran.
+    async fn vorrat_schritt(&self, tried: &mut HashSet<String>) {
+        // (Playlists und Abos gehen vor)
+        if crate::spotify_anfragen::abgleich_wartet(None) || !crate::spotify_anfragen::frei() {
+            return;
+        }
         let Ok(keys) = self.keys() else { return };
-        match crate::kuenstler::im_hintergrund(&self.http, &keys, &self.config.cache_dir, artist, Duration::from_secs(seconds)).await {
-            Ok((mut albums, _)) => {
-                albums.truncate(MAX_ALBUMS);
-                self.keep_albums(artist, albums, true);
+        if spotify_api::gesperrt(Bereich::KuenstlerAlben).is_none()
+            && let Some(artist) = self.next_artist()
+        {
+            let pause = Duration::from_secs(u64::from(self.settings().background_seconds));
+            match crate::kuenstler::fuer_den_vorrat(&self.http, &keys, &self.config.cache_dir, &artist, pause).await {
+                Ok((albums, complete)) => self.keep_albums(&artist, albums, complete),
+                Err(ApiError::Blocked(_) | ApiError::Spaeter) => {}
+                Err(e) => {
+                    log::info!("Alben eines Künstlers: {}", e.text());
+                    // (nicht sofort wieder derselbe: morgen noch einmal)
+                    let mut d = self.data();
+                    for p in d.pool.iter_mut().filter(|p| p.ding.art == Art::Artist && p.ding.key == artist) {
+                        (p.singles, p.albums_at) = (true, now_secs().saturating_sub(WOCHE - DAY));
+                    }
+                    self.save(&d, &[File::Pool], Grund::Freigabe);
+                }
             }
-            Err(e) => log::info!("Alben eines Künstlers: {}", e.text()),
+            return;
+        }
+        if spotify_api::gesperrt(Bereich::Rest).is_none()
+            && let Some(album) = self.uncounted(tried)
+        {
+            match self.count_tracks(&album).await {
+                Err(Fehler::Gesperrt | Fehler::Spaeter) => return,
+                Err(e) => log::info!("Titel eines freigegebenen Albums: {}", e.text()),
+                Ok(()) => {}
+            }
+            tried.insert(album);
         }
     }
 
     /// Läuft die ganze Zeit: Alben der freigegebenen Künstler lesen, aufräumen
     pub async fn run(self: Arc<Self>) {
-        let mut reading: Option<String> = None;
         let mut hourly: Option<Instant> = None;
         let mut tried: HashSet<String> = HashSet::new();
         // (erst fertig hochfahren)
@@ -1847,7 +1942,6 @@ impl Suche {
         };
         crate::spotify_anfragen::eingeschaltet(start.elapsed(), kuenstler, offen);
         loop {
-            let settings = self.settings();
             if hourly.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
                 hourly = Some(Instant::now());
                 self.tidy();
@@ -1856,54 +1950,14 @@ impl Suche {
             let due: Vec<String> = self.data().covers_due.iter().filter(|(_, at)| **at <= Instant::now()).map(|(k, _)| k.clone()).collect();
             for id in due {
                 self.data().covers_due.remove(&id);
-                if let Err(e) = self.refresh_cover(&id).await {
+                // (das Kind hat sie gerade geändert: kein Hintergrund)
+                if let Err(e) = crate::spotify_anfragen::fuer(crate::diagnose::ereignis::SpotifyVon::Wunsch, self.refresh_cover(&id)).await {
                     log::info!("Playlist-Bild: {}", e.text());
                 }
             }
-            if spotify_api::blocked().is_none() && spotify_search::load(&self.config.spotify.search_file).is_some() {
-                if let Some(album) = self.uncounted(&tried) {
-                    if let Err(e) = self.count_tracks(&album).await {
-                        log::info!("Titel eines freigegebenen Albums: {}", e.text());
-                    }
-                    tried.insert(album);
-                }
-                let artist = match reading.take() {
-                    Some(r) => r,
-                    None => {
-                        let next = self.next_artist().unwrap_or_default();
-                        if crate::kuenstler::kennt(&self.config.cache_dir, &next) {
-                            // schon einmal ganz gelesen: Nachsehen kostet höchstens eine Anfrage statt aller Seiten
-                            self.albums_from_cache(&next, u64::from(settings.background_seconds)).await;
-                            String::new()
-                        } else {
-                            next
-                        }
-                    }
-                };
-                if !artist.is_empty()
-                    && let Ok(keys) = self.keys()
-                {
-                    // (was schon gelesen ist, steht auf der Karte: Nach dem Ausschalten geht es dort weiter)
-                    match crate::kuenstler::naechste_seite(&self.http, &keys, &self.config.cache_dir, &artist).await {
-                        Ok((mut albums, complete)) => {
-                            albums.truncate(MAX_ALBUMS);
-                            self.keep_albums(&artist, albums, complete);
-                            if !complete {
-                                reading = Some(artist);
-                            }
-                        }
-                        Err(ApiError::Blocked(_)) => reading = Some(artist),
-                        Err(e) => {
-                            log::info!("Alben eines Künstlers: {}", e.text());
-                            // (nicht sofort wieder derselbe: morgen noch einmal)
-                            let known = self.data().pool.iter().find(|p| p.ding.key == artist).and_then(|p| p.albums.clone()).unwrap_or_default();
-                            self.keep_albums(&artist, known, true);
-                        }
-                    }
-                }
-            }
+            self.vorrat_schritt(&mut tried).await;
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(u64::from(settings.background_seconds))) => {}
+                _ = tokio::time::sleep(Duration::from_secs(u64::from(self.settings().background_seconds))) => {}
                 _ = self.wake.notified() => {}
             }
         }

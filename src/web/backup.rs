@@ -135,7 +135,7 @@ pub async fn einspielen(
         }
     }
     if neu_abgleichen {
-        crate::spotify_sync::trigger();
+        crate::spotify_sync::trigger_leise();
     }
     web.suche.offline.abgleichen();
     // (wieder da: Hinweise auf beschädigte Dateien haben sich erledigt)

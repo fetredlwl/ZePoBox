@@ -538,6 +538,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     let mut stoerungen: BTreeMap<String, usize> = BTreeMap::new();
     let mut bremsen: Vec<(String, u64, Vec<super::ereignis::SpotifyAnfragen>, Option<super::ereignis::SpotifyDavor>)> = Vec::new();
     let mut nach_pausen: Vec<u32> = Vec::new();
+    let mut trotz_pause: BTreeMap<String, usize> = BTreeMap::new();
     let mut befunde_je_version: BTreeMap<String, usize> = BTreeMap::new();
     // Von Eltern gemeldet: (Bericht, Lauf, Zeit, Bereich, Ereignisse der 5 Minuten davor)
     let mut gemeldet: Vec<Gemeldet> = Vec::new();
@@ -575,6 +576,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
                         }
                         Ereignis::SpotifyBremst { minuten, davor, genau } => bremsen.push((version.clone(), *minuten, davor.clone(), genau.clone())),
                         Ereignis::SpotifyPauseEnde { abgewiesen } => nach_pausen.push(*abgewiesen),
+                        Ereignis::SpotifyTrotzPause { ruht, geht } => *trotz_pause.entry(format!("{} ruht, {} geht", name(ruht), name(geht))).or_default() += 1,
                         Ereignis::WlanVerbinden { ergebnis, .. } => *stoerungen.entry(format!("WLAN_VERBINDEN {}", name(ergebnis))).or_default() += 1,
                         _ => {}
                     }
@@ -698,6 +700,13 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
         }
         if !nach_pausen.is_empty() {
             let _ = writeln!(o, "- Am Display abgewiesen, je beendeter Pause: {}", nach_pausen.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
+        }
+    }
+
+    if !trotz_pause.is_empty() {
+        let _ = writeln!(o, "\nGetrennte Kontingente, Anzahl der Pausen:\n");
+        for (was, n) in &trotz_pause {
+            let _ = writeln!(o, "- {n} × {was}");
         }
     }
 
@@ -977,6 +986,7 @@ mod tests {
             // (seit Format 9 mit Auslöser; die Zeile darüber muss trotzdem lesbar bleiben)
             r#"{"lauf":1,"t":44000,"art":"ereignis","e":"SPOTIFY_BREMST","minuten":530,"davor":[],"genau":{"grund":"kontingent","was":"kuenstler_alben","von":"wunsch","seite":40,"in_30_s":38,"in_5_min":40,"in_60_min":41,"in_24_h":44,"kuenstler_60_min":1}}"#,
             r#"{"lauf":1,"t":45000,"art":"ereignis","e":"SPOTIFY_PAUSE_ENDE","abgewiesen":3}"#,
+            r#"{"lauf":1,"t":46000,"art":"ereignis","e":"SPOTIFY_TROTZ_PAUSE","ruht":"kuenstler_alben","geht":"suche"}"#,
         ];
         // (nur Wörter aus der festen Liste)
         assert!(pruefen(r#"{"lauf":1,"t":5,"art":"ereignis","e":"SPOTIFY_BREMST","minuten":60,"davor":[{"was":"Lea","von":"vorrat","n":1}]}"#).is_none());
@@ -987,6 +997,7 @@ mod tests {
         assert!(o.contains("Pause 60 min nach 252 Anfragen: 240 × kuenstler_alben (vorrat), 12 × suche (wunsch)"), "{o}");
         assert!(o.contains("Auslöser: kuenstler_alben (wunsch), Seite 40 · Grund laut Spotify: kontingent · davor: 38 in 30 s, 40 in 5 min, 41 in 60 min, 44 in 24 h · Künstler in 60 min: 1"), "{o}");
         assert!(o.contains("Am Display abgewiesen, je beendeter Pause: 3"), "{o}");
+        assert!(o.contains("- 1 × kuenstler_alben ruht, suche geht"), "{o}");
         assert!(o.contains("- 1 × WLAN_VERBINDEN passwort"));
         // Texte, wo keine sein dürfen
         assert!(pruefen(r#"{"lauf":1,"t":1,"art":"geraet","overlay":"Leas Display"}"#).is_none());

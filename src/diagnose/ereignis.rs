@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 9;
+pub const FORMAT: u32 = 10;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -426,6 +426,27 @@ pub enum SpotifyWas {
     Sonstiges,
 }
 
+/// Was gemeinsam ruht, wenn Spotify ein Kontingent für aufgebraucht erklärt
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotifyBereich {
+    Suche,
+    KuenstlerAlben,
+    Playlists,
+    Rest,
+}
+
+impl SpotifyBereich {
+    pub fn name(self) -> &'static str {
+        match self {
+            SpotifyBereich::Suche => "suche",
+            SpotifyBereich::KuenstlerAlben => "kuenstler_alben",
+            SpotifyBereich::Playlists => "playlists",
+            SpotifyBereich::Rest => "rest",
+        }
+    }
+}
+
 /// Warum die Box fragte: täglicher Abgleich, Vorrat für die Suche am Display, oder jemand hat etwas angetippt
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -693,6 +714,9 @@ pub enum Ereignis {
     },
     /// Die erste Anfrage nach einer Pause. `abgewiesen`: So oft kam ein Kind am Display deswegen nicht weiter (seit Format 9)
     SpotifyPauseEnde { abgewiesen: u32 },
+    /// Während ein Bereich ruht, hat Spotify eine Anfrage aus einem anderen beantwortet: Die Kontingente sind getrennt
+    /// (einmal je Pause; seit Format 10)
+    SpotifyTrotzPause { ruht: SpotifyBereich, geht: SpotifyBereich },
     /// Der Ton einer Ansage ließ sich nicht abspielen
     AnsageStumm,
     /// Programmfehler in der Eltern-App (Datei und Zeile)

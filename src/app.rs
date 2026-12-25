@@ -2128,7 +2128,13 @@ impl App {
             tokio::time::sleep(Duration::from_secs(120)).await;
             for id in playlists {
                 if crate::titel::playlist_gemerkt(&cache, &id).is_none() {
-                    suche.playlist_titel(&id, None).await;
+                    // (nebenbei: nur solange das Budget reicht, sonst holt sie das erste Antippen)
+                    let holen = async {
+                        if crate::spotify_anfragen::frei() {
+                            suche.playlist_titel(&id, None).await;
+                        }
+                    };
+                    crate::spotify_anfragen::fuer(crate::diagnose::ereignis::SpotifyVon::Vorrat, holen).await;
                     tokio::time::sleep(Duration::from_secs(5)).await;
                 }
             }

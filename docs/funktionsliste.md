@@ -157,5 +157,6 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 
 Alles, was noch fehlt, steht in [fehlt-gegenueber-mupibox.md](fehlt-gegenueber-mupibox.md).
 
-Nicht nötig: „Kontingente trennen“ (Spotify). Die Wiedergabe läuft über Soloist und bleibt bei einer Sperre der Suche
-ohnehin unberührt.
+„Kontingente trennen“ (Spotify) gibt es hier ohne Schalter: Die Wiedergabe läuft über Soloist und bleibt bei einer Sperre
+unberührt. Ist nur ein Kontingent aufgebraucht, ruht nur dieser Bereich (Suche, Alben von Künstlern, Playlists oder der
+Rest). Dazu hat alles, was niemand angetippt hat, ein festes Budget (60 Anfragen am Tag, 10 je Stunde).

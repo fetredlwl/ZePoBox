@@ -407,3 +407,117 @@ async fn karte_voll_jeder_fall_hat_seinen_hinweis() {
     b.s.set_order("music", vec!["artist:C".into()]);
     assert!(b.s.ungespeichert().is_empty(), "es hat geklappt");
 }
+
+async fn im_vorrat<T>(arbeit: impl Future<Output = T>) -> T {
+    crate::spotify_anfragen::fuer(crate::diagnose::ereignis::SpotifyVon::Vorrat, arbeit).await
+}
+
+/// Viele neue Künstler: Der Hintergrund hört beim Budget auf, auch nach dem Ausschalten. Das Kind sucht weiter.
+#[tokio::test]
+async fn hintergrund_hoert_auf_das_kind_sucht_weiter() {
+    let b = box_with("budget", all_on());
+    for n in 0..15 {
+        b.s.pool_add(Ding::new(Art::Artist, &format!("Budget{n}"), &format!("Bande {n}"), "", "")).unwrap();
+    }
+    let gelesen = || b.s.pool().iter().filter(|p| p.albums.is_some()).count();
+    let mut tried = HashSet::new();
+    for _ in 0..30 {
+        im_vorrat(b.s.vorrat_schritt(&mut tried)).await;
+    }
+    assert_eq!(gelesen(), 10, "zehn je Stunde");
+    assert!(b.s.pool().iter().filter(|p| p.albums.is_some()).all(|p| p.mehr && p.albums.as_ref().unwrap().len() == 10), "von jedem nur die erste Seite");
+    spotify_api::init(b.dir.join("spotify-sperre.json"), true);
+    im_vorrat(b.s.vorrat_schritt(&mut tried)).await;
+    assert_eq!(gelesen(), 10, "Aus und Ein bringt kein neues Budget");
+    // wer tippt, wartet nie: suchen, einen Künstler öffnen
+    assert!(!b.s.search("bande", 0).await.unwrap().0.is_empty());
+    let p = b.s.mehr_alben("Budget0").await.unwrap();
+    assert_eq!((p.albums.unwrap().len(), p.mehr), (14, false));
+    assert_eq!(b.s.mehr_alben("Budget14").await.unwrap().albums.unwrap().len(), 10);
+}
+
+/// Freigegebene Künstler: erst die erste Seite, den Rest beim Öffnen, danach eine Woche Ruhe
+#[tokio::test]
+async fn kuenstler_seite_fuer_seite() {
+    let b = box_with("seiten", all_on());
+    let gefragt = || spotify_api::gefragt("/artists/Seiten1/albums");
+    let schritt = async || im_vorrat(b.s.vorrat_schritt(&mut HashSet::new())).await;
+    let her = |sekunden: u64| b.s.data().pool[0].albums_at = now_secs() - sekunden;
+    let zahl = || b.s.pool()[0].albums.as_ref().map_or(0, Vec::len);
+    b.s.pool_add(Ding::new(Art::Artist, "Seiten1", "Erfundene Bande", "", "")).unwrap();
+    schritt().await;
+    schritt().await;
+    assert_eq!((zahl(), gefragt()), (10, 1));
+    her(WOCHE - 60);
+    schritt().await;
+    assert_eq!(gefragt(), 1);
+    // eine Woche später: eine Anfrage, und nichts geht verloren
+    her(WOCHE + 60);
+    schritt().await;
+    assert_eq!((zahl(), gefragt(), b.s.pool()[0].mehr), (10, 2, true));
+    let p = b.s.mehr_alben("Seiten1").await.unwrap();
+    assert_eq!((p.albums.unwrap().len(), p.mehr, gefragt()), (14, false, 3));
+    b.s.mehr_alben("Seiten1").await.unwrap();
+    her(WOCHE + 60);
+    schritt().await;
+    assert_eq!((zahl(), gefragt(), b.s.pool()[0].mehr), (14, 3, false), "ganz gelesen und eben nachgesehen");
+    // solange Spotify die Alben bremst: still, und danach wieder dran
+    b.s.pool_add(Ding::new(Art::Artist, "Seiten2", "Andere Bande", "", "")).unwrap();
+    spotify_api::ablehnen(600, true, crate::diagnose::ereignis::SpotifyWas::KuenstlerAlben);
+    schritt().await;
+    assert_eq!(b.s.next_artist().as_deref(), Some("Seiten2"));
+    assert!(matches!(b.s.mehr_alben("Seiten2").await, Err(Fehler::Gesperrt)));
+    assert!(!b.s.search("bande", 0).await.unwrap().0.is_empty(), "die Suche ruht nicht mit");
+}
+
+/// Während der Pause: Gemerktes bis zu einer Woche, und nichts Ungeprüftes
+#[tokio::test]
+async fn pause_zeigt_gemerktes_und_prueft_weiter() {
+    use crate::diagnose::ereignis::SpotifyWas;
+    let b = box_with("pause", all_on());
+    let (hits, _) = b.s.search("bande", 0).await.unwrap();
+    let album = |id: &str| hits.iter().find(|h| h.ding.key == id).unwrap().ding.clone();
+    let (bekannt, unbekannt) = (album("Artist1Album1"), album("Artist1Album2"));
+    assert!(!b.s.album_explicit(&bekannt.key).await.unwrap());
+    let alter = |tage: u64| b.s.data().pages.values_mut().for_each(|p| p.at = now_secs() - tage * DAY - 60);
+    alter(3);
+    spotify_api::ablehnen(600, false, SpotifyWas::Suche);
+    assert_eq!(b.s.search("bande", 0).await.unwrap().0.len(), hits.len());
+    assert!(matches!(b.s.search("anderes", 0).await, Err(Fehler::Gesperrt)));
+    assert!(b.s.geht_gerade(&bekannt) && !b.s.geht_gerade(&unbekannt));
+    assert!(!b.s.geht_gerade(&hits.iter().find(|h| h.ding.art == Art::Track).unwrap().ding), "Songs brauchen die Playlists");
+    // wünschen geht ohne Spotify, aber nur, wenn feststeht, dass es für Kinder ist
+    assert_eq!(b.s.wish(&bekannt.ident(), "audiobook", None).await.unwrap(), Wished::Sent);
+    assert!(matches!(b.s.wish(&unbekannt.ident(), "audiobook", None).await, Err(Fehler::Gesperrt)));
+    assert_eq!(b.s.wish("artist:Artist1", "audiobook", None).await.unwrap(), Wished::Sent);
+    // freigeben und holen auch
+    for w in b.s.wishes().0 {
+        b.s.decide(&w.id, true).await.unwrap();
+    }
+    assert_eq!((b.abos().len(), b.media().items.len()), (1, 1));
+    alter(7);
+    assert!(matches!(b.s.search("bande", 0).await, Err(Fehler::Gesperrt)), "nach einer Woche nicht mehr");
+}
+
+/// Playlists beim Öffnen der Suche: alle sechs Stunden, außer es kam eine dazu oder ein anderes Konto
+#[tokio::test]
+async fn playlists_beim_oeffnen_selten() {
+    let b = box_with("oeffnen", all_on());
+    b.s.info().await;
+    let her = |s: &Suche, sekunden: u64| s.data().mine.as_mut().unwrap().at = Instant::now().checked_sub(Duration::from_secs(sekunden)).unwrap();
+    let frisch = || b.s.data().mine.as_ref().unwrap().at.elapsed() < Duration::from_secs(60);
+    her(&b.s, 3600);
+    b.s.info().await;
+    assert!(!frisch(), "eine Stunde später: keine Anfrage");
+    b.s.my_playlists().await.unwrap();
+    assert!(frisch(), "die Eltern sehen den neuen Stand");
+    her(&b.s, 3600);
+    b.s.pool_add(Ding::new(Art::Playlist, "NeueListe", "Neue Lieder", "", "")).unwrap();
+    b.s.info().await;
+    assert!(frisch(), "eine neue Playlist: gehört sie zum Konto?");
+    her(&b.s, 3600);
+    let konto = crate::spotify_konto::Konto { refresh_token: "y".into(), name: "Anderes".into(), scopes: String::new(), verbunden: 2, abgelehnt: false };
+    std::fs::write(b.dir.join("spotify-konto.json"), serde_json::to_vec(&konto).unwrap()).unwrap();
+    b.s.info().await;
+    assert!(frisch(), "ein anderes Konto");
+}

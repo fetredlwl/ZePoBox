@@ -61,6 +61,13 @@ impl Mode {
     }
 }
 
+const PAUSE: &str = "Spotify macht gerade Pause – versuch es später noch einmal.";
+
+/// Macht die Suche bei Spotify gerade Pause?
+fn pause() -> bool {
+    crate::spotify_api::gesperrt(crate::diagnose::ereignis::SpotifyBereich::Suche).is_some()
+}
+
 const PLAY: &str = "M8 5v14l11-7z";
 const PLUS: &str = "M12 5v14M5 12h14";
 const STAR: &str = "M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z";
@@ -180,6 +187,17 @@ fn merged<'a>(hits: &'a [Hit], shown: &[Ding]) -> Vec<&'a Hit> {
     out
 }
 
+/// Was davon aus dem Vorrat kommt
+fn freigegebene(rows: &[Row]) -> Vec<Ding> {
+    rows.iter()
+        .filter_map(|r| match &r.tap {
+            Tap::Pool(p, a) => Some(Subject::Pool(p.clone(), a.clone()).ding()),
+            Tap::PoolArtist(p) => Some(p.ding.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Zweite Zeile eines Treffers
 fn sub_of(d: &Ding) -> String {
     let kind = kind_of(d);
@@ -258,6 +276,8 @@ enum Page {
 pub(super) enum SearchMsg {
     Info(ListsInfo),
     Found { mode: Mode, q: String, offset: usize, result: Result<(Vec<Hit>, bool), Fehler> },
+    /// Weitere Alben eines freigegebenen Künstlers
+    MehrAlben { artist: String, result: Box<Result<PoolEntry, Fehler>> },
     Albums { artist: String, offset: usize, result: Result<(Vec<Hit>, bool), Fehler> },
     OnlySong { of: String, result: Result<Vec<Hit>, Fehler> },
     Songs { of: String, result: Result<Vec<Hit>, Fehler> },
@@ -470,13 +490,6 @@ impl App {
         if !tips && q.chars().count() < 2 {
             return self.push_search(Some(0));
         }
-        if mode == Mode::Spotify && crate::spotify_api::blocked().is_some() {
-            if offset == 0 {
-                crate::spotify_anfragen::abgewiesen();
-            }
-            self.toast("Spotify macht gerade Pause – versuch es später noch einmal.");
-            return self.push_search(None);
-        }
         let f = self.search.found.entry(mode.key()).or_default();
         if f.busy && f.q == q {
             return;
@@ -526,8 +539,15 @@ impl App {
     fn load_albums(&mut self) {
         let Some((Page::Artist(p), _)) = self.search.pages.last_mut() else { return };
         p.loading = true;
-        let (id, offset) = (p.ding.key.clone(), p.next);
+        let (id, offset, freigegeben) = (p.ding.key.clone(), p.next, p.pool.is_some());
         let (suche, send) = (self.suche.clone(), self.search_msg());
+        if freigegeben {
+            tokio::spawn(async move {
+                let result = Box::new(suche.mehr_alben(&id).await);
+                send(SearchMsg::MehrAlben { artist: id, result });
+            });
+            return;
+        }
         tokio::spawn(async move {
             let result = suche.artist(&id, offset).await;
             send(SearchMsg::Albums { artist: id, offset, result });
@@ -536,7 +556,7 @@ impl App {
 
     fn error_text(e: &Fehler) -> &'static str {
         match e {
-            Fehler::Gesperrt => "Spotify macht gerade Pause – versuch es später noch einmal.",
+            Fehler::Gesperrt | Fehler::Spaeter => PAUSE,
             Fehler::Grenze => "Heute keine neue Playlist mehr.",
             Fehler::Text(t) => {
                 log::info!("Suche am Display: {t}");
@@ -574,7 +594,9 @@ impl App {
                         (f.more, f.failed) = (false, true);
                         // (von selbst nachgeladen hat das Kind nichts)
                         let text = if offset == 0 { Self::absage(&e) } else { Self::error_text(&e) };
-                        if self.screen == Screen::Search {
+                        // (in der Pause steht der Satz schon über den Treffern)
+                        let steht_da = mode == Mode::Spotify && self.search.mode == Some(mode) && pause();
+                        if self.screen == Screen::Search && !steht_da {
                             self.toast(text);
                         }
                     }
@@ -593,6 +615,25 @@ impl App {
                         (p.more, p.next) = (more, offset + crate::spotify_api::PAGE);
                     }
                     Err(e) => (p.more, p.failed) = (false, Some(if offset == 0 { Self::absage(&e) } else { Self::error_text(&e) }.into())),
+                }
+            }
+            SearchMsg::MehrAlben { artist, result } => {
+                let page = self.search.pages.iter_mut().find_map(|(p, _)| match p {
+                    Page::Artist(p) if p.ding.key == artist => Some(p),
+                    _ => None,
+                });
+                let Some(p) = page else { return };
+                p.loading = false;
+                match *result {
+                    Ok(e) => {
+                        p.more = e.mehr;
+                        if let Some(alt) = self.search.pool.iter_mut().find(|x| x.id == e.id) {
+                            *alt = e.clone();
+                        }
+                        p.pool = Some(e);
+                    }
+                    // (was da ist, bleibt stehen)
+                    Err(e) => (p.more, p.failed) = (false, Some(Self::error_text(&e).into())),
                 }
             }
             SearchMsg::OnlySong { of, result } => {
@@ -760,10 +801,19 @@ impl App {
             Mode::Radio => ("Radio", "Suche …", "Keine Radiosender für Kinder gefunden."),
             _ => ("Podcasts", "Suche …", "Keine Podcasts für Kinder gefunden."),
         };
+        let pause = mode == Mode::Spotify && pause();
         match self.search.found.get(mode.key()).filter(|f| f.q == q && !f.failed) {
             Some(f) if f.busy && f.hits.is_empty() => (vec![Row::tile(busy, mode.tile(), Tap::Nothing).dimmed(true)], ""),
             Some(f) if f.hits.is_empty() => (Vec::new(), none),
-            Some(f) => (merged(&f.hits, shown).into_iter().filter(|h| mode == Mode::Spotify || !self.search.there(&h.ding.ident())).map(|h| self.hit_row(h)).collect(), ""),
+            Some(f) => {
+                let zeigen = |h: &&Hit| {
+                    let there = self.search.there(&h.ding.ident());
+                    if mode == Mode::Spotify { there || self.suche.geht_gerade(&h.ding) } else { !there }
+                };
+                (merged(&f.hits, shown).into_iter().filter(zeigen).map(|h| self.hit_row(h)).collect(), "")
+            }
+            // (schon gefragt, und Spotify macht Pause: nicht noch einmal anbieten)
+            None if pause && self.search.found.get(mode.key()).is_some_and(|f| f.q == q && f.failed) => (vec![Row::tile("Spotify macht Pause", mode.tile(), Tap::Tell(PAUSE.into())).dimmed(true)], ""),
             None => (vec![Row::tile(name, mode.tile(), Tap::Ask(mode))], ""),
         }
     }
@@ -812,6 +862,19 @@ impl App {
                 (rows, hint.into(), false)
             }
             Some(Mode::Spotify) if !typed => (Vec::new(), "Tippe die ersten Buchstaben ein.".into(), false),
+            // Pause: was auf der Box und freigegeben ist, dazu gemerkte Treffer, wenn das Kind auf „Suchen“ tippt
+            Some(Mode::Spotify) if pause() => {
+                let mut rows = self.local_rows(q);
+                let shown = freigegebene(&rows);
+                if s.found.get(Mode::Spotify.key()).is_some_and(|f| f.q == q && !f.failed) {
+                    let da: HashSet<String> = rows.iter().map(|r| r.name.clone()).collect();
+                    // (was auf der Box ist, steht schon oben)
+                    let netz = self.net_rows(Mode::Spotify, q, &shown).0;
+                    rows.extend(netz.into_iter().filter(|r| !(r.mark == Mark::Check && da.contains(&r.name))));
+                }
+                let hint = if rows.is_empty() { PAUSE } else { "" };
+                (rows, hint.into(), false)
+            }
             Some(mode) => {
                 let (rows, hint) = self.net_rows(mode, if typed || mode == Mode::Spotify { q } else { "" }, &[]);
                 (rows, hint.into(), !typed)
@@ -824,7 +887,7 @@ impl App {
             None if !typed => (Vec::new(), "Tippe die ersten Buchstaben ein.".into(), false),
             None => {
                 let mut rows = self.local_rows(q);
-                let shown: Vec<Ding> = rows.iter().filter_map(|r| if let Tap::Pool(p, a) = &r.tap { Some(Subject::Pool(p.clone(), a.clone()).ding()) } else { None }).collect();
+                let shown = freigegebene(&rows);
                 let c = &self.config.search;
                 for (mode, on) in [(Mode::Podcasts, c.podcasts), (Mode::Radio, c.radio), (Mode::Spotify, c.wishes)] {
                     if on {
@@ -866,6 +929,8 @@ impl App {
                 .collect();
             let hint = match (&entry.albums, rows.is_empty()) {
                 (_, false) => "",
+                _ if p.loading => "Die Alben werden noch geladen.",
+                _ if p.failed.is_some() => p.failed.as_deref().unwrap_or_default(),
                 (None, _) => "Die Alben werden noch geladen.",
                 (Some(_), _) => "Alle Alben sind schon auf der Startseite.",
             };
@@ -1023,7 +1088,13 @@ impl App {
                 let s = &self.search;
                 v.field = true;
                 v.hint = hint;
-                v.label = if tips && !rows.is_empty() && matches!(s.mode, Some(Mode::Podcasts | Mode::Radio)) { "Tipps für Kinder".into() } else { String::new() };
+                v.label = if tips && !rows.is_empty() && matches!(s.mode, Some(Mode::Podcasts | Mode::Radio)) {
+                    "Tipps für Kinder".into()
+                } else if s.mode == Some(Mode::Spotify) && !rows.is_empty() && pause() {
+                    "Spotify macht Pause. Das hier geht trotzdem:".into()
+                } else {
+                    String::new()
+                };
                 v.mode = if s.naming { "Neue Playlist".into() } else { s.mode.map(|m| m.label().to_string()).unwrap_or_default() };
                 v.placeholder = if s.naming { "Name der Playlist" } else { "Was möchtest du hören?" }.into();
                 v.text = s.text.clone();
@@ -1076,7 +1147,8 @@ impl App {
     }
 
     fn open_artist(&mut self, ding: Ding, pool: Option<PoolEntry>, at: usize) {
-        let load = pool.is_none();
+        // (von einem freigegebenen Künstler kennt die Box vielleicht erst die ersten Alben)
+        let load = pool.as_ref().is_none_or(|p| p.mehr || p.albums.is_none());
         let page = ArtistPage { ding, pool, hits: Vec::new(), more: false, next: 0, loading: false, failed: None, choosing: false, busy: false };
         self.search.pages.push((Page::Artist(Box::new(page)), at));
         self.search.next_page_nr += 1;

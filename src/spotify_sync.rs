@@ -13,11 +13,13 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::diagnose::ereignis::SpotifyVon;
 use crate::media::{Kid, MediaItem, MediaList, Source};
 use crate::spotify_api::{self, ApiError};
 
@@ -475,6 +477,8 @@ pub fn uebergeben(list: &mut MediaList, settings: &mut SyncSettings, uri: &str) 
 }
 
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
+/// Beim nächsten Abgleich wartet ein Mensch darauf
+static MENSCH: AtomicBool = AtomicBool::new(false);
 static NOW: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 pub fn status() -> Status {
@@ -488,6 +492,12 @@ fn set_status(f: impl FnOnce(&mut Status)) {
 
 /// Gleich abgleichen (Knopf „Jetzt abgleichen“, neue Einstellungen, neues Abo)
 pub fn trigger() {
+    MENSCH.store(true, Ordering::Relaxed);
+    NOW.notify_one();
+}
+
+/// Dasselbe, aber es eilt nicht: Das Budget des Hintergrunds gilt (ein Backup kann sehr viele Abos mitbringen)
+pub fn trigger_leise() {
     NOW.notify_one();
 }
 
@@ -503,7 +513,7 @@ pub struct Files {
 }
 
 /// Zuletzt gelesene Playlists: Ändert sich eine nicht (gleicher `snapshot_id`), liest die Box ihre Seiten nicht noch einmal
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 struct Gelesen(std::collections::BTreeMap<String, (String, Vec<Wanted>)>);
 
@@ -552,14 +562,57 @@ impl Files {
     }
 }
 
+/// Im Hintergrund still warten, bis wieder gefragt werden darf. Tippt inzwischen jemand auf „Jetzt abgleichen“ oder kommt
+/// ein Künstler dazu, geht es gleich von vorn los, dann ohne Budget.
+async fn budget_abwarten() -> Result<(), Fail> {
+    let sekunden = || crate::spotify_anfragen::frei_in(SpotifyVon::Abgleich);
+    let mut noch = sekunden();
+    if noch == 0 {
+        return Ok(());
+    }
+    log::info!("Smart-Sync: Budget aufgebraucht, weiter in etwa {} min", noch.div_ceil(60));
+    // (der Vorrat der Suche lässt ihm den Vortritt)
+    crate::spotify_anfragen::abgleich_wartet(Some(true));
+    let mut ergebnis = Ok(());
+    while noch > 0 && ergebnis.is_ok() {
+        let weiter = crate::state::now_secs() + noch;
+        set_status(|s| (s.running, s.next) = (false, weiter));
+        ergebnis = tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(noch.min(600))) => Ok(()),
+            _ = NOW.notified() => Err(Fail::Gewollt),
+        };
+        noch = sekunden();
+    }
+    set_status(|s| s.running = true);
+    crate::spotify_anfragen::abgleich_wartet(Some(false));
+    ergebnis
+}
+
 enum Fail {
+    /// Beim Warten hat jemand einen neuen Abgleich verlangt
+    Gewollt,
     /// Spotify bremst: so lange warten
     Slow(u64),
     Other(String),
 }
 
-async fn get_json(http: &reqwest::Client, token: &str, url: &str) -> Result<Value, Fail> {
-    spotify_api::get(http, token, url).await.map_err(|e| match e {
+/// Zugang des Kontos. Bei jeder Anfrage neu geholt (meist aus dem Speicher): Er gilt eine Stunde, und auf das Budget
+/// wartet der Abgleich vielleicht länger
+struct Zugang<'a> {
+    http: &'a reqwest::Client,
+    keys: &'a crate::spotify_search::Keys,
+    konto: &'a Path,
+}
+
+async fn get_json(z: &Zugang<'_>, url: &str) -> Result<Value, Fail> {
+    let antwort = loop {
+        let token = crate::spotify_konto::access(z.http, z.keys, z.konto).await.map_err(Fail::Other)?;
+        match spotify_api::get(z.http, &token, url).await {
+            Err(ApiError::Spaeter) => budget_abwarten().await?,
+            a => break a,
+        }
+    };
+    antwort.map_err(|e| match e {
         ApiError::Blocked(secs) => Fail::Slow(secs),
         ApiError::Unauthorized => {
             crate::spotify_konto::forget_token();
@@ -571,14 +624,14 @@ async fn get_json(http: &reqwest::Client, token: &str, url: &str) -> Result<Valu
 }
 
 /// Alle Seiten einer Liste (`items`, `next`), höchstens `max` Einträge
-async fn all_pages(http: &reqwest::Client, token: &str, first: String, max: usize) -> Result<Vec<Value>, Fail> {
+async fn all_pages(z: &Zugang<'_>, first: String, max: usize) -> Result<Vec<Value>, Fail> {
     let mut out = Vec::new();
     let mut next = Some(first);
     while let Some(url) = next.take() {
         if !url.starts_with("https://api.spotify.com/") {
             break;
         }
-        let page = get_json(http, token, &url).await?;
+        let page = get_json(z, &url).await?;
         out.extend(page["items"].as_array().cloned().unwrap_or_default());
         if out.len() >= max {
             out.truncate(max);
@@ -614,17 +667,17 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
     // Playlists des Kontos (werden sie nicht gelesen, bleibt, was zuletzt darin stand)
     let playlists_read = settings.enabled && konto.is_some();
     if playlists_read {
-        let token = crate::spotify_konto::access(http, &keys, &files.konto).await.map_err(Fail::Other)?;
+        let z = Zugang { http, keys: &keys, konto: &files.konto };
         let lists = if settings.playlists.is_empty() {
-            let mut all = all_pages(http, &token, "https://api.spotify.com/v1/me/playlists?limit=50".into(), MAX_PLAYLISTS).await?;
+            let mut all = all_pages(&z, "https://api.spotify.com/v1/me/playlists?limit=50".into(), MAX_PLAYLISTS).await?;
             all.retain(|p| p["name"].as_str().is_some_and(|n| settings.rest(&files.box_name, n).is_some()));
             all
         } else {
             let mut out = Vec::new();
             for id in &settings.playlists {
-                match get_json(http, &token, &format!("https://api.spotify.com/v1/playlists/{id}?fields=id,name,description,snapshot_id")).await {
+                match get_json(&z, &format!("https://api.spotify.com/v1/playlists/{id}?fields=id,name,description,snapshot_id")).await {
                     Ok(p) => out.push(p),
-                    Err(Fail::Slow(s)) => return Err(Fail::Slow(s)),
+                    Err(e @ (Fail::Slow(_) | Fail::Gewollt)) => return Err(e),
                     Err(Fail::Other(e)) => {
                         log::warn!("Smart-Sync: Playlist nicht lesbar: {e}");
                         complete = false;
@@ -646,6 +699,7 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
             gefunden_mit = Some(woerter);
         }
         let alt = Gelesen::load(&files.cache);
+        let mut zwischen = alt.clone();
         let mut neu = Gelesen::default();
         for pl in &lists {
             let (Some(id), name) = (pl["id"].as_str().filter(|i| valid_spotify_id(i)), text(&pl["name"], 120)) else { continue };
@@ -655,19 +709,24 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
             let stand = text(&pl["snapshot_id"], 200);
             let read = match alt.holen(id, &stand, category) {
                 Some(found) => Ok(found),
-                None => all_pages(http, &token, url, MAX_TRACKS).await.map(|items| wanted_from_items(&Value::Array(items), category)),
+                None => all_pages(&z, url, MAX_TRACKS).await.map(|items| wanted_from_items(&Value::Array(items), category)),
             };
             match read {
                 Ok(found) => {
                     if !stand.is_empty() && !found.is_empty() {
-                        neu.0.insert(id.to_string(), (stand, found.clone()));
+                        neu.0.insert(id.to_string(), (stand.clone(), found.clone()));
+                        // (gleich merken: Geht die Box beim Warten auf das Budget aus, liest sie diese nicht noch einmal)
+                        if zwischen.0.get(id).is_none_or(|(s, _)| *s != stand) {
+                            zwischen.0.insert(id.to_string(), (stand, found.clone()));
+                            zwischen.save(&files.cache);
+                        }
                     }
                     herkunft.extend(found.iter().map(|w| (w.uri.clone(), name.clone())));
                     playlists.push((name, category.to_string(), found.len()));
                     from_playlists.extend(found.iter().map(|w| w.uri.clone()));
                     wanted.extend(found);
                 }
-                Err(Fail::Slow(s)) => return Err(Fail::Slow(s)),
+                Err(e @ (Fail::Slow(_) | Fail::Gewollt)) => return Err(e),
                 Err(Fail::Other(e)) => {
                     log::warn!("Smart-Sync: Playlist nicht lesbar: {e}");
                     notes.push(format!("„{name}“ ließ sich nicht lesen"));
@@ -675,7 +734,7 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
                 }
             }
         }
-        if neu != alt {
+        if neu != zwischen {
             neu.save(&files.cache);
         }
     }
@@ -683,7 +742,13 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
     // Künstler-Abos (Zugang der Suche genügt). Die Alben sind gemerkt: Nachsehen kostet höchstens alle 6 Stunden eine
     // Anfrage je Künstler, nur beim ersten Mal kommen alle Seiten, mit Pausen dazwischen
     for abo in settings.abos.clone() {
-        let (alben, name) = match crate::kuenstler::im_hintergrund(http, &keys, &files.cache, &abo.id, pause).await {
+        let gelesen = loop {
+            match crate::kuenstler::im_hintergrund(http, &keys, &files.cache, &abo.id, pause).await {
+                Err(ApiError::Spaeter) => budget_abwarten().await?,
+                g => break g,
+            }
+        };
+        let (alben, name) = match gelesen {
             Ok(a) => a,
             Err(ApiError::Blocked(s)) => return Err(Fail::Slow(s)),
             Err(e) => {
@@ -705,7 +770,7 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
     // (während des Lesens kann ein Abo oder eine Einstellung geändert worden sein: dann gilt das Gelesene nicht mehr)
     let fresh = abos_lesen(files)?;
     if (&fresh.abos, fresh.enabled, &fresh.prefix, &fresh.frueher, &fresh.playlists) != (&settings.abos, settings.enabled, &settings.prefix, &settings.frueher, &settings.playlists) {
-        trigger();
+        if crate::spotify_anfragen::im_hintergrund() { trigger_leise() } else { trigger() }
         return Ok(("Die Einstellungen haben sich geändert, gleich noch einmal …".into(), playlists, false));
     }
     settings = fresh;
@@ -782,7 +847,10 @@ pub async fn run(web: std::sync::Arc<crate::web::Web>) {
             continue;
         }
         set_status(|s| s.running = true);
-        let result = run_once(&http, &files, &web.media_lock, Duration::from_secs(u64::from(web.suche.settings().background_seconds))).await;
+        // (hat es jemand gerade verlangt, hält ihn das Budget des Hintergrunds nicht auf)
+        let von = if gewollt && MENSCH.swap(false, Ordering::Relaxed) { SpotifyVon::Wunsch } else { SpotifyVon::Abgleich };
+        let pause = Duration::from_secs(u64::from(web.suche.settings().background_seconds));
+        let result = crate::spotify_anfragen::fuer(von, run_once(&http, &files, &web.media_lock, pause)).await;
         let now = zeit();
         match result {
             Ok((text, playlists, changed)) => {
@@ -794,6 +862,11 @@ pub async fn run(web: std::sync::Arc<crate::web::Web>) {
                 if changed {
                     let _ = web.remote.send(crate::remote::Remote::Reload);
                 }
+            }
+            Err(Fail::Gewollt) => {
+                set_status(|s| s.running = false);
+                NOW.notify_one();
+                wait = Duration::from_secs(3600);
             }
             Err(Fail::Slow(secs)) => {
                 log::warn!("Smart-Sync: Spotify bremst, warte {secs} s");
@@ -890,6 +963,35 @@ mod tests {
     }
 
     /// Der Abgleich läuft alle paar Minuten: Ohne Änderung darf er Spotify fast nichts fragen
+    /// Budget aufgebraucht: Der Abgleich wartet still. Tippt jemand auf „Jetzt abgleichen“, geht es sofort und ohne Budget
+    #[tokio::test]
+    async fn abgleich_wartet_auf_sein_budget() {
+        let dir = std::env::temp_dir().join(format!("zepobox-sync-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::spotify_api::init(dir.join("sperre.json"), true);
+        let files = Files { settings: dir.join("sync.json"), konto: dir.join("konto.json"), keys: dir.join("keys.json"), media: dir.join("media.json"), cache: dir.clone(), box_name: "Testbox".into() };
+        let id = "0123456789abcdef0123456789abcdef";
+        std::fs::write(&files.keys, format!(r#"{{"client_id":"{id}","client_secret":"{id}"}}"#)).unwrap();
+        std::fs::write(&files.media, r#"{"items":[]}"#).unwrap();
+        SyncSettings { abos: vec![Abo { id: "BudgetAbo".into(), name: "Reihe".into(), category: "audiobook".into(), from: 1, ..Abo::default() }], ..SyncSettings::default() }.save(&files.settings).unwrap();
+        let (http, lock) = (reqwest::Client::new(), tokio::sync::Mutex::new(()));
+        let lauf = |von| crate::spotify_anfragen::fuer(von, run_once(&http, &files, &lock, Duration::ZERO));
+        crate::spotify_anfragen::fuer(SpotifyVon::Vorrat, async { while crate::spotify_anfragen::nehmen(crate::diagnose::ereignis::SpotifyWas::KuenstlerAlben, "").is_some() {} }).await;
+        assert!(crate::spotify_anfragen::frei_in(SpotifyVon::Abgleich) > 0);
+        trigger();
+        let r = tokio::time::timeout(Duration::from_secs(20), lauf(SpotifyVon::Abgleich)).await.expect("hört nicht auf den Menschen");
+        assert!(matches!(r, Err(Fail::Gewollt)), "kein Fehler, sondern gleich noch einmal");
+        // (ein stiller Auftrag danach nimmt dem Menschen den Vorrang nicht weg)
+        trigger();
+        trigger_leise();
+        assert!(MENSCH.load(Ordering::Relaxed));
+        assert!(MediaList::load(&files.media).unwrap().items.is_empty());
+        assert!(matches!(lauf(SpotifyVon::Wunsch).await, Ok((_, _, true))));
+        assert!(!MediaList::load(&files.media).unwrap().items.is_empty(), "das Hinzufügen eines Künstlers hält das Budget nie auf");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn zweiter_abgleich_fragt_fast_nichts() {
         let dir = std::env::temp_dir().join(format!("zepobox-sync-sparsam-{}", std::process::id()));

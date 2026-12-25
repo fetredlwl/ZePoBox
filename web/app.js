@@ -659,7 +659,10 @@ const whenText = (secs) => {
   return `${tag}, ${d.toLocaleTimeString('de-DE', { hour: 'numeric', minute: '2-digit' })} Uhr`
 }
 // Spotify nimmt eine Weile keine Anfragen an (wie „Spotify-Sperre“ im Fork)
-const blockText = (until) => `Spotify nimmt bis ${whenText(until)} keine Anfragen an, weil es zu viele waren. Diese Zeit gibt Spotify vor, danach geht es von selbst weiter. Was auf der Box ist, spielt weiter.`
+// Ruht bei Spotify nur ein Teil: welcher und bis wann (leer: alles oder nichts)
+const SP_RUHT = { suche: 'die Suche', kuenstler_alben: 'die Alben von Künstlern', playlists: 'die Playlists', rest: 'einzelne Alben und Podcasts' }
+const spRuht = (pausen) => pausen.map((p) => `${SP_RUHT[p.was] || SP_RUHT.rest} bis ${whenText(p.bis)}`).join(', ')
+const blockText = (until, pausen = []) => pausen.length ? `Bei Spotify ruht gerade nur ein Teil: ${spRuht(pausen)}. Diese Zeit gibt Spotify vor, danach geht es von selbst weiter. Alles andere geht.` : `Spotify nimmt bis ${whenText(until)} keine Anfragen an, weil es zu viele waren. Diese Zeit gibt Spotify vor, danach geht es von selbst weiter. Was auf der Box ist, spielt weiter.`
 
 // (im privaten Modus mancher Browser geht das Merken nicht)
 const remember = (key, value) => {
@@ -799,7 +802,7 @@ function forYou(s) {
     ...schadenRows(s.schaden || []),
     ...(s.nicht_gespeichert || []).map(ungespeichertRow),
     s.wishes_open ? youRow('wuensche', 'bulb', s.wishes_open === 1 ? 'Ein Wunsch wartet' : `${s.wishes_open} Wünsche warten`, 'Ansehen und freigeben') : '',
-    s.spotify_blocked_until ? youRow('spotify', 'time', `Spotify macht Pause bis ${whenText(s.spotify_blocked_until)}`, 'So lange keine Suche und nichts Neues. Was auf der Box ist, spielt weiter.') : '',
+    s.spotify_pausen?.length ? youRow('spotify', 'time', 'Spotify macht zum Teil Pause', `Es ruht: ${spRuht(s.spotify_pausen)}. Alles andere geht.`) : s.spotify_blocked_until ? youRow('spotify', 'time', `Spotify macht Pause bis ${whenText(s.spotify_blocked_until)}`, 'So lange keine Suche und nichts Neues. Was auf der Box ist, spielt weiter.') : '',
     s.spotify_login ? youRow('spotify', 'music', LOGIN_TITLE[s.spotify_login.state] || '', loginText(s.spotify_login)) : '',
     updateNotice(),
     !s.setup && !s.diagnose_gefragt ? youRow('zustand', 'pulse', 'Anonyme Fehlerberichte', 'Ansehen und ja oder nein sagen') : '',
@@ -1879,6 +1882,7 @@ function spPause(p, jetzt) {
     ['Ende', whenText(p.bis)],
   ]
   if (p.sekunden) zeilen.push(['Dauer laut Spotify', spDauer(p.sekunden)])
+  if (p.nur) zeilen.push(['Es ruht nur', SP_RUHT[p.nur] || SP_RUHT.rest])
   if (g) {
     zeilen.push(['Grund laut Spotify', SP_GRUND[g.grund] || SP_GRUND.anderer], ['Ausgelöst von', spArt(g) + (g.seite ? `, Seite ${g.seite}` : '')])
     for (const [text, n] of [['30 Sekunden', g.in_30_s], ['5 Minuten', g.in_5_min], ['60 Minuten', g.in_60_min]]) zeilen.push([`Anfragen in den ${text} davor`, n >= 500 ? '500 oder mehr' : String(n)])
@@ -1907,7 +1911,7 @@ function spotifyAnfragenHtml(sp) {
   const mehr = pausen.length > 1 ? `<details class="fold" id="sp-pausen"${offen('sp-pausen')}><summary>Frühere Pausen (${pausen.length - 1})</summary>${pausen.slice(1).map((p) => spPause(p, jetzt)).join('')}</details>` : ''
   return card(
     'Anfragen an Spotify',
-    `<p class="help">Fragt die Box zu oft, verlangt Spotify eine Pause. Hier siehst du, wofür sie gefragt hat, nie wonach. „Künstler 1, 2, 3“ sind nur Nummern; nach dem Einschalten bekommt jeder eine neue.</p>
+    `<p class="help">Fragt die Box zu oft, verlangt Spotify eine Pause. Von selbst fragt sie darum höchstens 60-mal am Tag. Hier siehst du, wofür sie gefragt hat, nie wonach. „Künstler 1, 2, 3“ sind nur Nummern; nach dem Einschalten bekommt jeder eine neue.</p>
     <p class="help"><b>Letzte 24 Stunden:</b> ${tag.length ? `${spSumme(tag)} Anfragen` : 'keine Anfragen'}</p>${spListe(tag)}${seit}
     ${pausen.length ? spPause(pausen[0], jetzt) + mehr : '<p class="help">Seit die Box mitzählt, hat Spotify noch keine Pause verlangt.</p>'}
     <details class="fold" id="sp-verlauf"${offen('sp-verlauf')}><summary>Die letzten Anfragen einzeln</summary>${spVerlauf(verlauf)}</details>`,
@@ -2035,7 +2039,7 @@ function syncStatusHtml(sp) {
   const st = sp.status || {}
   const blocked = sp.blocked_until || 0
   const next = Math.max(st.next || 0, blocked)
-  return `${blocked ? note(esc(blockText(blocked)), true) : ''}${kv([
+  return `${blocked ? note(esc(blockText(blocked, sp.pausen)), true) : ''}${kv([
     ['Zuletzt geholt', st.running ? 'läuft gerade …' : st.last ? whenText(st.last) : 'noch nie'],
     ...(st.text && !blocked ? [['Ergebnis', st.text]] : sp.sync.items ? [['Auf der Box', `${sp.sync.items} Einträge von Spotify`]] : []),
     ...(st.running || !next ? [] : [['Das nächste Mal', next * 1000 < Date.now() ? 'gleich' : whenText(next)]]),
