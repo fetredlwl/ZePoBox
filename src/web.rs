@@ -1410,7 +1410,7 @@ pub fn installed_version() -> String {
 
 /// Von wann die installierte Version ist (Zeitpunkt des Commits, beim Bauen eingesetzt); leer: unbekannt.
 /// Steht im Programm selbst: So stimmt es auch, wenn update.sh die vorige Version zurückholt.
-fn installed_date() -> &'static str {
+pub fn installed_date() -> &'static str {
     option_env!("ZEPOBOX_STAND").unwrap_or_default()
 }
 
@@ -1445,13 +1445,18 @@ async fn get_info(State(web): Ctx, headers: HeaderMap) -> Response {
 
 /// Wie das letzte Update ausging (Wort aus update.sh) und wann (Sekunden der Box; 0 = noch keins)
 fn update_result() -> (String, u64) {
-    let datei = std::path::Path::new("/opt/zepobox/update-ergebnis");
-    let zeit = std::fs::metadata(datei)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    (std::fs::read_to_string(datei).unwrap_or_default().trim().to_string(), zeit)
+    ergebnis_in(std::path::Path::new("/opt/zepobox"))
+}
+
+fn ergebnis_in(ordner: &std::path::Path) -> (String, u64) {
+    let (datei, version) = (ordner.join("update-ergebnis"), ordner.join("VERSION"));
+    let geaendert = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let zeit = geaendert(&datei);
+    // Startet die Box mit neuen Boot-Einstellungen neu, fehlt das Wort zum letzten Update. Ist die installierte Version
+    // jünger als das Ergebnis, gehört es zu einem früheren: Es gälte sonst als gescheitert, obwohl es gelang
+    let veraltet = matches!((geaendert(&version), zeit), (Some(v), Some(z)) if v > z);
+    let wort = if veraltet { String::new() } else { std::fs::read_to_string(&datei).unwrap_or_default().trim().to_string() };
+    (wort, zeit.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()))
 }
 
 #[derive(Deserialize, Default)]
@@ -1479,7 +1484,7 @@ async fn get_update(State(web): Ctx, headers: HeaderMap, query: axum::extract::Q
         Err(crate::kanal::Fehler::Gebremst(bis)) => bis,
         _ => 0,
     };
-    let kanaele = found.unwrap_or_default();
+    let crate::kanal::Angebot { neueste: kanaele, vorige } = found.unwrap_or_default();
     // (ein Hinweis kommt nur für den Kanal, aus dem die Box ihre Updates bekommt)
     let own = kanaele.iter().find(|v| v.kanal == eigener);
     let published = own.map(|v| v.datum.as_str()).unwrap_or_default();
@@ -1502,6 +1507,8 @@ async fn get_update(State(web): Ctx, headers: HeaderMap, query: axum::extract::Q
         "broken": !latest.is_empty() && broken_version() == latest,
         "broken_version": broken_version(),
         "channels": kanaele,
+        // (der Rückweg, wenn die installierte nichts taugt; null: keine ältere)
+        "previous": vorige,
         "result": ergebnis,
         "result_time": ergebnis_zeit,
     }))
@@ -2664,6 +2671,27 @@ mod tests {
     fn date_of_the_build() {
         // (was build.yml einsetzt, muss lesbar sein; am PC ist es leer)
         assert!(installed_date().is_empty() || chrono::DateTime::parse_from_rfc3339(installed_date()).is_ok());
+    }
+
+    /// Ein gescheitertes Update steht nur so lange da, bis eines gelingt, auch wenn dessen Ergebnis fehlt
+    #[test]
+    fn altes_ergebnis_gilt_nicht_mehr() {
+        let ordner = std::env::temp_dir().join(format!("zepobox-ergebnis-{}", std::process::id()));
+        std::fs::create_dir_all(&ordner).unwrap();
+        let um = |name: &str, text: &str, sekunden: u64| {
+            std::fs::write(ordner.join(name), text).unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(ordner.join(name)).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(sekunden)).unwrap();
+        };
+        assert_eq!(ergebnis_in(&ordner), (String::new(), 0));
+        um("VERSION", "aaaaaaa\n", 1_000);
+        um("update-ergebnis", "einspielen\n", 2_000);
+        assert_eq!(ergebnis_in(&ordner), ("einspielen".into(), 2_000));
+        um("VERSION", "bbbbbbb\n", 3_000);
+        assert_eq!(ergebnis_in(&ordner), (String::new(), 2_000));
+        um("update-ergebnis", "ok\n", 3_100);
+        assert_eq!(ergebnis_in(&ordner), ("ok".into(), 3_100));
+        let _ = std::fs::remove_dir_all(&ordner);
     }
 
     /// Updates: nur bekannte Kanäle und Namen, und nur angemeldet

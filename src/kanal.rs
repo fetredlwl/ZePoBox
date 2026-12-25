@@ -151,9 +151,35 @@ fn version(r: &Value) -> Option<Version> {
     Some(Version { kanal, name: if kanal == Kanal::Dev { String::new() } else { name.into() }, version, datum })
 }
 
+/// Alle Versionen für die Box, wie GitHub sie nennt
+fn versionen(alle: &Value) -> Vec<Version> {
+    alle.as_array().into_iter().flatten().filter_map(version).collect()
+}
+
+/// Die Version vor der installierten (`stand`: von wann die ist), falls die installierte nichts taugt. Auf stabil nur eine
+/// stabile, sonst ein fester Entwicklungsstand: „dev“ gibt es immer nur in der neuesten Fassung.
+fn vorige(alle: &[Version], eigener: Kanal, installiert: &Wahl, kennung: &str, stand: &str) -> Option<Version> {
+    let zeit = |d: &str| chrono::DateTime::parse_from_rfc3339(d).ok();
+    let stand = zeit(stand)?;
+    let kanal = if eigener == Kanal::Stabil { Kanal::Stabil } else { Kanal::Tag };
+    // (eine alte Reihe kann später noch eine Korrektur bekommen: v1.0.5 nach v1.1. Dann zählt die Nummer)
+    let nummer = nummern(&installiert.name);
+    alle.iter()
+        .filter(|v| v.kanal == kanal && v.version != kennung && zeit(&v.datum).is_some_and(|z| z < stand))
+        .filter(|v| kanal != Kanal::Stabil || nummer.is_none() || nummern(&v.name) < nummer)
+        .max_by_key(|v| (nummern(&v.name).filter(|_| kanal == Kanal::Stabil), zeit(&v.datum)))
+        .cloned()
+}
+
+/// Was die Update-Seite zeigt
+#[derive(Debug, Clone, Default)]
+pub struct Angebot {
+    pub neueste: Vec<Version>,
+    pub vorige: Option<Version>,
+}
+
 /// Je Kanal die neueste, in der Reihenfolge der Seite: stabil, Entwicklung, letzter Tag
-fn neueste(alle: &Value, nur_stabil: bool) -> Vec<Version> {
-    let alle: Vec<Version> = alle.as_array().into_iter().flatten().filter_map(version).collect();
+fn neueste(alle: &[Version], nur_stabil: bool) -> Vec<Version> {
     let suche = |k: Kanal| alle.iter().filter(move |v| v.kanal == k);
     // (nach der Nummer: v1.10 ist neuer als v1.9)
     let stabil = suche(Kanal::Stabil).max_by_key(|v| nummern(&v.name));
@@ -176,7 +202,7 @@ pub const FRISCH: Duration = Duration::from_secs(60);
 pub const STUNDE: Duration = Duration::from_secs(3600);
 
 struct Gemerkt {
-    liste: Option<(Instant, Vec<Version>)>,
+    liste: Option<(Instant, Angebot)>,
     gebremst_bis: u64,
 }
 
@@ -199,7 +225,7 @@ fn gebremst(status: StatusCode, kopf: &HeaderMap, jetzt: u64) -> Option<u64> {
 }
 
 /// Was es auf GitHub gibt, höchstens `alter` alt. Bremst GitHub, gilt die letzte Liste weiter.
-pub async fn auf_github(http: &reqwest::Client, alter: Duration) -> Result<Vec<Version>, Fehler> {
+pub async fn auf_github(http: &reqwest::Client, alter: Duration) -> Result<Angebot, Fehler> {
     let mut g = GEMERKT.lock().await;
     let jetzt = crate::state::now_secs();
     if let Some((seit, liste)) = &g.liste
@@ -214,9 +240,11 @@ pub async fn auf_github(http: &reqwest::Client, alter: Duration) -> Result<Vec<V
     let res = http.get(&url).header("Accept", "application/vnd.github+json").send().await.map_err(|_| Fehler::Offline)?;
     let status = res.status();
     let liste = if status == StatusCode::NOT_FOUND {
-        Vec::new()
+        Angebot::default()
     } else if status.is_success() {
-        neueste(&res.json().await.map_err(|_| Fehler::Offline)?, nur_stabil())
+        let alle = versionen(&res.json().await.map_err(|_| Fehler::Offline)?);
+        let vorige = vorige(&alle, eigener(), &installiert(), &crate::web::installed_version(), crate::web::installed_date());
+        Angebot { neueste: neueste(&alle, nur_stabil()), vorige }
     } else {
         crate::diagnose::dienst_fehler(crate::diagnose::ereignis::Dienst::Github, crate::diagnose::ereignis::DienstFehlerArt::Status, Some(status.as_u16()));
         let Some(bis) = gebremst(status, res.headers(), jetzt) else { return Err(Fehler::Offline) };
@@ -238,7 +266,7 @@ pub fn eigener() -> Kanal {
 pub async fn neuer(http: &reqwest::Client) -> Option<Option<Version>> {
     let eigener = eigener();
     let alle = auf_github(http, FRISCH).await.ok()?;
-    Some(alle.into_iter().find(|v| v.kanal == eigener && v.version != crate::web::installed_version()))
+    Some(alle.neueste.into_iter().find(|v| v.kanal == eigener && v.version != crate::web::installed_version()))
 }
 
 /// Update starten: Die Wahl kommt in eine Datei, den Rest macht der Dienst mit root-Rechten (polkit erlaubt nur den Start)
@@ -299,23 +327,53 @@ mod tests {
             halb,
             entwurf,
         ]);
-        let v: Vec<_> = neueste(&alle, false).into_iter().map(|v| (v.kanal, v.name, v.version)).collect();
+        let v: Vec<_> = neueste(&versionen(&alle), false).into_iter().map(|v| (v.kanal, v.name, v.version)).collect();
         let soll = [(Kanal::Stabil, "v1.10", "2222222"), (Kanal::Dev, "", "ddddddd"), (Kanal::Tag, "dev-2026-12-22-a", "ccccccc")];
         assert_eq!(v, soll.map(|(k, n, s)| (k, n.to_string(), s.to_string())));
         // Karte „nur stabil“: alles andere gibt es für sie nicht
-        let v = neueste(&alle, true);
+        let v = neueste(&versionen(&alle), true);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].kanal, Kanal::Stabil);
-        assert!(neueste(&json!([r("dev", true, &text("ddddddd", "23"))]), true).is_empty());
-        assert!(neueste(&json!({ "message": "?" }), false).is_empty());
+        assert!(neueste(&versionen(&json!([r("dev", true, &text("ddddddd", "23"))])), true).is_empty());
+        assert!(neueste(&versionen(&json!({ "message": "?" })), false).is_empty());
     }
 
     /// GitHub sortiert nach dem Namen: dev-0.0.10 steht dort hinter dev-0.0.9. Es gilt trotzdem als das neueste
     #[test]
     fn zweistellige_nummer_ist_neuer() {
         let alle = json!([r("dev-0.0.9", true, &text("9999999", "20")), r("dev-0.0.2", true, &text("2222222", "10")), r("dev-0.0.10", true, &text("aaaaaaa", "21"))]);
-        let v = neueste(&alle, false);
+        let v = neueste(&versionen(&alle), false);
         assert_eq!((v.len(), v[0].name.as_str()), (1, "dev-0.0.10"));
+    }
+
+    /// Der Rückweg: die Version vor der installierten, nie eine neuere und nie aus einem fremden Kanal
+    #[test]
+    fn vorige_version() {
+        let alle = versionen(&json!([
+            r("dev", true, &text("aaaaaaa", "20")),
+            r("dev-0.0.9", true, &text("9999999", "18")),
+            r("dev-0.0.10", true, &text("1010101", "19")),
+            r("dev-0.0.11", true, &text("aaaaaaa", "20")),
+            r("v1.0", false, &text("1000000", "10")),
+            r("v1.1", false, &text("1100000", "14")),
+            r("v1.0.5", false, &text("1050000", "16")),
+        ]));
+        let stand = |tag: &str| r("dev", true, &text("0000000", tag))["body"].as_str().and_then(super::stand).unwrap().to_string();
+        let zurueck = |kanal: &str, name: &str, kennung: &str, tag: &str| {
+            let w = Wahl::lesen(kanal, name).unwrap();
+            vorige(&alle, w.kanal, &w, kennung, &stand(tag)).map(|v| v.name)
+        };
+        // („dev“ und die Marke darauf sind derselbe Stand: Zurück heißt zur Marke davor)
+        assert_eq!(zurueck("dev", "", "aaaaaaa", "20").as_deref(), Some("dev-0.0.10"));
+        assert_eq!(zurueck("tag", "dev-0.0.11", "aaaaaaa", "20").as_deref(), Some("dev-0.0.10"));
+        assert_eq!(zurueck("tag", "dev-0.0.10", "1010101", "19").as_deref(), Some("dev-0.0.9"));
+        assert_eq!(zurueck("tag", "dev-0.0.9", "9999999", "18"), None);
+        // stabil: nur stabile, und v1.0.5 von später ist trotzdem älter als v1.1
+        assert_eq!(zurueck("stabil", "v1.1", "1100000", "14").as_deref(), Some("v1.0"));
+        assert_eq!(zurueck("stabil", "v1.0.5", "1050000", "16").as_deref(), Some("v1.0"));
+        assert_eq!(zurueck("stabil", "v1.0", "1000000", "10"), None);
+        // Ohne bekannten Stand lieber nichts anbieten
+        assert_eq!(vorige(&alle, Kanal::Dev, &Wahl { kanal: Kanal::Dev, name: String::new() }, "aaaaaaa", ""), None);
     }
 
     #[test]

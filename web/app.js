@@ -2947,6 +2947,16 @@ async function zepoboxUpdateCard(main) {
         <small>${esc(versionText(v.name ? v.version : '', v.datum).replace(/^ · /, ''))}<br>${info}${own}${broken ? ' <b>Lief auf dieser Box nicht.</b>' : ''}</small></span>
       <button class="btn sm${news && !broken ? ' primary' : ''}" data-kanal="${id}">${same ? 'Neu installieren' : older ? 'Installieren (älter)' : news ? 'Aktualisieren' : 'Installieren'}</button></div>`
   }
+  // Hat das letzte Update nicht geklappt, steht es einen Tag lang hier (lief die Version nicht: siehe `broken`)
+  const gescheitert = { laden: 'Das letzte Update ließ sich nicht laden.', einspielen: 'Das letzte Update hat nicht geklappt.' }[u.result]
+  const failed = gescheitert && Date.now() / 1000 - u.result_time < 86400 ? note(`${gescheitert} Es läuft weiter die Version von vorher. Ist die Box online? Dann einfach noch einmal versuchen.`, true) : ''
+  // Der Rückweg: die Version vor der installierten
+  const back = u.previous
+  const backRow = back
+    ? `<div class="entry kanal"><span class="lbl"><span><b>Vorige Version</b> ${esc(back.name)}</span>
+        <small>${esc(versionText(back.version, back.datum))}<br>Falls die jetzige Ärger macht.${u.broken_version === back.version ? ' <b>Lief auf dieser Box nicht.</b>' : ''}</small></span>
+      <button class="btn sm" data-kanal-zurueck>Zurück</button></div>`
+    : ''
   // Oben ein Satz und höchstens ein Knopf, alles andere zugeklappt
   const own = u.channels.find((x) => x.kanal === u.channel)
   const older = own && Date.parse(own.datum) < Date.parse(u.installed_date)
@@ -2962,14 +2972,18 @@ async function zepoboxUpdateCard(main) {
           ? `<div class="btns"><button class="btn primary" data-kanal-go="${u.channel}">${icon('download', 18)}Aktualisieren</button></div><p class="help">Dauert 5 bis 15 Minuten. Bitte nicht ausschalten.</p>`
           : ''
   const title = fresh ? `Neue Version${tagOf(own.datum) ? ` vom ${tagOf(own.datum)}` : ''}` : u.reachable && u.latest && !u.broken ? 'Deine Box ist aktuell.' : 'ZePoBox'
-  main.innerHTML = card(title, `${answer}
+  main.innerHTML = card(title, `${failed}${answer}
     <details class="fold" data-fold="versionen" ${moreOpen.has('versionen') ? 'open' : ''}><summary>Andere Versionen</summary>
     ${kv([['Installiert', `${name} · ${versionText(u.installed, u.installed_date)}`]])}
-    ${u.reachable ? `<div class="rows">${(u.only_stable ? ['stabil'] : ['stabil', 'dev', 'tag']).map(row).join('')}</div>` : ''}
+    ${u.reachable ? `<div class="rows">${backRow}${(u.only_stable ? ['stabil'] : ['stabil', 'dev', 'tag']).map(row).join('')}</div>` : ''}
     ${u.only_stable ? '<p class="help">Diese Box nimmt nur stabile Versionen. Das wurde beim Bau ihrer SD-Karte so festgelegt.</p>' : ''}
     <div class="btns"><button class="btn" id="chk">Nochmal prüfen</button></div></details>`)
   wireFolds(main)
   $('#chk').onclick = () => zepoboxUpdateCard(main)
+  const zurueck = $('[data-kanal-zurueck]', main)
+  if (zurueck)
+    zurueck.onclick = () =>
+      confirmSheet('Zurück zur vorigen Version', `Die Box lädt ${back.name}${tagOf(back.datum) ? ` vom ${tagOf(back.datum)}` : ''} und startet neu. Das dauert 5 bis 15 Minuten, bitte nicht ausschalten. Bibliothek, Hörstände und Einstellungen bleiben. Neuere Versionen werden dir weiter angeboten.`, 'Zurück', () => updateStarten(main, { channel: back.kanal, name: back.name }, u), false)
   for (const b of $$('[data-kanal], [data-kanal-go]', main))
     b.onclick = () => {
       const id = b.dataset.kanal || b.dataset.kanalGo

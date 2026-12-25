@@ -626,13 +626,14 @@ try {
   let nurStabil = false
   let gewaehlt = null
   let gebremst = null
+  let ergebnis = 'ok'
   await page.route('**/api/update', (r) => {
     if (r.request().method() === 'POST') {
       gewaehlt = r.request().postDataJSON()
       return r.fulfill({ status: 400, json: { error: 'Nur ein Test' } })
     }
     if (gebremst !== null) return r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: '', latest_name: '', published: '', available: false, reachable: false, blocked_until: gebremst, broken: false, broken_version: '', channel: 'dev', only_stable: false, installed_from: { kanal: 'dev', name: '' }, channels: [] } })
-    return r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: 'bbbbbbb', latest_name: '', published: '2026-12-15T12:00:00Z', available: true, reachable: true, broken: false, broken_version: '', channel: 'dev', only_stable: nurStabil, installed_from: { kanal: 'dev', name: '' }, channels: nurStabil ? [STABIL] : [STABIL, { kanal: 'dev', name: '', version: 'bbbbbbb', datum: '2026-12-15T12:00:00Z' }, { kanal: 'tag', name: 'dev-2026-12-10-probe', version: 'ddddddd', datum: '2026-12-10T12:00:00Z' }] } })
+    return r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: 'bbbbbbb', latest_name: '', published: '2026-12-15T12:00:00Z', available: true, reachable: true, broken: false, broken_version: '', channel: 'dev', only_stable: nurStabil, installed_from: { kanal: 'dev', name: '' }, result: ergebnis, result_time: Date.now() / 1000 - 60, previous: nurStabil ? null : { kanal: 'tag', name: 'dev-0.0.7', version: 'eeeeeee', datum: '2026-11-25T12:00:00Z' }, channels: nurStabil ? [STABIL] : [STABIL, { kanal: 'dev', name: '', version: 'bbbbbbb', datum: '2026-12-15T12:00:00Z' }, { kanal: 'tag', name: 'dev-2026-12-10-probe', version: 'ddddddd', datum: '2026-12-10T12:00:00Z' }] } })
   })
   await page.evaluate(() => (location.hash = '#/start'))
   await warte(500)
@@ -649,11 +650,31 @@ try {
   await page.click('#c-yes')
   await warte(400)
   pruefe(gewaehlt?.channel === 'stabil' && gewaehlt.name === 'v1.0', 'Updates: gewählter Kanal geht an die Box')
+  // … der Rückweg: die vorige Version, mit Name und Datum, und erst nach einer Rückfrage
+  gewaehlt = null
+  pruefe(/Vorige Version\s+dev-0\.0\.7\s+eeeeeee · 25\.11\.2026/.test(versionen), 'Updates: vorige Version steht mit Name und Datum da')
+  await page.click('[data-kanal-zurueck]')
+  const frage = await page.locator('.sheet').last().innerText()
+  pruefe(gewaehlt === null && frage.includes('dev-0.0.7 vom') && frage.includes('Hörstände und Einstellungen bleiben'), 'Updates: Zurück fragt erst nach')
+  await page.click('#c-yes')
+  await warte(400)
+  pruefe(gewaehlt?.channel === 'tag' && gewaehlt.name === 'dev-0.0.7', 'Updates: Zurück holt die vorige Version')
   nurStabil = true
   await page.click('#chk')
   await page.waitForFunction(() => document.querySelectorAll('[data-kanal]').length === 1, null, { timeout: 5000 }).catch(() => {})
   pruefe((await page.locator('[data-kanal]').count()) === 1 && (await page.locator('#upd-box').innerText()).includes('nimmt nur stabile Versionen'), 'Updates: Karte „nur stabil“ zeigt nur stabil')
+  pruefe((await page.locator('[data-kanal-zurueck]').count()) === 0, 'Updates: ohne vorige Version kein Knopf „Zurück“')
   nurStabil = false
+  // Ein gescheitertes Update steht da, ein gelungenes nicht
+  const gemeldet = []
+  for (const wort of ['einspielen', 'laden', 'ok']) {
+    ergebnis = wort
+    await page.click('#chk')
+    await page.waitForSelector('[data-kanal-go]', { timeout: 5000 })
+    gemeldet.push((await page.locator('#upd-box').innerText()).includes('Es läuft weiter die Version von vorher'))
+  }
+  pruefe(gemeldet[0] && gemeldet[1], 'Updates: ein gescheitertes Update wird gemeldet')
+  pruefe(!gemeldet[2], 'Updates: nach einem gelungenen steht keine Meldung mehr da')
   // GitHub bremst: das ist etwas anderes als „nicht erreichbar“
   for (const [bis, soll, nicht] of [[Math.floor(Date.now() / 1000) + 600, /Ab \d\d:\d\d Uhr geht es wieder/, 'nicht erreichbar'], [0, /GitHub ist gerade nicht erreichbar/, 'geht es wieder']]) {
     gebremst = bis
