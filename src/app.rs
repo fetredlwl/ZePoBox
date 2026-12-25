@@ -1109,16 +1109,20 @@ impl App {
     /// Den Ausgang ansehen (Auswertung in `on_ausgang`)
     fn ausgang_pruefen(&mut self) {
         self.last_volume_guard = Instant::now();
-        let (tx, sim) = (self.internal.clone(), self.config.simulate);
+        // (am PC gibt es keinen Ausgang)
+        if self.config.simulate {
+            return;
+        }
+        let tx = self.internal.clone();
         tokio::spawn(async move {
-            let _ = tx.send(Internal::Ausgang(system::ausgang(sim).await));
+            let _ = tx.send(Internal::Ausgang(system::ausgang(false).await));
         });
     }
 
     /// Ist die Lautstärke nicht zu lesen, kann der Hörschutz nicht nachsehen: vermerken, den Ton aber nicht sperren
     fn ausgang_lesbar(&mut self, lesbar: bool) {
         let hoerbar = self.now.status == Status::Playing || crate::sprache::speaking();
-        if !self.config.simulate && unlesbar(&mut self.unlesbar, lesbar, hoerbar) {
+        if unlesbar(&mut self.unlesbar, lesbar, hoerbar) {
             log::warn!("Lautstärke am Ausgang ist nicht zu lesen: Die Box kann die Höchstlautstärke gerade nicht nachprüfen");
             diagnose::ereignis(diagnose::ereignis::Ereignis::LautstaerkeUnlesbar);
         }
