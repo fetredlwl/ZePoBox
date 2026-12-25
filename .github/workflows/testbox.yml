@@ -24,11 +24,13 @@ permissions:
 
 jobs:
   testbox:
-    name: Installieren, Radio, Update, Absturz
+    name: ${{ matrix.teil }}, Durchgang ${{ matrix.lauf.nr }}
     runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
+        # Vier Teile nebeneinander, jeder auf seiner eigenen Testbox. „wechsel“ braucht das frisch gebaute Paket
+        teil: ${{ fromJSON(inputs.paket && '["kern","betrieb","schutz","wechsel"]' || '["kern","betrieb","schutz"]') }}
         lauf: ${{ fromJSON(inputs.laeufe || '[{"nr":1,"von":"dev-0.0.16"}, {"nr":2,"von":"dev-0.0.16"}, {"nr":3,"von":"dev-0.0.17"}, {"nr":4,"von":"dev-0.0.17"}, {"nr":5,"von":""}]') }}
     env:
       VON: ${{ matrix.lauf.von }}
@@ -55,25 +57,43 @@ jobs:
         run: sudo bash tests/testbox/testbox.sh einrichten
       - name: Installieren, starten, Radio spielen
         run: sudo bash tests/testbox/testbox.sh pruefen bisher.tar.gz
-      # (nur mit dem frisch gebauten Paket: Das veröffentlichte kann das noch nicht)
       - name: Kaputtes erstes Update, ohne Neustart der Box
-        if: inputs.paket
+        if: matrix.teil == 'wechsel'
         run: sudo bash tests/testbox/testbox.sh erstes zepobox-aarch64.tar.gz
       - name: Update mit erfundenen Daten, danach ein kaputtes
         run: sudo bash tests/testbox/testbox.sh update zepobox-aarch64.tar.gz
-      - name: Browser
-        if: inputs.paket
-        run: cd tests/e2e && npm ci --no-audit --no-fund && sudo npx playwright install --with-deps chromium
-      - name: Zurück zur vorigen Version über die Update-Seite
-        if: inputs.paket
-        run: sudo bash tests/testbox/testbox.sh rueckweg zepobox-aarch64.tar.gz bisher.tar.gz "${BISHER}"
-      - name: Ein Update erneuert keine Programme des Systems
-        if: inputs.paket
-        run: sudo bash tests/testbox/testbox.sh pakete zepobox-aarch64.tar.gz
+
       - name: Absturz mitten im Spielen
+        if: matrix.teil == 'kern'
         run: sudo bash tests/testbox/testbox.sh absturz
       - name: Gegenprobe – ein kaputtes Paket fällt auf
+        if: matrix.teil == 'kern'
         run: sudo bash tests/testbox/testbox.sh gegenprobe zepobox-aarch64.tar.gz
+
+      - name: Drei Minuten Betrieb
+        if: matrix.teil == 'betrieb'
+        run: sudo bash tests/testbox/testbox.sh dauer
+      - name: Radio reißt ab, Sender tot, Folge eines Podcasts
+        if: matrix.teil == 'betrieb'
+        run: sudo bash tests/testbox/testbox.sh sender
+      - name: Langsamer Start
+        if: matrix.teil == 'betrieb'
+        run: sudo bash tests/testbox/testbox.sh kaltstart
+
+      - name: Lautstärke-Grenze, Tageslimit, Ruhezeit
+        if: matrix.teil == 'schutz'
+        run: sudo bash tests/testbox/testbox.sh schutz zepobox-aarch64.tar.gz
+
+      - name: Browser
+        if: matrix.teil == 'wechsel'
+        run: cd tests/e2e && npm ci --no-audit --no-fund && sudo npx playwright install --with-deps chromium
+      - name: Zurück zur vorigen Version über die Update-Seite
+        if: matrix.teil == 'wechsel'
+        run: sudo bash tests/testbox/testbox.sh rueckweg zepobox-aarch64.tar.gz bisher.tar.gz "${BISHER}"
+      - name: Ein Update erneuert keine Programme des Systems
+        if: matrix.teil == 'wechsel'
+        run: sudo bash tests/testbox/testbox.sh pakete zepobox-aarch64.tar.gz
+
       - name: Protokoll der Testbox
         if: failure()
         run: sudo bash tests/testbox/testbox.sh protokoll

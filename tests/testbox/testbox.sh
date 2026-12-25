@@ -499,6 +499,7 @@ case "${1:-}" in
 		drin systemctl restart zepobox.service
 		gesund || schlecht "Nach dem langsamen Start nicht gesund"
 		diagnose "nach dem langsamen Start"
+		grep 'langsame[mn] Start' "${ARBEIT}/gemessen.txt" | hinweis "Langsamer Start"
 		;;
 	absturz)
 		sage "Absturz mitten im Spielen"

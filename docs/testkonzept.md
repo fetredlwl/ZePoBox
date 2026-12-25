@@ -99,16 +99,25 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 Minutenfeld, zwei Handys, „Zurück“, Hell/Dunkel, Link kopieren, Update-Seite, 320 px). `tests/e2e/lauf.sh` startet
 sie nacheinander, dazu `tests/e2e/usability.mjs` (Punkte aus dem Usability-Report); `NUR=befunde.mjs` nur eines.
 
-### Digitale Testbox (GitHub, Zweig `testbox`)
+### Digitale Testbox (GitHub, bei jedem Bau)
 
 `tests/testbox/testbox.sh` startet auf einem ARM-Rechner von GitHub ein ganzes Debian Trixie mit eigenem systemd und
-spielt das veröffentlichte Paket wie auf einer Box ein: erfundene Familie, stummer Ausgang, eigenes Testradio.
+spielt das frisch gebaute Paket wie auf einer Box ein: erfundene Familie, stummer Ausgang, eigenes Testradio.
+**Ist sie rot, wird nichts veröffentlicht, in keinem Kanal** (`tests/veroeffentlichen.py` bewacht das). Neue Prüfungen laufen erst auf
+dem Zweig `testbox` und kommen nach fünf grünen Durchgängen dazu. Aktualisiert wird von der Version, die auf den Boxen läuft: Sie steht
+in `tests/testbox/version-der-boxen.txt` und wird nach jedem Update der Boxen nachgezogen.
 
 - **Installieren und Radio:** Der Ton wird am Ausgang gemessen (440 Hz), Pause und Stopp sind still.
 - **Drei Minuten Betrieb:** kein Neustart, keine unbekannte Warnung im Protokoll.
 - **Radio reißt ab, Sender tot, Folge eines Podcasts:** verbindet neu, meldet den Fehler, die Folge behält ihre Stelle.
 - **Langsamer Start** (gebremster Prozessor): Radio, angetippt bevor mpv bereit ist, spielt trotzdem.
 - **Update über die Eltern-App,** danach Neustart: Alle Daten sind gleich. Kaputtes Update: Die vorige Version kommt zurück.
+- **Erstes Update nach der Installation:** startet die Box nicht neu und lässt die Boot-Einstellungen in Ruhe. Sonst prüfte niemand die
+  neue Version, und eine kaputte bliebe drauf.
+- **Zurück zur vorigen Version,** im Browser auf der Update-Seite angetippt: Alle Daten sind gleich, danach geht es wieder vor.
+- **Programme des Systems:** Ein Update lässt sie, wie sie sind, und gelingt ohne Paketquellen. Fehlt etwas Nötiges, bleibt die vorige.
+- **Schutz der Kinder** nach Update, Rückkehr und Absturz: Lautstärke am Ausgang höchstens bis zur Grenze, Tageslimit und Ruhezeit
+  lehnen das Radio ab.
 - **Absturz mitten im Spielen:** systemd startet neu, der alte Abspieler ist beendet, die Daten sind da.
 - **Eigene Diagnose der Box:** Sie muss die beiden Abstürze und das kaputte Update melden und darf sonst nichts Ernstes
   enthalten. Verschickt wird nichts. `UI_HAENGT` fehlt: Ohne Display überwacht die Box ihre Oberfläche nicht.
