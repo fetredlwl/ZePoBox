@@ -101,7 +101,8 @@ enum Internal {
     /// Ein Hinweis ist aufgegangen, wo das Kind ihn sieht: den Satz dazu sagen
     HintShown { startet: bool },
     /// Hörschutz: So steht der Ausgang gerade
-    Ausgang(system::Ausgang),
+    /// None: nicht zu lesen
+    Ausgang(Option<system::Ausgang>),
 }
 
 struct Sleep {
@@ -211,6 +212,8 @@ pub struct App {
     stumm_gestellt: Option<bool>,
     /// So oft hintereinander wich der Ausgang schon von der Box ab
     abweichungen: u32,
+    /// So oft hintereinander war der Ausgang nicht zu lesen, während Ton lief
+    unlesbar: u32,
     /// Nach dem Ausblenden: erst dann wieder laut (über Bluetooth klingt noch etwas nach)
     laut_wieder: Option<Instant>,
     ha: Arc<Ha>,
@@ -350,6 +353,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         lautsprecher_war: None,
         stumm_gestellt: None,
         abweichungen: 0,
+        unlesbar: 0,
         laut_wieder: None,
         ha,
         https,
@@ -383,6 +387,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
 
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
+        diagnose::kern_lebt();
         tokio::select! {
             cmd = commands.recv() => match cmd {
                 Some(cmd) => app.on_command(cmd).await,
@@ -395,7 +400,10 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
                 Internal::Update(newer) => app.setup_update_result(newer),
                 Internal::UpdateEnded(failed) => app.update_ended(failed),
                 Internal::Ausgang(a) => {
-                    app.on_ausgang(a).await;
+                    app.ausgang_lesbar(a.is_some());
+                    if let Some(a) = a {
+                        app.on_ausgang(a).await;
+                    }
                 }
                 other => app.on_internal(other),
             },
@@ -454,6 +462,20 @@ const AUSGEHOERT_MS: u64 = 1_500;
 fn abweichung(am_ausgang: u8, grenze: u8, box_lautstaerke: u8) -> Option<u8> {
     let soll = box_lautstaerke.min(grenze);
     (am_ausgang.abs_diff(soll) > 1).then_some(soll)
+}
+
+/// So oft hintereinander, dann ist es kein Wechsel des Ausgangs mehr
+const UNLESBAR_MAX: u32 = 5;
+
+/// Zählt, wie oft der Ausgang hintereinander nicht zu lesen war. true: jetzt vermerken (einmal, bis er wieder zu lesen ist)
+fn unlesbar(zaehler: &mut u32, lesbar: bool, hoerbar: bool) -> bool {
+    if lesbar {
+        *zaehler = 0;
+    } else if hoerbar {
+        *zaehler = zaehler.saturating_add(1);
+        return *zaehler == UNLESBAR_MAX;
+    }
+    false
 }
 
 /// Reiter-Bild der Kategorie: 0 Buch, 1 Noten, 2 Funk (wie die MuPiBox)
@@ -1089,10 +1111,17 @@ impl App {
         self.last_volume_guard = Instant::now();
         let (tx, sim) = (self.internal.clone(), self.config.simulate);
         tokio::spawn(async move {
-            if let Some(a) = system::ausgang(sim).await {
-                let _ = tx.send(Internal::Ausgang(a));
-            }
+            let _ = tx.send(Internal::Ausgang(system::ausgang(sim).await));
         });
+    }
+
+    /// Ist die Lautstärke nicht zu lesen, kann der Hörschutz nicht nachsehen: vermerken, den Ton aber nicht sperren
+    fn ausgang_lesbar(&mut self, lesbar: bool) {
+        let hoerbar = self.now.status == Status::Playing || crate::sprache::speaking();
+        if !self.config.simulate && unlesbar(&mut self.unlesbar, lesbar, hoerbar) {
+            log::warn!("Lautstärke am Ausgang ist nicht zu lesen: Die Box kann die Höchstlautstärke gerade nicht nachprüfen");
+            diagnose::ereignis(diagnose::ereignis::Ereignis::LautstaerkeUnlesbar);
+        }
     }
 
     /// Alle zwei Sekunden (solange etwas zu hören ist): Der Ausgang ist so laut, wie die Box es anzeigt, nie lauter als die Grenze der Eltern.
@@ -2603,6 +2632,20 @@ mod tests {
         assert_eq!(abweichung(10, 40, 30), Some(30), "heimlich leiser: der nächste Tipp auf „lauter“ spränge sonst");
         assert_eq!(abweichung(30, 40, 30), None);
         assert_eq!(abweichung(31, 40, 30), None, "gerundet");
+    }
+
+    #[test]
+    fn unlesbarer_ausgang_wird_einmal_vermerkt() {
+        let mut n = 0;
+        let mut mal = |lesbar, hoerbar, wie_oft: usize| (0..wie_oft).filter(|_| unlesbar(&mut n, lesbar, hoerbar)).count();
+        assert_eq!(mal(false, false, 50), 0, "ohne Ton ist es egal");
+        assert_eq!(mal(false, true, 4), 0, "beim Wechsel zum Kopfhörer kurz normal");
+        assert_eq!(mal(true, true, 1), 0);
+        assert_eq!(mal(false, true, 4), 0, "beginnt von vorn");
+        assert_eq!(mal(false, true, 1), 1);
+        assert_eq!(mal(false, true, 100), 0, "nicht alle zwei Sekunden");
+        assert_eq!(mal(true, true, 1), 0);
+        assert_eq!(mal(false, true, 5), 1, "danach wieder");
     }
 
     #[test]
