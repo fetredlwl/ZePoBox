@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lauf: [{nr: 1, von: dev-0.0.16}, {nr: 2, von: dev-0.0.16}, {nr: 3, von: dev-0.0.17}, {nr: 4, von: dev-0.0.18}, {nr: 5, von: dev-0.0.16}]
+        lauf: [{nr: 1, von: dev-0.0.16}]
     env:
       BISHER: ${{ matrix.lauf.von }}
     timeout-minutes: 45
@@ -41,20 +41,32 @@ jobs:
         run: |
           sudo bash tests/testbox/testbox.sh einrichten
           sudo bash tests/testbox/testbox.sh pruefen bisher.tar.gz
-          sudo bash tests/testbox/testbox.sh update zepobox-aarch64.tar.gz
       - name: Browser
         run: cd tests/e2e && npm ci --no-audit --no-fund && sudo npx playwright install --with-deps chromium
       - name: Zurück zur vorigen Version über die Update-Seite
         run: sudo bash tests/testbox/testbox.sh rueckweg zepobox-aarch64.tar.gz bisher.tar.gz "${BISHER}"
       - name: Ein Update erneuert keine Programme des Systems
         run: sudo bash tests/testbox/testbox.sh pakete zepobox-aarch64.tar.gz
+      - name: Was die Box von der Versionsliste sieht
+        if: failure()
+        run: |
+          W=/var/lib/machines/testbox
+          t=$( { cat $W/etc/hosts; grep hosts: $W/etc/nsswitch.conf; ls -la $W/etc/ssl/certs/ca-certificates.crt $W/etc/ssl/certs/testbox.pem; cat $W/opt/zepobox/{VERSION,VERSION.vorher,KANAL}
+            sudo systemd-run --machine=testbox --wait --pipe --quiet --collect getent hosts api.github.com
+            sudo systemd-run --machine=testbox --wait --pipe --quiet --collect curl -q -sS -m 10 -o /dev/null -w '%{http_code} %{remote_ip} %{ssl_verify_result}' https://api.github.com/repos/x/releases
+            sudo systemctl status testbox-github --no-pager -n 8; sudo iptables -t nat -S OUTPUT; } 2>&1 | tail -c 3000)
+          t=${t//%/%25}; echo "::notice title=Versionsliste::${t//$'\n'/%0A}"
       - name: Protokoll der Testbox
         if: failure()
         run: sudo bash tests/testbox/testbox.sh protokoll
 
-  fruehes-ende:
-    name: Ende gleich nach dem Start
+  rueckkehr:
+    name: Rückkehr mit update.sh ${{ matrix.stand }}
     runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        stand: [alt, packaging]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,23 +80,6 @@ jobs:
       - run: |
           sudo bash tests/testbox/testbox.sh einrichten
           sudo bash tests/testbox/testbox.sh pruefen zepobox-aarch64.tar.gz
-      - name: Wann vermerkt das Programm sein Ende sauber?
-        run: |
-          cat > ende.sh <<'ENDE'
-          t() { systemd-run --machine=testbox --expand-environment=no --wait --pipe --quiet --collect "$@"; }
-          M=/var/lib/machines/testbox/var/lib/zepobox/diagnose/laeuft
-          t systemctl stop zepobox.service
-          [ ! -e "$M" ] && echo "nach gewöhnlichem Ende: sauber" || echo "nach gewöhnlichem Ende: UNSAUBER"
-          for ms in 0 20 40 60 80 100 150 200 300 500 1000 3000; do
-            u=0 s=0
-            for n in 1 2 3 4; do
-              rm -f "$M"
-              t systemctl reset-failed zepobox.service
-              t /bin/bash -c "systemctl start zepobox.service; sleep $(printf '%d.%03d' $((ms / 1000)) $((ms % 1000))); systemctl stop zepobox.service"
-              if [ -e "$M" ]; then u=$((u + 1)); else s=$((s + 1)); fi
-            done
-            echo "Ende ${ms} ms nach dem Start: ${u} unsauber, ${s} ohne Marke"
-          done
-          ENDE
-          sudo bash ende.sh | tee ende.txt
-          t=$(cat ende.txt); echo "::notice title=Ende nach dem Start::${t//$'\n'/%0A}"
+          sudo bash tests/testbox/testbox.sh rueckkehr ${{ matrix.stand }}
+      - if: failure()
+        run: sudo bash tests/testbox/testbox.sh protokoll

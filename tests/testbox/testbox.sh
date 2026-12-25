@@ -572,6 +572,51 @@ case "${1:-}" in
 		diagnose "nach dem langsamen Start"
 		grep 'langsame[mn] Start' "${ARBEIT}/gemessen.txt" | hinweis "Langsamer Start"
 		;;
+	rueckkehr) # Ordner mit update.sh
+		# Von einem kaputten Update kehrt die Box selbst zurück. Trifft das mit einem Neustart durch systemd zusammen, darf die
+		# Diagnose keinen Absturz melden: Hier startet systemd fast ohne Pause, und der Tausch dauert verschieden lang
+		mkdir -p "${WURZEL}/etc/systemd/system/zepobox.service.d"
+		printf '[Unit]\nStartLimitIntervalSec=0\n[Service]\nRestartSec=20ms\n' > "${WURZEL}/etc/systemd/system/zepobox.service.d/test.conf"
+		sed -n '/^zurueck() {/,/^}/p' "$2/update.sh" > "${WURZEL}/root/zurueck.sh"
+		grep -q 'zepobox.vorher' "${WURZEL}/root/zurueck.sh" || schlecht "update.sh: die Rückkehr ist nicht zu finden"
+		cat > "${WURZEL}/root/rueckkehr.sh" <<-'ENDE'
+			set -euo pipefail
+			ZIEL=/opt/zepobox
+			source /root/zurueck.sh
+			# (nach dem Tausch des Programms vergeht etwas Zeit)
+			WARTE=$1
+			mv() { command mv "$@"; sleep "${WARTE}"; }
+			cp -p "${ZIEL}/zepobox.gut" "${ZIEL}/zepobox.vorher"
+			printf '%b' "$2" > "${ZIEL}/zepobox.neu"; chmod 755 "${ZIEL}/zepobox.neu"; command mv -f "${ZIEL}/zepobox.neu" "${ZIEL}/zepobox"
+			systemctl restart zepobox.service || true
+			sleep 0.3
+			rm -f /var/lib/zepobox/diagnose/laeuft
+			zurueck
+		ENDE
+		drin systemctl daemon-reload
+		cp -p "${WURZEL}/opt/zepobox/zepobox" "${WURZEL}/opt/zepobox/zepobox.gut"
+		absturzmeldungen() { { grep -rhoF UNSAUBER_BEENDET "${WURZEL}/var/lib/zepobox/diagnose" || true; } | wc -l; }
+		for ms in 000 010 020 030 040 050 060 070 080 090 100 120 140 160 180 200; do
+			drin systemctl stop zepobox.service
+			vorher=$(absturzmeldungen)
+			drin /bin/bash /root/rueckkehr.sh "0.${ms}" '#!/bin/sh\nexit 1\n'
+			sleep 4
+			drin systemctl stop zepobox.service
+			neu=$(($(absturzmeldungen) - vorher))
+			echo "Tausch dauert ${ms} ms: ${neu} Absturzmeldungen"
+		done | tee "${ARBEIT}/rueckkehr.txt"
+		falsch=$(grep -vc ' 0 Absturzmeldungen$' "${ARBEIT}/rueckkehr.txt" || true)
+		[ "$(wc -l < "${ARBEIT}/rueckkehr.txt")" = 16 ] || schlecht "Rückkehr: nicht alles geprüft"
+		# Eine Version, die sich nicht beenden lässt, hält die Rückkehr nicht auf
+		drin /bin/bash /root/rueckkehr.sh 0 '#!/bin/bash\ntrap "" TERM\nwhile :; do sleep 1; done\n'
+		warten_auf 30 curl -sf -o /dev/null "${SEITE}/" || schlecht "Rückkehr: Nach einer hängenden Version läuft die vorige nicht"
+		echo "Nach einer Version, die sich nicht beenden lässt: Die vorige läuft (${SECONDS} s)" >> "${ARBEIT}/rueckkehr.txt"
+		hinweis "Rückkehr" < "${ARBEIT}/rueckkehr.txt"
+		rm -r "${WURZEL}/etc/systemd/system/zepobox.service.d" "${WURZEL}/opt/zepobox/zepobox.gut"
+		drin systemctl daemon-reload
+		neu_starten
+		[ "${falsch}" = 0 ] || schlecht "Nach der Rückkehr von einem kaputten Update meldet die Diagnose einen Absturz, den es nicht gab (${falsch} von 16)"
+		;;
 	absturz)
 		sage "Absturz mitten im Spielen"
 		spielen
