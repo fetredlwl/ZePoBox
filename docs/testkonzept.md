@@ -125,7 +125,8 @@ in `tests/testbox/version-der-boxen.txt` und wird nach jedem Update der Boxen na
   lehnen das Radio ab.
 - **Absturz mitten im Spielen:** systemd startet neu, der alte Abspieler ist beendet, die Daten sind da.
 - **Eigene Diagnose der Box:** Sie muss die beiden Abstürze und das kaputte Update melden und darf sonst nichts Ernstes
-  enthalten. Verschickt wird nichts. `UI_HAENGT` fehlt: Ohne Display überwacht die Box ihre Oberfläche nicht.
+  enthalten. Verschickt wird nichts. Steht der Kern oder die Oberfläche (hier mit unsichtbarem Fenster)
+  oder ist die Lautstärke am Ausgang nicht zu lesen, ist sie rot. Einen Stillstand im Treiber des Displays kann sie nicht zeigen.
 - **Gegenproben:** Ein kaputtes Paket und ein Dienst ohne `Restart=` müssen auffallen.
 
 Ungeprüft bleiben dort Soloist (kein Spotify-Schlüssel, auch nicht als Geheimnis), Display, WLAN und Bluetooth.
