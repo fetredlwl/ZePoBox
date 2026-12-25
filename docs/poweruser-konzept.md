@@ -11,7 +11,7 @@ Auswertung macht daraus Verbesserungen, und die Box holt sich die verbesserte Ve
 ```
  04:10 / 12:10   Box holt das neueste Testpaket (und nach jedem Einschalten)
       │
- rund um die Uhr alle 4 Stunden eine Runde: 43 Tests, danach Neustart mitten im Hören (jedes zweite Mal
+ rund um die Uhr alle 4 Stunden eine Runde: 42 Tests, danach Neustart mitten im Hören (jedes zweite Mal
       │          fährt die ganze Box neu hoch)
       │          (die erste 10 Minuten nach dem Einschalten; Töne leise, höchstens 20 % und nie lauter
       │          als die Höchstlautstärke der Familie; nie, solange etwas spielt, das ein Mensch gestartet hat)

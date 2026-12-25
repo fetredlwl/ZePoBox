@@ -153,6 +153,9 @@ jobs:
       - name: "Boot-Einstellungen: Ein Update startet die Box nicht ohne Grund neu"
         run: bash tests/boot.sh
 
+      - name: "Wache: Nichts erscheint ohne die digitale Testbox"
+        run: python3 tests/veroeffentlichen.py
+
       - name: "Update-Kanäle: Was holt sich die Box?"
         run: bash tests/kanal.sh
 
@@ -252,11 +255,23 @@ jobs:
           (cd tests/e2e && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
           bash tests/e2e/lauf.sh ./paket/zepobox
 
+  testbox:
+    name: Digitale Testbox
+    # Genau dieses Paket auf einem ganzen Linux: installieren, Radio hören, aktualisieren, abstürzen (tests/testbox/).
+    # Ist sie rot, wird nichts veröffentlicht, in keinem Kanal.
+    needs: [box]
+    if: needs.box.outputs.art != 'nichts'
+    uses: ./.github/workflows/testbox.yml
+    with:
+      paket: zepobox-aarch64
+      # Für dieses eine Update fünf Durchgänge, von allen Versionen aus, die auf einer Box sein können. Danach genügt einer (Zeile löschen)
+      laeufe: '[{"nr": 1, "von": "dev-0.0.16"}, {"nr": 2, "von": "dev-0.0.16"}, {"nr": 3, "von": "dev-0.0.17"}, {"nr": 4, "von": "dev-0.0.18"}, {"nr": 5, "von": "dev-0.0.17"}]'
+
   veroeffentlichen:
     name: Veröffentlichen
     # Eigener kleiner Job mit Schreibrecht: nur das fertige, geprüfte Paket, keine fremden Build-Schritte.
-    # Erst wenn auch Selbsttest und Browser-Prüfung bestanden sind (Jobs „poweruser“ und „browser“): Vorher bekommt keine Box das Update.
-    needs: [box, poweruser, browser]
+    # Erst wenn auch Selbsttest, Browser-Prüfung und digitale Testbox bestanden sind (Jobs „poweruser“, „browser“, „testbox“): Vorher bekommt keine Box das Update.
+    needs: [box, poweruser, browser, testbox]
     if: needs.box.outputs.art != 'nichts'
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -436,7 +451,7 @@ jobs:
 
   poweruser-veroeffentlichen:
     name: Testpaket veröffentlichen
-    needs: [box, poweruser, browser]
+    needs: [box, poweruser, browser, testbox]
     if: needs.poweruser.outputs.schluessel == 'ja' && needs.box.outputs.art == 'dev' && github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
     permissions:

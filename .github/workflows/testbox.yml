@@ -1,0 +1,99 @@
+name: Testbox
+
+# Digitale Testbox: ein Debian Trixie mit eigenem systemd auf einem ARM-Rechner von GitHub. Darauf kommt ein fertiges
+# Paket mit dem echten install.sh, mit den echten Diensten und dem echten Abspieler für Radio (Ton ins Leere).
+# Veröffentlicht nichts. Läuft beim Hochladen des Zweigs „testbox“ und als Teil von „Bauen“ (build.yml): Dort prüft sie das
+# frisch gebaute Paket, bevor es eine Box bekommen kann.
+
+on:
+  push:
+    branches: [testbox]
+  workflow_call:
+    inputs:
+      paket:
+        description: 'Name des Artefakts mit dem frisch gebauten Paket (leer: das veröffentlichte „dev“)'
+        type: string
+        default: ''
+      laeufe:
+        description: 'Unabhängige Durchgänge, je mit der Version, von der aus sie aktualisieren (leer: die auf den Boxen läuft)'
+        type: string
+        default: '[{"nr": 1, "von": ""}]'
+
+permissions:
+  contents: read
+
+jobs:
+  testbox:
+    name: ${{ matrix.teil }}, Durchgang ${{ matrix.lauf.nr }}
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        # Vier Teile nebeneinander, jeder auf seiner eigenen Testbox. „wechsel“ braucht das frisch gebaute Paket
+        teil: ${{ fromJSON(inputs.paket && '["kern","betrieb","schutz","wechsel"]' || '["kern","betrieb","schutz"]') }}
+        lauf: ${{ fromJSON(inputs.laeufe || '[{"nr":1,"von":"dev-0.0.16"}, {"nr":2,"von":"dev-0.0.16"}, {"nr":3,"von":"dev-0.0.17"}, {"nr":4,"von":"dev-0.0.17"}, {"nr":5,"von":""}]') }}
+    env:
+      VON: ${{ matrix.lauf.von }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bisheriges Paket
+        run: |
+          BISHER=${VON:-$(cat tests/testbox/version-der-boxen.txt)}
+          echo "BISHER=${BISHER}" | tee -a "$GITHUB_ENV"
+          curl -fL --retry 3 -o zepobox-aarch64.tar.gz "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BISHER}/zepobox-aarch64.tar.gz"
+          mv zepobox-aarch64.tar.gz bisher.tar.gz
+      - name: Neues Paket (frisch gebaut)
+        if: inputs.paket
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.paket }}
+      - name: Neues Paket (veröffentlicht)
+        if: ${{ !inputs.paket }}
+        run: curl -fLO --retry 3 "https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/zepobox-aarch64.tar.gz"
+      - name: Testbox einrichten
+        run: sudo bash tests/testbox/testbox.sh einrichten
+      - name: Installieren, starten, Radio spielen
+        run: sudo bash tests/testbox/testbox.sh pruefen bisher.tar.gz
+      - name: Kaputtes erstes Update, ohne Neustart der Box
+        if: matrix.teil == 'wechsel'
+        run: sudo bash tests/testbox/testbox.sh erstes zepobox-aarch64.tar.gz
+      - name: Update mit erfundenen Daten, danach ein kaputtes
+        run: sudo bash tests/testbox/testbox.sh update zepobox-aarch64.tar.gz
+
+      - name: Absturz mitten im Spielen
+        if: matrix.teil == 'kern'
+        run: sudo bash tests/testbox/testbox.sh absturz
+      - name: Gegenprobe – ein kaputtes Paket fällt auf
+        if: matrix.teil == 'kern'
+        run: sudo bash tests/testbox/testbox.sh gegenprobe zepobox-aarch64.tar.gz
+
+      - name: Drei Minuten Betrieb
+        if: matrix.teil == 'betrieb'
+        run: sudo bash tests/testbox/testbox.sh dauer
+      - name: Radio reißt ab, Sender tot, Folge eines Podcasts
+        if: matrix.teil == 'betrieb'
+        run: sudo bash tests/testbox/testbox.sh sender
+      - name: Langsamer Start
+        if: matrix.teil == 'betrieb'
+        run: sudo bash tests/testbox/testbox.sh kaltstart
+
+      - name: Lautstärke-Grenze, Tageslimit, Ruhezeit
+        if: matrix.teil == 'schutz'
+        run: sudo bash tests/testbox/testbox.sh schutz zepobox-aarch64.tar.gz
+
+      - name: Browser
+        if: matrix.teil == 'wechsel'
+        run: cd tests/e2e && npm ci --no-audit --no-fund && sudo npx playwright install --with-deps chromium
+      - name: Zurück zur vorigen Version über die Update-Seite
+        if: matrix.teil == 'wechsel'
+        run: sudo bash tests/testbox/testbox.sh rueckweg zepobox-aarch64.tar.gz bisher.tar.gz "${BISHER}"
+      - name: Ein Update erneuert keine Programme des Systems
+        if: matrix.teil == 'wechsel'
+        run: sudo bash tests/testbox/testbox.sh pakete zepobox-aarch64.tar.gz
+
+      - name: Protokoll der Testbox
+        if: failure()
+        run: sudo bash tests/testbox/testbox.sh protokoll

@@ -78,16 +78,33 @@ BOOT_CONFIG=/boot/firmware/config.txt
 # ------------------------------------------------------------------------------------------------
 schritt "Pakete installieren"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -q
-apt-get install -y -q --no-install-recommends \
+# Nur was fehlt: Ein Update der ZePoBox erneuert nicht nebenbei PipeWire oder mpv (die Rückkehr zur vorigen Version holte sie
+# nicht zurück). Das macht „Betriebssystem aktualisieren“. Fehlt nichts, braucht es auch keine Paketquellen.
+fehlende() { # Paket …
+	local p
+	for p in "$@"; do
+		[ "$(dpkg-query -W -f='${db:Status-Status}' "${p}" 2>/dev/null || true)" = installed ] || echo "${p}"
+	done
+}
+mapfile -t FEHLT < <(fehlende \
 	pipewire wireplumber pipewire-pulse pipewire-alsa libspa-0.2-bluetooth dbus-user-session \
 	mpv libinput10 libxkbcommon0 libudev1 libssl3t64 libfontconfig1 fonts-dejavu-core avahi-daemon avahi-utils \
 	network-manager bluez rfkill \
 	gpiod polkitd ca-certificates curl tar \
-	libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri
+	libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri)
 # Firmware für WLAN-Sticks (Realtek, MediaTek, Atheros); ohne sie bleibt ein Stick stumm, obwohl der Treiber da ist
-apt-get install -y -q --no-install-recommends firmware-realtek firmware-misc-nonfree firmware-atheros 2>/dev/null \
-	|| warnung "Firmware für WLAN-Sticks nicht verfügbar (non-free-firmware fehlt in den Paketquellen?)"
+mapfile -t FIRMWARE < <(fehlende firmware-realtek firmware-misc-nonfree firmware-atheros)
+if [ "${#FEHLT[@]}" -gt 0 ]; then
+	echo "Es fehlen: ${FEHLT[*]}"
+	if ! { apt-get update -q && apt-get install -y -q --no-install-recommends "${FEHLT[@]}"; }; then
+		echo "Diese Pakete ließen sich nicht holen: ${FEHLT[*]}. Ist die Box online? Es bleibt alles, wie es ist." >&2
+		exit 1
+	fi
+fi
+if [ "${#FIRMWARE[@]}" -gt 0 ]; then
+	{ [ "${#FEHLT[@]}" -gt 0 ] || apt-get update -q; } && apt-get install -y -q --no-install-recommends "${FIRMWARE[@]}" 2>/dev/null \
+		|| warnung "Firmware für WLAN-Sticks nicht verfügbar (non-free-firmware fehlt in den Paketquellen?)"
+fi
 
 # ------------------------------------------------------------------------------------------------
 schritt "Benutzer zepobox"
