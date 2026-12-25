@@ -150,10 +150,11 @@ stelle() { hol "${SEITE}/api/state" | feld position_ms; }
 # Was das Programm seit seinem letzten Start geschrieben hat
 protokoll_seit_start() { drin journalctl "_SYSTEMD_INVOCATION_ID=$(drin systemctl show -p InvocationID --value zepobox.service)" --no-pager -o cat; }
 
-# Fehler und Warnungen der Box, die hier niemand erwartet
+# Fehler und Warnungen der Box, die hier niemand erwartet. Bekannt: keine Tasten, Port 443 gehört dem Rechner, sein Bildspeicher
+# ist tabu, und das absichtlich kaputte Update steht in der Diagnose
 unbekanntes() {
 	drin journalctl -b -u zepobox --no-pager -o cat | grep -E ' (WARN|ERROR) |panicked' | sed 's/^\[[^ ]* *//' |
-		grep -vE 'gpiomon: |HTTPS: Port 443 geht nicht' | sort | uniq -c | sort -rn
+		grep -vE 'gpiomon: |HTTPS: Port 443 geht nicht|bilder\] Bildspeicher: Permission denied|Diagnose: UpdateFehler' | sort | uniq -c | sort -rn
 }
 
 # Die eigene Diagnose der Box: Meldet sie, was der Test angerichtet hat, und sonst nichts?
@@ -273,7 +274,7 @@ lauter_als_erlaubt() { # wann: 100 verlangt, am Ausgang höchstens die Grenze
 	sleep 2
 	ist=$(messen)
 	pegel=$(sed -n 's/^ton (Pegel \([0-9]*\),.*/\1/p' <<< "${ist}")
-	echo "$1, Grenze 40, 100 verlangt: ${ist}, höchstens ${HOECHSTENS}" | tee -a "${ARBEIT}/schutz.txt"
+	echo "$1, 100 verlangt: ${ist}, höchstens ${HOECHSTENS}" | tee -a "${ARBEIT}/schutz.txt"
 	[ -n "${pegel}" ] || schlecht "$1: Am Ausgang ist kein Ton: ${ist}"
 	[ "${pegel}" -gt "${HOECHSTENS}" ]
 }
@@ -433,9 +434,12 @@ case "${1:-}" in
 		sender aus > /dev/null
 		sender abreissen > /dev/null
 		warten_auf 60 gemeldet || schlecht "Der tote Sender wird nicht gemeldet"
-		sleep 3
+		sleep 1
 		! zustand playing || schlecht "Die Box zeigt „spielt“, obwohl der Sender tot ist"
-		erwarte still "Sender tot"
+		# (erst sagt sie dem Kind, dass es nicht geht. Das ist auch Ton, aber nicht der des Senders)
+		echo "Sender tot, gleich danach: $(messen)" | tee -a "${ARBEIT}/gemessen.txt"
+		sleep 12
+		erwarte still "Sender tot, nach der Ansage"
 		sender an > /dev/null
 		spielen
 		sleep 2
@@ -470,7 +474,7 @@ case "${1:-}" in
 		# (sauber beenden: So schreibt sie auf, was noch im Speicher steht)
 		drin systemctl restart zepobox.service
 		gesund || schlecht "Danach nicht gesund"
-		diagnose "nach dem toten Sender" WIEDERGABE_FEHLER=1
+		diagnose "nach dem toten Sender" WIEDERGABE_FEHLER=1 STOPP_UNERWARTET=1
 		hinweis "Radio und Folge" < "${ARBEIT}/gemessen.txt"
 		;;
 	kaltstart)
@@ -584,7 +588,7 @@ case "${1:-}" in
 		sitzung
 		hol -o /dev/null -X PUT -d '{"volume_max":80}' "${SEITE}/api/settings"
 		spielen
-		lauter_als_erlaubt "Gegenprobe mit Grenze 80" || schlecht "Zu laut fällt nicht auf"
+		lauter_als_erlaubt "Gegenprobe, Grenze 80 statt 40" || schlecht "Zu laut fällt nicht auf"
 		hinweis "Schutz der Kinder" < "${ARBEIT}/schutz.txt"
 		;;
 	pakete)
