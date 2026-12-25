@@ -1,6 +1,6 @@
 """Ersatz für GitHub in der digitalen Testbox: liefert für jede Adresse dasselbe Paket, über https.
 
-github.py PAKET ZERTIFIKAT SCHLUESSEL PORT [VORIGES_PAKET NAME]
+github.py PAKET ZERTIFIKAT SCHLUESSEL PORT [VORIGES_PAKET NAME KENNUNG]
 Mit einem vorigen Paket liefert er es unter seinem Namen, dazu die Liste aller Versionen wie api.github.com.
 """
 
@@ -11,7 +11,7 @@ import ssl
 import sys
 
 PAKET = open(sys.argv[1], "rb").read()
-VORIGES, NAME = (open(sys.argv[5], "rb").read(), sys.argv[6]) if len(sys.argv) > 5 else (b"", "")
+VORIGES, NAME, KENNUNG = (open(sys.argv[5], "rb").read(), *sys.argv[6:8]) if len(sys.argv) > 5 else (b"", "", "")
 
 
 def version(name, kennung, stand):
@@ -20,8 +20,14 @@ def version(name, kennung, stand):
 
 
 JETZT = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-# (die mittlere ist die vorige; die älteste darf nicht angeboten werden)
-LISTE = [version("dev", "9999999", JETZT), version("dev-9.9.8", "9999999", JETZT), version(NAME, "1717171", "2026-12-02T08:00:00Z"), version("dev-0.0.1", "0101010", "2026-12-01T08:00:00Z")]
+# (NAME lief auf der Box davor. Dazwischen erschien eine, die sie nie hatte: Die darf „Zurück“ nicht anbieten)
+LISTE = [
+    version("dev", "9999999", JETZT),
+    version("dev-9.9.8", "9999999", JETZT),
+    version("dev-0.0.98", "9898989", "2026-12-03T08:00:00Z"),
+    version(NAME, KENNUNG, "2026-12-02T08:00:00Z"),
+    version("dev-0.0.1", "0101010", "2026-12-01T08:00:00Z"),
+]
 
 
 class Ablage(http.server.BaseHTTPRequestHandler):

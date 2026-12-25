@@ -57,6 +57,8 @@ with open(merke, "w", encoding="utf-8") as f:
     f.write(str(len(alle)))
 if not alle:
     sys.exit("Die Box hat gar keine Diagnose geschrieben")
+if len(alle) <= ab:
+    sys.exit("Seit der vorigen Prüfung keine einzige Zeile: So ist nichts geprüft")
 print(f"{len(alle) - ab} Zeilen, Befunde: {dict(ist) or 'keine'}")
 if ernst != erwartet:
     sys.exit(f"erwartet war {erwartet or 'nichts davon'}")

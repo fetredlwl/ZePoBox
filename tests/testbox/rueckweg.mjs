@@ -11,7 +11,7 @@ try {
   const seite = await kontext.newPage()
   seite.setDefaultTimeout(20000)
   await seite.goto(`${BASE}/#/updates`)
-  await seite.click('[data-fold="versionen"] summary')
+  await seite.click('[data-fold="zurueck"] summary')
   const zeile = await seite.locator('.entry', { has: seite.locator('[data-kanal-zurueck]') }).innerText()
   if (!zeile.includes('Vorige Version') || !zeile.includes(ZURUECK)) throw new Error(`Falsche Version in der Liste: ${zeile}`)
   await seite.click('[data-kanal-zurueck]')
