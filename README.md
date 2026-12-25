@@ -1,49 +1,150 @@
 # ZePoBox
 
-Eine Hörbox für Kinder: **Spotify, Podcasts, ARD Sounds und Online-Radio** auf einem kleinen Touch-Display.
-Gebaut nach dem Vorbild der [MuPiBox](https://github.com/splitti/MuPiBox), aber so schlank, dass sie auf einem
-Raspberry Pi Zero 2 W (oder einem vergleichbaren „Zero“-Board) läuft.
+**Eine Hörbox, die Kinder selbst bedienen und Eltern vom Handy aus einrichten.**
 
-- Ein einziges Programm in Rust, Oberfläche mit [Slint](https://slint.dev) direkt auf dem Display, ohne Browser.
-- Spotify über Spotify Soloist (offizieller Connect-Player), Podcasts, ARD Sounds und Radio über mpv.
-- Eltern-Verwaltung als kleine Webseite, bedient am Handy.
-- Schlaftimer, automatisches Ausschalten, Hörschutz, Bluetooth-Kopfhörer, Home-Assistant-Anbindung.
+Hörspiele und Musik von Spotify, Podcasts, die ARD Audiothek und Radio: Dein Kind sieht Cover, tippt eins an, und es
+geht los. Was auf der Box ist, wie laut sie wird und wann Schluss ist, bestimmst du.
 
-**Stand:** Stufe 1 und 2 fertig zum Testen auf der Box. Spielt Spotify, Podcasts, ARD Sounds und Radio;
-Spielzeit (Tageslimits, Ruhezeiten, Sperrbildschirm), Schlaftimer, automatisches Ausschalten, Hörschutz; Einstellungen am Display (WLAN, Bluetooth, Kopfhörer) und die
-Eltern-App im Aussehen der MuPiBox-App (mit Suche nach Podcasts, ARD-Sendungen und Radiosendern, dem Hör-Verlauf und 19 Themes für das Display); Home Assistant über die Integration „MuPiBox“ (gleiche Schnittstelle wie der Fork). Details: [docs/funktionsliste.md](docs/funktionsliste.md); was gegenüber der MuPiBox noch fehlt: [docs/fehlt-gegenueber-mupibox.md](docs/fehlt-gegenueber-mupibox.md).
+![Startseite der Box: ein großes Cover in der Mitte, darunter läuft gerade ein Hörspiel](docs/bilder/start.png)
 
-## Ausprobieren
+Die ZePoBox ist ein Selbstbau-Projekt auf einem Raspberry Pi mit Touch-Display, nach dem Vorbild der
+[MuPiBox](https://mupibox.de). Zum Einrichten schreibst du eine SD-Karte, steckst sie ein und folgst dem Display.
+Du musst nichts programmieren und keine Befehle eintippen.
 
-**Am PC** (mit [Rust](https://rustup.rs)): `cargo run` öffnet die Oberfläche im Fenster, mit erfundenen Beispielen
-und Ersatz-Abspielern (kein Ton); die Eltern-App läuft auf http://localhost:8080 (der Anmelde-Link steht im
-Protokoll). `cargo run -- --screenshots bilder` zeichnet alle Seiten als PNG.
+**[→ Zur Anleitung: von der leeren SD-Karte zum ersten Hörspiel](docs/anleitung.md)**
 
-**Auf einem Raspberry Pi**, z. B. auf einer zweiten SD-Karte: Schritt für Schritt in
-[docs/sd-karte.md](docs/sd-karte.md). Am einfachsten mit dem fertigen Abbild `zepobox-sd-karte.img.xz` aus der
-[Vorabversion „dev“](https://github.com/fetredlwl/ZePoBox/releases/tag/dev): im Raspberry Pi Imager unter
-„Eigenes Image verwenden“ auf die Karte schreiben; die Box fragt beim ersten Start am Display nach dem WLAN.
-Woher sie ihre Updates holt (stabil, Entwicklung, benannte Stände), steht in [docs/updates.md](docs/updates.md).
-Oder auf Raspberry Pi OS Lite (Trixie, 64 Bit) installieren:
+## Für dein Kind
+
+| | |
+|---|---|
+| ![Player mit Cover, Pause, Titel vor und zurück, Lautstärke](docs/bilder/player.png) | ![Einfache Ansicht: ein großes Cover und zwei Pfeile](docs/bilder/einfach-start.png) |
+| **Große Knöpfe, wenig Ablenkung.** Pause, vor, zurück, lauter, leiser. Wer mittendrin aufhört, hört später an derselben Stelle weiter. | **Einfache Ansicht** für Kinder, die noch nicht lesen: große Bilder, kaum Text, und die Box liest Namen auf Wunsch vor. |
+| ![Sperrbildschirm mit schlafendem Maskottchen](docs/bilder/spielzeit.png) | ![Dieselbe Startseite in einem anderen Farbdesign](docs/bilder/farben.png) |
+| **Ein freundliches Ende.** Ist die Hörzeit um, schläft das Maskottchen. Auf Wunsch spielt der Titel vorher noch zu Ende. | **19 Farben** zur Auswahl. Ein Tipp in der Eltern-App, und das Display sieht anders aus. |
+
+## Für dich
+
+Die Eltern-App läuft auf der Box selbst. Du scannst einen QR-Code am Display und bist drin, ganz ohne App-Store und
+ohne neues Benutzerkonto.
+
+| | | |
+|---|---|---|
+| ![Eltern-App: Startseite](docs/bilder/app-start.png) | ![Eltern-App: Spielzeit](docs/bilder/app-spielzeit.png) | ![Eltern-App: Bibliothek](docs/bilder/app-bibliothek.png) |
+| **Start:** sehen, was läuft, leiser stellen, Schlaftimer setzen | **Spielzeit:** Tageslimits, Ruhezeiten, Hör-Verlauf | **Bibliothek:** Hörspiele, Podcasts und Radio hinzufügen |
+
+Außerdem dabei:
+
+- **Hörschutz:** eine Höchstlautstärke, auf Wunsch eine eigene für Bluetooth-Kopfhörer.
+- **Neues kommt von selbst:** Podcast-Folgen, Alben abonnierter Künstler und Playlists aus deinem Spotify-Konto.
+- **Hören ohne WLAN:** Podcast-Folgen auf der Box speichern, zum Beispiel für den Urlaub. (Spotify erlaubt das nicht.)
+- **Suchen und wünschen:** Wenn du es einschaltest, sucht dein Kind selbst. Wünsche aus Spotify gibst du erst frei.
+- **Home Assistant:** Anzeigen und Steuern über die Integration „MuPiBox“.
+
+## Was du brauchst
+
+Das fertige Abbild für die SD-Karte ist genau für diese Bauteile eingerichtet. Mit ihnen läuft die erste Box:
+
+| Teil | Wofür |
+|---|---|
+| Raspberry Pi 3 B+ mit Netzteil | der Rechner in der Box |
+| Waveshare 4,3″ Touch-Display (DSI, 800 × 480) | Anzeige und Bedienung |
+| MuPiHAT mit Lautsprecher und Taster | Ton, Ein- und Ausschalten |
+| microSD-Karte, mindestens 8 GB | darauf kommt die ZePoBox |
+
+Dazu ein WLAN, ein Handy und für den Anfang ein PC mit Kartenleser. Es sind dieselben Teile wie in vielen
+MuPiBoxen. Hast du so eine, brauchst du nur eine zweite SD-Karte.
+
+**Spotify** ist freiwillig und braucht ein Konto mit **Premium**. Podcasts, ARD Audiothek und Radio gehen ohne Konto.
+
+<details>
+<summary>Geht es auch mit einem anderen Raspberry Pi oder Display?</summary>
+
+Noch nicht ohne Bastelei. Der kleine Pi Zero 2 W ist das Ziel, dem die ZePoBox ihren Namen verdankt (**Ze**ro,
+**Po**dcasts, **Box**), aber er ist noch nicht erprobt: Er hat wenig Arbeitsspeicher und keinen Anschluss für das
+Display oben. Für den Raspberry Pi 4 und 5 und andere Displays gibt es noch keine fertige Einstellung.
+Wenn du es trotzdem probieren möchtest: [Installation per SSH](docs/sd-karte.md).
+
+</details>
+
+## So kommt sie auf die Box
+
+1. **Laden:** [zepobox-sd-karte.img.xz](https://github.com/fetredlwl/ZePoBox/releases/download/dev/zepobox-sd-karte.img.xz)
+   (etwa 700 MB).
+2. **Schreiben:** mit dem [Raspberry Pi Imager](https://www.raspberrypi.com/software/) auf die SD-Karte.
+3. **Einstecken und einschalten:** Das Display fragt nach WLAN und Namen und zeigt dann einen QR-Code.
+4. **Am Handy weiter:** Spotify verbinden, die ersten Hörspiele aussuchen, fertig.
+
+Plane etwa eine Dreiviertelstunde ein, das meiste davon ist Warten. Jeder Schritt steht mit Bildern in der
+**[Anleitung](docs/anleitung.md)**.
+
+## Du hast schon eine MuPiBox?
+
+Dann probiere die ZePoBox auf einer **zweiten SD-Karte** aus. Deine MuPiBox bleibt vollständig auf ihrer eigenen Karte.
+Gefällt dir die ZePoBox nicht oder möchte dein Kind heute lieber die alte: ausschalten, Karten tauschen, einschalten.
+
+Hörspiele und Einstellungen kannst du mitnehmen, und zwar in beide Richtungen.
+[So geht der Umzug](docs/anleitung.md#von-der-mupibox-zur-zepobox-und-zurück)
+
+## Wie weit ist das Projekt?
+
+Die ZePoBox läuft und wird fast täglich verbessert. Du solltest aber wissen, worauf du dich einlässt:
+
+- Es gibt bisher nur **Entwicklungsversionen**, noch keine als „stabil“ freigegebene. Ab und zu klemmt etwas. Startet
+  eine neue Version nicht, holt die Box die vorige von selbst zurück.
+- Vieles ist am PC geprüft, aber noch nicht lange im Alltag. Neu und wenig erprobt sind vor allem der Umzug von
+  und zur MuPiBox und die Kopplung mit Home Assistant.
+- Oberfläche, Stimme und Anleitung gibt es nur auf **Deutsch**.
+- Nicht dabei sind eigene MP3-Dateien, TIDAL, Telegram und Akkubetrieb mit Anzeige. Brauchst du etwas davon, ist die
+  MuPiBox die bessere Wahl. [Der ganze Vergleich](docs/fehlt-gegenueber-mupibox.md)
+
+## Was die Box über euch weiß
+
+Bibliothek, Einstellungen und Hör-Verlauf bleiben auf der Box. Es gibt keine Werbung und keine Nutzungsstatistik, und
+die Eltern-App antwortet nur Geräten im Heimnetz. Nach außen geht, was ein Dienst für seine Aufgabe braucht: an Spotify,
+was abgespielt wird, an die Suche der Suchbegriff, an Google der Text einer gesprochenen Ansage.
+
+Damit Fehler auffallen, kann die Box **anonyme Fehlerberichte** senden: verschlüsselt, ohne Namen und ohne Gehörtes. Das
+ist ab Werk eingeschaltet. Bei der Einrichtung fragt dich die Eltern-App danach, abschalten kannst du es jederzeit unter
+**Einstellungen › Problem melden**.
+
+## Hilfe und Rückmeldung
+
+Schau zuerst unter [Wenn etwas nicht klappt](docs/anleitung.md#wenn-etwas-nicht-klappt). Auch die Eltern-App hat ein
+Handbuch mit Suche. Bleibt etwas offen, schreib ein [Issue](https://github.com/fetredlwl/ZePoBox/issues): was du gemacht
+hast, was passiert ist und welche Version läuft (**Einstellungen › Name & Speicher**).
+
+## Für Entwickler
+
+Ein Programm in Rust, die Oberfläche mit [Slint](https://slint.dev) direkt auf dem Display, ohne Browser. Spotify spielt
+über den offiziellen Player Spotify Soloist, alles andere über mpv.
+
+Mit [Rust](https://rustup.rs) läuft die Box auch am PC, mit erfundenen Hörspielen und ohne Ton:
 
 ```
-curl -fsSLO https://raw.githubusercontent.com/fetredlwl/ZePoBox/main/packaging/install.sh
-sudo bash install.sh --display ws-43 --mupihat
+cargo run
 ```
 
-`--display ws-43` schaltet das Waveshare 4,3″ DSI ein, `--mupihat` den MupiHAT. Mit `--import data.json`
-übernimmt das Skript die Kacheln einer MuPiBox. Danach am Display lange auf das WLAN-Zeichen drücken,
-„Eltern-WebApp“ antippen und den QR-Code mit dem Handy scannen: dort Spotify einrichten.
+Das Display öffnet sich als Fenster, die Eltern-App unter http://localhost:8080. Der Link zum Anmelden steht im
+Protokoll. `cargo run -- --screenshots bilder` zeichnet alle Display-Seiten als PNG.
 
-Der Plan steht in [docs/bauplan.md](docs/bauplan.md).
+| Dokument | Inhalt |
+|---|---|
+| [Funktionsliste](docs/funktionsliste.md) | was die Box kann und wodurch es geprüft ist |
+| [Installation per SSH](docs/sd-karte.md) | eigenes Raspberry Pi OS als Grundlage, dazu eine Testliste |
+| [Updates](docs/updates.md) | Kanäle, Versionen veröffentlichen, SD-Karten nur mit stabilen Versionen |
+| [Testkonzept](docs/testkonzept.md) | was bei jedem Bau geprüft wird |
+| [Diagnose](docs/diagnose-konzept.md) | was in einem Fehlerbericht steht und was nie |
+| [Bauplan](docs/bauplan.md) | Entscheidungen und Aufbau |
 
 ## Lizenz
 
-Der Quellcode der ZePoBox steht unter der [MIT-Lizenz](LICENSE), wie die MuPiBox. Teile, die aus der MuPiBox
-übernommen sind, tragen zusätzlich deren Hinweis „Copyright MuPiBox.de“ (ebenfalls MIT).
+Der eigene Code steht unter der [MIT-Lizenz](LICENSE), wie die MuPiBox. Teile, die aus der MuPiBox stammen, tragen
+zusätzlich deren Hinweis „Copyright MuPiBox.de“ (ebenfalls MIT).
 
-Die Oberfläche nutzt [Slint](https://slint.dev). Slint ist für Geräte wie diese Box unter der GPLv3 lizenziert.
-Das fertige Programm für die Box (ZePoBox zusammen mit Slint) wird deshalb unter der **GPLv3** weitergegeben: Wer
-es verändert weitergibt, muss den Quellcode offenlegen. Der eigene Code der ZePoBox bleibt davon unberührt MIT.
+Das fertige Programm für die Box enthält Slint, das für solche Geräte unter der GPLv3 steht. Deshalb wird es unter der
+**GPLv3** weitergegeben: Wer es verändert weitergibt, muss den Quellcode offenlegen.
 
-Spotify Soloist ist nicht Teil dieses Projekts. Die Box lädt ihn bei der Einrichtung direkt von Spotify.
+Spotify Soloist gehört nicht zu diesem Projekt. Die Box lädt ihn bei der Einrichtung direkt von Spotify. Die ZePoBox ist
+unabhängig und nicht mit Spotify, der ARD oder den anderen genannten Anbietern verbunden.
+
+Danke an das Team der [MuPiBox](https://github.com/splitti/MuPiBox), ohne das es diese Box nicht gäbe.
