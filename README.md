@@ -127,14 +127,30 @@ cargo run
 Das Display öffnet sich als Fenster, die Eltern-App unter http://localhost:8080. Der Link zum Anmelden steht im
 Protokoll. `cargo run -- --screenshots bilder` zeichnet alle Display-Seiten als PNG.
 
+Unter Linux geht das etwas anders. Das steht zusammen mit Aufbau, Tests und dem Weg zu deiner ersten Änderung im
+**[Handbuch für Entwickler](docs/entwickler.md)**.
+
+## Alle Dokumente auf einen Blick
+
+**Einrichten und benutzen**
+
 | Dokument | Inhalt |
 |---|---|
+| [Anleitung](docs/anleitung.md) | von der leeren SD-Karte bis zum ersten Hörspiel, Alltag, Umzug, Hilfe bei Problemen |
+| [Updates](docs/updates.md) | stabile Versionen und Entwicklungsversionen, SD-Karten nur mit stabilen Versionen |
+| [Vergleich mit der MuPiBox](docs/fehlt-gegenueber-mupibox.md) | was der ZePoBox noch fehlt |
 | [Funktionsliste](docs/funktionsliste.md) | was die Box kann und wodurch es geprüft ist |
-| [Installation per SSH](docs/sd-karte.md) | eigenes Raspberry Pi OS als Grundlage, dazu eine Testliste |
-| [Updates](docs/updates.md) | Kanäle, Versionen veröffentlichen, SD-Karten nur mit stabilen Versionen |
-| [Testkonzept](docs/testkonzept.md) | was bei jedem Bau geprüft wird |
-| [Diagnose](docs/diagnose-konzept.md) | was in einem Fehlerbericht steht und was nie |
-| [Bauplan](docs/bauplan.md) | Entscheidungen und Aufbau |
+| [Installation per SSH](docs/sd-karte.md) | für Fortgeschrittene: eigenes Raspberry Pi OS als Grundlage, dazu eine Testliste |
+
+**Entwickeln**
+
+| Dokument | Inhalt | Status |
+|---|---|---|
+| [Handbuch für Entwickler](docs/entwickler.md) | Aufbau mit Diagrammen, Einrichten, Prüfen, Mitmachen | aktueller Stand |
+| [Testkonzept](docs/testkonzept.md) | was bei jedem Bau geprüft wird | aktueller Stand |
+| [Diagnose](docs/diagnose-konzept.md) | was in einem Fehlerbericht steht und was nie | gebaut, kleine Teile noch Plan |
+| [Selbsttest](docs/poweruser-konzept.md) | wie sich die Box des Entwicklers selbst prüft | gebaut, auf einer echten Box noch nicht gelaufen |
+| [Bauplan](docs/bauplan.md) | Entscheidungen vom Anfang und ihre Gründe | Plan vom 20.12.2026, nicht überall aktuell |
 
 ## Lizenz
 

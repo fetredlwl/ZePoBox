@@ -1,6 +1,6 @@
 # Poweruser-Modus: Die Box testet sich selbst
 
-Stand: 23.12.2026 · gebaut, am PC geprüft, auf einer echten Box noch nicht gelaufen.
+**Status: gebaut**, am PC geprüft, auf einer echten Box noch nicht gelaufen (23.12.2026).
 
 Nur für die Box des Entwicklers. Sie spielt für ein paar Tage Kind und Eltern zugleich, tippt am Display, bedient die
 Eltern-App, hört Radio, Podcast und Spotify, und schreibt in die Diagnose, was nicht stimmte. Die tägliche

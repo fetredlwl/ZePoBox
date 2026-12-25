@@ -1,6 +1,8 @@
 # Konzept: Diagnose für die ZePoBox
 
-Stand: 21.12.2026 · Status: **Vorschlag**, noch nicht gebaut.
+**Status: gebaut** (25.12.2026). Flugschreiber, Befunde, die Seite in der Eltern-App, das Auswerten am PC und das
+verschlüsselte Senden gibt es (`src/diagnose/`). **Noch Plan** sind die Sensoren für Home Assistant (Abschnitt 8). Geschrieben
+wurde das Konzept am 21.12.2026 vor dem Bau; an manchen Stellen klingt es deshalb noch nach Vorhaben.
 
 ## 0. Ziel
 

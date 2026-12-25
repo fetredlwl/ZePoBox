@@ -1,6 +1,8 @@
 # Testkonzept ZePoBox
 
-Stand: 22.12.2026. Ziel: Jede Änderung wird automatisch so weit geprüft, dass nichts unbemerkt kaputtgeht –
+**Status: aktueller Stand** (25.12.2026)
+
+Ziel: Jede Änderung wird automatisch so weit geprüft, dass nichts unbemerkt kaputtgeht –
 weder am Display noch in der Eltern-App, weder bei der Sicherheit noch beim Datenschutz. Was sich nur auf
 einer echten Box prüfen lässt, steht in einer festen Liste (Ebene 7).
 
@@ -148,7 +150,7 @@ des betroffenen Bereichs; alles zusammen vor einem Release.
    mit Namen im Skript; die Liste darf nur kürzer werden,
 4. ein Test des Selbsttests in keiner Zeile der Funktionsliste steht.
 
-Das Update erscheint erst, wenn alle Prüfungen **und** die Runde des Selbsttests (`tests/e2e/runde.sh`) bestanden sind. Ob ein
+Das Update erscheint erst, wenn alle Prüfungen bei GitHub bestanden sind, auch die des Testpakets. Ob ein
 Test das Richtige prüft, entscheidet weiter ein Mensch: Darum wird aus jedem Fehler, den jemand findet, ein Test.
 
 ## Am PC ausführen
