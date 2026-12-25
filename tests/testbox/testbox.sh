@@ -31,8 +31,8 @@ sage() { echo "== $*"; }
 schlecht() { echo "::error::$*"; exit 1; }
 # Mehrere Zeilen als Hinweis am Lauf (die Protokolle selbst sieht nur, wer angemeldet ist)
 hinweis() { local t; t=$(tail -c 3500); t=${t//%/%25}; t=${t//$'\r'/}; echo "::notice title=$1::${t//$'\n'/%0A}"; }
-# Befehl in der Testbox ausführen
-drin() { systemd-run --machine="${NAME}" --wait --pipe --quiet --collect "$@"; }
+# Befehl in der Testbox ausführen (genau so, wie er dasteht: sonst setzt systemd für ${Version} selbst etwas ein, nämlich nichts)
+drin() { systemd-run --machine="${NAME}" --expand-environment=no --wait --pipe --quiet --collect "$@"; }
 
 warten_auf() { # Sekunden Befehl …
 	local ende=$((SECONDS + $1)); shift
@@ -605,6 +605,8 @@ case "${1:-}" in
 		;;
 	pakete)
 		vor=$(paketstand)
+		# (eine leere Liste wäre immer „unverändert“)
+		[ "$(grep -cE '^[a-z0-9.-]+ [0-9]' <<< "${vor}")" = 6 ] || schlecht "Die Programme des Systems sind nicht zu lesen: ${vor}"
 		echo "${vor}" | hinweis "Programme des Systems (Debian; auf der Box: Raspberry Pi OS)"
 		sage "Es fehlt nur die Firmware für WLAN-Sticks, Quellen weg: eine Warnung, das Update gelingt"
 		# (Debian hat sie in den üblichen Quellen nicht, sie fehlt hier also von selbst)
@@ -633,6 +635,7 @@ case "${1:-}" in
 		quellen da
 		# (ein erfundenes Paket mit alter Nummer stellt „veraltet“ nach: rfkill ist klein und stört niemanden)
 		drin /bin/sh -c 'sed -i "/^Package: rfkill$/,/^$/s/^Version: .*/Version: 0.1/" /var/lib/dpkg/status'
+		[ "$(drin dpkg-query -W -f='${Version}' rfkill)" = 0.1 ] || schlecht "Das veraltete Paket ließ sich nicht nachstellen"
 		umbenannt "$2" abcdef3 "${ARBEIT}/anders.tar.gz"
 		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.5
 		[ "$(wort update-ergebnis)" = ok ] || schlecht "Das Update ist nicht gelungen: $(wort update-ergebnis)"
