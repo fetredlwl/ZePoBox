@@ -221,6 +221,8 @@ zurücknimmt (Gegenprobe vom 23.12.2026).
 | U-01 Kopfhörer auf der Bluetooth-Seite verbinden | `src/app/usability.rs` u01_*, `src/shots.rs` u01_bluetooth_zeile_verbindet |
 | U-02 Warnung vor dem Löschen des verbundenen WLANs | shots.rs u02_warnung_beim_verbundenen_wlan, `tests/e2e/usability.mjs` |
 | U-03 Zurück in der Einrichtung | usability.rs u03_*, shots.rs u03_einrichtung_hat_einen_zurueck_pfeil |
+| U-11, U-16, U-17, U-24, F-01, F-02 | `tests/e2e/usability.mjs`; Abgleich in `eltern.mjs`; playtime.rs ruhe_bis_sieben_uhr_frueh |
+| U-18, U-20, U-23 Display | Bildvergleich; ui.rs tastatur_hat_umlaute_und_eszett |
 | U-04 Einheitliche Wörter | usability.rs u04_einheitliche_woerter (Wache über Display und Eltern-App) |
 | U-07 Hinweis mit Bild und Satz | usability.rs u07_*, `src/web.rs` u07_satz_zum_hinweis_im_backup, usability.mjs |
 | U-08 „Hören mit“: Tipp öffnet immer das Fenster | usability.rs u08_*, shots.rs u08_hoeren_mit_auswahl |

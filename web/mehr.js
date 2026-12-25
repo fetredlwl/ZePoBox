@@ -35,14 +35,21 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     if (!r.ok) throw new Error(errText(r))
     const info = r.body
     const s = st.speech
-    const again = () => currentId() === 'sprachausgabe' && pageSpeech(main)
+    const TEXTE = ['text_rest', 'text_bedtime', 'text_sleep', 'text_hint']
+    // (neu zeichnen, ohne getippte, noch nicht gespeicherte Sätze zu verlieren)
+    const again = async () => {
+      if (currentId() !== 'sprachausgabe') return
+      const getippt = TEXTE.map((k) => [k, $(`#${k}`, main).value]).filter(([k, v]) => v !== s[k])
+      await pageSpeech(main)
+      for (const [k, v] of getippt) if ($(`#${k}`, main)) $(`#${k}`, main).value = v
+    }
     const save = async (change) => {
       const saved = await saveSettings({ speech: change })
       if (saved) Object.assign(s, saved.speech)
       return saved
     }
     const text = (id, value, standard, hint) =>
-      `<div class="field"><label for="${id}">Text</label><div class="field-pick"><input class="input" id="${id}" maxlength="300" value="${esc(value)}" placeholder="${esc(standard)}"><button type="button" class="btn" data-try="${id}">${icon('vol', 16)}Probe</button></div><small>${esc(hint)}Leer lassen: Die Box nimmt ihren eigenen Text.</small></div>`
+      `<div class="field"><label for="${id}">Text</label><input class="input" id="${id}" maxlength="300" value="${esc(value)}" placeholder="${esc(standard)}"><div class="btns"><button type="button" class="btn" data-try="${id}">${icon('vol', 16)}Probe</button><button type="button" class="btn" data-satz="${id}">Speichern</button></div><small>${esc(hint)}Leer lassen: Die Box nimmt ihren eigenen Text.</small></div>`
     main.innerHTML =
       card(
         'Stimme',
@@ -98,7 +105,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       save({ names_music: v })
     })
     $('#sp-auto', main).onchange = (e) => saveSettings({ display: { auto_read: e.target.checked } })
-    for (const key of ['text_rest', 'text_bedtime', 'text_sleep', 'text_hint']) $(`#${key}`, main).onchange = (e) => save({ [key]: e.target.value })
+    for (const b of $$('[data-satz]', main)) b.onclick = () => save({ [b.dataset.satz]: $(`#${b.dataset.satz}`, main).value })
     for (const b of $$('[data-try]', main))
       b.onclick = () => {
         const el = $(`#${b.dataset.try}`, main)
@@ -286,11 +293,12 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
         toast(res.ok ? 'Abgemeldet' : errText(res), res.ok ? 'ok' : 'info')
         again()
       }
-    $('#others', main).onclick = async () => {
-      const res = await api('/api/logout-others', { method: 'POST' })
-      if (res.ok) toast('Alle anderen Geräte sind abgemeldet')
-      again()
-    }
+    $('#others', main).onclick = () =>
+      confirmSheet('Alle anderen Geräte abmelden?', 'Sie müssen sich danach neu anmelden. Dieses Gerät bleibt angemeldet.', 'Abmelden', async () => {
+        const res = await api('/api/logout-others', { method: 'POST' })
+        toast(res.ok ? 'Alle anderen Geräte sind abgemeldet' : errText(res), res.ok ? 'ok' : 'info')
+        again()
+      })
     const required = async (on) => {
       const res = await api('/api/login-required', { method: 'POST', body: { required: on, confirmed: !on } })
       if (!res.ok) toast(errText(res), 'info')
@@ -530,7 +538,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     protokolle: 'Log|Fehlersuche|Ausführliches Protokoll',
     rechtliches: 'Lizenzen|Datenschutz',
     handbuch: 'Hilfe|Anleitung|Kein Ton|Spotify spielt nicht',
-    spielzeit: 'Tageslimit|Ruhezeiten|Bonus|Schlaftimer|Neuer Tag beginnt um',
+    spielzeit: 'Tageslimit|Mehrere Tage auf einmal|Ruhezeiten|Länger hören|Ohne Sperre|Bonus|Sperren aufheben|Schlaftimer|Neuer Tag beginnt um',
     verlauf: 'Hör-Verlauf|Meistgehört',
     spotify: 'Spotify-Konto|Client ID|Automatisch von Spotify holen|Doppelt vorhanden|Spotify-Anmeldung erneuern|Wörter am Anfang|Künstler-Abos|Schlüssel für den Player|Hängenden Titel neu laden|Sekunden zwischen Spotify-Anfragen',
     bibliothek: 'Eigenes Cover|Cover suchen|Folge anhören vor dem Hinzufügen|Reihenfolge der Folgen',

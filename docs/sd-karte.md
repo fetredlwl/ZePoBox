@@ -171,7 +171,7 @@ Netz: Bei zwei Boxen gibst du einer davon eine eigene, z. B. `leos-box.local`.
 | Hörspiel, Podcast, Radio | Cover antippen; im Player Pause, leiser/lauter, Titel vor/zurück, spulen |
 | Weiterhören | Hörspiel stoppen, später wieder antippen: es geht an derselben Stelle weiter |
 | Schlaftimer | Eltern-App › Start › z. B. „15 min“; die Box wird am Ende leiser und geht aus |
-| Tageslimit | Eltern-App › Spielzeit › Tageslimits aktiv, heutigen Tag antippen, z. B. 2 min; nach 2 Minuten Hören spielt der Titel zu Ende, dann zeigt das Display „Heute war genug Musik“. „+ Bonus-Zeit“ gibt wieder frei |
+| Tageslimit | Eltern-App › Spielzeit › Tageslimits aktiv, heutigen Tag antippen, z. B. 2 min; nach 2 Minuten Hören spielt der Titel zu Ende, dann zeigt das Display „Heute war genug Musik“. „30 min länger hören“ gibt wieder frei |
 | Suchen und hinzufügen | Eltern-App › Bibliothek › Hinzufügen › Radiosender suchen, z. B. „Kinderradio“ suchen, Treffer antippen, „Hinzufügen“; am Display unter „Sonstiges“ antippen |
 | Aussehen | Eltern-App › Einstellungen › Farben, z. B. „Weltkugel“ antippen: das Display wechselt sofort; zurück mit „Sonnenhof“ |
 | Hör-Verlauf | Etwas über eine Minute hören, dann Eltern-App › Spielzeit › Hör-Verlauf: „Heute“ zeigt die Minuten, der Balken für heute ist orange |

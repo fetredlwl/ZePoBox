@@ -256,6 +256,18 @@ pub fn logical_day<Tz: TimeZone>(now: &DateTime<Tz>, reset_hour: u32) -> (String
     (shifted.format("%Y-%m-%d").to_string(), shifted.weekday().num_days_from_monday() as usize)
 }
 
+/// Minuten bis zum nächsten 7 Uhr nach der Uhr der Box (aufgerundet, höchstens ein Tag); ist es heute?
+pub fn bis_sieben<Tz: TimeZone>(now: &DateTime<Tz>) -> (u32, bool) {
+    let heute = now.hour() < 7;
+    let tag = now.date_naive() + CDuration::days(i64::from(!heute));
+    // (über die Zeitzone gerechnet: In der Nacht der Zeitumstellung ist es eine Stunde mehr oder weniger)
+    let sekunden = tag
+        .and_hms_opt(7, 0, 0)
+        .and_then(|t| now.timezone().from_local_datetime(&t).earliest())
+        .map_or(3600, |ziel| ziel.timestamp() - now.timestamp());
+    (u32::try_from((sekunden + 59) / 60).unwrap_or(60).clamp(1, 1440), heute)
+}
+
 /// Das Zeitfenster, in dem `now` liegt (auch das von gestern, das über Mitternacht reicht)
 pub fn active_window(now: &NaiveDateTime, schedule: &[Vec<Window>; 7]) -> Option<Window> {
     let today = now.weekday().num_days_from_monday() as usize;
@@ -602,6 +614,20 @@ mod tests {
 
     fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Local> {
         Local.with_ymd_and_hms(y, mo, d, h, mi, 0).single().expect("Zeit")
+    }
+
+    /// „Ruhe bis morgen früh (7 Uhr)“: nach Mitternacht ist es heute; nie mehr als ein Tag
+    #[test]
+    fn ruhe_bis_sieben_uhr_frueh() {
+        let zone = chrono::FixedOffset::east_opt(3600).unwrap();
+        let um = |h, mi, s| bis_sieben(&zone.with_ymd_and_hms(2026, 12, 25, h, mi, s).unwrap());
+        assert_eq!(um(20, 15, 0), (645, false));
+        assert_eq!(um(23, 59, 30), (421, false));
+        assert_eq!(um(0, 0, 0), (420, true));
+        assert_eq!(um(6, 59, 59), (1, true));
+        assert_eq!(um(7, 0, 0), (1440, false));
+        // (Jahreswechsel)
+        assert_eq!(bis_sieben(&zone.with_ymd_and_hms(2026, 12, 31, 22, 0, 0).unwrap()), (540, false));
     }
 
     fn win(from: &str, to: &str) -> Window {

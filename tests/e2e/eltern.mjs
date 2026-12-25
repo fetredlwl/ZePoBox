@@ -678,10 +678,17 @@ try {
   pruefe(/Zuletzt geholt\s+heute, 1:1[45] Uhr/.test(stand1) && /Das nächste Mal\s+morgen, 1:1[56] Uhr/.test(stand1), 'Abgleich: letzter und nächster mit Uhrzeit')
   pruefe((await page.inputValue('#sync-prefix')) === 'Wolkenschloss' && (await text()).includes('Playlists mit „MuPiBox“ am Anfang gehen weiter'), 'Abgleich: Wörter am Anfang sind der Name der Box')
   pruefe((await page.inputValue('#sync-int')) === '1440' && (await page.locator('#sync-int option').first().getAttribute('value')) === '360', 'Abgleich: einmal am Tag, höchstens alle sechs Stunden')
+  // Auswahl und Schalter gelten sofort; der getippte Text bleibt stehen und wird dabei nicht mitgespeichert
+  await page.fill('#sync-prefix', 'Sternenhaus')
   await page.selectOption('#sync-int', '10080')
+  await warte(300)
+  pruefe(gesichert?.interval === 10080 && gesichert.enabled && gesichert.prefix === 'Wolkenschloss', 'Abgleich: Abstand speichern')
+  await page.locator('#sync-on').evaluate((e) => e.click())
+  await warte(300)
+  pruefe(gesichert.enabled === false && gesichert.interval === 10080 && gesichert.prefix === 'Wolkenschloss' && (await page.inputValue('#sync-prefix')) === 'Sternenhaus', 'U-17 Abgleich: Schalter wirkt sofort, Getipptes bleibt stehen und wird nicht heimlich gespeichert')
   await page.click('#sync-save')
   await warte(300)
-  pruefe(gesichert?.interval === 10080 && gesichert.prefix === 'Wolkenschloss', 'Abgleich: Abstand speichern')
+  pruefe(gesichert.prefix === 'Sternenhaus' && gesichert.enabled === false && gesichert.interval === 10080, 'U-17 Abgleich: „Speichern“ sichert die Wörter')
   await page.unroute('**/api/spotify')
   await page.unroute('**/api/spotify/sync')
 

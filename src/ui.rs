@@ -531,9 +531,9 @@ thread_local! {
 /// Tastatur wie im Fork (simple-keyboard, deutsches Layout); dazu < > | und ` (kommen in WLAN-Passwörtern vor)
 fn keyboard(mode: u8) -> ModelRc<KeyRow> {
     let rows: [&str; 4] = match mode {
-        1 | 3 => ["Q W E R T Z U I O P Ü", "A S D F G H J K L Ö Ä", "{shift} Y X C V B N M {shift}", "{alt} , {space} . {bksp}"],
+        1 | 3 => ["Q W E R T Z U I O P Ü", "A S D F G H J K L Ö Ä", "{shift} Y X C V B N M ß {shift}", "{alt} , {space} . {bksp}"],
         2 => ["1 2 3 4 5 6 7 8 9 0 =", "% @ # $ § & * ° ^ / \\ ' \"", "_ ~ - + ; : { } [ ] ( )", "{default} ! < > | ` {space} ? {bksp}"],
-        _ => ["q w e r t z u i o p ü", "a s d f g h j k l ö ä", "{shift} y x c v b n m {shift}", "{alt} , {space} . {bksp}"],
+        _ => ["q w e r t z u i o p ü", "a s d f g h j k l ö ä", "{shift} y x c v b n m ß {shift}", "{alt} , {space} . {bksp}"],
     };
     model(
         rows.iter()
@@ -1408,7 +1408,21 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
 
 #[cfg(test)]
 mod keyboard_tests {
-    use super::next_shift_mode;
+    use super::{keyboard, next_shift_mode};
+    use slint::Model;
+
+    /// Name der Box, WLAN-Name und -Passwort: alle deutschen Buchstaben, klein wie groß; jede Reihe gleich breit
+    #[test]
+    fn tastatur_hat_umlaute_und_eszett() {
+        for (mode, umlaute) in [(0, "äöüß"), (1, "ÄÖÜß"), (3, "ÄÖÜß")] {
+            let reihen: Vec<Vec<_>> = keyboard(mode).iter().map(|r| r.keys.iter().collect()).collect();
+            for c in umlaute.chars() {
+                assert!(reihen.iter().flatten().any(|k| k.value == c.to_string() && k.label == c.to_string()), "{c} fehlt (Ebene {mode})");
+            }
+            let breite = |i: usize| reihen[i].iter().map(|k| k.wide).sum::<f32>();
+            assert_eq!((breite(0), breite(1), breite(2)), (11.0, 11.0, 11.0));
+        }
+    }
 
     #[test]
     fn shift_like_a_phone() {

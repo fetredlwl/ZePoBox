@@ -1719,7 +1719,9 @@ async fn get_playtime(State(web): Ctx, headers: HeaderMap) -> Response {
     }
     let rules = crate::playtime::Rules::load(&web.config.playtime_file());
     let status = web.shared.read().map(|s| s.playtime.clone()).unwrap_or_default();
-    Json(json!({ "rules": rules, "status": status })).into_response()
+    // („Ruhe bis morgen früh“; stimmt die Uhr der Box vielleicht nicht, gibt es das nicht)
+    let morgen = status.clock_synced.then(|| crate::playtime::bis_sieben(&chrono::Local::now())).map(|(minuten, heute)| json!({ "minuten": minuten, "heute": heute }));
+    Json(json!({ "rules": rules, "status": status, "morgen": morgen })).into_response()
 }
 
 /// Ein Befehl an den Kern, mit Antwort

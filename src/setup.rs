@@ -117,6 +117,7 @@ mod tests {
     fn names() {
         assert_eq!(clean_name("  Meine   Box "), Some("Meine Box".into()));
         assert_eq!(clean_name("Hörbox für Lea"), Some("Hörbox für Lea".into()));
+        assert_eq!(clean_name("Große Straßenmusik"), Some("Große Straßenmusik".into()));
         assert_eq!(clean_name("   "), None);
         assert_eq!(clean_name(&"x".repeat(31)), None);
         assert_eq!(clean_name("a\"b"), None);

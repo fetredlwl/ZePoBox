@@ -208,8 +208,9 @@ try {
     await geh('spielzeit', 300)
     await geh('start', 2500)
     await page.click('#q-quiet')
+    await page.locator('#sheet [data-ruhe]').first().waitFor({ timeout: 5000 })
     const frage = await text('#sheet')
-    await page.click('#c-yes')
+    await page.click('#sheet [data-ruhe="1"]')
     await page.locator('.now-label', { hasText: /wird leiser/i }).waitFor({ timeout: 6000 }).catch(() => {})
     const lage = await text()
     await api('/api/playtime/action', { method: 'POST', body: { action: 'clear' } })
@@ -679,7 +680,7 @@ try {
     const da = await page.locator('#sp-hint').count()
     const ab = await page.locator('#text_hint').getAttribute('placeholder')
     await page.fill('#text_hint', 'Ruf bitte Oma.')
-    await page.locator('#text_hint').dispatchEvent('change')
+    await page.click('[data-satz="text_hint"]')
     await warte(800)
     const st = (await api('/api/settings')).b.speech
     return [da === 1 && ab === 'Das geht gerade nicht. Hol bitte Mama oder Papa.' && st.text_hint === 'Ruf bitte Oma.' && st.hint === true, `Schalter ${da}, ab Werk „${ab}“, gespeichert „${st.text_hint}“`]
@@ -689,6 +690,198 @@ try {
     await geh('display', 1500)
     const t = await text()
     return [t.includes('Unter „Weiterhören“ am Display geht es immer an der gemerkten Stelle weiter.'), 'Hinweis fehlt']
+  })
+
+  await fall('U-11 Spielzeit: erst die Dauer, dann sagt jeder Knopf, was er tut', async () => {
+    const setze = (an) => api('/api/playtime', { method: 'PUT', body: { limit: { enabled: an, minutes: [120, 120, 120, 120, 120, 120, 120] } } })
+    const knoepfe = async () => (await page.locator('.wirkung button').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()).join('|')
+    await setze(false)
+    await geh('start', 300)
+    await geh('spielzeit', 1200)
+    await api('/api/playtime/action', { method: 'POST', body: { action: 'clear' } })
+    const ohne = await knoepfe()
+    await setze(true)
+    await geh('start', 300)
+    await geh('spielzeit', 1200)
+    const mit = await knoepfe()
+    const saetze = await text('.wirkung')
+    await page.click('#cap-seg [data-v="60"]')
+    const sechzig = await knoepfe()
+    await page.click('#cap-seg [data-v="0"]')
+    await page.fill('#cap-min', '45')
+    const eigene = await knoepfe()
+    // (ein leeres Feld: nicht heimlich die Zahl davor nehmen)
+    await page.fill('#cap-min', '')
+    await page.click('#pt-allow')
+    await warte(500)
+    const leer = (await api('/api/playtime')).b.status.allow_until
+    await page.fill('#cap-min', '45')
+    await page.click('#pt-allow')
+    await warte(900)
+    const frei = ((await api('/api/playtime')).b.status.allow_until - Date.now() / 1000) / 60
+    // … die Wahl bleibt
+    await geh('start', 300)
+    await geh('spielzeit', 1200)
+    const spaeter = await knoepfe()
+    await page.click('#cap-seg [data-v="30"]')
+    await page.click('#pt-bonus')
+    await warte(900)
+    const limit = (await api('/api/playtime')).b.status.limit_minutes
+    await api('/api/playtime/action', { method: 'POST', body: { action: 'clear' } })
+    await setze(false)
+    const gut =
+      ohne === '30 min ohne Sperre|30 min Pause' && mit === '30 min länger hören|30 min ohne Sperre|30 min Pause' && sechzig.startsWith('60 min länger hören|60 min ohne Sperre') &&
+      eigene === '45 min länger hören|45 min ohne Sperre|45 min Pause' && spaeter === eigene && leer === 0 && frei > 43 && frei <= 45.1 && limit === 150 &&
+      ['Verlängert das Tageslimit für heute.', 'Spielt trotz Limit und Ruhezeit.', 'Die Box spielt so lange nichts.'].every((s) => saetze.includes(s))
+    return [gut, JSON.stringify({ ohne, mit, sechzig, eigene, spaeter, leer, frei, limit })]
+  })
+
+  await fall('F-01 Tageslimit für mehrere Tage: die anderen Tage bleiben', async () => {
+    const setze = (an) => api('/api/playtime', { method: 'PUT', body: { limit: { enabled: an, minutes: [10, 20, 30, 40, 50, 60, 70] } } })
+    const tage = async () => (await api('/api/playtime')).b.rules.limit.minutes.join()
+    await setze(true)
+    await geh('start', 300)
+    await geh('spielzeit', 1200)
+    await page.click('#days-many')
+    await page.fill('#days-min', '45')
+    await page.click('#sheet [data-ok]')
+    await warte(300)
+    const ohneTag = [await page.locator('#sheet').isVisible(), await tage()]
+    await page.click('#sheet [data-tage="0"]')
+    await page.click('#sheet [data-tag="2"]')
+    await page.click('#sheet [data-ok]')
+    await warte(900)
+    const woche = await tage()
+    await page.click('#days-many')
+    await page.click('#sheet [data-tage="1"]')
+    await page.click('#sheet [data-ok]')
+    await warte(300)
+    const leer = [await page.locator('#sheet').isVisible(), await tage()]
+    await page.fill('#days-min', '0')
+    await page.click('#sheet [data-ok]')
+    await warte(900)
+    const ende = await tage()
+    await page.click('#days-many')
+    await page.click('#sheet [data-tage="2"]')
+    const alle = await page.locator('#sheet [data-tag][aria-pressed="true"]').count()
+    await schliessen()
+    await setze(false)
+    const gut = ohneTag[0] && ohneTag[1] === '10,20,30,40,50,60,70' && woche === '45,45,30,45,45,60,70' && leer[0] && leer[1] === woche && ende === '45,45,30,45,45,0,0' && alle === 7
+    return [gut, JSON.stringify({ ohneTag, woche, leer, ende, alle })]
+  })
+
+  await fall('F-02 „Ruhe sofort“ fragt nach der Dauer; „bis 7 Uhr“ nach der Uhr der Box', async () => {
+    await geh('spielzeit', 300)
+    await geh('start', 1500)
+    await page.click('#q-quiet')
+    await page.locator('#sheet [data-ruhe]').first().waitFor({ timeout: 5000 })
+    const namen = await page.locator('#sheet .wirkung button').allInnerTexts()
+    await page.click('#sheet [data-close]')
+    await warte(400)
+    const nichts = (await api('/api/playtime')).b.status.block_until
+    const { morgen } = (await api('/api/playtime')).b
+    await page.click('#q-quiet')
+    await page.click('#sheet [data-ruhe="2"]')
+    await warte(900)
+    const bis = new Date((await api('/api/playtime')).b.status.block_until * 1000)
+    // (auf die Minute aufgerundet)
+    const sieben = bis.getHours() === 7 && bis.getMinutes() <= 1
+    await api('/api/playtime/action', { method: 'POST', body: { action: 'clear' } })
+    // nach Mitternacht ist es heute früh; stimmt die Uhr der Box nicht, fehlt der Knopf
+    const anders = []
+    for (const m of [{ minuten: 90, heute: true }, null]) {
+      await page.route('**/api/playtime', async (r) => {
+        const a = await r.fetch()
+        return r.fulfill({ response: a, json: { ...(await a.json()), morgen: m } })
+      })
+      await geh('spielzeit', 300)
+      await geh('start', 1500)
+      await page.click('#q-quiet')
+      await page.locator('#sheet [data-ruhe]').first().waitFor({ timeout: 5000 })
+      anders.push((await page.locator('#sheet [data-ruhe]').allInnerTexts()).join('|'))
+      await schliessen()
+      await page.unroute('**/api/playtime')
+    }
+    const wort = morgen.heute ? 'heute' : 'morgen'
+    const gut = namen.join('|') === `30 Minuten|1 Stunde|Bis ${wort} früh (7 Uhr)|Abbrechen` && nichts === 0 && sieben && anders.join(' / ') === '30 Minuten|1 Stunde|Bis heute früh (7 Uhr) / 30 Minuten|1 Stunde'
+    return [gut, JSON.stringify({ namen, nichts, bis: bis.toString(), morgen, anders })]
+  })
+
+  await fall('U-16 „Alle anderen abmelden“ fragt vorher', async () => {
+    let rufe = 0
+    await page.route('**/api/logout-others', (r) => (rufe++, r.continue()))
+    await geh('passwort', 1200)
+    await page.click('#others')
+    const frage = await text('#sheet')
+    await page.click('#c-no')
+    await warte(300)
+    const vorher = rufe
+    await page.click('#others')
+    await page.click('#c-yes')
+    await warte(900)
+    await page.unroute('**/api/logout-others')
+    const da = (await api('/api/settings')).s
+    return [frage.includes('Alle anderen Geräte abmelden?') && frage.includes('Sie müssen sich danach neu anmelden. Dieses Gerät bleibt angemeldet.') && vorher === 0 && rufe === 1 && da === 200, `${frage} / ${vorher} ${rufe} ${da}`]
+  })
+
+  await fall('U-17 Ansagen: Sätze gelten erst mit „Speichern“ und gehen beim Umschalten nicht verloren', async () => {
+    await geh('sprachausgabe', 1500)
+    const alt = (await api('/api/settings')).b.speech
+    if (!alt.hint) await page.locator('#sp-hint').evaluate((e) => e.click())
+    await page.fill('#text_hint', 'Ruf bitte Opa.')
+    await page.locator('#sp-gong').evaluate((e) => e.click())
+    await warte(700)
+    await page.fill('#sp-tpl', 'Tisch decken!')
+    await page.click('#sp-tpl-add')
+    await warte(1500)
+    const mitte = (await api('/api/settings')).b.speech
+    const feld = await page.inputValue('#text_hint')
+    await page.click('[data-satz="text_hint"]')
+    await warte(700)
+    const neu = (await api('/api/settings')).b.speech
+    return [mitte.gong !== alt.gong && mitte.templates.includes('Tisch decken!') && mitte.text_hint === alt.text_hint && feld === 'Ruf bitte Opa.' && neu.text_hint === 'Ruf bitte Opa.', JSON.stringify({ mitte, feld, neu: neu.text_hint })]
+  })
+
+  await fall('U-24 Home Assistant: sagt, warum die Box dort „MuPiBox“ heißt', async () => {
+    await page.route('**/api/ha', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { enabled: true, listening: true, fingerprint: 'ab'.repeat(32), clients: [] } }) : r.continue()))
+    await geh('homeassistant', 1200)
+    const t = await text()
+    await page.unroute('**/api/ha')
+    return [t.includes('In Home Assistant heißt sie „MuPiBox“, weil die ZePoBox dieselbe Integration nutzt.'), t.slice(0, 300)]
+  })
+
+  await fall('U-11, F-01, F-02 passen bei 320, 390, 430 und 1280 Punkten Breite', async () => {
+    await api('/api/playtime', { method: 'PUT', body: { limit: { enabled: true, minutes: [60, 60, 60, 60, 60, 60, 60] } } })
+    const schlecht = []
+    const messen = async (was, wo) => {
+      const m = await page.evaluate((wo) => {
+        const eng = [...document.querySelectorAll(`${wo} button`)].filter((e) => e.getClientRects().length && (e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > innerWidth + 1 || e.getBoundingClientRect().height < 36)).map((e) => e.textContent.trim())
+        return { aus: document.scrollingElement.scrollWidth - innerWidth, eng }
+      }, wo)
+      if (m.aus > 0 || m.eng.length) schlecht.push(`${was}: ${m.aus} ${m.eng.join(',')}`)
+    }
+    for (const width of [320, 390, 430, 1280]) {
+      await page.setViewportSize({ width, height: 844 })
+      await geh('start', 1200)
+      await page.click('#q-quiet')
+      await page.locator('#sheet [data-ruhe]').first().waitFor({ timeout: 5000 })
+      await messen(`Ruhe@${width}`, '#sheet')
+      if (process.env.BILDER) await page.screenshot({ path: `${process.env.BILDER}/ruhe-${width}.png` })
+      await schliessen()
+      await geh('spielzeit', 1200)
+      await page.click('#cap-seg [data-v="0"]')
+      await page.fill('#cap-min', '1440')
+      await messen(`Spielzeit@${width}`, '#content')
+      if (process.env.BILDER) await page.screenshot({ path: `${process.env.BILDER}/spielzeit-${width}.png`, fullPage: true })
+      await page.click('#days-many')
+      await messen(`Tage@${width}`, '#sheet')
+      if (process.env.BILDER) await page.screenshot({ path: `${process.env.BILDER}/tage-${width}.png` })
+      await schliessen()
+      await page.click('#cap-seg [data-v="30"]')
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    await api('/api/playtime', { method: 'PUT', body: { limit: { enabled: false } } })
+    return [schlecht.length === 0, schlecht.join(' / ')]
   })
 } catch (e) {
   fehler.push(`Abbruch: ${e.message}`)

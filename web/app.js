@@ -759,6 +759,27 @@ function quickCard(s) {
   )
 }
 
+// „Ruhe sofort“: wie lange? Wie weit es bis 7 Uhr ist, sagt die Box (ihre Uhr gilt, nicht die des Handys)
+async function quietSheet(act) {
+  const r = await api('/api/playtime')
+  const morgen = r.ok ? r.body.morgen : null
+  const wahl = [[30, '30 Minuten', 'Ruhe für 30 Minuten'], [60, '1 Stunde', 'Ruhe für eine Stunde']]
+  if (morgen) wahl.push([morgen.minuten, `Bis ${morgen.heute ? 'heute' : 'morgen'} früh (7 Uhr)`, 'Ruhe bis 7 Uhr früh'])
+  openSheet(
+    `<h2>Ruhe sofort</h2><p class="help tight">Die Musik wird leiser und stoppt nach etwa 20 Sekunden. Danach spielt die Box so lange nichts.</p>
+    <div class="wirkung">${wahl.map(([, name], i) => `<button class="btn primary" data-ruhe="${i}">${esc(name)}</button>`).join('')}<button class="btn" data-close>Abbrechen</button></div>`,
+    (sheet, close) => {
+      $('[data-close]', sheet).onclick = close
+      for (const b of $$('[data-ruhe]', sheet))
+        b.onclick = () => {
+          const [minuten, , meldung] = wahl[Number(b.dataset.ruhe)]
+          close()
+          act('quiet', minuten, meldung)
+        }
+    },
+  )
+}
+
 function wireQuick(main) {
   const act = async (action, minutes, okText) => {
     const r = await api('/api/playtime/action', { method: 'POST', body: { action, minutes } })
@@ -774,7 +795,7 @@ function wireQuick(main) {
     quiet.onclick = () =>
       quiet.dataset.on === '1'
         ? act('clear', 0, 'Ruhe beendet')
-        : confirmSheet('Ruhe sofort', 'Die Musik wird leiser und stoppt nach etwa 20 Sekunden. Eine Stunde lang spielt die Box dann nichts.', 'Ruhe sofort', () => act('quiet', 60, 'Ruhe für eine Stunde'), false)
+        : quietSheet(act)
   const say = $('#q-say', main)
   if (say)
     say.onclick = async () => {
@@ -815,7 +836,7 @@ const GRACE = [
 const GRACE_MAX = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180]
 const graceMaxText = (m) => (m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`)
 const hhmmOf = (secs) => new Date(secs * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
-const pt = { rules: null, status: null, capMin: 30 }
+const pt = { rules: null, status: null, capMin: 30, capOther: false }
 
 async function loadPlaytime() {
   const r = await api('/api/playtime')
@@ -896,14 +917,53 @@ async function ptAction(action, minutes, okText) {
   refreshPlaytime()
 }
 
-function capMinutes(main) {
-  const m = Math.floor(Number($('#cap-min', main).value))
-  if (!Number.isFinite(m) || m < 1 || m > 1440) {
-    toast('Bitte 1 bis 1440 Minuten eintragen', 'info')
-    return null
+// Sofort-Aktionen: erst die Dauer, dann nennt jeder Knopf, was er tut
+const CAP_MIN = [15, 30, 60, 120]
+function capCard(l) {
+  const other = pt.capOther || !CAP_MIN.includes(pt.capMin)
+  const tun = (id, wirkung, satz) =>
+    `<div><button class="btn" id="${id}"><span data-cap>${pt.capMin} min</span> ${wirkung}</button><small>${satz}</small></div>`
+  return card(
+    'Sofort-Aktionen',
+    `<div class="field cap-seg"><label>Für wie lange</label>${mehr.seg('cap-seg', [...CAP_MIN.map((m) => [m, `${m} min`]), [0, 'Andere']], other ? 0 : pt.capMin)}</div>
+    <div class="field" id="cap-other" ${other ? '' : 'hidden'}><label for="cap-min">Minuten (1–1440)</label><div class="input-wrap"><input class="input has-unit" id="cap-min" type="number" inputmode="numeric" min="1" max="1440" value="${pt.capMin}"><span class="unit">min</span></div></div>
+    <div class="wirkung">${l.enabled ? tun('pt-bonus', 'länger hören', 'Verlängert das Tageslimit für heute.') : ''}
+      ${tun('pt-allow', 'ohne Sperre', 'Spielt trotz Limit und Ruhezeit.')}
+      ${tun('pt-quiet', 'Pause', 'Die Box spielt so lange nichts.')}</div>`,
+  )
+}
+
+function wireCap(main) {
+  const zeigen = (m) => {
+    pt.capMin = m
+    for (const el of $$('[data-cap]', main)) el.textContent = `${m} min`
   }
-  pt.capMin = m
-  return m
+  const feld = $('#cap-min', main)
+  mehr.onSeg(main, 'cap-seg', (v) => {
+    pt.capOther = Number(v) === 0
+    $('#cap-other', main).hidden = !pt.capOther
+    if (pt.capOther) feld.value = pt.capMin
+    else zeigen(Number(v))
+  })
+  feld.oninput = () => {
+    const m = ganzeZahl(feld.value, 1, 1440)
+    if (m) zeigen(m)
+  }
+  const wire = (id, tun) => {
+    const b = $(`#${id}`, main)
+    if (!b) return
+    b.onclick = () => {
+      // (steht im Feld gerade nichts Gültiges, gilt nicht heimlich die Zahl davor)
+      const m = $('#cap-other', main).hidden ? pt.capMin : ganzeZahl(feld.value, 1, 1440)
+      if (!m) return toast('Bitte 1 bis 1440 Minuten eintragen', 'info')
+      tun(m)
+    }
+  }
+  wire('pt-bonus', (m) => ptAction('bonus', m, `${m} Minuten mehr für heute`))
+  wire('pt-allow', (m) => ptAction('allow', m, `${m} Minuten ohne Sperre`))
+  wire('pt-quiet', (m) =>
+    confirmSheet(`${m} min Pause`, `Die Musik wird leiser und stoppt nach etwa 20 Sekunden. Danach spielt die Box ${m} Minuten lang nichts.`, `${m} min Pause`, () => ptAction('quiet', m, `${m} Minuten Pause`), false),
+  )
 }
 
 const selectField = (key, label, text, help = '') =>
@@ -971,6 +1031,36 @@ function openDay(i, main) {
         const rules = structuredClone(pt.rules)
         rules.limit.minutes[i] = v
         if (await savePlaytime(rules, `${DAY_LONG[i]}: ${v === 0 ? 'gesperrt' : `${v} min`}`)) drawPlaytime(main)
+      }
+    },
+  )
+}
+
+// Ein Wert für mehrere Tage: Tage antippen, dann in einem Schritt speichern
+const TAGE_WAHL = [['Mo–Fr', [0, 1, 2, 3, 4]], ['Sa/So', [5, 6]], ['Alle', [0, 1, 2, 3, 4, 5, 6]]]
+function openDays(main) {
+  openSheet(
+    `<h2>Mehrere Tage auf einmal</h2><div class="field"><label>Für welche Tage</label>
+      <div class="tage" role="group" aria-label="Tage">${DAY_SHORT.map((n, i) => `<button type="button" data-tag="${i}" aria-pressed="false" aria-label="${DAY_LONG[i]}">${n}</button>`).join('')}</div>
+      <div class="btns">${TAGE_WAHL.map(([n], i) => `<button type="button" class="btn sm" data-tage="${i}">${n}</button>`).join('')}</div></div>
+     <div class="field"><label for="days-min">Minuten (0 = gesperrt)</label>
+      <div class="input-wrap"><input class="input has-unit" id="days-min" type="number" inputmode="numeric" min="0" max="1440"><span class="unit">min</span></div><small>Die anderen Tage bleiben, wie sie sind.</small></div>
+     <div class="btns"><button class="btn" data-close>Abbrechen</button><button class="btn primary" data-ok>Übernehmen</button></div>`,
+    (sheet, close) => {
+      const tage = $$('[data-tag]', sheet)
+      const an = (b, ja) => b.setAttribute('aria-pressed', String(ja))
+      for (const b of tage) b.onclick = () => an(b, b.getAttribute('aria-pressed') !== 'true')
+      for (const b of $$('[data-tage]', sheet)) b.onclick = () => tage.forEach((x, i) => an(x, TAGE_WAHL[Number(b.dataset.tage)][1].includes(i)))
+      $('[data-close]', sheet).onclick = close
+      $('[data-ok]', sheet).onclick = async () => {
+        const wahl = tage.flatMap((b, i) => (b.getAttribute('aria-pressed') === 'true' ? [i] : []))
+        if (!wahl.length) return toast('Bitte mindestens einen Tag antippen.', 'info')
+        const v = ganzeZahl($('#days-min', sheet).value, 0, 1440)
+        if (v === null) return toast('Bitte eine Zahl von 0 bis 1440 eingeben.', 'info')
+        close()
+        const rules = structuredClone(pt.rules)
+        for (const i of wahl) rules.limit.minutes[i] = v
+        if (await savePlaytime(rules, `${wahl.map((i) => DAY_SHORT[i]).join(', ')}: ${v === 0 ? 'gesperrt' : `${v} min`}`)) drawPlaytime(main)
       }
     },
   )
@@ -1086,18 +1176,14 @@ function drawPlaytime(main) {
   const graceText = (m) => GRACE.find(([v]) => v === m)?.[1] || ''
   main.innerHTML = `
     <section class="card hero pt-hero" id="pt-hero"></section>
-    ${card(
-      'Sofort-Aktionen',
-      `<div class="field"><label for="cap-min">Minuten (1–1440)</label><div class="input-wrap"><input class="input has-unit" id="cap-min" type="number" inputmode="numeric" min="1" max="1440" value="${pt.capMin}"><span class="unit">min</span></div></div>
-      <div class="btns"><button class="btn accent" id="pt-bonus" ${l.enabled ? '' : 'disabled title="Nur mit Tageslimit"'}>+ Bonus-Zeit</button><button class="btn" id="pt-allow">Sperren aufheben</button><button class="btn" id="pt-quiet">Ruhe sofort</button></div>
-      <p class="help">Bonus = +N Minuten zum heutigen Limit. Sperren aufheben = N Minuten freie Wiedergabe. Ruhe sofort = N Minuten Stopp.</p>`,
-    )}
+    ${capCard(l)}
     ${toggleCard(
       'limit',
       'Tageslimit',
       l.enabled,
       l.enabled
         ? `<div class="field">${renderDays(pt.rules)}<small>Tag antippen und ändern. Orange ist heute.</small></div>
+      <div class="btns"><button class="btn" id="days-many">Mehrere Tage auf einmal</button></div>
       ${moreFold(
         'limit',
         `<div class="field"><label for="reset-hour">Neuer Tag beginnt um</label><select class="input" id="reset-hour">${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${h === l.reset_hour ? 'selected' : ''}>${h} Uhr</option>`).join('')}</select>
@@ -1128,20 +1214,10 @@ function drawPlaytime(main) {
   pt.sleepHtml = sleepCard(s)
   wireNow(main)
   for (const b of $$('[data-sleep]', main)) b.addEventListener('click', () => setTimeout(refreshPlaytime, 400))
-  $('#pt-bonus', main).onclick = () => {
-    const m = capMinutes(main)
-    if (m) ptAction('bonus', m, `${m} Minuten mehr für heute`)
-  }
-  $('#pt-allow', main).onclick = () => {
-    const m = capMinutes(main)
-    if (m) ptAction('allow', m, `Sperren für ${m} Minuten aufgehoben`)
-  }
-  $('#pt-quiet', main).onclick = () => {
-    const m = capMinutes(main)
-    if (m) confirmSheet('Ruhe sofort', `Die Musik wird leiser und stoppt nach etwa 20 Sekunden. Danach spielt die Box ${m} Minuten lang nichts.`, 'Ruhe sofort', () => ptAction('quiet', m, `Ruhe für ${m} Minuten`), false)
-  }
+  wireCap(main)
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
   for (const el of $$('[data-day]', main)) el.onclick = () => openDay(Number(el.dataset.day), main)
+  $('#days-many', main)?.addEventListener('click', () => openDays(main))
   for (const el of $$('[data-rule]', main)) el.onclick = () => openRule(quietRules()[Number(el.dataset.rule)], main)
   $('#rule-new', main)?.addEventListener('click', () => openRule(null, main))
   for (const el of $$('[data-toggle]', main)) {
@@ -1749,10 +1825,10 @@ function spotifySyncHtml(sp) {
     ${sp.konto.login.state === 'ok' ? (sp.konto.login.until ? `<p class="help">Die Anmeldung gilt bis ${day(sp.konto.login.until)}. Die Box erinnert dich vorher.</p>` : '') : `${note(`<b>${LOGIN_TITLE[sp.konto.login.state]}.</b> ${esc(loginText(sp.konto.login))}`, true)}<div class="btns"><button class="btn primary" id="sp-connect">Neu mit Spotify verbinden</button></div>`}
     ${lists.length ? `<p class="help tight">Gefundene Playlists:</p>${lists.map(([name, cat, n]) => `<div class="row"><span class="lbl"><b>${esc(name)}</b><small>${esc(catName(cat))} · ${n} ${n === 1 ? 'Eintrag' : 'Einträge'}</small></span></div>`).join('')}` : ''}
     <div class="row"><span class="lbl"><b>Playlists automatisch holen</b><small>Aus: Es kommt nichts mehr dazu, vorhandene Einträge bleiben.</small></span><label class="switch"><input type="checkbox" id="sync-on" ${s.enabled ? 'checked' : ''} aria-label="Playlists automatisch holen"><span></span></label></div>
-    <div class="field"><label for="sync-prefix">Wörter am Anfang des Playlist-Namens</label><input class="input" id="sync-prefix" maxlength="40" value="${esc(s.prefix)}" autocomplete="off"><small>${s.prefix === sp.deviceName ? 'Das ist der Name der Box.' : `Zurück zum Namen der Box: „${esc(sp.deviceName)}“ eintragen.`}${s.earlier && s.earlier !== s.prefix ? ` Playlists mit „${esc(s.earlier)}“ am Anfang gehen weiter wie bisher.` : ''}</small></div>
+    <div class="field"><label for="sync-prefix">Wörter am Anfang des Playlist-Namens</label><input class="input" id="sync-prefix" maxlength="40" value="${esc(s.prefix)}" autocomplete="off"><div class="btns"><button class="btn" id="sync-save">Speichern</button></div><small>${s.prefix === sp.deviceName ? 'Das ist der Name der Box.' : `Zurück zum Namen der Box: „${esc(sp.deviceName)}“ eintragen.`}${s.earlier && s.earlier !== s.prefix ? ` Playlists mit „${esc(s.earlier)}“ am Anfang gehen weiter wie bisher.` : ''}</small></div>
     <div class="field"><label for="sync-int">Nachsehen alle</label><select class="input" id="sync-int">${SYNC_INTERVALS.map(([m, t]) => `<option value="${m}" ${m === s.interval ? 'selected' : ''}>${t}</option>`).join('')}</select><small>Seltener ist besser: Spotify erlaubt nur eine begrenzte Zahl Anfragen. Sofort: „Jetzt holen“.</small></div>
     <p class="help">Rubrik: Steht im Namen der Playlist „Hörspiel“ oder „Hörbuch“, kommen die Alben zu den Hörspielen, bei „Podcast“ oder „Radio“ zu Radio & Podcasts, sonst zur Musik.</p>
-    <div class="btns"><button class="btn primary" id="sync-save">Speichern</button><button class="btn" id="sync-now">Jetzt holen</button><button class="btn" id="sp-disconnect">Konto trennen</button></div>
+    <div class="btns"><button class="btn" id="sync-now">Jetzt holen</button><button class="btn" id="sp-disconnect">Konto trennen</button></div>
     ${s.hidden ? `<p class="help">${s.hidden} gelöschte ${s.hidden === 1 ? 'Eintrag kommt' : 'Einträge kommen'} nicht wieder. <button class="btn" id="sync-unhide">Zurückholen</button></p>` : ''}`,
   ) + conflictsHtml(sp.conflicts || [])
 }
@@ -1815,12 +1891,25 @@ function wireSpotifySync(main, sp, again) {
     toast('Mit Spotify verbunden')
     again()
   })
+  // Schalter und Auswahl wirken sofort. Getippte Wörter bleiben dabei stehen und gelten erst mit ihrem „Speichern“.
+  const stand = { enabled: sp.sync.enabled, prefix: sp.sync.prefix, interval: sp.sync.interval }
+  const sichern = async (change, okText) => {
+    const vorher = { ...stand }
+    Object.assign(stand, change)
+    const r = await api('/api/spotify/sync', { method: 'POST', body: { ...stand } })
+    if (!r.ok) for (const k of Object.keys(change)) stand[k] = vorher[k]
+    toast(r.ok ? okText : errText(r), r.ok ? 'ok' : 'info')
+    return r.ok
+  }
+  $('#sync-on')?.addEventListener('change', async (e) => {
+    const on = e.target.checked
+    if (!(await sichern({ enabled: on }, on ? 'Eingeschaltet – die Box sieht nach' : 'Ausgeschaltet'))) e.target.checked = !on
+  })
+  $('#sync-int')?.addEventListener('change', async (e) => {
+    if (!(await sichern({ interval: Number(e.target.value) }, 'Gespeichert'))) e.target.value = stand.interval
+  })
   $('#sync-save')?.addEventListener('click', async () => {
-    const body = { enabled: $('#sync-on').checked, prefix: $('#sync-prefix').value, interval: Number($('#sync-int').value) }
-    const r = await api('/api/spotify/sync', { method: 'POST', body })
-    if (!r.ok) return toast(errText(r), 'info')
-    toast('Gespeichert – die Box sieht nach')
-    again()
+    if (await sichern({ prefix: $('#sync-prefix').value }, 'Gespeichert – die Box sieht nach')) again()
   })
   $('#sync-now')?.addEventListener('click', () => action({ action: 'now' }, 'Die Box holt Neues'))
   for (const b of $$('[data-adopt]', main)) b.onclick = () => action({ action: 'adopt', uri: sp.conflicts[Number(b.dataset.adopt)].uri }, 'Kommt jetzt automatisch von Spotify')
@@ -2083,6 +2172,7 @@ function drawHa(main, d) {
     const left = Math.max(0, Math.round((haState.pairUntil - Date.now()) / 1000))
     const key = String(d.fingerprint ?? '').replace(/(.{4})(?=.)/g, '$1 ')
     html += card('Koppeln', `<p class="help">1. In Home Assistant die Integration „MuPiBox“ hinzufügen – die Box wird gefunden, sonst die Adresse oben eingeben. 2. Den Schlüssel unten kopieren und in Home Assistant einfügen. 3. Hier „Koppeln erlauben“ tippen und in Home Assistant auf „Weiter“. 4. Den Code eingeben, den das Display der Box zeigt.</p>
+      <p class="help">In Home Assistant heißt sie „MuPiBox“, weil die ZePoBox dieselbe Integration nutzt.</p>
       <div class="field"><label>Schlüssel der Box</label><p class="mono-block ha-key" id="ha-key" translate="no">${esc(key)}</p><div class="btns"><button class="btn" id="ha-copy">${icon('copy', 18)}Schlüssel kopieren</button></div>
       <small>Home Assistant fragt beim Koppeln nach diesem Schlüssel. Er beweist, dass Home Assistant mit dieser Box spricht – nie einen Schlüssel aus einer anderen Quelle einfügen.</small></div>
       <div class="btns"><button class="btn primary" id="ha-pair" ${left ? 'disabled' : ''}>${left ? `<span id="ha-left">Offen … noch ${left} s</span>` : 'Koppeln erlauben (60 s)'}</button>${left ? '<button class="btn" id="ha-pair-stop">Beenden</button>' : ''}</div>`)

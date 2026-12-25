@@ -99,9 +99,9 @@ export const KAPITEL = [
     'Spielzeit',
     'Limits, Ruhezeiten, Schlaftimer, Verlauf',
     li(
-      '<b>Tageslimit</b>: Zeit je Wochentag. 0 sperrt den Tag. Unter „Mehr“: ob der Titel oder das Album noch zu Ende laufen darf, wenn die Zeit um ist, und um wie viel Uhr der neue Tag beginnt.',
+      '<b>Tageslimit</b>: Zeit je Wochentag. 0 sperrt den Tag. „Mehrere Tage auf einmal“ setzt dieselbe Zeit z. B. für Mo–Fr. Unter „Mehr“: ob der Titel oder das Album noch zu Ende laufen darf, wenn die Zeit um ist, und um wie viel Uhr der neue Tag beginnt.',
       '<b>Ruhezeiten</b>: Zeiten, in denen die Box nichts Neues spielt, z. B. „Gute Nacht“ von 19:30 bis 6:30 Uhr.',
-      '<b>Sofort-Aktionen</b>: „+15 min“, „Ruhe sofort“ (die Musik wird leiser und stoppt nach etwa 20 Sekunden) und „Durchsage“ (die Box spricht deinen Text).',
+      '<b>Sofort-Aktionen</b>: „+15 min“, „Ruhe sofort“ (30 Minuten, 1 Stunde oder bis 7 Uhr früh; die Musik wird leiser und stoppt nach etwa 20 Sekunden) und „Durchsage“ (die Box spricht deinen Text). Auf der Seite „Spielzeit“ wählst du zuerst die Dauer, dann „länger hören“, „ohne Sperre“ oder „Pause“.',
       '<b>Schlaftimer</b>: Die Musik wird am Ende leiser, dann geht die Box aus.',
       '<b>Hör-Verlauf</b>: was wann wie lange lief, 30 Tage lang. Er bleibt auf der Box.',
     ),

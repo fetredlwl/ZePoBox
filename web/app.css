@@ -384,6 +384,15 @@ input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius
 .tile-val small { white-space: nowrap; }
 .notice { display: flex; align-items: stretch; border-radius: var(--mp-r-card); background: var(--mp-primary-soft); color: var(--mp-primary-text); }
 .notice-body { flex: 1; display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 0; background: none; color: inherit; text-align: left; }
+/* Knöpfe untereinander, jeder mit einem Satz zu seiner Wirkung */
+.wirkung { display: flex; flex-direction: column; gap: 10px; }
+.wirkung .btn { width: 100%; }
+.wirkung small { display: block; margin-top: 4px; color: var(--mp-muted); }
+.cap-seg .seg { flex-wrap: wrap; }
+.cap-seg .seg button { flex: 1 1 auto; white-space: nowrap; }
+.tage { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.tage button { min-height: 44px; padding: 0; border: 1.5px solid var(--mp-border); border-radius: 12px; background: none; font-weight: 700; color: var(--mp-muted); }
+.tage button[aria-pressed="true"] { background: var(--mp-primary); border-color: var(--mp-primary); color: var(--mp-on-primary); }
 /* (der ganze Hinweis ist ein Knopf) */
 .notice.notice-body { flex: none; width: 100%; background: var(--mp-primary-soft); color: var(--mp-primary-text); }
 .notice-body b { display: block; }
