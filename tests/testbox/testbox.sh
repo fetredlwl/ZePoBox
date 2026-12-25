@@ -4,6 +4,7 @@
 #   sudo bash tests/testbox/testbox.sh einrichten
 #   sudo bash tests/testbox/testbox.sh pruefen PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh update PAKET.tar.gz        (nach „pruefen“ mit der bisherigen Version)
+#   sudo bash tests/testbox/testbox.sh rueckweg NEU.tar.gz BISHER.tar.gz    (gleich nach „update“, mit Browser)
 #   sudo bash tests/testbox/testbox.sh dauer
 #   sudo bash tests/testbox/testbox.sh sender
 #   sudo bash tests/testbox/testbox.sh kaltstart
@@ -171,15 +172,15 @@ gesund() {
 }
 
 # Das Update holt sein Paket wie auf der Box von „GitHub“: Hier antwortet dieser Rechner mit dem Paket, das geprüft wird
-github_hier() { # Paket
+github_hier() { # Paket [Paket der vorigen Version, Name]
 	mkdir -p "${ARBEIT}/github"
 	cp "$1" "${ARBEIT}/github/zepobox-aarch64.tar.gz"
-	[ -f "${ARBEIT}/github.pem" ] || openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=github.com -addext subjectAltName=DNS:github.com \
+	[ -f "${ARBEIT}/github.pem" ] || openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=github.com -addext subjectAltName=DNS:github.com,DNS:api.github.com \
 		-keyout "${ARBEIT}/github.schluessel" -out "${ARBEIT}/github.pem" 2> /dev/null
 	cp "${ARBEIT}/github.pem" "${WURZEL}/root/github.pem"
 	printf 'connect-to = "github.com:443:127.0.0.1:9443"\ncacert = "/root/github.pem"\n' > "${WURZEL}/root/.curlrc"
 	systemctl stop testbox-github.service 2> /dev/null || true
-	systemd-run --unit=testbox-github --quiet python3 "${HIER}/github.py" "${ARBEIT}/github/zepobox-aarch64.tar.gz" "${ARBEIT}/github.pem" "${ARBEIT}/github.schluessel" 9443
+	systemd-run --unit=testbox-github --quiet python3 "${HIER}/github.py" "${ARBEIT}/github/zepobox-aarch64.tar.gz" "${ARBEIT}/github.pem" "${ARBEIT}/github.schluessel" 9443 "${@:2}"
 }
 wort() { cat "${WURZEL}/opt/zepobox/$1" 2> /dev/null || true; }
 # (VERSION allein reicht nicht: Während des Updates steht dort schon die neue Kennung)
@@ -195,6 +196,9 @@ aktualisieren() { # Paket Name
 	sitzung
 	rm -f "${WURZEL}/opt/zepobox/update-ergebnis"
 	hol -o /dev/null -d '{"channel":"tag","name":"'"$2"'"}' "${SEITE}/api/update" || schlecht "Die Eltern-App startet das Update nicht"
+	abwarten "$1" "$2"
+}
+abwarten() { # Paket Name
 	warten_auf 420 fertig_mit_update "$(tar -xzOf "$1" ./VERSION)" || {
 		{ drin systemctl list-jobs --no-pager; drin systemctl status zepobox-update --no-pager -n 0; update_protokoll; } | hinweis "Protokoll des Updates" || true
 		schlecht "Das Update wird nicht fertig (Ergebnis: $(wort update-ergebnis), Kennung: $(wort VERSION))"
@@ -359,6 +363,30 @@ case "${1:-}" in
 		radio
 		diagnose "nach dem kaputten Update" UPDATE_FEHLER=1
 		hinweis "Update" < "${ARBEIT}/gemessen.txt"
+		;;
+	rueckweg)
+		sage "Zurück zur vorigen Version, wie Eltern es tun: Liste, Knopf, Rückfrage"
+		# Die Liste der Versionen kommt sonst von api.github.com (begrenzt auf 60 Anfragen je Stunde): auch das übernimmt dieser Rechner
+		github_hier "$2" "$3" dev-0.0.17
+		iptables -t nat -A OUTPUT -p tcp -d 127.0.0.2 --dport 443 -j REDIRECT --to-ports 9443
+		echo '127.0.0.2 api.github.com' >> "${WURZEL}/etc/hosts"
+		cp "${ARBEIT}/github.pem" "${WURZEL}/usr/local/share/ca-certificates/testbox.crt"
+		drin update-ca-certificates > /dev/null
+		drin systemctl restart zepobox.service
+		gesund || schlecht "Vor dem Rückweg nicht gesund"
+		rm -f "${WURZEL}/opt/zepobox/update-ergebnis"
+		(cd "${HIER}/../e2e" && BASE="${SEITE}" ANMELDUNG=$(cat "${ARBEIT}/anmeldung") ZURUECK=dev-0.0.17 node ../testbox/rueckweg.mjs) || schlecht "Eltern kommen über die Update-Seite nicht zurück"
+		abwarten "$3" dev-0.0.17
+		[ "$(wort update-ergebnis)" = ok ] || schlecht "Der Rückweg ist nicht gelungen: $(wort update-ergebnis)"
+		[ "$(wort VERSION)" = "$(tar -xzOf "$3" ./VERSION)" ] || schlecht "Nach dem Rückweg läuft $(wort VERSION)"
+		gesund || schlecht "Nach dem Rückweg nicht gesund"
+		behalten "Nach dem Rückweg"
+		radio
+		sage "Und wieder vor: Die nächsten Prüfungen gelten der neuen Version"
+		aktualisieren "$2" dev-9.9.8
+		[ "$(wort update-ergebnis)" = ok ] || schlecht "Das Update nach dem Rückweg ist nicht gelungen: $(wort update-ergebnis)"
+		gesund || schlecht "Nach dem zweiten Update nicht gesund"
+		behalten "Nach Rückweg und neuem Update"
 		;;
 	dauer)
 		sage "Drei Minuten ohne Neustart und ohne unbekannte Meldung"
@@ -584,5 +612,5 @@ case "${1:-}" in
 		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
 		drin systemctl --failed --no-pager || true
 		;;
-	*) sed -n '2,15p' "$0"; exit 2 ;;
+	*) sed -n '2,16p' "$0"; exit 2 ;;
 esac
