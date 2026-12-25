@@ -682,7 +682,7 @@ async function checkVersion() {
   versionAt = Date.now()
   const r = await api('/api/update')
   if (!r.ok || !r.body.reachable) versionAt = Date.now() - 5.5 * 3600 * 1000
-  else newVersion = r.body.available && !r.body.broken && !r.body.testmodus ? r.body : null
+  else newVersion = r.body.available && !r.body.broken && !r.body.left && !r.body.testmodus ? r.body : null
 }
 function updateNotice() {
   const v = newVersion
@@ -2907,7 +2907,7 @@ function testmodusCard(main, u) {
 async function updateStarten(main, body, u = {}) {
   const r = await api('/api/update', { method: 'POST', body })
   if (!r.ok) return toast(errText(r), 'info')
-  main.innerHTML = card('', '<div class="loading"><p>Update läuft. Die Seite lädt sich gleich von selbst neu …</p></div>')
+  main.innerHTML = card('', '<div class="loading"><p>Update läuft. Das dauert 5 bis 15 Minuten. Bitte die Box nicht ausschalten. Diese Seite lädt sich danach von selbst neu.</p></div>')
   // Erst neu laden, wenn eine andere Version läuft oder das Update ein Ergebnis hat (die alte Version antwortet
   // noch eine Weile, ein frühes Neuladen zeigte wieder die alte Version)
   // (Entwickler-Modus: Er kommt mit derselben Version zurück, dann wie bisher nach einer Weile neu laden)
@@ -2941,26 +2941,34 @@ async function zepoboxUpdateCard(main) {
     if (!v) return `<div class="entry kanal"><span class="lbl"><span>${chip}</span><small>${info} Gibt es noch nicht.${own}</small></span></div>`
     const same = v.version === u.installed && from.kanal === id && (from.name || '') === v.name
     const older = !same && Date.parse(v.datum) < Date.parse(u.installed_date)
-    const news = u.available && id === u.channel && !older
+    const news = u.available && !u.left && id === u.channel && !older
     const broken = u.broken_version === v.version
     return `<div class="entry kanal"><span class="lbl"><span>${chip} <b>${esc(v.name || v.version)}</b></span>
         <small>${esc(versionText(v.name ? v.version : '', v.datum).replace(/^ · /, ''))}<br>${info}${own}${broken ? ' <b>Lief auf dieser Box nicht.</b>' : ''}</small></span>
       <button class="btn sm${news && !broken ? ' primary' : ''}" data-kanal="${id}">${same ? 'Neu installieren' : older ? 'Installieren (älter)' : news ? 'Aktualisieren' : 'Installieren'}</button></div>`
   }
   // Hat das letzte Update nicht geklappt, steht es einen Tag lang hier (lief die Version nicht: siehe `broken`)
-  const gescheitert = { laden: 'Das letzte Update ließ sich nicht laden.', einspielen: 'Das letzte Update hat nicht geklappt.' }[u.result]
-  const failed = gescheitert && Date.now() / 1000 - u.result_time < 86400 ? note(`${gescheitert} Es läuft weiter die Version von vorher. Ist die Box online? Dann einfach noch einmal versuchen.`, true) : ''
-  // Der Rückweg: die Version vor der installierten
+  const nichts = 'An deiner Box hat sich nichts geändert. Ist die Box online? Dann einfach noch einmal versuchen.'
+  const gescheitert = {
+    laden: `Das letzte Update ließ sich nicht laden. ${nichts}`,
+    einspielen: `Das letzte Update hat nicht geklappt. ${nichts}`,
+    zurueck: u.broken ? '' : 'Die gewählte Version lief auf deiner Box nicht. Es läuft wieder die, die du davor hattest.',
+  }[u.result]
+  const failed = gescheitert && Date.now() / 1000 - u.result_time < 86400 ? note(gescheitert, true) : ''
+  // Der Rückweg: die Version, die davor lief (eigene Zeile: Wer Ärger hat, sucht nicht unter „Andere Versionen“)
   const back = u.previous
-  const backRow = back
-    ? `<div class="entry kanal"><span class="lbl"><span><b>Vorige Version</b> ${esc(back.name)}</span>
-        <small>${esc(versionText(back.version, back.datum))}<br>Falls die jetzige Ärger macht.${u.broken_version === back.version ? ' <b>Lief auf dieser Box nicht.</b>' : ''}</small></span>
-      <button class="btn sm" data-kanal-zurueck>Zurück</button></div>`
+  const backFold = back
+    ? `<details class="fold" data-fold="zurueck" ${moreOpen.has('zurueck') ? 'open' : ''}><summary>Seit dem Update stimmt etwas nicht?</summary>
+    <div class="rows"><div class="entry kanal"><span class="lbl"><span><b>Vorige Version</b> ${esc(back.name)}</span>
+        <small>${esc(versionText(back.version, back.datum))}</small></span>
+      <button class="btn sm" data-kanal-zurueck>Vorige Version holen</button></div></div></details>`
     : ''
+  // (bis dev-0.0.18 weiß die Box nichts vom Rückweg: Sie bietet die neue Version gleich wieder an)
+  const danach = back && /^dev-(0\.0\.(\d|1[0-8])|\d{4}-.*)$/.test(back.name) ? 'Bietet dir die Box danach gleich wieder ein Update an, warte damit, bis es eine neuere Version gibt.' : 'Die nächste neue Version wird dir wieder angeboten.'
   // Oben ein Satz und höchstens ein Knopf, alles andere zugeklappt
   const own = u.channels.find((x) => x.kanal === u.channel)
   const older = own && Date.parse(own.datum) < Date.parse(u.installed_date)
-  const fresh = u.reachable && u.latest && u.available && !u.broken && own && !older
+  const fresh = u.reachable && u.latest && u.available && !u.broken && !u.left && own && !older
   const name = [KANAL[from.kanal][0], from.name && from.name !== KANAL[from.kanal][0] ? from.name : ''].filter(Boolean).join(' ')
   const answer = !u.reachable
     ? note(u.blocked_until ? `GitHub nimmt gerade keine weiteren Anfragen aus deinem Heimnetz an (höchstens 60 in der Stunde). Ab ${new Date(u.blocked_until * 1000).toLocaleTimeString('de-DE', { timeStyle: 'short' })} Uhr geht es wieder.` : 'GitHub ist gerade nicht erreichbar. Ist die Box online?', true)
@@ -2968,14 +2976,17 @@ async function zepoboxUpdateCard(main) {
       ? note(`Unter „${ownName}“ gibt es noch keine Version.`)
       : u.broken
         ? note('Die neueste Version lief auf deiner Box nicht. Sie ist von selbst zur vorigen zurückgekehrt. Am besten auf die nächste Version warten.', true)
-        : fresh
+        : u.left
+          ? note('Du bist zur vorigen Version zurückgegangen. Sobald es eine neuere gibt, steht sie hier.')
+          : fresh
           ? `<div class="btns"><button class="btn primary" data-kanal-go="${u.channel}">${icon('download', 18)}Aktualisieren</button></div><p class="help">Dauert 5 bis 15 Minuten. Bitte nicht ausschalten.</p>`
           : ''
-  const title = fresh ? `Neue Version${tagOf(own.datum) ? ` vom ${tagOf(own.datum)}` : ''}` : u.reachable && u.latest && !u.broken ? 'Deine Box ist aktuell.' : 'ZePoBox'
+  const title = fresh ? `Neue Version${tagOf(own.datum) ? ` vom ${tagOf(own.datum)}` : ''}` : u.reachable && u.latest && !u.broken && !u.left ? 'Deine Box ist aktuell.' : 'ZePoBox'
   main.innerHTML = card(title, `${failed}${answer}
+    ${u.reachable ? backFold : ''}
     <details class="fold" data-fold="versionen" ${moreOpen.has('versionen') ? 'open' : ''}><summary>Andere Versionen</summary>
     ${kv([['Installiert', `${name} · ${versionText(u.installed, u.installed_date)}`]])}
-    ${u.reachable ? `<div class="rows">${backRow}${(u.only_stable ? ['stabil'] : ['stabil', 'dev', 'tag']).map(row).join('')}</div>` : ''}
+    ${u.reachable ? `<div class="rows">${(u.only_stable ? ['stabil'] : ['stabil', 'dev', 'tag']).map(row).join('')}</div>` : ''}
     ${u.only_stable ? '<p class="help">Diese Box nimmt nur stabile Versionen. Das wurde beim Bau ihrer SD-Karte so festgelegt.</p>' : ''}
     <div class="btns"><button class="btn" id="chk">Nochmal prüfen</button></div></details>`)
   wireFolds(main)
@@ -2983,7 +2994,7 @@ async function zepoboxUpdateCard(main) {
   const zurueck = $('[data-kanal-zurueck]', main)
   if (zurueck)
     zurueck.onclick = () =>
-      confirmSheet('Zurück zur vorigen Version', `Die Box lädt ${back.name}${tagOf(back.datum) ? ` vom ${tagOf(back.datum)}` : ''} und startet neu. Das dauert 5 bis 15 Minuten, bitte nicht ausschalten. Bibliothek, Hörstände und Einstellungen bleiben. Neuere Versionen werden dir weiter angeboten.`, 'Zurück', () => updateStarten(main, { channel: back.kanal, name: back.name }, u), false)
+      confirmSheet('Zurück zur vorigen Version', `Die Box lädt ${back.name}${tagOf(back.datum) ? ` vom ${tagOf(back.datum)}` : ''} und startet neu. Das dauert 5 bis 15 Minuten, bitte nicht ausschalten. Bibliothek, Hörstände und Einstellungen bleiben. ${danach}`, 'Vorige Version holen', () => updateStarten(main, { channel: back.kanal, name: back.name }, u), false)
   for (const b of $$('[data-kanal], [data-kanal-go]', main))
     b.onclick = () => {
       const id = b.dataset.kanal || b.dataset.kanalGo

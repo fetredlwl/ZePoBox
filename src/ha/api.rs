@@ -380,7 +380,7 @@ async fn update(State(ha): Ctx, headers: HeaderMap) -> Answer {
     let eigener = crate::kanal::eigener();
     let latest = kanaele.neueste.into_iter().find(|v| v.kanal == eigener);
     Ok(Json(json!({
-        "update_available": latest.as_ref().is_some_and(|v| v.version != installed),
+        "update_available": latest.as_ref().is_some_and(|v| v.version != installed && !crate::kanal::verlassen(v)),
         "channel": eigener.api_name(),
         "installed": installed,
         "release": latest.map_or(Value::Null, |v| json!({ "version": v.version })),

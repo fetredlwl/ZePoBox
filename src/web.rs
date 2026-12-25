@@ -1415,7 +1415,7 @@ pub fn installed_date() -> &'static str {
 }
 
 /// Eine Version, die auf dieser Box nicht lief (update.sh hat die vorige zurückgeholt); leer: keine
-fn broken_version() -> String {
+pub fn broken_version() -> String {
     let text = std::fs::read_to_string("/opt/zepobox/VERSION.fehlerhaft").unwrap_or_default();
     text.trim().chars().take(7).filter(char::is_ascii_hexdigit).collect()
 }
@@ -1506,6 +1506,8 @@ async fn get_update(State(web): Ctx, headers: HeaderMap, query: axum::extract::Q
         // (liefen hier schon einmal nicht: die Seite rät dann, auf die nächste zu warten)
         "broken": !latest.is_empty() && broken_version() == latest,
         "broken_version": broken_version(),
+        // (von ihr sind die Eltern gerade zurückgegangen: nicht gleich wieder anbieten)
+        "left": own.is_some_and(crate::kanal::verlassen),
         "channels": kanaele,
         // (der Rückweg, wenn die installierte nichts taugt; null: keine ältere)
         "previous": vorige,
