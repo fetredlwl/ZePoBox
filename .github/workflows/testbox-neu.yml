@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lauf: [{nr: 1, von: dev-0.0.16}]
+        lauf: [{nr: 1, von: dev-0.0.16}, {nr: 2, von: dev-0.0.16}, {nr: 3, von: dev-0.0.17}, {nr: 4, von: dev-0.0.18}, {nr: 5, von: dev-0.0.16}]
     env:
       BISHER: ${{ matrix.lauf.von }}
     timeout-minutes: 45
@@ -41,6 +41,8 @@ jobs:
         run: |
           sudo bash tests/testbox/testbox.sh einrichten
           sudo bash tests/testbox/testbox.sh pruefen bisher.tar.gz
+          sudo bash tests/testbox/testbox.sh erstes zepobox-aarch64.tar.gz
+          sudo bash tests/testbox/testbox.sh update zepobox-aarch64.tar.gz
       - name: Browser
         run: cd tests/e2e && npm ci --no-audit --no-fund && sudo npx playwright install --with-deps chromium
       - name: Zurück zur vorigen Version über die Update-Seite

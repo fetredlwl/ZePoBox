@@ -451,7 +451,9 @@ case "${1:-}" in
 
 		sage "Zurück zur vorigen Version, wie Eltern es tun: Liste, Knopf, Rückfrage"
 		# Die Liste der Versionen kommt sonst von api.github.com (begrenzt auf 60 Anfragen je Stunde): auch das übernimmt dieser Rechner
-		github_hier "$2" "$3" "$4" "${alt}"
+		# (mit ganzem Pfad: systemd startet ihn in einem anderen Ordner)
+		github_hier "$2" "$(realpath "$3")" "$4" "${alt}"
+		warten_auf 10 curl -skf -o /dev/null https://127.0.0.1:9443/repos/ || schlecht "Der Ersatz für GitHub läuft nicht"
 		iptables -t nat -A OUTPUT -p tcp -d 127.0.0.2 --dport 443 -j REDIRECT --to-ports 9443
 		echo '127.0.0.2 api.github.com' >> "${WURZEL}/etc/hosts"
 		cp "${ARBEIT}/github.pem" "${WURZEL}/usr/local/share/ca-certificates/testbox.crt"
@@ -595,11 +597,13 @@ case "${1:-}" in
 		ENDE
 		drin systemctl daemon-reload
 		cp -p "${WURZEL}/opt/zepobox/zepobox" "${WURZEL}/opt/zepobox/zepobox.gut"
+		# (vor jedem Update merkt sich update.sh die Kennung)
+		cp -p "${WURZEL}/opt/zepobox/VERSION" "${WURZEL}/opt/zepobox/VERSION.vorher"
 		absturzmeldungen() { { grep -rhoF UNSAUBER_BEENDET "${WURZEL}/var/lib/zepobox/diagnose" || true; } | wc -l; }
 		for ms in 000 010 020 030 040 050 060 070 080 090 100 120 140 160 180 200; do
 			drin systemctl stop zepobox.service
 			vorher=$(absturzmeldungen)
-			drin /bin/bash /root/rueckkehr.sh "0.${ms}" '#!/bin/sh\nexit 1\n'
+			drin /bin/bash /root/rueckkehr.sh "0.${ms}" '#!/bin/sh\nexit 1\n' >&2 || { echo "Tausch dauert ${ms} ms: die Rückkehr brach ab"; break; }
 			sleep 4
 			drin systemctl stop zepobox.service
 			neu=$(($(absturzmeldungen) - vorher))
