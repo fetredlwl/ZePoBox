@@ -1848,7 +1848,7 @@ async function pageSpotify(main) {
       ${card('Was du brauchst', `<p class="help">Die Anmeldedaten des <b>Spotify-Kontos dieser Box</b> (mit Premium) und ein Handy im selben WLAN wie die Box. Ohne Premium gibt Spotify keinen Schlüssel heraus.</p>`)}
       ${card('1 · Schlüssel holen', `<ol class="help steps">
           <li>Die Spotify-Seite öffnen und mit dem Konto <b>der Box</b> anmelden. Bist du schon mit deinem eigenen Konto angemeldet? Erst oben rechts abmelden – oder den Link in einem privaten Tab öffnen.</li>
-          <li>Falls gefragt: die Bedingungen akzeptieren.</li><li>„Generate API key“ antippen. Steht dort schon ein Schlüssel, nimm diesen und tippe <b>nicht</b> auf „Rotate API Key“: Das ersetzt ihn, und eine andere Box mit demselben Konto braucht dann auch den neuen.</li><li>Den Schlüssel mit „Copy“ kopieren und hierher zurückkommen.</li></ol>
+          <li>„Generate API Key“ antippen. Fragt ein Fenster nach den Bedingungen von Spotify: das Kästchen „I accept …“ ankreuzen und „Accept“ tippen. Steht dort schon ein Schlüssel, nimm diesen und tippe <b>nicht</b> auf „Rotate API Key“: Das ersetzt ihn, und eine andere Box mit demselben Konto braucht dann auch den neuen.</li><li>Den Schlüssel mit „Copy“ kopieren und hierher zurückkommen.</li></ol>
         <div class="btns"><a class="btn primary" href="https://developer.spotify.com/dashboard/soloist" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a><button class="btn" id="copy">${icon('copy', 18)}Link kopieren</button></div>`)}
       ${card('2 · Schlüssel einfügen', `<div class="field"><label for="key">Schlüssel</label><input class="input mono" id="key" autocomplete="off" spellcheck="false" placeholder="Schlüssel hier einfügen"></div>
         <div class="btns"><button class="btn primary" id="savekey">Weiter</button></div>`)}
@@ -2040,14 +2040,14 @@ async function pageSetup(main) {
       {
         done: spotifyOk,
         title: 'Spotify verbinden',
-        text: spotifyOk ? `Verbunden. In der Spotify-App heißt die Box „${esc(s.box_name)}“.` : `Für Hörspiele und Musik von Spotify (Konto mit Premium). Ohne Spotify gehen ARD Audiothek, Podcasts und Radio trotzdem.`,
+        text: spotifyOk ? `Verbunden. In der Spotify-App heißt die Box „${esc(s.box_name)}“.` : `Für Hörspiele und Musik von Spotify (Konto mit Premium). Ohne Spotify gehen ARD Sounds, Podcasts und Radio trotzdem.`,
         go: 'spotify',
         btn: spotifyOk ? 'Ansehen' : 'Einrichten',
       },
       {
         done: s.items > 0,
         title: 'Hörspiele und Musik auf die Box',
-        text: s.items > 0 ? `${s.items} ${s.items === 1 ? 'Eintrag' : 'Einträge'} auf der Box. Es dürfen gern mehr werden.` : 'Ideen und Schritt-für-Schritt-Anleitung: Spotify, ARD Audiothek, Podcasts, Radio oder die Einträge einer MuPiBox.',
+        text: s.items > 0 ? `${s.items} ${s.items === 1 ? 'Eintrag' : 'Einträge'} auf der Box. Es dürfen gern mehr werden.` : 'Ideen und Schritt-für-Schritt-Anleitung: Spotify, ARD Sounds, Podcasts, Radio oder die Einträge einer MuPiBox.',
         go: 'inhalte',
         btn: s.items > 0 ? 'Mehr hinzufügen' : 'Los geht\'s',
       },
@@ -2126,7 +2126,7 @@ async function pageContent(main) {
       `${spotifyOk ? '' : '<button class="btn primary" data-go="spotify">Erst Spotify einrichten</button>'}${add('spotifysuche', 'Auf Spotify suchen')}${add('link', 'Link einfügen')}`,
       spotifyOk ? '' : note('Spotify ist noch nicht eingerichtet: Einträge lassen sich schon anlegen, spielen aber erst danach.', true),
     )}
-    ${way('Podcasts und ARD Audiothek', 'Kostenlos und ohne Konto, z. B. „Kakadu“ oder „Gute Nacht“. Neue Folgen kommen von selbst.', `${add('podsuche', 'Podcasts suchen')}${ext('https://www.ardaudiothek.de/', 'ARD Audiothek ansehen')}`)}
+    ${way('Podcasts und ARD Sounds', 'Kostenlos und ohne Konto, z. B. „Kakadu“ oder „Gute Nacht“. Neue Folgen kommen von selbst.', `${add('podsuche', 'Podcasts suchen')}${ext('https://www.ardaudiothek.de/', 'ARD Sounds ansehen')}`)}
     ${way('Radio', 'Kinderradio und Sender aus vielen Ländern.', add('radiosuche', 'Radio suchen'))}
     ${card(
       'Von einer MuPiBox übernehmen',

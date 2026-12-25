@@ -106,8 +106,8 @@ und ist nur für dich: Gib ihn nicht weiter.
 
 1. Tippe in der Eltern-App auf **„Spotify verbinden“**.
 2. Öffne von dort die Spotify-Seite und melde dich mit dem Konto an, das **die Box** benutzen soll.
-3. Stimme den Bedingungen zu, falls Spotify danach fragt. Tippe auf „Generate API key“, kopiere den Schlüssel mit „Copy“
-   und füge ihn in der Eltern-App ein.
+3. Tippe auf „Generate API Key“. Fragt ein Fenster nach den Bedingungen von Spotify, kreuze das Kästchen „I accept …“
+   an und tippe auf „Accept“. Kopiere dann den Schlüssel mit „Copy“ und füge ihn in der Eltern-App ein.
 4. Öffne die Spotify-App auf dem Handy, tippe auf das Geräte-Symbol, wähle den Namen deiner Box und spiele kurz etwas ab.
 
 > **Steht dort schon ein Schlüssel?** Dann kopiere einfach diesen. „Rotate API Key“ ersetzt ihn durch einen neuen, und

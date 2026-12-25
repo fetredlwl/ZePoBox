@@ -382,7 +382,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
 
   const SERVICES = [
     ['Spotify', 'Anmeldung, Wiedergabe, Suche, automatisch holen, Cover', 'https://www.spotify.com/legal/end-user-agreement/'],
-    ['ARD Audiothek', 'Suche und Folgen von ARD-Sendungen', 'https://www.ardaudiothek.de/'],
+    ['ARD Sounds', 'Suche und Folgen von ARD-Sendungen', 'https://www.ardsounds.de/'],
     ['Apple Podcasts', 'Podcast-Suche und Vorschläge', 'https://www.apple.com/legal/internet-services/itunes/'],
     ['radio-browser.info', 'Suche nach Radiosendern', 'https://www.radio-browser.info/'],
     ['Google', 'Gesprochene Ansagen', 'https://policies.google.com/terms'],

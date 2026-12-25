@@ -213,7 +213,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
 
   const WAYS = [
     ['spotifysuche', 'search', 'Auf Spotify suchen', 'Hörspiele, Alben und Künstler finden'],
-    ['podsuche', 'globe', 'Podcasts suchen', 'Kinderpodcasts und die ARD Audiothek'],
+    ['podsuche', 'globe', 'Podcasts suchen', 'Kinderpodcasts und ARD Sounds'],
     ['radiosuche', 'vol', 'Radiosender suchen', 'Kinderradio und Sender aus vielen Ländern'],
     ['link', 'link', 'Link einfügen', 'Spotify-Link, Radiosender oder Podcast'],
     ['inhalte', 'bulb', 'Ideen und Anleitung', 'Auch: von einer MuPiBox übernehmen'],
@@ -510,7 +510,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
   const DIRECTORIES = {
     podcast: {
       kinds: ['ard', 'podcast'],
-      intro: 'Findet Podcasts vieler Sender und Anbieter und die Sendungen der ARD Audiothek. Eine Sendung kommt wie ein Podcast auf die Box, neue Folgen erscheinen von selbst. Der Suchbegriff geht an Apples Podcast-Verzeichnis und an die ARD.',
+      intro: 'Findet Podcasts vieler Sender und Anbieter und die Sendungen von ARD Sounds (früher ARD Audiothek). Eine Sendung kommt wie ein Podcast auf die Box, neue Folgen erscheinen von selbst. Der Suchbegriff geht an Apples Podcast-Verzeichnis und an die ARD.',
       placeholder: 'Sendung suchen – z. B. Gutenachtgeschichten',
       suggested: 'Vorschläge für Kinder',
       icon: 'music',
@@ -543,7 +543,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
         ? `<section class="card"><h2>${st.result ? 'Gefunden' : d.suggested}</h2><div class="rows">${list
             .map((h, i) => {
               const there = know.items.has(keyOf(h.source))
-              return `<button class="entry lib-row" data-i="${i}"><span class="lib-thumb">${icon(d.icon, 18)}${img(h.cover)}</span><span class="lbl"><b>${esc(h.title)}</b><small>${esc([h.sub, h.source.kind === 'ard' && !/ARD/.test(h.sub) ? 'ARD Audiothek' : ''].filter(Boolean).join(' · '))}${there ? ' · <span class="in-lib">In der Bibliothek</span>' : ''}</small></span>${there ? `<span class="in-lib" aria-hidden="true">${icon('check', 18)}</span>` : ''}<span class="chev">${icon('chevron', 18)}</span></button>`
+              return `<button class="entry lib-row" data-i="${i}"><span class="lib-thumb">${icon(d.icon, 18)}${img(h.cover)}</span><span class="lbl"><b>${esc(h.title)}</b><small>${esc([h.sub, h.source.kind === 'ard' && !/ARD/.test(h.sub) ? 'ARD Sounds' : ''].filter(Boolean).join(' · '))}${there ? ' · <span class="in-lib">In der Bibliothek</span>' : ''}</small></span>${there ? `<span class="in-lib" aria-hidden="true">${icon('check', 18)}</span>` : ''}<span class="chev">${icon('chevron', 18)}</span></button>`
             })
             .join('')}</div></section>`
         : st.result
@@ -602,7 +602,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     await loadKnown()
     main.innerHTML = card(
       '',
-      `<p class="help tight">Ein Link aus Spotify (Album, Hörbuch, Künstler, Playlist oder Podcast: ⋯ › Teilen › Link kopieren), der ARD Audiothek, die Adresse eines Podcast-Feeds (RSS) oder eines Radio-Streams. Ein Künstler kommt als eine Kachel auf die Box, die alle seine Alben zeigt.</p>
+      `<p class="help tight">Ein Link aus Spotify (Album, Hörbuch, Künstler, Playlist oder Podcast: ⋯ › Teilen › Link kopieren), ARD Sounds, die Adresse eines Podcast-Feeds (RSS) oder eines Radio-Streams. Ein Künstler kommt als eine Kachel auf die Box, die alle seine Alben zeigt.</p>
       <div class="field"><label for="l-url">Link</label><input class="input" id="l-url" type="url" inputmode="url" maxlength="2000" autocomplete="off" placeholder="https://open.spotify.com/album/…" enterkeyhint="go"></div>
       <div class="btns"><button class="btn primary" id="l-check">Prüfen</button></div>`,
       'wide',
@@ -706,7 +706,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
   function sub(g) {
     if (!g.items.length) return 'Abo · noch keine Folgen · Spotify · automatisch'
     const first = g.items[0]
-    const src = { spotify: g.sync ? 'Spotify · automatisch' : 'Spotify', podcast: 'Podcast', ard: 'Podcast · ARD Audiothek', radio: 'Radio' }[first.source.kind]
+    const src = { spotify: g.sync ? 'Spotify · automatisch' : 'Spotify', podcast: 'Podcast', ard: 'Podcast · ARD Sounds', radio: 'Radio' }[first.source.kind]
     if (g.items.length > 1) {
       // (ein Ordner mit Verschiedenem, z. B. Radiosendern: keine „Folgen“)
       const albums = g.items.every((i) => i.source.kind === 'spotify')
@@ -815,7 +815,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     const auto = app.media.items.filter((i) => i.sync).length
     const list = app.media.items.filter((i) => !i.sync).sort((a, b) => (b.category === oldCat) - (a.category === oldCat) || byName(a.title, b.title))
     const inside = (i) => !!old && i.artist === old && i.category === oldCat
-    const kind = (i) => ({ podcast: 'Podcast', ard: 'ARD Audiothek', radio: 'Radio' })[i.source.kind] ?? 'Spotify'
+    const kind = (i) => ({ podcast: 'Podcast', ard: 'ARD Sounds', radio: 'Radio' })[i.source.kind] ?? 'Spotify'
     openSheet(
       `<h2>${old ? 'Ordner ändern' : 'Neuer Ordner'}</h2>
       <p class="help tight">Alles darin liegt am Display hinter einem Cover. Von einem Podcast stehen dort gleich seine Folgen.</p>

@@ -64,7 +64,7 @@ export const KAPITEL = [
     p('Bibliothek › <b>Hinzufügen</b>. Auf der Box liegt immer ein Link: zu einem Album, einer Sendung oder einem Sender. Sie zeigt ihn sofort am Display.') +
       li(
         '<b>Auf Spotify suchen</b>: Alben, Titel, Playlists und Künstler. Bei einem Künstler einzelne Alben wählen oder alle abonnieren.',
-        '<b>Podcasts suchen</b>: Podcasts und Sendungen der ARD Audiothek. Neue Folgen kommen von selbst.',
+        '<b>Podcasts suchen</b>: Podcasts und Sendungen von ARD Sounds (früher ARD Audiothek). Neue Folgen kommen von selbst.',
         '<b>Erst reinhören</b>: beim Hinzufügen eines Podcasts „Folgen ansehen und reinhören“ antippen. Die Folge spielt am Handy, die Box bleibt still. (Podcasts von Spotify nur in der Spotify-App.)',
         '<b>Radiosender suchen</b>: nur Sender, die die Box auch spielt.',
         '<b>Link einfügen</b>: in der Spotify-App „Teilen › Link kopieren“, oder die Adresse eines Podcast-Feeds.',
@@ -126,7 +126,7 @@ export const KAPITEL = [
         '<b>Kind darf eigene Playlists löschen</b>: nur, was es am Display selbst angelegt hat. Unter „Einträge verwalten“ gibt es dann „Ganz löschen“, mit einer Nachfrage. Aus: Es kann sie nur von der Startseite nehmen.',
       ) +
       h('Podcasts und Radio für Kinder') +
-      li('<b>Podcasts</b>: Eine Kachel sucht nur in den Rubriken für Kinder (Apples Podcast-Verzeichnis und ARD Audiothek).', '<b>Radio</b>: nur Sender, die als Kinderradio eingetragen sind (radio-browser.info).', 'Was das Kind hier findet, holt es <b>ohne deine Freigabe</b> selbst auf die Startseite.') +
+      li('<b>Podcasts</b>: Eine Kachel sucht nur in den Rubriken für Kinder (Apples Podcast-Verzeichnis und ARD Sounds).', '<b>Radio</b>: nur Sender, die als Kinderradio eingetragen sind (radio-browser.info).', 'Was das Kind hier findet, holt es <b>ohne deine Freigabe</b> selbst auf die Startseite.') +
       h('Eigene Playlists sortieren') +
       li('<b>Kind darf eigene Playlists sortieren</b>: Das Kind öffnet im Player die Titelliste, drückt lange auf ein Lied und zieht es an seinen Platz. „Fertig“ beendet das Sortieren. Die neue Reihenfolge gilt auch bei Spotify, das laufende Lied spielt zu Ende.', 'Das geht nur mit Playlists, die dem Spotify-Konto der Box gehören. Bei Podcasts, Alben, fremden Playlists und bei „Zufall“ sagt die Box dem Kind freundlich, warum nicht.', 'Beim ersten Einschalten fragt die Eltern-App nach einer neuen Anmeldung bei Spotify: Die Box braucht das Recht, Playlists zu ändern.') +
       h('Startseite sortieren') +
