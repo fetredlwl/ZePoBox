@@ -4,6 +4,7 @@
 #   sudo bash tests/testbox/testbox.sh einrichten
 #   sudo bash tests/testbox/testbox.sh pruefen PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh update PAKET.tar.gz        (nach „pruefen“ mit der bisherigen Version)
+#   sudo bash tests/testbox/testbox.sh erstes PAKET.tar.gz       (vor „update“: ein kaputtes erstes Update, kein Neustart der Box)
 #   sudo bash tests/testbox/testbox.sh rueckweg NEU.tar.gz BISHER.tar.gz NAME    (gleich nach „update“, mit Browser)
 #   sudo bash tests/testbox/testbox.sh dauer
 #   sudo bash tests/testbox/testbox.sh sender
@@ -364,6 +365,26 @@ case "${1:-}" in
 		diagnose "nach dem kaputten Update" UPDATE_FEHLER=1
 		hinweis "Update" < "${ARBEIT}/gemessen.txt"
 		;;
+	erstes)
+		# Startet die Box beim Update neu, prüft niemand die neue Version: Ein Update darf die Boot-Einstellungen nicht ändern
+		sage "Erstes Update nach der Installation, kaputtes Paket: Die vorige Version kommt zurück"
+		mkdir -p "${ARBEIT}/boot"
+		cp "${WURZEL}/boot/firmware/config.txt" "${WURZEL}/boot/firmware/cmdline.txt" "${ARBEIT}/boot/"
+		an=$(drin systemctl show -p UserspaceTimestampMonotonic --value)
+		alt=$(wort VERSION)
+		kaputt "$2"
+		echo 0123456789abcdef > "${ARBEIT}/kaputt/VERSION"
+		tar -czf "${ARBEIT}/kaputt.tar.gz" -C "${ARBEIT}/kaputt" .
+		aktualisieren "${ARBEIT}/kaputt.tar.gz" dev-9.9.9
+		[ "${an}" = "$(drin systemctl show -p UserspaceTimestampMonotonic --value)" ] || schlecht "Das Update startet die Box neu, niemand prüft die neue Version"
+		for f in config.txt cmdline.txt; do
+			cmp -s "${ARBEIT}/boot/${f}" "${WURZEL}/boot/firmware/${f}" || schlecht "Das Update ändert ${f}: $(diff "${ARBEIT}/boot/${f}" "${WURZEL}/boot/firmware/${f}" | tr '\n' ' ' | cut -c1-300)"
+		done
+		[ "$(wort update-ergebnis)" = zurueck ] || schlecht "Kaputtes erstes Update: Ergebnis „$(wort update-ergebnis)“ statt „zurueck“"
+		[ "$(wort VERSION)" = "${alt}" ] || schlecht "Kaputtes erstes Update: Es läuft $(wort VERSION) statt ${alt}"
+		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Danach antwortet die Eltern-App nicht"
+		echo "Erstes Update: kein Neustart der Box, die vorige Version kam zurück" | tee -a "${ARBEIT}/gemessen.txt"
+		;;
 	rueckweg)
 		sage "Zurück zur vorigen Version, wie Eltern es tun: Liste, Knopf, Rückfrage"
 		# Die Liste der Versionen kommt sonst von api.github.com (begrenzt auf 60 Anfragen je Stunde): auch das übernimmt dieser Rechner
@@ -617,5 +638,5 @@ case "${1:-}" in
 		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
 		drin systemctl --failed --no-pager || true
 		;;
-	*) sed -n '2,16p' "$0"; exit 2 ;;
+	*) sed -n '2,17p' "$0"; exit 2 ;;
 esac
