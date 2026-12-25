@@ -133,6 +133,14 @@ abstuerzen() {
 beendet() { [ "$(hauptprogramm)" != "$1" ]; }
 neu_da() { [ "$(hauptprogramm)" != 0 ] && [ "$(startzeit)" != "$1" ] && curl -sf -o /dev/null "${SEITE}/"; }
 
+# Die eigene Diagnose der Box: Meldet sie, was der Test angerichtet hat, und sonst nichts?
+diagnose() { # wann [NAME=ANZAHL …]
+	local wann=$1; shift
+	python3 "${HIER}/diagnose.py" "${WURZEL}/var/lib/zepobox/diagnose" "${ARBEIT}/diagnose-gelesen" "$@" > "${ARBEIT}/diagnose.txt" 2>&1 ||
+		schlecht "Diagnose, ${wann}: $(tr '\n' ' ' < "${ARBEIT}/diagnose.txt")"
+	echo "Diagnose, ${wann}: $(cat "${ARBEIT}/diagnose.txt")" | tee -a "${ARBEIT}/gemessen.txt"
+}
+
 # Der Dienst läuft, bleibt oben, und die Eltern-App antwortet
 gesund() {
 	warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || { echo "Die Eltern-App antwortet nicht"; return 1; }
@@ -265,6 +273,7 @@ case "${1:-}" in
 		gesund || schlecht "Nach Update und Neustart nicht gesund"
 		behalten "Nach Update und Neustart"
 		radio
+		diagnose "bis hierher"
 
 		sage "Update auf ein kaputtes Paket: Die vorige Version kommt zurück"
 		kaputt "$2"
@@ -276,6 +285,7 @@ case "${1:-}" in
 		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Nach dem kaputten Update antwortet die Eltern-App nicht"
 		behalten "Nach dem kaputten Update"
 		radio
+		diagnose "nach dem kaputten Update" UPDATE_FEHLER=1
 		hinweis "Update" < "${ARBEIT}/gemessen.txt"
 		;;
 	absturz)
@@ -307,6 +317,12 @@ case "${1:-}" in
 		drin systemctl daemon-reload
 		drin systemctl start zepobox.service
 		gesund || schlecht "Nach dem Absturz-Test nicht gesund"
+		# (sauber beenden: So schreibt sie auf, was noch im Speicher steht)
+		drin systemctl restart zepobox.service
+		gesund || schlecht "Nach dem letzten Neustart nicht gesund"
+		diagnose "nach zwei Abstürzen" UNSAUBER_BEENDET=2
+		drin /opt/zepobox/zepobox --diagnose-auswerten /var/lib/zepobox/diagnose --ausgabe /root/bericht.md
+		grep -q ', 0 verworfen' "${WURZEL}/root/bericht.md" || schlecht "Die Auswertung versteht Zeilen der Diagnose nicht: $(grep verworfen "${WURZEL}/root/bericht.md")"
 		hinweis "Absturz" < "${ARBEIT}/gemessen.txt"
 		;;
 	gegenprobe)

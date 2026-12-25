@@ -107,6 +107,8 @@ spielt das veröffentlichte Paket wie auf einer Box ein: erfundene Familie, stum
 - **Installieren und Radio:** Der Ton wird am Ausgang gemessen (440 Hz), Pause und Stopp sind still.
 - **Update über die Eltern-App,** danach Neustart: Alle Daten sind gleich. Kaputtes Update: Die vorige Version kommt zurück.
 - **Absturz mitten im Spielen:** systemd startet neu, der alte Abspieler ist beendet, die Daten sind da.
+- **Eigene Diagnose der Box:** Sie muss die beiden Abstürze und das kaputte Update melden und darf sonst nichts Ernstes
+  enthalten. Verschickt wird nichts. `UI_HAENGT` fehlt: Ohne Display überwacht die Box ihre Oberfläche nicht.
 - **Gegenproben:** Ein kaputtes Paket und ein Dienst ohne `Restart=` müssen auffallen.
 
 Ungeprüft bleiben dort Soloist (kein Spotify-Schlüssel, auch nicht als Geheimnis), Display, WLAN und Bluetooth.
