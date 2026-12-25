@@ -69,9 +69,17 @@ struct Gemerkt {
     /// Zusammenstellungen sind gekennzeichnet (fehlt in Listen älterer Versionen)
     #[serde(default)]
     arten: bool,
-    /// Wann zuletzt nachgesehen (nur im Speicher)
-    #[serde(skip)]
+    /// Wann zuletzt nachgesehen (fehlt in Listen älterer Versionen: dann ist es fällig). Steht auf der Karte: Eine Box,
+    /// die nie sechs Stunden am Stück an ist, sähe sonst bei manchen Künstlern nie nach neuen Folgen.
+    #[serde(default)]
     gesehen: u64,
+}
+
+impl Gemerkt {
+    /// Vor weniger als `frist` Sekunden nachgesehen? Liegt das in der Zukunft, ging die Uhr falsch: lieber nachsehen
+    fn frisch(&self, jetzt: u64, frist: u64) -> bool {
+        self.gesehen <= jetzt && jetzt - self.gesehen < frist
+    }
 }
 
 static SPEICHER: Mutex<Option<HashMap<PathBuf, Gemerkt>>> = Mutex::new(None);
@@ -92,9 +100,7 @@ fn lesen(datei: &Path) -> Option<Gemerkt> {
     if let Some(g) = map.get(datei) {
         return Some(g.clone());
     }
-    let mut g: Gemerkt = serde_json::from_slice(&std::fs::read(datei).ok()?).ok()?;
-    // (nach einem Neustart sieht die Box bei jedem Künstler zu einer anderen Zeit nach)
-    g.gesehen = now_secs().saturating_sub(fnv1a(&datei.to_string_lossy()) % NACHSEHEN);
+    let g: Gemerkt = serde_json::from_slice(&std::fs::read(datei).ok()?).ok()?;
     map.insert(datei.to_path_buf(), g.clone());
     Some(g)
 }
@@ -225,7 +231,7 @@ async fn besorgen(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, woher: 
     let datei = datei(cache_dir, woher);
     let nachsehen = if matches!(woher, Woher::Suche(_)) { TAG } else { NACHSEHEN };
     let alt = lesen(&datei).filter(|g| g.arten || !arten);
-    if let Some(g) = alt.as_ref().filter(|g| now_secs().saturating_sub(g.gesehen) < nachsehen) {
+    if let Some(g) = alt.as_ref().filter(|g| g.frisch(now_secs(), nachsehen)) {
         return Ok(g.clone());
     }
     match holen(http, keys, &datei, woher, alt.as_ref(), pause).await {
@@ -252,11 +258,11 @@ async fn holen(http: &reqwest::Client, keys: &Keys, datei: &Path, woher: &Woher,
         let bekannt: HashSet<&str> = g.alben.iter().map(|a| a.id.as_str()).collect();
         let mut neu: Vec<Album> = erste.alben.iter().filter(|a| !bekannt.contains(a.id.as_str())).cloned().collect();
         if erste.gesamt == Some(g.gesamt + neu.len()) {
-            let dazu = !neu.is_empty();
             neu.extend(g.alben.iter().cloned());
             let gesamt = g.gesamt + neu.len() - g.alben.len();
             let g = Gemerkt { alben: neu, gesamt, alles: g.alles, name: g.name.clone(), arten: g.arten, gesehen: jetzt };
-            merken(datei, g.clone(), dazu);
+            // (auch ohne neue Alben auf die Karte: dass nachgesehen wurde, gilt über das Ausschalten hinaus)
+            merken(datei, g.clone(), true);
             return Ok(g);
         }
     }
@@ -334,6 +340,38 @@ mod tests {
         });
         assert_eq!(alben(&http, &keys, &dir, &k1).await.unwrap().len(), 14);
         assert!(lesen(&datei(&dir, &k1)).unwrap().alles > vorher);
+
+        // Aus und wieder an: Wann nachgesehen wurde, weiß die Box noch
+        let aus_und_an = || SPEICHER.lock().unwrap().get_or_insert_default().retain(|d, _| !d.starts_with(&dir));
+        let d1 = datei(&dir, &k1);
+        let vor = |sekunden: u64| now_secs() - sekunden;
+        let gestern = vor(TAG);
+        stelle(&|g| g.gesehen = gestern);
+        aus_und_an();
+        assert_eq!(lesen(&d1).unwrap().gesehen, gestern);
+        // … und sieht nach; auch ohne neue Folge merkt sie sich das auf der Karte
+        alben(&http, &keys, &dir, &k1).await.unwrap();
+        aus_und_an();
+        assert!(lesen(&d1).unwrap().gesehen > vor(60));
+        // frisch: keine Anfrage, der Zeitpunkt bleibt
+        let eben = vor(1000);
+        stelle(&|g| g.gesehen = eben);
+        aus_und_an();
+        alben(&http, &keys, &dir, &k1).await.unwrap();
+        assert_eq!(lesen(&d1).unwrap().gesehen, eben);
+        // Liste einer älteren Version ohne Zeitpunkt: gilt weiter und ist fällig
+        let mut alt: Value = serde_json::from_slice(&std::fs::read(&d1).unwrap()).unwrap();
+        alt.as_object_mut().unwrap().remove("gesehen").unwrap();
+        std::fs::write(&d1, alt.to_string()).unwrap();
+        aus_und_an();
+        assert_eq!((lesen(&d1).unwrap().gesehen, gemerkt(&dir, &k1).unwrap().len()), (0, 14));
+        alben(&http, &keys, &dir, &k1).await.unwrap();
+        assert!(lesen(&d1).unwrap().gesehen > vor(60));
+        // Zeitpunkt in der Zukunft (die Uhr ging falsch): fällig, nicht „frisch“
+        stelle(&|g| g.gesehen = now_secs() + 30 * TAG);
+        aus_und_an();
+        alben(&http, &keys, &dir, &k1).await.unwrap();
+        assert!(lesen(&d1).unwrap().gesehen <= now_secs());
 
         // Fester Suchbegriff: dieselbe Liste, höchstens einmal am Tag
         let s = Woher::Suche("Erfundene Bande".into());

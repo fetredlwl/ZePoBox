@@ -252,6 +252,8 @@ struct Created {
 #[serde(default)]
 struct Lists {
     created: Vec<Created>,
+    /// Wann zuletzt nachgesehen wurde, ob es sie bei Spotify noch gibt
+    geprueft: u64,
 }
 
 /// Eine Seite Treffer im Zwischenspeicher
@@ -1308,8 +1310,7 @@ impl Suche {
         if self.data().mine.as_ref().is_some_and(|m| m.at.elapsed() < Duration::from_secs(600)) {
             return Ok(());
         }
-        let me = self.account(reqwest::Method::GET, "/me", None).await?;
-        let me = me["id"].as_str().unwrap_or_default().to_string();
+        let me = self.ich().await?;
         let mut lists = Vec::new();
         let mut all = Vec::new();
         for page in 0..10 {
@@ -1662,6 +1663,8 @@ impl Suche {
         archive.truncate(MAX_ARCHIVE);
         let mut d = self.data();
         (d.pool, d.wishes, d.archive, d.lists, d.order) = (pool, wishes, archive, lists, order);
+        // (die Playlists aus dem Backup gleich einmal prüfen)
+        d.lists.geprueft = 0;
         self.save(&d, &[File::Pool, File::Wishes, File::Lists, File::Order]);
         Ok(())
     }
@@ -1701,6 +1704,29 @@ impl Suche {
             self.gone(&id).await?;
         }
         Ok(())
+    }
+
+    /// Einmal am Tag genügt, auch über das Ausschalten hinaus. Es zählt nur, wenn es geklappt hat; liegt der Zeitpunkt
+    /// in der Zukunft, ging die Uhr falsch.
+    fn pruefen_faellig(&self) -> bool {
+        let d = self.data();
+        let (jetzt, zuletzt) = (now_secs(), d.lists.geprueft);
+        d.lists.created.iter().any(|c| !c.gone) && (zuletzt > jetzt || jetzt - zuletzt >= DAY)
+    }
+
+    async fn taeglich_pruefen(&self) {
+        if !self.pruefen_faellig() || spotify_api::blocked().is_some() {
+            return;
+        }
+        match self.prune().await {
+            Ok(()) => {
+                let mut d = self.data();
+                d.lists.geprueft = now_secs();
+                self.save(&d, &[File::Lists]);
+            }
+            // (in einer Stunde oder nach dem nächsten Einschalten noch einmal)
+            Err(e) => log::info!("Playlists des Kindes: {}", e.text()),
+        }
     }
 
     /// Bild einer Playlist neu lesen (es entsteht aus den ersten Songs)
@@ -1751,12 +1777,7 @@ impl Suche {
             if hourly.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
                 hourly = Some(Instant::now());
                 self.tidy();
-                let made = self.data().lists.created.iter().any(|c| !c.gone);
-                if made && spotify_api::blocked().is_none()
-                    && let Err(e) = self.prune().await
-                {
-                    log::info!("Playlists des Kindes: {}", e.text());
-                }
+                self.taeglich_pruefen().await;
             }
             let due: Vec<String> = self.data().covers_due.iter().filter(|(_, at)| **at <= Instant::now()).map(|(k, _)| k.clone()).collect();
             for id in due {

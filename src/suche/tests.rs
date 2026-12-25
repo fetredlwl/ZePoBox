@@ -285,6 +285,61 @@ async fn playlist_titel_und_umsortieren() {
     assert!(b.s.umsortieren("EigeneSuche", 0, 1, "").await.is_err());
 }
 
+/// Playlists des Kindes: einmal am Tag nachsehen, auch über das Ausschalten hinaus; nur was klappt, zählt
+#[tokio::test]
+async fn playlists_des_kindes_einmal_am_tag_pruefen() {
+    let b = box_with("taeglich", all_on());
+    assert!(!b.s.pruefen_faellig(), "ohne eigene Playlists gibt es nichts zu prüfen");
+    let weg = |id: &str| Created { id: id.into(), name: "Alte Lieder".into(), at: 1, gone: false };
+    b.s.data().lists.created.push(weg("WegBeiSpotify1"));
+    assert!(b.s.pruefen_faellig());
+    // Konto nicht erreichbar: Das zählt nicht, die Playlist bleibt
+    let konto = b.s.config.spotify.konto_file.clone();
+    let daten = std::fs::read(&konto).unwrap();
+    std::fs::remove_file(&konto).unwrap();
+    b.s.taeglich_pruefen().await;
+    assert!(b.s.pruefen_faellig() && !b.s.data().lists.created[0].gone);
+    // … beim nächsten Mal klappt es: Sie geht von der Box
+    std::fs::write(&konto, daten).unwrap();
+    b.s.taeglich_pruefen().await;
+    assert!(b.s.data().lists.created[0].gone);
+    b.s.data().lists.created.push(weg("WegBeiSpotify2"));
+    assert!(!b.s.pruefen_faellig(), "heute war sie schon dran");
+    // Aus und wieder an: Der Zeitpunkt steht auf der Karte
+    let neu: Lists = load(b.dir.join("suche-playlists.json"));
+    assert!(neu.geprueft > 0 && neu.geprueft == b.s.data().lists.geprueft);
+    // nach einem Tag wieder, und auch, wenn die Uhr falsch ging
+    b.s.data().lists.geprueft = now_secs() - DAY + 100;
+    assert!(!b.s.pruefen_faellig());
+    b.s.data().lists.geprueft = now_secs() - DAY;
+    assert!(b.s.pruefen_faellig());
+    b.s.data().lists.geprueft = now_secs() + 5 * DAY;
+    assert!(b.s.pruefen_faellig());
+    // aus einem Backup: gleich prüfen
+    b.s.data().lists.geprueft = now_secs();
+    let sicherung = b.s.backup();
+    b.s.restore(&sicherung).unwrap();
+    assert!(b.s.pruefen_faellig());
+}
+
+/// Wem das Konto gehört, fragt die Box einmal, nicht vor jeder Liste der Playlists
+#[tokio::test]
+async fn konto_nummer_wird_gemerkt() {
+    let b = box_with("konto-nummer", all_on());
+    let eigene = b.s.my_playlists().await.unwrap().iter().filter(|l| l.own).count();
+    assert!(eigene > 0 && b.s.data().ich.is_some());
+    // (eine andere gemerkte Nummer: Sie gilt, solange die Verbindung dieselbe ist – also wurde nicht neu gefragt)
+    b.s.data().ich.as_mut().unwrap().1 = "niemand".into();
+    b.s.data().mine = None;
+    assert_eq!(b.s.my_playlists().await.unwrap().iter().filter(|l| l.own).count(), 0);
+    // neu verbunden: Die Box fragt wieder
+    let mut konto = crate::spotify_konto::load(&b.s.config.spotify.konto_file).unwrap();
+    konto.verbunden += 1;
+    std::fs::write(&b.s.config.spotify.konto_file, serde_json::to_vec(&konto).unwrap()).unwrap();
+    b.s.data().mine = None;
+    assert_eq!(b.s.my_playlists().await.unwrap().iter().filter(|l| l.own).count(), eigene);
+}
+
 /// Eltern geben eine Single frei: Die Box zählt die Titel nach, sonst hieße das Lied am Display „Album“
 #[tokio::test]
 async fn freigegebenes_album_wird_gezaehlt() {
