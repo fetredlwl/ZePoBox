@@ -9,6 +9,7 @@
 #   sudo bash tests/testbox/testbox.sh kaltstart
 #   sudo bash tests/testbox/testbox.sh absturz
 #   sudo bash tests/testbox/testbox.sh schutz PAKET.tar.gz       (Lautstärke-Grenze, Tageslimit, Ruhezeit)
+#   sudo bash tests/testbox/testbox.sh pakete PAKET.tar.gz       (ein Update erneuert keine Programme des Systems)
 #   sudo bash tests/testbox/testbox.sh gegenprobe PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh protokoll
 #
@@ -301,6 +302,17 @@ umbenannt() { # Paket Kennung Ziel
 	tar -czf "$3" -C "${ARBEIT}/anders" .
 }
 
+# Programme des Systems
+paketstand() { drin dpkg-query -W -f='${Package} ${Version}\n' pipewire wireplumber libspa-0.2-bluetooth mpv bluez network-manager; }
+quellen() { # weg|da
+	local d="${WURZEL}/etc/apt"
+	if [ "$1" = weg ]; then
+		echo 'Acquire::http::Proxy "http://127.0.0.1:9";' > "${d}/apt.conf.d/99weg"
+	else
+		rm -f "${d}/apt.conf.d/99weg"
+	fi
+}
+
 case "${1:-}" in
 	einrichten) einrichten ;;
 	pruefen)
@@ -519,6 +531,41 @@ case "${1:-}" in
 		lauter_als_erlaubt "Gegenprobe mit Grenze 80" || schlecht "Zu laut fällt nicht auf"
 		hinweis "Schutz der Kinder" < "${ARBEIT}/schutz.txt"
 		;;
+	pakete)
+		sage "Paketquellen weg, nichts fehlt: Das Update gelingt, die Programme des Systems bleiben"
+		vor=$(paketstand)
+		echo "${vor}" | hinweis "Programme des Systems (Debian; auf der Box: Raspberry Pi OS)"
+		quellen weg
+		umbenannt "$2" abcdef2 "${ARBEIT}/anders.tar.gz"
+		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.6
+		[ "$(wort update-ergebnis)" = ok ] || { update_protokoll | hinweis "Protokoll des Updates"; schlecht "Ohne Paketquellen gelingt das Update nicht: $(wort update-ergebnis)"; }
+		[ "$(paketstand)" = "${vor}" ] || schlecht "Das Update hat Programme des Systems verändert"
+
+		sage "Paketquellen da, eine neuere Fassung liegt bereit: Das Update lässt sie liegen"
+		quellen da
+		# (ein erfundenes Paket mit alter Nummer stellt „veraltet“ nach: rfkill ist klein und stört niemanden)
+		drin /bin/sh -c 'sed -i "/^Package: rfkill$/,/^$/s/^Version: .*/Version: 0.1/" /var/lib/dpkg/status'
+		umbenannt "$2" abcdef3 "${ARBEIT}/anders.tar.gz"
+		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.5
+		[ "$(wort update-ergebnis)" = ok ] || schlecht "Das Update ist nicht gelungen: $(wort update-ergebnis)"
+		[ "$(drin dpkg-query -W -f='${Version}' rfkill)" = 0.1 ] || schlecht "Das Update hat ein vorhandenes Paket erneuert"
+
+		sage "Es fehlt etwas, und die Quellen sind weg: Die alte Version läuft weiter"
+		drin dpkg --remove --force-depends rfkill > /dev/null
+		quellen weg
+		umbenannt "$2" abcdef4 "${ARBEIT}/anders.tar.gz"
+		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.4
+		[ "$(wort update-ergebnis)" = einspielen ] || schlecht "Fehlendes Paket: Ergebnis „$(wort update-ergebnis)“ statt „einspielen“"
+		[ "$(wort VERSION)" = abcdef3 ] || schlecht "Fehlendes Paket: Es läuft $(wort VERSION) statt der vorigen Version"
+		update_protokoll | grep -q 'Diese Pakete ließen sich nicht holen: rfkill' || schlecht "Das Protokoll nennt das fehlende Paket nicht"
+		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Danach antwortet die Eltern-App nicht"
+
+		sage "Quellen wieder da: Das Fehlende kommt, das Update gelingt"
+		quellen da
+		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.4
+		[ "$(wort update-ergebnis)" = ok ] || schlecht "Mit Paketquellen gelingt das Update nicht: $(wort update-ergebnis)"
+		drin dpkg-query -W -f='${Version}' rfkill | grep -q . || schlecht "Das fehlende Paket ist nicht gekommen"
+		;;
 	gegenprobe)
 		# Ein Programm, das gleich wieder endet: Die Prüfung muss es merken
 		kaputt "$2"
@@ -537,5 +584,5 @@ case "${1:-}" in
 		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
 		drin systemctl --failed --no-pager || true
 		;;
-	*) sed -n '2,14p' "$0"; exit 2 ;;
+	*) sed -n '2,15p' "$0"; exit 2 ;;
 esac
