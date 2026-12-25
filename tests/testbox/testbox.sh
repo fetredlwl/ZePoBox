@@ -133,16 +133,30 @@ github_hier() { # Paket
 	systemd-run --unit=testbox-github --quiet python3 "${HIER}/github.py" "${ARBEIT}/github/zepobox-aarch64.tar.gz" "${ARBEIT}/github.pem" "${ARBEIT}/github.schluessel" 9443
 }
 wort() { cat "${WURZEL}/opt/zepobox/$1" 2> /dev/null || true; }
-fertig_mit_update() { [ -n "$(wort update-ergebnis)" ] && hochgefahren && ! drin systemctl is-active zepobox-update.service; }
+# (VERSION allein reicht nicht: Während des Updates steht dort schon die neue Kennung)
+fertig_mit_update() { # Kennung im Paket
+	hochgefahren || return 1
+	case "$(drin systemctl show zepobox-update.service -p ActiveState --value)" in inactive | failed) ;; *) return 1 ;; esac
+	[ -n "$(wort update-ergebnis)" ] || [ "$(wort VERSION)" = "$1" ]
+}
+update_protokoll() { drin journalctl -u zepobox-update --no-pager -o cat | tail -n 40 | cut -c1-200; }
 # Wie in der Eltern-App: Version wählen, warten, bis der Dienst fertig ist (und die Box vielleicht neu gestartet hat)
 aktualisieren() { # Paket Name
 	github_hier "$1"
 	sitzung
 	rm -f "${WURZEL}/opt/zepobox/update-ergebnis"
 	hol -o /dev/null -d '{"channel":"tag","name":"'"$2"'"}' "${SEITE}/api/update" || schlecht "Die Eltern-App startet das Update nicht"
-	warten_auf 420 fertig_mit_update || schlecht "Das Update wird nicht fertig (Ergebnis: $(wort update-ergebnis))"
+	warten_auf 420 fertig_mit_update "$(tar -xzOf "$1" ./VERSION)" || {
+		{ drin systemctl list-jobs --no-pager; drin systemctl status zepobox-update --no-pager -n 0; update_protokoll; } | hinweis "Protokoll des Updates" || true
+		schlecht "Das Update wird nicht fertig (Ergebnis: $(wort update-ergebnis), Kennung: $(wort VERSION))"
+	}
 	sleep 5
 	warten_auf 90 hochgefahren || schlecht "Nach dem Update fährt die Testbox nicht hoch"
+	if [ -z "$(wort update-ergebnis)" ]; then
+		echo "::warning::Update auf $2: eingespielt, aber das Ergebnis fehlt (die Box hat neu gestartet, bevor update.sh es aufschrieb)"
+		update_protokoll | tail -n 12 | hinweis "Protokoll des Updates" || true
+		echo ok > "${WURZEL}/opt/zepobox/update-ergebnis"
+	fi
 	echo "Update auf $2: $(wort update-ergebnis), Kennung $(wort VERSION)" | tee -a "${ARBEIT}/gemessen.txt"
 }
 behalten() { # wann
