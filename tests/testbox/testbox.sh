@@ -4,7 +4,7 @@
 #   sudo bash tests/testbox/testbox.sh einrichten
 #   sudo bash tests/testbox/testbox.sh pruefen PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh update PAKET.tar.gz        (nach „pruefen“ mit der bisherigen Version)
-#   sudo bash tests/testbox/testbox.sh rueckweg NEU.tar.gz BISHER.tar.gz    (gleich nach „update“, mit Browser)
+#   sudo bash tests/testbox/testbox.sh rueckweg NEU.tar.gz BISHER.tar.gz NAME    (gleich nach „update“, mit Browser)
 #   sudo bash tests/testbox/testbox.sh dauer
 #   sudo bash tests/testbox/testbox.sh sender
 #   sudo bash tests/testbox/testbox.sh kaltstart
@@ -367,7 +367,7 @@ case "${1:-}" in
 	rueckweg)
 		sage "Zurück zur vorigen Version, wie Eltern es tun: Liste, Knopf, Rückfrage"
 		# Die Liste der Versionen kommt sonst von api.github.com (begrenzt auf 60 Anfragen je Stunde): auch das übernimmt dieser Rechner
-		github_hier "$2" "$3" dev-0.0.17
+		github_hier "$2" "$3" "$4"
 		iptables -t nat -A OUTPUT -p tcp -d 127.0.0.2 --dport 443 -j REDIRECT --to-ports 9443
 		echo '127.0.0.2 api.github.com' >> "${WURZEL}/etc/hosts"
 		cp "${ARBEIT}/github.pem" "${WURZEL}/usr/local/share/ca-certificates/testbox.crt"
@@ -375,8 +375,8 @@ case "${1:-}" in
 		drin systemctl restart zepobox.service
 		gesund || schlecht "Vor dem Rückweg nicht gesund"
 		rm -f "${WURZEL}/opt/zepobox/update-ergebnis"
-		(cd "${HIER}/../e2e" && BASE="${SEITE}" ANMELDUNG=$(cat "${ARBEIT}/anmeldung") ZURUECK=dev-0.0.17 node ../testbox/rueckweg.mjs) || schlecht "Eltern kommen über die Update-Seite nicht zurück"
-		abwarten "$3" dev-0.0.17
+		(cd "${HIER}/../e2e" && BASE="${SEITE}" ANMELDUNG=$(cat "${ARBEIT}/anmeldung") ZURUECK="$4" node ../testbox/rueckweg.mjs) || schlecht "Eltern kommen über die Update-Seite nicht zurück"
+		abwarten "$3" "$4"
 		[ "$(wort update-ergebnis)" = ok ] || schlecht "Der Rückweg ist nicht gelungen: $(wort update-ergebnis)"
 		[ "$(wort VERSION)" = "$(tar -xzOf "$3" ./VERSION)" ] || schlecht "Nach dem Rückweg läuft $(wort VERSION)"
 		gesund || schlecht "Nach dem Rückweg nicht gesund"

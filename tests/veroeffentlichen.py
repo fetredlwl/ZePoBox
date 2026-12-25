@@ -8,7 +8,8 @@ import sys
 import yaml
 
 with open(".github/workflows/build.yml", encoding="utf-8") as f:
-    jobs = yaml.safe_load(f)["jobs"]
+    bau = yaml.safe_load(f)
+jobs = bau["jobs"]
 
 
 def wartet_auf(name, ziel):
@@ -19,7 +20,8 @@ def wartet_auf(name, ziel):
 
 fehler = []
 for name, job in jobs.items():
-    rechte = job.get("permissions", {})
+    # (ohne eigene Angabe gelten die Rechte vom Anfang der Datei, ohne beide die Vorgabe von GitHub: vielleicht alle)
+    rechte = job.get("permissions", bau.get("permissions", "write-all"))
     schreibt = rechte == "write-all" or (isinstance(rechte, dict) and "write" in rechte.values())
     if schreibt and not wartet_auf(name, "testbox"):
         fehler.append(f"{name} schreibt, ohne auf die Testbox zu warten")

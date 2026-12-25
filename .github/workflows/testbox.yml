@@ -15,16 +15,12 @@ on:
         type: string
         default: ''
       laeufe:
-        description: 'So viele unabhängige Durchgänge, als Liste'
+        description: 'Unabhängige Durchgänge, je mit der Version, von der aus sie aktualisieren (leer: die auf den Boxen läuft)'
         type: string
-        default: '[1]'
+        default: '[{"nr": 1, "von": ""}]'
 
 permissions:
   contents: read
-
-env:
-  # Von dieser Version aus wird aktualisiert (die auf den Boxen läuft)
-  BISHER: dev-0.0.17
 
 jobs:
   testbox:
@@ -33,14 +29,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lauf: ${{ fromJSON(inputs.laeufe || '[1, 2, 3, 4, 5]') }}
-    timeout-minutes: 30
+        lauf: ${{ fromJSON(inputs.laeufe || '[{"nr":1,"von":"dev-0.0.16"}, {"nr":2,"von":"dev-0.0.16"}, {"nr":3,"von":"dev-0.0.17"}, {"nr":4,"von":"dev-0.0.17"}, {"nr":5,"von":""}]') }}
+    env:
+      VON: ${{ matrix.lauf.von }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Bisheriges Paket
         run: |
+          BISHER=${VON:-$(cat tests/testbox/version-der-boxen.txt)}
+          echo "BISHER=${BISHER}" | tee -a "$GITHUB_ENV"
           curl -fL --retry 3 -o zepobox-aarch64.tar.gz "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BISHER}/zepobox-aarch64.tar.gz"
           mv zepobox-aarch64.tar.gz bisher.tar.gz
       - name: Neues Paket (frisch gebaut)
