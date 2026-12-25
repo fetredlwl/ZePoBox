@@ -326,18 +326,19 @@ async fn playlists_des_kindes_einmal_am_tag_pruefen() {
 #[tokio::test]
 async fn konto_nummer_wird_gemerkt() {
     let b = box_with("konto-nummer", all_on());
-    let eigene = b.s.my_playlists().await.unwrap().iter().filter(|l| l.own).count();
-    assert!(eigene > 0 && b.s.data().ich.is_some());
+    // (nur diese eine ansehen: Andere Tests legen im selben erfundenen Konto nebenher Playlists an)
+    let eigen = async || b.s.my_playlists().await.unwrap().iter().find(|l| l.id == "Autofahrt").unwrap().own;
+    assert!(eigen().await && b.s.data().ich.is_some());
     // (eine andere gemerkte Nummer: Sie gilt, solange die Verbindung dieselbe ist – also wurde nicht neu gefragt)
     b.s.data().ich.as_mut().unwrap().1 = "niemand".into();
     b.s.data().mine = None;
-    assert_eq!(b.s.my_playlists().await.unwrap().iter().filter(|l| l.own).count(), 0);
+    assert!(!eigen().await);
     // neu verbunden: Die Box fragt wieder
     let mut konto = crate::spotify_konto::load(&b.s.config.spotify.konto_file).unwrap();
     konto.verbunden += 1;
     std::fs::write(&b.s.config.spotify.konto_file, serde_json::to_vec(&konto).unwrap()).unwrap();
     b.s.data().mine = None;
-    assert_eq!(b.s.my_playlists().await.unwrap().iter().filter(|l| l.own).count(), eigene);
+    assert!(eigen().await);
 }
 
 /// Eltern geben eine Single frei: Die Box zählt die Titel nach, sonst hieße das Lied am Display „Album“
