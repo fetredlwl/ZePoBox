@@ -883,6 +883,108 @@ try {
     await api('/api/playtime', { method: 'PUT', body: { limit: { enabled: false } } })
     return [schlecht.length === 0, schlecht.join(' / ')]
   })
+
+  // Die Spotify-Seite, wie sie vor bzw. nach dem Einrichten der Suche aussieht (erfunden)
+  const spotifySeite = (search) => page.route('**/api/spotify', (r) => r.fulfill({ json: { state: 'ready', detail: '', hasKey: true, search, deviceName: 'Wolkenschloss', konto: null, redirect: 'https://zepobox.local/spotify-callback', redirectChanged: false, sync: { enabled: true, prefix: 'Wolkenschloss', earlier: '', interval: 1440, abos: [], hidden: 0, items: 0 }, status: {}, conflicts: [], blocked_until: 0 } }))
+  const ID = '0123456789abcdef0123456789abcdef'
+  const GEHEIM = 'fedcba9876543210fedcba9876543210'
+
+  await fall('U-09 Spotify-Suche: ein Schritt je Ansicht, der Schritt übersteht das Neuladen, nie das Client Secret', async () => {
+    await spotifySeite(false)
+    const antworten = ['Die Client ID sieht nicht richtig aus. Bitte sie ganz kopieren (32 Zeichen).', 'Client ID oder Client Secret stimmt nicht. Bitte beide noch einmal kopieren.', null]
+    const rufe = []
+    await page.route('**/api/spotify/search', (r) => {
+      const fehlt = antworten[rufe.length]
+      rufe.push(r.request().postDataJSON())
+      return fehlt ? r.fulfill({ status: 400, json: { error: fehlt } }) : r.fulfill({ json: { ok: true } })
+    })
+    await page.evaluate(() => sessionStorage.removeItem('spSchritt'))
+    await geh('spotify', 1200)
+    const stand = () => page.locator('#sp-stand').innerText()
+    const gesehen = []
+    for (let i = 1; i <= 5; i++) {
+      gesehen.push(`${await stand()}:${await page.locator('#sp-setup .skizze').count()}:${await page.locator('#sp-back').count()}`)
+      if (i < 5) await page.click('#sp-next')
+    }
+    await page.click('#sp-back')
+    await page.click('#sp-back')
+    const kopieren = await page.locator('#sp-setup [data-copy]').evaluateAll((e) => e.map((x) => x.dataset.copy))
+    await page.reload()
+    await page.waitForSelector('#sp-stand', { timeout: 8000 })
+    const nachNeuladen = await stand()
+    await page.click('#sp-next')
+    await page.click('#sp-next')
+    // leer: ein Hinweis am Feld, keine Anfrage (sie würde die Suche ausschalten)
+    await page.click('#sp-save')
+    const leer = [await text('#sp-id-msg'), await text('#sp-secret-msg'), rufe.length]
+    await page.fill('#sp-id', ID)
+    await page.fill('#sp-secret', GEHEIM)
+    // zurück und wieder vor: die Eingaben bleiben
+    await page.click('#sp-back')
+    await page.click('#sp-next')
+    await page.click('#sp-save')
+    await warte(400)
+    const falsch1 = [await text('#sp-id-msg'), await text('#sp-secret-msg')]
+    await page.click('#sp-save')
+    await warte(400)
+    const falsch2 = [await text('#sp-id-msg'), await text('#sp-secret-msg'), await page.inputValue('#sp-id'), await page.inputValue('#sp-secret')]
+    const gemerkt = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]))
+    await page.click('#sp-save')
+    await warte(600)
+    const danach = await page.evaluate(() => sessionStorage.getItem('spSchritt'))
+    await page.unroute('**/api/spotify/search')
+    await page.unroute('**/api/spotify')
+    const gut =
+      gesehen.join('|') === 'Schritt 1 von 5:1:0|Schritt 2 von 5:1:1|Schritt 3 von 5:1:1|Schritt 4 von 5:1:1|Schritt 5 von 5:1:1' &&
+      kopieren.join('|') === 'ZePoBox Suche|Suche für meine ZePoBox|https://zepobox.local/spotify-callback' &&
+      nachNeuladen === 'Schritt 3 von 5' && leer.join('|') === 'Bitte die Client ID einfügen.|Bitte das Client Secret einfügen.|0' &&
+      falsch1[0].startsWith('Die Client ID sieht') && falsch1[1] === '' && falsch2[0] === '' && falsch2[1].startsWith('Client ID oder Client Secret') && falsch2[2] === ID && falsch2[3] === GEHEIM &&
+      !gemerkt.includes(GEHEIM) && !gemerkt.includes(ID) && rufe.length === 3 && rufe[2].clientId === ID && rufe[2].clientSecret === GEHEIM && danach !== '5'
+    return [gut, JSON.stringify({ gesehen, kopieren, nachNeuladen, leer, falsch1, falsch2, rufe: rufe.length, danach })]
+  })
+
+  await fall('U-09 Schon eingerichtet: „Neue Zugangsdaten“ öffnet dieselben Schritte, „Ich habe die Codes schon“ springt zu den Feldern', async () => {
+    await page.evaluate(() => sessionStorage.removeItem('spSchritt'))
+    await spotifySeite(true)
+    await geh('start', 300)
+    await geh('spotify', 1200)
+    const vorher = [(await text()).includes('Die Suche ist eingerichtet'), await page.locator('#sp-stand').count()]
+    await page.click('#sp-new')
+    const eins = await text('#sp-stand')
+    await page.click('#sp-have')
+    const felder = await page.locator('#sp-id, #sp-secret').count()
+    await page.unroute('**/api/spotify')
+    return [vorher[0] && vorher[1] === 0 && eins === 'Schritt 1 von 5' && felder === 2, JSON.stringify({ vorher, eins, felder })]
+  })
+
+  await fall('U-09 Jeder Schritt passt bei 320, 390, 430 und 1280 Punkten', async () => {
+    await spotifySeite(false)
+    const schlecht = []
+    for (const width of [320, 390, 430, 1280]) {
+      await page.setViewportSize({ width, height: 844 })
+      await page.evaluate(() => sessionStorage.removeItem('spSchritt'))
+      await geh('start', 300)
+      await geh('spotify', 1000)
+      for (let i = 1; i <= 5; i++) {
+        const m = await page.evaluate(() => {
+          const raus = [...document.querySelectorAll('#sp-setup button, #sp-setup a, #sp-setup input')].filter((e) => e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > innerWidth + 1).map((e) => e.id || e.textContent.trim().slice(0, 25))
+          // (jedes Wort der Skizze liegt in ihr)
+          const wort = [...document.querySelectorAll('#sp-setup .skizze text')].filter((e) => {
+            const [a, b] = [e.getBoundingClientRect(), e.closest('svg').getBoundingClientRect()]
+            return a.left < b.left || a.right > b.right || a.bottom > b.bottom
+          }).map((e) => e.textContent)
+          return { aus: document.scrollingElement.scrollWidth - innerWidth, raus: raus.concat(wort) }
+        })
+        if (m.aus > 0 || m.raus.length) schlecht.push(`Schritt ${i}@${width}: ${m.aus} ${m.raus.join(',')}`)
+        if (process.env.BILDER && width !== 430) await page.locator('#sp-setup').screenshot({ path: `${process.env.BILDER}/sp${i}-${width}.png` })
+        if (i < 5) await page.click('#sp-next')
+      }
+    }
+    await page.evaluate(() => sessionStorage.removeItem('spSchritt'))
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.unroute('**/api/spotify')
+    return [schlecht.length === 0, schlecht.join(' / ')]
+  })
 } catch (e) {
   fehler.push(`Abbruch: ${e.message}`)
 } finally {

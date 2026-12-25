@@ -83,7 +83,7 @@ export const KAPITEL = [
     h('Damit die Box Spotify spielt') +
       p('Nötig ist <b>Spotify Premium</b>. Unter Einstellungen › Spotify (auch in der Bibliothek) führt die Box durch die Einrichtung: Schlüssel eintragen, dann in der Spotify-App das Gerät mit dem Namen der Box wählen und kurz etwas abspielen.') +
       h('Suchen') +
-      p('Für die Suche braucht die Box eine eigene, kostenlose „App“ bei Spotify (Client ID und Client Secret). Die Seite zeigt jeden Schritt.') +
+      p('Für die Suche braucht die Box eine eigene, kostenlose „App“ bei Spotify (Client ID und Client Secret). Die Seite führt dich in fünf Schritten hin, mit einer Skizze zu jedem.') +
       h('Automatisch von Spotify holen') +
       p('Playlists in deinem Spotify-Konto, deren Name mit dem Namen der Box beginnt (z. B. „ZePoBox Hörspiele“), landen von selbst auf der Box, jedes Album als eigener Eintrag. Steht „Hörspiel“ im Namen, kommen sie zu den Hörspielen. Die Box sieht einmal am Tag nach; „Jetzt holen“ holt Neues sofort.') +
       p('Fragt die Box zu oft, macht Spotify eine Pause und nennt selbst, wie lange. Die Seite zeigt dann Tag und Uhrzeit. Was auf der Box ist, spielt weiter.') +

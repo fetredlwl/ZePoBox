@@ -1645,32 +1645,119 @@ const spApp = (redirect) => [
   ['Redirect URIs (Rücksprung-Adresse)', redirect],
 ]
 
+// Selbst gezeichnete Skizzen: wo man auf der Spotify-Seite tippt (die englischen Wörter stehen dort genau so)
+const skText = (x, y, t, k = '') => `<text x="${x}" y="${y}" class="${k}">${esc(t)}</text>`
+const skFeld = (x, y, w, h = 20) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="5" class="feld"/>`
+const skHier = (x, y, w, t) =>
+  `<rect x="${x}" y="${y}" width="${w}" height="28" rx="14" class="hier"/><text x="${x + w / 2}" y="${y + 19}" text-anchor="middle" class="auf">${esc(t)}</text><circle cx="${x + w - 4}" cy="${y + 25}" r="11" class="finger"/><circle cx="${x + w - 4}" cy="${y + 25}" r="5" class="punkt"/>`
+const skHaken = (x, y) => `<rect x="${x}" y="${y}" width="18" height="18" rx="4" class="hier"/><path d="M${x + 4} ${y + 9}l4 4 7-8" class="haken"/>`
+const skizze = (label, inhalt) =>
+  `<svg class="skizze" viewBox="0 0 320 190" role="img" aria-label="${esc(label)}"><rect x="1" y="1" width="318" height="188" rx="14" class="fenster"/><path d="M1 24H319" class="linie"/><circle cx="16" cy="13" r="3.5" class="feld"/><circle cx="28" cy="13" r="3.5" class="feld"/><circle cx="40" cy="13" r="3.5" class="feld"/>${inhalt}</svg>`
+
+const SP_SCHRITTE = [
+  {
+    titel: 'Was du brauchst',
+    bild: () =>
+      `<svg class="skizze" viewBox="0 0 320 130" role="img" aria-label="Skizze: Die Box bekommt zwei Codes von der Spotify-Seite"><rect x="16" y="26" width="96" height="78" rx="14" class="fenster"/><circle cx="64" cy="65" r="22" class="hier"/><path d="M58 54v22l18-11z" class="voll"/><path d="M204 65H132m12-10-12 10 12 10" class="pfeil"/><rect x="208" y="14" width="96" height="102" rx="12" class="fenster"/>${skText(256, 40, 'Client ID', 'mitte')}${skFeld(220, 47, 72, 14)}${skText(256, 80, 'Client Secret', 'mitte klein')}${skFeld(220, 87, 72, 14)}</svg>`,
+    text: () =>
+      '<p class="help">Das <b>Spotify-Konto der Box</b> und einige Minuten Zeit. Du legst bei Spotify einmal eine kostenlose „App“ an und kopierst zwei Codes hierher: Client ID und Client Secret.</p>',
+    weiter: 'Los geht’s',
+  },
+  {
+    titel: 'Bei Spotify anmelden',
+    bild: () => skizze('Skizze: auf der Spotify-Seite anmelden', `${skFeld(60, 48, 200, 26)}${skFeld(60, 84, 200, 26)}${skText(72, 102, '••••••••')}${skHier(100, 130, 120, 'Log in')}`),
+    text: () =>
+      `<p class="help">Die Spotify-Seite öffnen und mit dem <b>Spotify-Konto der Box</b> anmelden, wie beim Schlüssel für den Player. Es öffnet sich ein neuer Tab. Danach hierher zurückkommen und „Weiter“ tippen.</p>
+      <div class="btns"><a class="btn" id="sp-open" href="${SP_CREATE}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a></div>`,
+  },
+  {
+    titel: 'Drei Felder ausfüllen',
+    bild: () =>
+      skizze('Skizze: drei Felder ausfüllen, nach der Adresse auf „Add“ tippen', `${skText(20, 44, 'App name')}${skFeld(20, 50, 280)}${skText(20, 90, 'App description')}${skFeld(20, 96, 280)}${skText(20, 138, 'Redirect URIs')}${skFeld(20, 145, 190, 28)}${skHier(222, 145, 72, 'Add')}`),
+    text: (redirect) =>
+      `<p class="help">Im Formular „Create app“ diese drei Felder ausfüllen. Antippen kopiert den Text:</p>
+      <div class="sp-copy">${spApp(redirect).map(([label, text]) => `<div><small>${esc(label)}</small><button type="button" class="btn" data-copy="${esc(text)}">${icon('copy', 16)}<span class="mono">${esc(text)}</span></button></div>`).join('')}</div>
+      <p class="help">Nach der Adresse bei „Redirect URIs“ auf <b>„Add“</b> tippen. Über sie kommst du später zur Box zurück, wenn die Box Playlists automatisch von Spotify holen soll.</p>`,
+  },
+  {
+    titel: '„Web API“ ankreuzen und speichern',
+    bild: () =>
+      skizze('Skizze: „Web API“ ankreuzen, den Bedingungen zustimmen, „Save“ tippen', `${skHaken(20, 46)}${skText(48, 60, 'Web API', 'fett')}<rect x="20" y="76" width="18" height="18" rx="4" class="feld"/><path d="M48 85H170" class="grau"/>${skHaken(20, 106)}<path d="M48 111H290M48 121H220" class="grau"/>${skHier(20, 146, 90, 'Save')}`),
+    text: () =>
+      '<p class="help">Bei der Frage nach der Schnittstelle („Which API/SDKs…“) <b>„Web API“</b> ankreuzen. Darunter den Bedingungen zustimmen und <b>„Save“</b> tippen.</p>',
+  },
+  {
+    titel: 'Zwei Codes einfügen',
+    bild: () =>
+      skizze('Skizze: Client ID kopieren, dann „View client secret“ antippen', `${skText(20, 48, 'Client ID')}${skFeld(20, 55, 220, 24)}${skText(30, 71, '0a1b2c3d…')}<rect x="252" y="55" width="24" height="24" rx="6" class="hier"/><path d="M259 62h7v7h-7zM263 66h7v7h-7z" class="haken"/>${skText(20, 108, 'Client Secret')}${skHier(20, 118, 176, 'View client secret')}`),
+    text: () =>
+      `<p class="help">Auf der Seite der neuen App steht die <b>Client ID</b>: kopieren und hier einfügen. Dann „View client secret“ antippen und das <b>Client Secret</b> genauso.</p>
+      <div class="field"><label for="sp-id">Client ID (Kennung der App)</label><input class="input mono" id="sp-id" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="32 Zeichen" aria-describedby="sp-id-msg"><small class="feld-fehler" id="sp-id-msg" role="alert"></small></div>
+      <div class="field"><label for="sp-secret">Client Secret</label><input class="input mono" id="sp-secret" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="32 Zeichen" aria-describedby="sp-secret-msg"><small class="feld-fehler" id="sp-secret-msg" role="alert"></small></div>`,
+  },
+]
+
+// Ein Schritt je Ansicht. Der Schritt übersteht den Wechsel zur Spotify-Seite, auch wenn das Handy diese Seite dabei neu
+// lädt; die beiden Codes merkt sich nur die offene Seite, nie der Browser.
 function spotifySearchSetup(el, redirect, done) {
-  el.innerHTML = `<ol class="help steps">
-      <li>„Spotify-Seite öffnen“ antippen und mit dem <b>Spotify-Konto der Box</b> anmelden – wie beim Schlüssel für den Player.
-        <div class="btns"><a class="btn" href="${SP_CREATE}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a></div></li>
-      <li>Im Formular „Create app“ diese drei Felder ausfüllen. Antippen kopiert den Text:
-        <div class="sp-copy">${spApp(redirect).map(([label, text]) => `<div><small>${esc(label)}</small><button class="btn" data-copy="${esc(text)}">${icon('copy', 16)}<span class="mono">${esc(text)}</span></button></div>`).join('')}</div>
-        Nach der Adresse bei „Redirect URIs“ auf „Add“ tippen. Über sie kommst du später zur Box zurück, wenn du das Spotify-Konto verbindest, damit die Box Playlists automatisch von Spotify holt.</li>
-      <li>Fragt Spotify nach der Schnittstelle („Which API/SDKs…“): <b>Web API</b> ankreuzen. Den Bedingungen zustimmen und „Save“ tippen.</li>
-      <li>Auf der Seite der neuen App steht die <b>Client ID</b> (die Kennung deiner App): kopieren und unten einfügen. Dann „View client secret“ antippen und das <b>Client Secret</b> genauso.</li>
-    </ol>
-    <div class="field"><label for="sp-id">Client ID (Kennung der App)</label><input class="input mono" id="sp-id" autocomplete="off" spellcheck="false" placeholder="32 Zeichen"></div>
-    <div class="field"><label for="sp-secret">Client Secret</label><input class="input mono" id="sp-secret" autocomplete="off" spellcheck="false" placeholder="32 Zeichen"></div>
-    <div class="btns"><button class="btn primary" id="sp-save">Prüfen und speichern</button></div>`
-  for (const b of $$('[data-copy]', el)) b.onclick = () => copyText(b.dataset.copy, b)
-  $('#sp-save', el).onclick = async () => {
-    const btn = $('#sp-save', el)
-    if (btn.disabled) return
-    btn.disabled = true
-    btn.textContent = 'Prüfe bei Spotify …'
-    const r = await api('/api/spotify/search', { method: 'POST', body: { clientId: $('#sp-id', el).value, clientSecret: $('#sp-secret', el).value } })
-    btn.disabled = false
-    btn.textContent = 'Prüfen und speichern'
-    if (!r.ok) return toast(errText(r), 'info')
-    toast('Die Spotify-Suche ist eingerichtet')
-    done()
+  const letzter = SP_SCHRITTE.length
+  const codes = { id: '', secret: '' }
+  let schritt = Math.min(letzter, Math.max(1, Number(sessionStorage.getItem('spSchritt')) || 1))
+  const zeigen = (n, springen = true) => {
+    schritt = n
+    sessionStorage.setItem('spSchritt', String(n))
+    const s = SP_SCHRITTE[n - 1]
+    el.innerHTML = `<div class="sp-schritt"><p class="help tight" id="sp-stand">Schritt ${n} von ${letzter}</p><h3 tabindex="-1">${esc(s.titel)}</h3>
+      ${s.bild()}${s.text(redirect)}
+      <div class="btns">${n > 1 ? '<button type="button" class="btn" id="sp-back">Zurück</button>' : ''}${
+        n < letzter ? `<button type="button" class="btn primary" id="sp-next">${esc(s.weiter || 'Weiter')}</button>` : '<button type="button" class="btn primary" id="sp-save">Prüfen und speichern</button>'
+      }${n === 1 ? '<button type="button" class="btn" id="sp-have">Ich habe die Codes schon</button>' : ''}</div></div>`
+    for (const b of $$('[data-copy]', el)) b.onclick = () => copyText(b.dataset.copy, b)
+    for (const [id, ziel] of [['sp-back', n - 1], ['sp-next', n + 1], ['sp-have', letzter]]) if ($(`#${id}`, el)) $(`#${id}`, el).onclick = () => zeigen(ziel)
+    if (n === letzter) codesVerbinden()
+    if (!springen) return
+    $('h3', el).focus({ preventScroll: true })
+    $('.sp-schritt', el).scrollIntoView({ block: 'start' })
   }
+  const codesVerbinden = () => {
+    const felder = { id: $('#sp-id', el), secret: $('#sp-secret', el) }
+    const melden = (k, text) => {
+      $(`#sp-${k}-msg`, el).textContent = text
+      felder[k].setAttribute('aria-invalid', String(!!text))
+    }
+    for (const k of ['id', 'secret']) {
+      felder[k].value = codes[k]
+      felder[k].oninput = () => {
+        codes[k] = felder[k].value
+        melden(k, '')
+      }
+    }
+    $('#sp-save', el).onclick = async () => {
+      const btn = $('#sp-save', el)
+      if (btn.disabled) return
+      // (beide leer hieße für die Box: Suche ausschalten – dafür gibt es einen eigenen Knopf)
+      melden('id', codes.id.trim() ? '' : 'Bitte die Client ID einfügen.')
+      melden('secret', codes.secret.trim() ? '' : 'Bitte das Client Secret einfügen.')
+      const leer = ['id', 'secret'].find((k) => !codes[k].trim())
+      if (leer) return felder[leer].focus()
+      btn.disabled = true
+      btn.textContent = 'Prüfe bei Spotify …'
+      const r = await api('/api/spotify/search', { method: 'POST', body: { clientId: codes.id, clientSecret: codes.secret } })
+      if (r.ok) {
+        sessionStorage.removeItem('spSchritt')
+        toast('Die Spotify-Suche ist eingerichtet')
+        return done()
+      }
+      if (!btn.isConnected) return
+      btn.disabled = false
+      btn.textContent = 'Prüfen und speichern'
+      const text = errText(r)
+      const k = text.startsWith('Die Client ID') ? 'id' : 'secret'
+      melden(k, text)
+      felder[k].focus()
+    }
+  }
+  zeigen(schritt, false)
 }
 
 // Ganz unten auf der Spotify-Seite: was man selten braucht

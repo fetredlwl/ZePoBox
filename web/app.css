@@ -384,6 +384,28 @@ input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius
 .tile-val small { white-space: nowrap; }
 .notice { display: flex; align-items: stretch; border-radius: var(--mp-r-card); background: var(--mp-primary-soft); color: var(--mp-primary-text); }
 .notice-body { flex: 1; display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 0; background: none; color: inherit; text-align: left; }
+/* Spotify-Suche einrichten: ein Schritt je Ansicht, mit Skizze */
+.sp-schritt { display: flex; flex-direction: column; gap: 12px; scroll-margin-top: 90px; }
+.sp-schritt h3 { margin: 0; font-size: 18px; outline: none; }
+.sp-schritt .help { margin: 0; }
+.skizze { display: block; width: 100%; max-width: 420px; height: auto; font-size: 14px; fill: var(--mp-text); }
+.skizze .fenster { fill: var(--mp-chip); stroke: var(--mp-border); stroke-width: 1.5; }
+.skizze .linie, .skizze .grau { stroke: var(--mp-border); stroke-width: 1.5; fill: none; }
+.skizze .grau { stroke: var(--mp-muted); stroke-width: 4; stroke-linecap: round; opacity: .5; }
+.skizze .feld { fill: var(--mp-surface); stroke: var(--mp-border); stroke-width: 1.5; }
+.skizze .hier { fill: var(--mp-primary); }
+.skizze .auf { fill: var(--mp-on-primary); font-weight: 800; }
+.skizze .voll { fill: var(--mp-on-primary); }
+.skizze .haken { fill: none; stroke: var(--mp-on-primary); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.skizze .pfeil { fill: none; stroke: var(--mp-accent); stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+.skizze .finger { fill: none; stroke: var(--mp-accent); stroke-width: 3; }
+.skizze .punkt { fill: var(--mp-accent); }
+.skizze .fett { font-weight: 800; }
+.skizze .mitte { text-anchor: middle; }
+.skizze .klein { font-size: 13px; }
+.feld-fehler { color: var(--mp-danger); font-weight: 700; }
+.feld-fehler:empty { display: none; }
+.input[aria-invalid="true"] { border-color: var(--mp-danger); }
 /* Knöpfe untereinander, jeder mit einem Satz zu seiner Wirkung */
 .wirkung { display: flex; flex-direction: column; gap: 10px; }
 .wirkung .btn { width: 100%; }

@@ -461,7 +461,7 @@ try {
   // Spotify: ohne Zugangsdaten zeigt die Seite die Einrichtung der Suche
   await page.evaluate(() => (location.hash = '#/spotify'))
   await warte(1200)
-  pruefe((await page.locator('#sp-id').count()) === 1 || (await text()).includes('Schlüssel'), 'Spotify: Einrichtung sichtbar')
+  pruefe((await page.locator('#sp-stand').count()) === 1 || (await text()).includes('Schlüssel'), 'Spotify: Einrichtung sichtbar')
 
   // Spotify wie auf der MuPiBox: Hinzufügen › Auf Spotify suchen (die Antworten von Spotify sind erfunden)
   const inhalte = async () => {
@@ -481,9 +481,14 @@ try {
   await page.click('#add')
   pruefe((await page.locator('#sheet').innerText()).includes('Was möchtest du hinzufügen?'), 'Hinzufügen: Auswahl')
   await page.click('#sheet [data-go="spotifysuche"]')
+  await page.waitForSelector('#sp-next', { timeout: 8000 })
+  await page.click('#sp-next')
+  await page.click('#sp-next')
+  pruefe((await text()).includes('/spotify'), 'Spotify-Suche: Einrichtung nennt die Rücksprung-Adresse')
+  await page.click('#sp-next')
+  await page.click('#sp-next')
   await page.fill('#sp-id', '0123456789abcdef0123456789abcdef')
   await page.fill('#sp-secret', 'fedcba9876543210fedcba9876543210')
-  pruefe((await text()).includes('/spotify'), 'Spotify-Suche: Einrichtung nennt die Rücksprung-Adresse')
   await page.click('#sp-save')
   await page.waitForSelector('#s-q', { timeout: 8000 })
   await page.waitForSelector('#s-mine .lib-row', { timeout: 8000 })
