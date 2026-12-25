@@ -1,9 +1,10 @@
 """Erfundene Daten einer Familie für die digitale Testbox.
 
-daten.py anlegen ORDNER RADIO_PORT    in den Datenordner der Box schreiben
+daten.py anlegen ORDNER RADIO_PORT ANMELDUNG    in den Datenordner der Box schreiben
 daten.py vergleichen VORHER NACHHER   Ist alles noch da? (Neues darf dazukommen, nichts darf fehlen oder anders sein)
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -18,7 +19,7 @@ def daten(port):
             {"id": "album1", "artist": "Die Erfundenen", "title": "Erstes Album", "category": "audiobook", "cover": "", "source": {"kind": "spotify", "uri": album}},
         ]},
         "settings.json": {"diagnose_senden": False, "diagnose_gefragt": True, "volume_max": 63},
-        "auth.json": {"open": True},
+        "auth.json": {"open": False},
         "playtime.json": {"limit": {"enabled": True, "minutes": [240, 240, 240, 240, 240, 300, 300]}},
         "state.json": {"volume": 23, "resume": {
             "album1": {"track": 3, "episode": None, "position_ms": 77000, "updated": int(time.time()) - 3600},
@@ -48,7 +49,11 @@ def lesen(ordner, name):
 
 
 if sys.argv[1] == "anlegen":
-    for name, inhalt in daten(sys.argv[3]).items():
+    alles, jetzt = daten(sys.argv[3]), int(time.time())
+    with open(sys.argv[4], encoding="utf-8") as f:
+        handy = hashlib.sha256(f.read().strip().encode()).hexdigest()
+    alles["auth.json"]["sessions"] = [{"hash": handy, "created": jetzt, "last_used": jetzt, "device": "Testhandy"}]
+    for name, inhalt in alles.items():
         with open(os.path.join(sys.argv[2], name), "w", encoding="utf-8") as f:
             json.dump(inhalt, f, ensure_ascii=False)
 else:

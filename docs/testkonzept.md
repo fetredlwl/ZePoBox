@@ -99,6 +99,18 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 Minutenfeld, zwei Handys, „Zurück“, Hell/Dunkel, Link kopieren, Update-Seite, 320 px). `tests/e2e/lauf.sh` startet
 sie nacheinander, dazu `tests/e2e/usability.mjs` (Punkte aus dem Usability-Report); `NUR=befunde.mjs` nur eines.
 
+### Digitale Testbox (GitHub, Zweig `testbox`)
+
+`tests/testbox/testbox.sh` startet auf einem ARM-Rechner von GitHub ein ganzes Debian Trixie mit eigenem systemd und
+spielt das veröffentlichte Paket wie auf einer Box ein: erfundene Familie, stummer Ausgang, eigenes Testradio.
+
+- **Installieren und Radio:** Der Ton wird am Ausgang gemessen (440 Hz), Pause und Stopp sind still.
+- **Update über die Eltern-App,** danach Neustart: Alle Daten sind gleich. Kaputtes Update: Die vorige Version kommt zurück.
+- **Absturz mitten im Spielen:** systemd startet neu, der alte Abspieler ist beendet, die Daten sind da.
+- **Gegenproben:** Ein kaputtes Paket und ein Dienst ohne `Restart=` müssen auffallen.
+
+Ungeprüft bleiben dort Soloist (kein Spotify-Schlüssel, auch nicht als Geheimnis), Display, WLAN und Bluetooth.
+
 ### Ebene 7: Checkliste auf der echten Box
 
 Vor dem Weitergeben einer Version, mit dem Bericht (`zepobox-bericht.txt`) als Beleg:

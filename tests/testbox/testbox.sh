@@ -86,8 +86,9 @@ daten() {
 		  }
 		]
 	ENDE
-	# Erfundene Familie. Ohne Anmeldung bedienbar, und kein Fehlerbericht verlässt die Testbox
-	python3 "${HIER}/daten.py" anlegen "${WURZEL}/var/lib/zepobox" "${RADIO}"
+	# Erfundene Familie mit einem angemeldeten Handy, jedes Mal neu ausgedacht. Kein Fehlerbericht verlässt die Testbox
+	python3 -c 'import secrets; print(secrets.token_hex(32))' > "${ARBEIT}/anmeldung"
+	python3 "${HIER}/daten.py" anlegen "${WURZEL}/var/lib/zepobox" "${RADIO}" "${ARBEIT}/anmeldung"
 	drin chown -R zepobox:zepobox /var/lib/zepobox
 }
 
@@ -122,7 +123,14 @@ spielen() {
 	hol -d '{"action":"play","id":"testradio"}' "${SEITE}/api/control" > /dev/null || schlecht "Radio startet nicht"
 	warten_auf 40 zustand playing || schlecht "Radio spielt nicht"
 }
-abstuerzen() { drin kill -SEGV "$(hauptprogramm)"; }
+# (SIGABRT wie bei einem Abbruch. Ein SIGSEGV von außen fängt die Laufzeit von Rust beim ersten Mal ab)
+abstuerzen() {
+	local pid
+	pid=$(hauptprogramm)
+	drin kill -ABRT "${pid}"
+	warten_auf 10 beendet "${pid}" || schlecht "Das Programm (${pid}) endet nicht"
+}
+beendet() { [ "$(hauptprogramm)" != "$1" ]; }
 neu_da() { [ "$(hauptprogramm)" != 0 ] && [ "$(startzeit)" != "$1" ] && curl -sf -o /dev/null "${SEITE}/"; }
 
 # Der Dienst läuft, bleibt oben, und die Eltern-App antwortet
@@ -178,11 +186,11 @@ behalten() { # wann
 
 CSRF=""
 sitzung() {
-	rm -f "${ARBEIT}/kekse"
 	CSRF=$(hol "${SEITE}/api/session" | feld csrf)
 	[ -n "${CSRF}" ] || schlecht "Keine Sitzung in der Eltern-App"
+	[ "$(hol "${SEITE}/api/session" | feld loggedIn)" = True ] || schlecht "Nicht angemeldet in der Eltern-App"
 }
-hol() { curl -sf -b "${ARBEIT}/kekse" -c "${ARBEIT}/kekse" -H "X-CSRF: ${CSRF}" -H 'Content-Type: application/json' "$@"; }
+hol() { curl -sf -H "Cookie: zepobox=$(cat "${ARBEIT}/anmeldung")" -H "X-CSRF: ${CSRF}" -H 'Content-Type: application/json' "$@"; }
 feld() { python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], ""))' "$1"; }
 zustand() { [ "$(hol "${SEITE}/api/state" | feld state)" = "$1" ]; }
 
