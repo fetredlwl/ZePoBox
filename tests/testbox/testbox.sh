@@ -444,6 +444,11 @@ case "${1:-}" in
 		hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
 		sleep 2
 		erwarte still "Folge, Stopp"
+		# (sauber beenden: So schreibt sie auf, was noch im Speicher steht)
+		drin systemctl restart zepobox.service
+		gesund || schlecht "Danach nicht gesund"
+		diagnose "nach dem toten Sender" WIEDERGABE_FEHLER=1
+		hinweis "Radio und Folge" < "${ARBEIT}/gemessen.txt"
 		;;
 	kaltstart)
 		sage "Langsamer Start: Radio angetippt, bevor mpv bereit ist"
@@ -464,7 +469,7 @@ case "${1:-}" in
 		[ "${frueh}" = ja ] || echo "::warning::Langsamer Start: mpv war schon bereit, der Fall ist nicht geprüft"
 		drin systemctl restart zepobox.service
 		gesund || schlecht "Nach dem langsamen Start nicht gesund"
-		diagnose "nach dem toten Sender" WIEDERGABE_FEHLER=1
+		diagnose "nach dem langsamen Start"
 		;;
 	absturz)
 		sage "Absturz mitten im Spielen"
