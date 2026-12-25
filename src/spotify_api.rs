@@ -82,8 +82,8 @@ pub fn init(file: PathBuf, simulate: bool) {
     SIMULATE.store(simulate, Ordering::Relaxed);
     let until = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["until"].as_u64()).unwrap_or(0);
     // (nie länger als eine Woche im Voraus, falls die Uhr beim Speichern falsch ging)
+    crate::spotify_anfragen::init(&file.with_file_name("spotify-anfragen.json"), until);
     let until = until.min(now_secs() + SPERRE_MAX);
-    crate::spotify_anfragen::init(&file.with_file_name("spotify-anfragen.json"));
     *BLOCK.lock().expect("sperre") = Block { until, file: Some(file) };
 }
 
@@ -177,7 +177,7 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
         return Err(ApiError::Blocked(left));
     }
     zaehlen(&url);
-    crate::spotify_anfragen::zaehlen(&art(&url));
+    let nr = crate::spotify_anfragen::zaehlen(&art(&url), &url);
     let mut req = http.request(method, &url).bearer_auth(token).timeout(Duration::from_secs(15));
     if let Some(b) = body {
         req = req.json(&b);
@@ -187,6 +187,7 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
         crate::diagnose::dienst_netz(Dienst::SpotifyApi, &e);
         ApiError::Offline
     })?;
+    crate::spotify_anfragen::antwort(nr, res.status().as_u16());
     // (401: der Zugang ist abgelaufen, die Box holt gleich einen neuen; 404: gibt es nicht mehr – beides normal)
     if let status @ (400 | 403 | 405..=599) = res.status().as_u16() {
         crate::diagnose::dienst_fehler(Dienst::SpotifyApi, DienstFehlerArt::Status, Some(status));
@@ -203,9 +204,12 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
             })
         }
         429 => {
-            let secs = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(60).clamp(1, SPERRE_MAX);
+            let laut = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+            let secs = laut.unwrap_or(60).clamp(1, SPERRE_MAX);
+            // (zuerst die Sperre, erst dann in Ruhe den Grund lesen)
             block(secs);
-            crate::spotify_anfragen::gebremst(secs);
+            let grund = crate::spotify_anfragen::grund(&crate::episodes::read_limited(res, 64 * 1024).await.unwrap_or_default());
+            crate::spotify_anfragen::gebremst(nr, secs, laut, grund);
             Err(ApiError::Blocked(secs))
         }
         401 => Err(ApiError::Unauthorized),

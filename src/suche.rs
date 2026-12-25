@@ -1838,7 +1838,14 @@ impl Suche {
         let mut hourly: Option<Instant> = None;
         let mut tried: HashSet<String> = HashSet::new();
         // (erst fertig hochfahren)
+        let start = Instant::now();
         tokio::time::sleep(Duration::from_secs(45)).await;
+        let (kuenstler, offen) = {
+            let d = self.data();
+            let alle = || d.pool.iter().filter(|p| p.ding.art == Art::Artist);
+            (alle().count(), alle().filter(|p| !p.singles).count())
+        };
+        crate::spotify_anfragen::eingeschaltet(start.elapsed(), kuenstler, offen);
         loop {
             let settings = self.settings();
             if hourly.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {

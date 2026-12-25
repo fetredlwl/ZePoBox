@@ -1861,25 +1861,56 @@ function spotifySearchSetup(el, redirect, done) {
 
 // Wie oft die Box bei Spotify fragt und was einer Pause vorausging (statt im Protokoll zu suchen)
 const SP_WAS = { kuenstler_alben: 'Alben von Künstlern', suche: 'Suche', playlists: 'Playlists', album: 'Einzelne Alben', konto: 'Konto', sonstiges: 'Sonstiges' }
-const SP_VON = { abgleich: 'automatisch geholt', vorrat: 'Künstler der Suche am Display', wunsch: 'am Display oder Handy angetippt' }
+const SP_VON = { abgleich: 'von selbst geholt, für Playlists und Abos', vorrat: 'von selbst geholt, für freigegebene Künstler', wunsch: 'am Display oder Handy angetippt' }
+const SP_GRUND = { kontingent: 'Kontingent aufgebraucht', anderer: 'ein anderer Grund', keiner: 'keiner genannt' }
 const spSumme = (liste) => liste.reduce((s, a) => s + a.n, 0)
-const spListe = (liste) => (liste.length ? kv(liste.map((a) => [`${SP_WAS[a.was] || SP_WAS.sonstiges} (${SP_VON[a.von] || SP_VON.wunsch})`, String(a.n)])) : '')
+const spArt = (a) => `${SP_WAS[a.was] || SP_WAS.sonstiges} (${SP_VON[a.von] || SP_VON.wunsch})`
+const spListe = (liste) => (liste.length ? kv(liste.map((a) => [spArt(a), String(a.n)])) : '')
+const spDauer = (s) => (s < 90 ? `${s} Sekunden` : s < 7200 ? `${Math.round(s / 60)} Minuten` : `${(s / 3600).toFixed(1).replace('.', ',')} Stunden`)
+// (für den Anfang nicht aufrunden wie beim Ende)
+const spZeit = (secs) => whenText(Math.floor(secs / 60) * 60)
+const spGenau = (secs) => new Date(secs * 1000).toLocaleTimeString('de-DE', { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+
+// Eine Pause so, dass ein Bild davon zum Nachsehen reicht
+function spPause(p, jetzt) {
+  const g = p.genau
+  const zeilen = [
+    ['Beginn', p.seit ? spZeit(p.seit) : 'nicht aufgezeichnet'],
+    ['Ende', whenText(p.bis)],
+  ]
+  if (p.sekunden) zeilen.push(['Dauer laut Spotify', spDauer(p.sekunden)])
+  if (g) {
+    zeilen.push(['Grund laut Spotify', SP_GRUND[g.grund] || SP_GRUND.anderer], ['Ausgelöst von', spArt(g) + (g.seite ? `, Seite ${g.seite}` : '')])
+    for (const [text, n] of [['30 Sekunden', g.in_30_s], ['5 Minuten', g.in_5_min], ['60 Minuten', g.in_60_min]]) zeilen.push([`Anfragen in den ${text} davor`, n >= 500 ? '500 oder mehr' : String(n)])
+    zeilen.push(['Anfragen in den 24 Stunden davor', String(g.in_24_h)], ['Verschiedene Künstler in den 60 Minuten davor', String(g.kuenstler_60_min)])
+  }
+  zeilen.push(['Am Display abgewiesen', g ? `${p.abgewiesen}-mal` : 'nicht gezählt'])
+  return `<p class="help"><b>${p.bis > jetzt ? 'Laufende Pause' : 'Pause'}</b></p>${kv(zeilen)}`
+}
+
+function spVerlauf(verlauf) {
+  const zeilen = verlauf.map((v) => {
+    const zeit = v.n > 1 ? `${spZeit(v.von_um).split(',')[0]}, ${spGenau(v.von_um)} bis ${spGenau(v.bis_um)}` : `${spZeit(v.von_um).split(',')[0]}, ${spGenau(v.von_um)}`
+    const seiten = v.seite ? (v.n > 1 && v.bis_seite !== v.seite ? `, Seite ${v.seite} bis ${v.bis_seite}` : `, Seite ${v.seite}`) : ''
+    const antwort = v.status === 429 ? ' · Spotify verlangt eine Pause' : v.status === 0 ? ' · keine Antwort' : v.status >= 400 ? ` · Fehler ${v.status}` : ''
+    return [zeit, `${v.n}-mal ${spArt(v)}${v.kuenstler ? `, Künstler ${v.kuenstler}` : ''}${seiten}${antwort}`]
+  })
+  return zeilen.length ? kv(zeilen) : '<p class="help">Noch keine.</p>'
+}
+
 function spotifyAnfragenHtml(sp) {
-  const tag = sp.anfragen?.tag || []
-  const p = sp.anfragen?.pause
+  const { tag = [], pausen = [], start, verlauf = [] } = sp.anfragen || {}
   const jetzt = Date.now() / 1000
-  const laeuft = (sp.blocked_until || 0) > jetzt
-  // (eine Pause von vor diesem Update: Da hat die Box noch nicht mitgezählt)
-  const unbekannt = laeuft && !(p && p.bis > jetzt)
-  const pause = unbekannt
-    ? '<p class="help">Was die laufende Pause ausgelöst hat, ist nicht aufgezeichnet. Ab jetzt zählt die Box mit.</p>'
-    : p
-      ? `<p class="help"><b>${laeuft ? 'Laufende' : 'Letzte'} Pause:</b> seit ${esc(whenText(p.seit))}, bis ${esc(whenText(p.bis))}. In den 24 Stunden davor hat die Box ${spSumme(p.davor)}-mal gefragt:</p>${spListe(p.davor)}`
-      : '<p class="help">Seit die Box mitzählt, hat Spotify noch keine Pause verlangt.</p>'
+  // (Aufgeklapptes bleibt offen, wenn sich die Zahlen erneuern)
+  const offen = (id) => ($(`#${id}`)?.open ? ' open' : '')
+  const seit = start ? `<p class="help"><b>Zuletzt eingeschaltet:</b> ${esc(spZeit(start.um))}. Freigegebene Künstler: ${start.kuenstler}, davon noch nicht ganz gelesen: ${start.offen}.</p>` : ''
+  const mehr = pausen.length > 1 ? `<details class="fold" id="sp-pausen"${offen('sp-pausen')}><summary>Frühere Pausen (${pausen.length - 1})</summary>${pausen.slice(1).map((p) => spPause(p, jetzt)).join('')}</details>` : ''
   return card(
     'Anfragen an Spotify',
-    `<p class="help">Fragt die Box zu oft, verlangt Spotify eine Pause. Hier siehst du, wofür sie gefragt hat. Gezählt wird nur, nie wonach.</p>
-    <p class="help"><b>Letzte 24 Stunden:</b> ${tag.length ? `${spSumme(tag)} Anfragen` : 'keine Anfragen'}</p>${spListe(tag)}${pause}`,
+    `<p class="help">Fragt die Box zu oft, verlangt Spotify eine Pause. Hier siehst du, wofür sie gefragt hat, nie wonach. „Künstler 1, 2, 3“ sind nur Nummern; nach dem Einschalten bekommt jeder eine neue.</p>
+    <p class="help"><b>Letzte 24 Stunden:</b> ${tag.length ? `${spSumme(tag)} Anfragen` : 'keine Anfragen'}</p>${spListe(tag)}${seit}
+    ${pausen.length ? spPause(pausen[0], jetzt) + mehr : '<p class="help">Seit die Box mitzählt, hat Spotify noch keine Pause verlangt.</p>'}
+    <details class="fold" id="sp-verlauf"${offen('sp-verlauf')}><summary>Die letzten Anfragen einzeln</summary>${spVerlauf(verlauf)}</details>`,
   )
 }
 

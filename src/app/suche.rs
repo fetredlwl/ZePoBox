@@ -471,6 +471,9 @@ impl App {
             return self.push_search(Some(0));
         }
         if mode == Mode::Spotify && crate::spotify_api::blocked().is_some() {
+            if offset == 0 {
+                crate::spotify_anfragen::abgewiesen();
+            }
             self.toast("Spotify macht gerade Pause – versuch es später noch einmal.");
             return self.push_search(None);
         }
@@ -542,6 +545,14 @@ impl App {
         }
     }
 
+    /// Der Satz für ein Kind, das gerade etwas wollte. Lag es an Spotify, zählt die Pause mit
+    fn absage(e: &Fehler) -> &'static str {
+        if matches!(e, Fehler::Gesperrt) {
+            crate::spotify_anfragen::abgewiesen();
+        }
+        Self::error_text(e)
+    }
+
     pub(super) fn on_search(&mut self, msg: SearchMsg) {
         match msg {
             SearchMsg::Info(info) => {
@@ -561,7 +572,8 @@ impl App {
                     }
                     Err(e) => {
                         (f.more, f.failed) = (false, true);
-                        let text = Self::error_text(&e);
+                        // (von selbst nachgeladen hat das Kind nichts)
+                        let text = if offset == 0 { Self::absage(&e) } else { Self::error_text(&e) };
                         if self.screen == Screen::Search {
                             self.toast(text);
                         }
@@ -580,7 +592,7 @@ impl App {
                         p.hits.extend(hits);
                         (p.more, p.next) = (more, offset + crate::spotify_api::PAGE);
                     }
-                    Err(e) => (p.more, p.failed) = (false, Some(Self::error_text(&e).into())),
+                    Err(e) => (p.more, p.failed) = (false, Some(if offset == 0 { Self::absage(&e) } else { Self::error_text(&e) }.into())),
                 }
             }
             SearchMsg::OnlySong { of, result } => {
@@ -602,7 +614,7 @@ impl App {
                     }
                     Ok(None) => self.toast(&format!("{} ist nicht für Kinder.", d.name)),
                     Err(e) => {
-                        let text = Self::error_text(&e);
+                        let text = Self::absage(&e);
                         self.toast(text);
                     }
                 }
@@ -616,7 +628,7 @@ impl App {
                     Ok(songs) => p.songs = Some(songs),
                     Err(e) => {
                         p.view = View::Main;
-                        let text = Self::error_text(&e);
+                        let text = Self::absage(&e);
                         self.toast(text);
                     }
                 }
@@ -656,7 +668,7 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        let text = Self::error_text(&e);
+                        let text = Self::absage(&e);
                         self.toast(text);
                         match self.search.pages.last_mut() {
                             Some((Page::Album(p), _)) if same => p.busy = false,

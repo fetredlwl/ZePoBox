@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 8;
+pub const FORMAT: u32 = 9;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -442,6 +442,32 @@ pub struct SpotifyAnfragen {
     pub n: u32,
 }
 
+/// Welchen Grund Spotify für eine Pause nennt (nie den Text der Antwort)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotifyGrund {
+    /// „QUOTA_EXCEEDED“
+    Kontingent,
+    Anderer,
+    Keiner,
+}
+
+/// Welche Anfrage eine Pause auslöste, und wie viele es bis dahin waren (sie selbst zählt mit)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpotifyDavor {
+    pub grund: SpotifyGrund,
+    pub was: SpotifyWas,
+    pub von: SpotifyVon,
+    /// Seite der Liste; 0: keine Liste
+    pub seite: u32,
+    pub in_30_s: u32,
+    pub in_5_min: u32,
+    pub in_60_min: u32,
+    pub in_24_h: u32,
+    /// So viele verschiedene Künstler in der letzten Stunde
+    pub kuenstler_60_min: u32,
+}
+
 /// Was nicht klappte: keine Verbindung, zu langsam, Fehler-Status, unverständliche Antwort
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -658,7 +684,15 @@ pub enum Ereignis {
         status: Option<u16>,
     },
     /// Spotify nimmt so lange keine Anfragen an. `davor`: die Anfragen der 24 Stunden vorher (seit Format 7)
-    SpotifyBremst { minuten: u64, davor: Vec<SpotifyAnfragen> },
+    /// `genau`: Auslöser, Grund und Tempo (seit Format 9)
+    SpotifyBremst {
+        minuten: u64,
+        davor: Vec<SpotifyAnfragen>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        genau: Option<SpotifyDavor>,
+    },
+    /// Die erste Anfrage nach einer Pause. `abgewiesen`: So oft kam ein Kind am Display deswegen nicht weiter (seit Format 9)
+    SpotifyPauseEnde { abgewiesen: u32 },
     /// Der Ton einer Ansage ließ sich nicht abspielen
     AnsageStumm,
     /// Programmfehler in der Eltern-App (Datei und Zeile)
