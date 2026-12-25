@@ -1,7 +1,7 @@
 name: Testbox, neue Prüfungen
 
-# Neue Prüfungen der digitalen Testbox, jede für sich: Erst nach fünf grünen Durchgängen kommt eine zu denen in testbox.yml, die über
-# das Veröffentlichen entscheiden. Läuft nur beim Hochladen des Zweigs „testbox“ und veröffentlicht nichts.
+# Neue Prüfungen der digitalen Testbox, jede für sich, mit dem Paket eines fertigen Baus. Läuft nur beim Hochladen des Zweigs
+# „testbox“ und veröffentlicht nichts.
 
 on:
   push:
@@ -9,41 +9,82 @@ on:
 
 permissions:
   contents: read
+  actions: read
+
+env:
+  BAU: '51858584892'
 
 jobs:
-  neu:
-    name: ${{ matrix.pruefung }} (${{ matrix.lauf }})
+  wechsel:
+    name: wechsel (${{ matrix.lauf.nr }}, von ${{ matrix.lauf.von }})
     runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
-        pruefung: [pakete]
-        lauf: [1, 2, 3, 4, 5]
+        lauf: [{nr: 1, von: dev-0.0.16}, {nr: 2, von: dev-0.0.16}, {nr: 3, von: dev-0.0.17}, {nr: 4, von: dev-0.0.18}, {nr: 5, von: dev-0.0.16}]
+    env:
+      BISHER: ${{ matrix.lauf.von }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Pakete holen
-        run: |
-          url="https://github.com/${GITHUB_REPOSITORY}/releases/download"
-          curl -fL --retry 3 -o bisher.tar.gz "${url}/$(cat tests/testbox/version-der-boxen.txt)/zepobox-aarch64.tar.gz"
-          curl -fL --retry 3 -o neu.tar.gz "${url}/dev/zepobox-aarch64.tar.gz"
-      # (das Programm ist das veröffentlichte, nur install.sh kommt von diesem Zweig)
-      - name: install.sh dieses Zweigs einsetzen
-        run: |
-          mkdir p && tar -xzf neu.tar.gz -C p
-          cp packaging/install.sh p/install.sh
-          tar -czf neu.tar.gz -C p .
+      - name: Bisheriges Paket
+        run: curl -fL --retry 3 -o bisher.tar.gz "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BISHER}/zepobox-aarch64.tar.gz"
+      - name: Neues Paket aus dem Bau
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zepobox-aarch64
+          run-id: ${{ env.BAU }}
+          github-token: ${{ github.token }}
       - name: Einrichten, installieren, aktualisieren
         run: |
           sudo bash tests/testbox/testbox.sh einrichten
           sudo bash tests/testbox/testbox.sh pruefen bisher.tar.gz
-          if [ "${{ matrix.pruefung }}" = erstes ]; then sudo bash tests/testbox/testbox.sh erstes neu.tar.gz; fi
-          sudo bash tests/testbox/testbox.sh update neu.tar.gz
-      - name: ${{ matrix.pruefung }}
-        if: matrix.pruefung != 'erstes'
-        run: sudo bash tests/testbox/testbox.sh ${{ matrix.pruefung }} neu.tar.gz
+          sudo bash tests/testbox/testbox.sh update zepobox-aarch64.tar.gz
+      - name: Browser
+        run: cd tests/e2e && npm ci --no-audit --no-fund && sudo npx playwright install --with-deps chromium
+      - name: Zurück zur vorigen Version über die Update-Seite
+        run: sudo bash tests/testbox/testbox.sh rueckweg zepobox-aarch64.tar.gz bisher.tar.gz "${BISHER}"
+      - name: Ein Update erneuert keine Programme des Systems
+        run: sudo bash tests/testbox/testbox.sh pakete zepobox-aarch64.tar.gz
       - name: Protokoll der Testbox
         if: failure()
         run: sudo bash tests/testbox/testbox.sh protokoll
+
+  fruehes-ende:
+    name: Ende gleich nach dem Start
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zepobox-aarch64
+          run-id: ${{ env.BAU }}
+          github-token: ${{ github.token }}
+      - run: |
+          sudo bash tests/testbox/testbox.sh einrichten
+          sudo bash tests/testbox/testbox.sh pruefen zepobox-aarch64.tar.gz
+      - name: Wann vermerkt das Programm sein Ende sauber?
+        run: |
+          cat > ende.sh <<'ENDE'
+          t() { systemd-run --machine=testbox --expand-environment=no --wait --pipe --quiet --collect "$@"; }
+          M=/var/lib/machines/testbox/var/lib/zepobox/diagnose/laeuft
+          t systemctl stop zepobox.service
+          [ ! -e "$M" ] && echo "nach gewöhnlichem Ende: sauber" || echo "nach gewöhnlichem Ende: UNSAUBER"
+          for ms in 0 20 40 60 80 100 150 200 300 500 1000 3000; do
+            u=0 s=0
+            for n in 1 2 3 4; do
+              rm -f "$M"
+              t systemctl reset-failed zepobox.service
+              t /bin/bash -c "systemctl start zepobox.service; sleep $(printf '%d.%03d' $((ms / 1000)) $((ms % 1000))); systemctl stop zepobox.service"
+              if [ -e "$M" ]; then u=$((u + 1)); else s=$((s + 1)); fi
+            done
+            echo "Ende ${ms} ms nach dem Start: ${u} unsauber, ${s} ohne Marke"
+          done
+          ENDE
+          sudo bash ende.sh | tee ende.txt
+          t=$(cat ende.txt); echo "::notice title=Ende nach dem Start::${t//$'\n'/%0A}"

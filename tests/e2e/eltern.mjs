@@ -626,13 +626,17 @@ try {
   let nurStabil = false
   let gewaehlt = null
   let gebremst = null
+  let ergebnis = 'ok'
+  let verlassen = false
+  let kaputt = ''
+  let ziel = 'dev-0.0.7'
   await page.route('**/api/update', (r) => {
     if (r.request().method() === 'POST') {
       gewaehlt = r.request().postDataJSON()
       return r.fulfill({ status: 400, json: { error: 'Nur ein Test' } })
     }
     if (gebremst !== null) return r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: '', latest_name: '', published: '', available: false, reachable: false, blocked_until: gebremst, broken: false, broken_version: '', channel: 'dev', only_stable: false, installed_from: { kanal: 'dev', name: '' }, channels: [] } })
-    return r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: 'bbbbbbb', latest_name: '', published: '2026-12-15T12:00:00Z', available: true, reachable: true, broken: false, broken_version: '', channel: 'dev', only_stable: nurStabil, installed_from: { kanal: 'dev', name: '' }, channels: nurStabil ? [STABIL] : [STABIL, { kanal: 'dev', name: '', version: 'bbbbbbb', datum: '2026-12-15T12:00:00Z' }, { kanal: 'tag', name: 'dev-2026-12-10-probe', version: 'ddddddd', datum: '2026-12-10T12:00:00Z' }] } })
+    return r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: 'bbbbbbb', latest_name: '', published: '2026-12-15T12:00:00Z', available: true, reachable: true, broken: kaputt === 'bbbbbbb', broken_version: kaputt, left: verlassen, channel: 'dev', only_stable: nurStabil, installed_from: { kanal: 'dev', name: '' }, result: ergebnis, result_time: Date.now() / 1000 - 60, previous: nurStabil ? null : { kanal: 'tag', name: ziel, version: 'eeeeeee', datum: '2026-11-25T12:00:00Z' }, channels: nurStabil ? [STABIL] : [STABIL, { kanal: 'dev', name: '', version: 'bbbbbbb', datum: '2026-12-15T12:00:00Z' }, { kanal: 'tag', name: 'dev-2026-12-10-probe', version: 'ddddddd', datum: '2026-12-10T12:00:00Z' }] } })
   })
   await page.evaluate(() => (location.hash = '#/start'))
   await warte(500)
@@ -649,11 +653,82 @@ try {
   await page.click('#c-yes')
   await warte(400)
   pruefe(gewaehlt?.channel === 'stabil' && gewaehlt.name === 'v1.0', 'Updates: gewählter Kanal geht an die Box')
+  // … der Rückweg: die vorige Version, mit Name und Datum, und erst nach einer Rückfrage
+  gewaehlt = null
+  pruefe((await page.locator('[data-kanal-zurueck]').isVisible()) === false && (await text('#upd-box')).includes('Seit dem Update stimmt etwas nicht?'), 'Updates: der Rückweg hat eine eigene Zeile')
+  await page.click('[data-fold="zurueck"] summary')
+  pruefe(/Vorige Version\s+dev-0\.0\.7\s+eeeeeee · 25\.11\.2026/.test(await page.locator('#upd-box').innerText()), 'Updates: vorige Version steht mit Name und Datum da')
+  await page.click('[data-kanal-zurueck]')
+  const frage = await page.locator('.sheet').last().innerText()
+  pruefe(gewaehlt === null && frage.includes('dev-0.0.7 vom') && frage.includes('warte damit, bis es eine neuere Version gibt') && frage.includes('Hörstände und Einstellungen bleiben') && (await page.locator('#c-yes').innerText()).trim() === 'Vorige Version holen', 'Updates: Zurück fragt erst nach')
+  await page.click('#c-yes')
+  await warte(400)
+  pruefe(gewaehlt?.channel === 'tag' && gewaehlt.name === 'dev-0.0.7', 'Updates: Zurück holt die vorige Version')
   nurStabil = true
   await page.click('#chk')
   await page.waitForFunction(() => document.querySelectorAll('[data-kanal]').length === 1, null, { timeout: 5000 }).catch(() => {})
   pruefe((await page.locator('[data-kanal]').count()) === 1 && (await page.locator('#upd-box').innerText()).includes('nimmt nur stabile Versionen'), 'Updates: Karte „nur stabil“ zeigt nur stabil')
+  pruefe((await page.locator('[data-kanal-zurueck]').count()) === 0, 'Updates: ohne vorige Version kein Knopf „Zurück“')
   nurStabil = false
+  // Ein gescheitertes Update steht da, ein gelungenes nicht
+  const gemeldet = []
+  for (const wort of ['einspielen', 'laden', 'ok']) {
+    ergebnis = wort
+    await page.click('#chk')
+    await page.waitForSelector('[data-kanal-go]', { timeout: 5000 })
+    gemeldet.push((await page.locator('#upd-box').innerText()).includes('An deiner Box hat sich nichts geändert'))
+  }
+  pruefe(gemeldet[0] && gemeldet[1], 'Updates: ein gescheitertes Update wird gemeldet')
+  pruefe(!gemeldet[2], 'Updates: nach einem gelungenen steht keine Meldung mehr da')
+  // Die gewählte ältere Version lief nicht: Das steht da, aber nicht doppelt, wenn es die neueste war
+  const hinweise = []
+  for (const k of ['eeeeeee', 'bbbbbbb']) {
+    ;[ergebnis, kaputt] = ['zurueck', k]
+    await page.click('#chk')
+    await warte(500)
+    const t = await page.locator('#upd-box').innerText()
+    hinweise.push([t.includes('Die gewählte Version lief auf deiner Box nicht'), t.includes('Die neueste Version lief auf deiner Box nicht')].join())
+  }
+  pruefe(hinweise.join(' ') === 'true,false false,true', `Updates: gewählte Version lief nicht (${hinweise.join(' ')})`)
+  ;[ergebnis, kaputt, verlassen] = ['ok', '', true]
+  // Nach dem Rückweg: kein blauer Knopf zurück in die Version, vor der man geflohen ist; holen kann man sie trotzdem
+  await page.click('#chk')
+  await page.waitForFunction(() => document.querySelector('#upd-box')?.innerText.includes('zurückgegangen'), null, { timeout: 5000 }).catch(() => {})
+  const seiteDanach = await page.locator('#upd-box').innerText()
+  pruefe(seiteDanach.includes('Sobald es eine neuere gibt') && !seiteDanach.includes('Deine Box ist aktuell') && (await page.locator('[data-kanal-go], [data-kanal].primary').count()) === 0 && (await knopf('dev')) === 'Installieren', 'Updates: nach dem Rückweg wird die verlassene Version nicht angeboten')
+  // … von Hand geht es trotzdem
+  gewaehlt = null
+  await page.click('[data-kanal="dev"]')
+  await page.click('#c-yes')
+  await warte(400)
+  pruefe(gewaehlt?.channel === 'dev', 'Updates: die verlassene Version lässt sich von Hand wieder holen')
+  // … und auf „Start“ steht kein Hinweis (die Seite fragt nach dem Laden einmal nach)
+  const aufStart = async () => {
+    // (ein weggetippter Hinweis kommt sonst nicht wieder)
+    await page.evaluate(() => localStorage.removeItem('zb-update-weg'))
+    const gefragt = page.waitForResponse((r) => r.url().endsWith('/api/update'), { timeout: 15000 }).catch(() => null)
+    await page.reload()
+    // (die Box im Test ist nicht fertig eingerichtet: nach dem Laden öffnet sie zuerst den Assistenten)
+    await warte(1500)
+    await page.evaluate(() => (location.hash = '#/start'))
+    if (!(await gefragt)) return 'nicht gefragt'
+    // (die Seite zeichnet alle drei Sekunden neu)
+    return page.waitForSelector('#up-close', { timeout: 7000 }).then(() => true, () => false)
+  }
+  const mitVerlassen = await aufStart()
+  verlassen = false
+  const mitNeuer = await aufStart()
+  pruefe(mitVerlassen === false && mitNeuer === true, `Start: Hinweis nur auf eine wirklich neue Version (${mitVerlassen}, ${mitNeuer})`)
+  // Geht es zu einer Version, die den Rückweg kennt, verspricht die Rückfrage, was dann auch stimmt
+  ziel = 'dev-0.0.19'
+  await page.evaluate(() => (location.hash = '#/updates'))
+  await page.waitForSelector('[data-fold="zurueck"]', { timeout: 15000 })
+  if (!(await page.locator('[data-kanal-zurueck]').isVisible())) await page.click('[data-fold="zurueck"] summary')
+  await page.click('[data-kanal-zurueck]')
+  const frage19 = await page.locator('.sheet').last().innerText()
+  await page.click('#c-no')
+  pruefe(frage19.includes('Die nächste neue Version wird dir wieder angeboten') && !frage19.includes('warte damit'), 'Updates: Rückfrage passt zur Version, zu der es geht')
+  if (!(await page.locator('#chk').isVisible())) await page.click('[data-fold="versionen"] summary')
   // GitHub bremst: das ist etwas anderes als „nicht erreichbar“
   for (const [bis, soll, nicht] of [[Math.floor(Date.now() / 1000) + 600, /Ab \d\d:\d\d Uhr geht es wieder/, 'nicht erreichbar'], [0, /GitHub ist gerade nicht erreichbar/, 'geht es wieder']]) {
     gebremst = bis
@@ -687,10 +762,10 @@ try {
   const verloren = await text('#blocker')
   await page.locator('#blocker').click({ timeout: 3000 }).catch(() => {})
   await page.waitForSelector('#pt-schaden', { timeout: 5000 }).catch(() => {})
-  const bleibt = (await text('#pt-schaden')).includes('Bitte stelle die Spielzeit neu ein') && !gesehen
+  const bleibt = (await text('#pt-schaden')).includes('Bitte stelle sie neu ein') && !gesehen
   await page.locator('#pt-schaden-weg').click({ timeout: 3000 }).catch(() => {})
   await warte(400)
-  pruefe(verloren.includes('Zurzeit gilt keine Begrenzung') && bleibt && gesehen?.was === 'spielzeit' && !(await page.locator('#pt-schaden').count()), 'Beschädigte Spielzeit-Regeln: Hinweis führt zur Spielzeit')
+  pruefe(verloren.includes('Gerade gilt keine Begrenzung') && bleibt && gesehen?.was === 'spielzeit' && !(await page.locator('#pt-schaden').count()), 'Beschädigte Spielzeit-Regeln: Hinweis führt zur Spielzeit')
 
   // Karte voll oder defekt: Die Meldung bleibt stehen, und die Eingaben auch
   absicht = '/api/password'

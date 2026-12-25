@@ -48,9 +48,9 @@ EGAL = {"last_used", "volume", "sessions"}
 
 
 def fehlt(alt, neu, wo):
-    """Alles aus `alt`, das in `neu` fehlt oder anders ist"""
+    """Alles aus `alt`, das in `neu` fehlt oder anders ist (leeren Text schreibt die Box nicht mit)"""
     if isinstance(alt, dict) and isinstance(neu, dict):
-        return [f for k, v in alt.items() if k not in EGAL for f in (fehlt(v, neu[k], f"{wo}.{k}") if k in neu else [f"{wo}.{k} fehlt"])]
+        return [f for k, v in alt.items() if k not in EGAL for f in (fehlt(v, neu[k], f"{wo}.{k}") if k in neu else [f"{wo}.{k} fehlt"] if v != "" else [])]
     if isinstance(alt, list) and isinstance(neu, list) and len(alt) == len(neu):
         return [f for i, (a, n) in enumerate(zip(alt, neu)) for f in fehlt(a, n, f"{wo}[{i}]")]
     return [] if alt == neu else [f"{wo} ist anders"]
