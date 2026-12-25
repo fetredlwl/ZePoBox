@@ -20,6 +20,8 @@ RADIO=9100
 
 sage() { echo "== $*"; }
 schlecht() { echo "::error::$*"; exit 1; }
+# Mehrere Zeilen als Hinweis am Lauf (die Protokolle selbst sieht nur, wer angemeldet ist)
+hinweis() { local t; t=$(tail -c 3500); t=${t//%/%25}; t=${t//$'\r'/}; echo "::notice title=$1::${t//$'\n'/%0A}"; }
 # Befehl in der Testbox ausführen
 drin() { systemd-run --machine="${NAME}" --wait --pipe --quiet --collect "$@"; }
 
@@ -128,7 +130,7 @@ messen() {
 erwarte() { # ton|still wann
 	local ist
 	ist=$(messen)
-	echo "$2: ${ist}"
+	echo "$2: ${ist}" | tee -a "${ARBEIT}/gemessen.txt"
 	[ "${ist%% *}" = "$1" ] || schlecht "$2: am Ausgang ist „${ist}“, erwartet war „$1“"
 }
 
@@ -174,6 +176,7 @@ case "${1:-}" in
 		radio
 		gesund || schlecht "Nach dem Radio nicht gesund"
 		sage "Alles in Ordnung"
+		{ grep -h . "${ARBEIT}/gemessen.txt"; drin systemctl --failed --no-pager --plain --no-legend; drin journalctl -b -u zepobox -p warning --no-pager -o cat | sort | uniq -c | sort -rn | head -25; } | hinweis "Gemessen, gescheiterte Dienste, Warnungen"
 		;;
 	gegenprobe)
 		# Ein Programm, das gleich wieder endet: Die Prüfung muss es merken
@@ -181,12 +184,18 @@ case "${1:-}" in
 		tar -xzf "$2" -C "${ARBEIT}/kaputt"
 		printf '#!/bin/sh\nexit 1\n' > "${ARBEIT}/kaputt/zepobox"
 		tar -czf "${ARBEIT}/kaputt.tar.gz" -C "${ARBEIT}/kaputt" .
-		installieren "${ARBEIT}/kaputt.tar.gz"
+		cp "${WURZEL}/boot/firmware/config.txt" "${ARBEIT}/config.vorher"
+		installieren "${ARBEIT}/kaputt.tar.gz" | tee "${ARBEIT}/zweite.txt"
+		if grep -q 'bitte neu starten' "${ARBEIT}/zweite.txt"; then
+			{ grep -A2 'Boot-Einstellungen\|Lampe' "${ARBEIT}/zweite.txt"; diff "${ARBEIT}/config.vorher" "${WURZEL}/boot/firmware/config.txt"; } | hinweis "Zweite Installation will einen Neustart" || true
+			neu_starten
+		fi
 		if gesund; then schlecht "Das kaputte Paket ist nicht aufgefallen"; fi
 		sage "Das kaputte Paket ist aufgefallen"
 		;;
 	protokoll)
-		drin journalctl -b --no-pager -n 300 || true
+		drin journalctl -b --no-pager -n 300 | tee "${ARBEIT}/protokoll.txt" || true
+		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
 		drin systemctl --failed --no-pager || true
 		;;
 	*) sed -n '2,8p' "$0"; exit 2 ;;
