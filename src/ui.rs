@@ -1013,6 +1013,7 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
         UiMsg::Speaking(name) => w.set_speaking(name.into()),
         UiMsg::Popup(text) => {
             w.set_popup_visible(text.is_some());
+            w.set_popup_wait(text.as_deref() == Some(crate::app::STARTET_NOCH));
             w.set_popup_text(SharedString::from(text.unwrap_or_default()));
         }
         UiMsg::Screen(s) => {

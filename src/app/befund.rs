@@ -745,3 +745,190 @@ async fn b31_zufall_liste_und_zurueck() {
     p.app.on_command(Command::Back).await;
     assert!(p.app.screen == Screen::Home, "gefangen im Player");
 }
+
+/// Beim Laden zeigte der große Knopf „Abspielen“, hielt aber an: Wer ungeduldig noch einmal tippte, hörte nichts
+#[tokio::test]
+async fn ungeduldig_tippen_beim_laden() {
+    for (id, kind) in [("a1", EngineKind::Spotify), ("r1", EngineKind::Mpv)] {
+        let mut p = play(&format!("ungeduld-{id}"), SearchConfig::default());
+        let (mut spotify, mut mpv) = abhoeren(&mut p.app);
+        let mut befehle = || [alles(&mut spotify), alles(&mut mpv)].concat();
+        let stand = |status| EngineEvent::Now(kind, NowPlaying { status, title: "Eins".into(), ..NowPlaying::default() });
+        p.app.play_item(id, false, Screen::Home);
+        befehle();
+        for _ in 0..5 {
+            p.app.on_command(Command::TogglePlay).await;
+        }
+        assert!(befehle().is_empty(), "{id}: hält an, statt zu laden");
+        p.app.on_event(stand(Status::Loading));
+        p.app.on_command(Command::TogglePlay).await;
+        assert!(befehle().is_empty());
+        // es spielt: der nächste Tipp hält sofort an
+        p.app.on_event(stand(Status::Playing));
+        assert_eq!(p.app.now.status, Status::Playing);
+        p.app.on_command(Command::TogglePlay).await;
+        assert_eq!(befehle(), ["Pause"], "{id}");
+        // lädt es mitten im Hören neu, hält ein Tipp an wie immer
+        p.app.on_event(stand(Status::Playing));
+        p.app.on_event(stand(Status::Loading));
+        p.app.on_command(Command::TogglePlay).await;
+        assert_eq!(befehle(), ["Pause"], "{id}: Puffern");
+
+        // lädt nach 15 s immer noch: anhalten geht, und danach startet nichts von selbst
+        p.app.stop_playing();
+        p.app.play_item(id, false, Screen::Home);
+        befehle();
+        p.app.beginnt = Instant::now().checked_sub(GEDULD);
+        p.app.on_command(Command::TogglePlay).await;
+        assert_eq!(befehle(), ["Pause"], "{id}: nach 15 s");
+        p.app.on_event(stand(Status::Paused));
+        assert!(befehle().is_empty());
+
+        // Eltern-App und Home Assistant halten auch beim Laden an, „Zurück“ und die Lautstärke gehen
+        p.app.stop_playing();
+        p.app.play_item(id, false, Screen::Home);
+        befehle();
+        p.app.on_command(Command::Back).await;
+        assert!(p.app.screen == Screen::Home && befehle().is_empty());
+        p.app.on_remote(Remote::TogglePlay).await;
+        assert_eq!(befehle(), ["Pause"], "{id}: Eltern-App");
+        p.app.stop_playing();
+        p.app.play_item(id, false, Screen::Home);
+        befehle();
+        p.app.ha_control(Control::Pause).await.unwrap();
+        assert_eq!(befehle(), ["Pause"], "{id}: Home Assistant");
+        p.app.stop_playing();
+        p.app.play_item(id, false, Screen::Home);
+        befehle();
+        p.app.on_command(Command::Stop).await;
+        assert!(!befehle().is_empty() && p.app.current.is_none(), "{id}: Stopp");
+
+        // Laden scheitert: Meldung, und der nächste Tipp versucht es neu
+        p.app.play_item(id, false, Screen::Home);
+        befehle();
+        p.app.on_event(EngineEvent::Error(kind, "erfunden".into()));
+        assert_eq!(p.app.popups.lock().unwrap().len(), 1);
+        p.app.on_command(Command::TogglePlay).await;
+        assert!(matches!(befehle().last().map(|b| b.starts_with("Play") || b == "Resume"), Some(true)), "{id}: neu");
+    }
+    // Während es lädt etwas anderes angetippt: Die 15 s beginnen neu
+    let mut p = play("ungeduld-neu", SearchConfig::default());
+    let (_spotify, mut mpv) = abhoeren(&mut p.app);
+    p.app.play_item("a1", false, Screen::Home);
+    p.app.beginnt = Instant::now().checked_sub(GEDULD);
+    p.app.play_item("r1", false, Screen::Home);
+    alles(&mut mpv);
+    p.app.on_command(Command::TogglePlay).await;
+    assert!(alles(&mut mpv).is_empty());
+}
+
+/// Kurz vor dem Ende der Spielzeit führte die Kachel der laufenden Geschichte nicht mehr zum Player
+#[tokio::test]
+async fn laufende_kachel_im_nachlauf_oeffnet_den_player() {
+    let mut p = play("nachlauf-kachel", SearchConfig::default());
+    podcast(&mut p.app);
+    let (mut spotify, mut mpv) = abhoeren(&mut p.app);
+    let mut befehle = || [alles(&mut spotify), alles(&mut mpv)].concat();
+    let mut r = crate::playtime::Rules::default();
+    r.limit.enabled = true;
+    r.limit.minutes = [1; 7];
+    let folgen = [folge("1"), folge("2")];
+    let regeln = r.clone();
+    let nachlauf = |app: &mut App| {
+        app.playtime = Playtime::new(regeln.clone(), crate::playtime::Saved::default());
+        let jetzt = chrono::Local::now();
+        let aktiv = crate::playtime::Playing { active: true, live: false, episode: true, album: false };
+        for _ in 0..61 {
+            app.playtime.tick(&jetzt, aktiv);
+        }
+        assert!(app.playtime_refuses() && !app.playtime.locked(jetzt.timestamp()), "Nachlauf");
+    };
+    for (id, kind) in [("a1", EngineKind::Spotify), ("p1", EngineKind::Mpv)] {
+        p.app.playtime = Playtime::new(crate::playtime::Rules::default(), crate::playtime::Saved::default());
+        let antippen = |app: &mut App, from| match id {
+            "p1" => app.play_episode("p1", folgen[0].clone(), "Forscherfunk".into(), from),
+            _ => app.play_item(id, from == Screen::Resume, from),
+        };
+        antippen(&mut p.app, Screen::Home);
+        for status in [Status::Playing, Status::Paused] {
+            p.app.on_event(EngineEvent::Now(kind, NowPlaying { status, title: "Eins".into(), position_ms: 9_000, duration_ms: 90_000, ..NowPlaying::default() }));
+            nachlauf(&mut p.app);
+            befehle();
+            for from in [Screen::Home, Screen::Resume] {
+                p.app.go(from);
+                antippen(&mut p.app, from);
+                assert!(p.app.screen == Screen::Player, "{id}: der Player öffnet sich nicht");
+                assert_eq!(p.app.player_back, from);
+            }
+            assert!(befehle().is_empty(), "{id}: nur zeigen");
+            // andere Kacheln und Folgen bleiben zu
+            p.app.go(Screen::Home);
+            p.app.play_item("r1", false, Screen::Home);
+            p.app.play_episode("p1", folgen[1].clone(), "Forscherfunk".into(), Screen::Home);
+            assert!(p.app.screen == Screen::Home && befehle().is_empty());
+        }
+        // angehalten: weiterspielen geht nicht
+        p.app.on_command(Command::TogglePlay).await;
+        assert!(befehle().is_empty(), "{id}: angehalten bleibt angehalten");
+        // hinter dem Sperrbildschirm öffnet sich nichts
+        p.app.playtime.block_for(chrono::Local::now().timestamp(), 10);
+        antippen(&mut p.app, Screen::Home);
+        assert!(p.app.screen == Screen::Home && befehle().is_empty(), "{id}: gesperrt");
+        // zu Ende gehört: startet nicht neu
+        nachlauf(&mut p.app);
+        p.app.now.status = Status::Idle;
+        antippen(&mut p.app, Screen::Home);
+        assert!(p.app.screen == Screen::Home && befehle().is_empty(), "{id}: zu Ende");
+        p.app.stop_playing();
+        befehle();
+    }
+}
+
+/// „Spotify startet noch“: Dafür muss das Kind niemanden holen
+#[tokio::test]
+async fn spotify_startet_noch_mit_eigenem_satz() {
+    let mut p = play("startet", SearchConfig::default());
+    p.app.spotify_state = SpotifyState::Starting;
+    p.app.screen = Screen::Home;
+    p.app.play_item("a1", false, Screen::Home);
+    let mut startet = None;
+    while let Ok(m) = p.inbox.internal.try_recv() {
+        if let Internal::HintShown { startet: s } = m {
+            startet = Some(s);
+        }
+    }
+    assert_eq!(startet, Some(true));
+    let mut c = crate::config::SpeechConfig { text_hint: "Ruf bitte Oma.".into(), ..Default::default() };
+    assert_eq!(c.hinweis(true).unwrap(), "Einen Moment noch. Drück gleich noch mal.");
+    assert_eq!(c.hinweis(false).unwrap(), "Ruf bitte Oma.");
+    c.hint = false;
+    assert_eq!(c.hinweis(true), None);
+    // Ansagen aus: nichts zu hören
+    p.app.config.speech.on = false;
+    p.app.on_internal(Internal::HintShown { startet: true });
+    assert_eq!(p.app.speech.pending, 0);
+}
+
+/// Am Ende von Titel 4 angehalten, und die Box kennt erst vier Titel: Die Stelle bleibt gemerkt
+#[tokio::test]
+async fn angehalten_am_ende_einer_unsicheren_liste() {
+    let mut p = play("unsicher", SearchConfig::default());
+    let _rx = abhoeren(&mut p.app);
+    p.app.config.simulate = false;
+    let stand = |status| {
+        let tracks = (1..=4).map(|n| format!("Titel {n}")).collect();
+        EngineEvent::Now(EngineKind::Spotify, NowPlaying { status, position_ms: 179_500, duration_ms: 180_000, track_index: Some(3), tracks, ..NowPlaying::default() })
+    };
+    for von_hand in [true, false] {
+        p.app.play_item("a1", false, Screen::Home);
+        (p.app.titel.laedt, p.app.titel.unklar) = (false, true);
+        p.app.on_event(stand(Status::Playing));
+        if von_hand {
+            p.app.on_command(Command::TogglePlay).await;
+        }
+        p.app.on_event(stand(Status::Paused));
+        // (hält das Album selbst an, ist es zu Ende)
+        assert_eq!(p.app.state.resume.contains_key("a1"), von_hand);
+        p.app.stop_playing();
+    }
+}

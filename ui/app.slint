@@ -1838,6 +1838,23 @@ component SetupCheck inherits HorizontalLayout {
 // ======================================================================================================
 
 // Runder Knopf mit Zeichen (Pfeile, Player)
+// Drei ruhige Punkte: Es lädt noch. Ohne Bewegung (der Pi Zero hat dann anderes zu tun)
+component Dots inherits HorizontalLayout {
+    in property <length> dot;
+    in property <color> ink;
+    alignment: center;
+    spacing: root.dot * 0.65;
+    for k in 3: VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: root.dot;
+            height: root.dot;
+            border-radius: root.dot / 2;
+            background: root.ink;
+        }
+    }
+}
+
 component SimpleButton inherits PressButton {
     in property <string> d;
     in property <bool> solid;
@@ -2301,6 +2318,8 @@ export component AppWindow inherits Window {
 
     in property <bool> popup-visible;
     in property <string> popup-text;
+    // (es dauert nur noch einen Moment: Punkte statt der traurigen Wolke)
+    in property <bool> popup-wait;
     in property <bool> display-off;
     in property <bool> goodbye;
     // „Tschüss!“ beim Neustart: „Bis gleich!“
@@ -3199,7 +3218,11 @@ export component AppWindow inherits Window {
                             border-width: 5px;
                             border-color: T.band;
                         }
-                        Glyph {
+                        if root.now-state == 2: Dots {
+                            dot: 16px;
+                            ink: root.plain-keys ? T.on-btn : T.ink;
+                        }
+                        if root.now-state != 2: Glyph {
                             d: root.now-state == 0 ? Icons.pause : Icons.play;
                             ink: root.plain-keys ? T.on-btn : T.ink;
                             size: 46px;
@@ -3749,9 +3772,13 @@ export component AppWindow inherits Window {
                 sign: 74px;
                 sign-ink: T.simple-play-ink;
                 solid: true;
-                d: root.now-state == 0 ? Icons.pause : Icons.play;
+                d: root.now-state == 0 ? Icons.pause : root.now-state == 2 ? "" : Icons.play;
                 clicked => {
                     root.toggle-play();
+                }
+                if root.now-state == 2: Dots {
+                    dot: 22px;
+                    ink: T.simple-play-ink;
                 }
             }
             if !root.now-live && root.now-can-skip: SimpleButton {
@@ -5560,7 +5587,13 @@ export component AppWindow inherits Window {
             height: 440px;
             border-radius: 36px;
             background: white;
-            Glyph {
+            if root.popup-wait: Dots {
+                y: 70px;
+                height: 84px;
+                dot: 40px;
+                ink: #1f5fa8;
+            }
+            if !root.popup-wait: Glyph {
                 x: 110px;
                 y: 24px;
                 d: Icons.sad-cloud;
@@ -5568,7 +5601,7 @@ export component AppWindow inherits Window {
                 size: 176px;
                 line: 1.5;
             }
-            Glyph {
+            if !root.popup-wait: Glyph {
                 x: 318px;
                 y: 70px;
                 d: "M 9 5 L 16 12 L 9 19";
@@ -5576,7 +5609,7 @@ export component AppWindow inherits Window {
                 size: 84px;
                 line: 3;
             }
-            Glyph {
+            if !root.popup-wait: Glyph {
                 x: 430px;
                 y: 20px;
                 d: "M 6.4 5 A 2.6 2.6 0 1 0 11.6 5 A 2.6 2.6 0 1 0 6.4 5 M 5 21.5 L 5 14 A 4 4 0 0 1 13 14 L 13 21.5 M 15.4 13 A 2.1 2.1 0 1 0 19.6 13 A 2.1 2.1 0 1 0 15.4 13 M 15 21.5 L 15 20 A 2.5 2.5 0 0 1 20 20 L 20 21.5 M 13 16.5 L 15.6 18.4";
@@ -5636,7 +5669,12 @@ export component AppWindow inherits Window {
                 // großes Bild: Kinder, die noch nicht lesen, sehen sofort „geht gerade nicht“
                 HorizontalLayout {
                     alignment: center;
-                    Glyph {
+                    if root.popup-wait: Dots {
+                        height: 96px;
+                        dot: 24px;
+                        ink: T.apricot;
+                    }
+                    if !root.popup-wait: Glyph {
                         d: Icons.sad-cloud;
                         ink: T.apricot;
                         size: 96px;

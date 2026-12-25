@@ -122,7 +122,7 @@ async fn u07_hinweis_fuer_kinder_mit_satz() {
     p.app.screen = Screen::Home;
     p.app.popup("Spotify ist mit keinem Konto verbunden.");
     let msg = tokio::time::timeout(Duration::from_secs(2), p.inbox.internal.recv()).await.unwrap().unwrap();
-    assert!(matches!(msg, Internal::HintShown), "der Satz kommt nicht");
+    assert!(matches!(msg, Internal::HintShown { startet: false }), "der Satz kommt nicht");
     // in den Einstellungen sind die Eltern da: kein Satz
     p.app.screen = Screen::Wifi;
     p.app.popup("Das WLAN ließ sich nicht löschen.");

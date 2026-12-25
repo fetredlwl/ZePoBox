@@ -128,6 +128,11 @@ fn now(kind: &str) -> NowData {
     n
 }
 
+/// Angetippt, noch nichts zu hören
+fn laedt(kind: &str) -> UiMsg {
+    UiMsg::Now(NowData { state: NowState::Loading, progress: 0.0, position: String::new(), duration: String::new(), ..now(kind) })
+}
+
 /// Aussehen ab Werk, einzelnes geändert
 fn look(change: impl FnOnce(&mut DisplayConfig)) -> UiMsg {
     let mut d = DisplayConfig::default();
@@ -312,6 +317,9 @@ fn einfach_scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("player-ohne-bild", vec![an(), UiMsg::Now(ohne_bild), UiMsg::Volume(100), rest(1), UiMsg::Output { field: true, state: 1, choosable: true, battery: Some(80), devices: hoeren_mit(|_| {}) }, UiMsg::Screen(Screen::Player)]),
         ("player-radio", vec![an(), UiMsg::Now(NowData { state: NowState::Paused, ..now("radio") }), UiMsg::Volume(0), UiMsg::Screen(Screen::Player)]),
         ("hinweis", vec![an(), UiMsg::Popup(Some(popup.into()))]),
+        ("player-laedt", vec![an(), laedt("spotify"), UiMsg::Screen(Screen::Player)]),
+        ("player-radio-laedt", vec![an(), laedt("radio"), UiMsg::Screen(Screen::Player)]),
+        ("hinweis-startet-noch", vec![an(), UiMsg::Popup(Some(crate::app::STARTET_NOCH.into()))]),
         ("sperre", vec![an(), UiMsg::Playtime(LockView { locked: true, heading: "Heute war genug Musik".into(), sub: "Morgen geht's weiter".into(), clock: "18:42".into(), ..LockView::default() })]),
     ];
     list.push(("rest-gleich", vec![an(), rest(3)]));
@@ -358,6 +366,9 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("sortieren-titelliste", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player), UiMsg::TrackSortable(true), UiMsg::TrackSorting(true)]),
         ("player-radio", vec![UiMsg::Now(now("radio")), UiMsg::Screen(Screen::Player)]),
         ("hinweis", vec![UiMsg::Popup(Some("Spotify ist mit keinem Konto verbunden.\nEltern: in der Spotify-App das Gerät „ZePoBox“ wählen.".into()))]),
+        ("player-laedt", vec![laedt("spotify"), UiMsg::Screen(Screen::Player)]),
+        ("player-radio-laedt", vec![laedt("radio"), UiMsg::Screen(Screen::Player)]),
+        ("hinweis-startet-noch", vec![UiMsg::Popup(Some(crate::app::STARTET_NOCH.into()))]),
         ("tschuess", vec![UiMsg::Goodbye(true, false), picture("mond", crate::bilder::Anlass::Aus)]),
         ("neustart", vec![UiMsg::Goodbye(true, true), picture("eisenbahn", crate::bilder::Anlass::Neustart)]),
         ("update-laeuft", vec![UiMsg::Updating(true), picture("burg", crate::bilder::Anlass::Update)]),
@@ -468,6 +479,14 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
             list.push((format!("design-{id}-titelliste"), vec![UiMsg::Theme(id), UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]));
             let lock = LockView { locked: true, heading: "Heute war genug Musik".into(), sub: "Morgen geht's weiter".into(), clock: "18:42".into(), ..LockView::default() };
             list.push((format!("design-{id}-sperre"), vec![UiMsg::Theme(id), UiMsg::Playtime(lock)]));
+        }
+    }
+    for id in ["light", "dark"] {
+        for (name, einfach) in [("", false), ("einfach-", true)] {
+            for kind in ["spotify", "radio"] {
+                let bild = vec![look(|d| d.simple_view = einfach), UiMsg::Theme(id), laedt(kind), UiMsg::Screen(Screen::Player)];
+                list.push((format!("{name}design-{id}-laedt-{kind}"), bild));
+            }
         }
     }
     list.extend(einfach_scenes());

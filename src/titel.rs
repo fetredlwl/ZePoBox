@@ -136,13 +136,13 @@ pub async fn fremde_playlist(http: &reqwest::Client, id: &str) -> Option<Playlis
     if crate::spotify_api::simulated() || cfg!(test) {
         return None;
     }
-    playlist_seite(http, id, WARTEN_SEITE).await
+    playlist_seite(http, id, WARTEN_SEITE).await.ok()
 }
 
-async fn playlist_seite(http: &reqwest::Client, id: &str, warten: Duration) -> Option<Playlist> {
+async fn playlist_seite(http: &reqwest::Client, id: &str, warten: Duration) -> Seite<Playlist> {
     let namen = oeffentlich(http, "playlist", id, warten).await?;
     let lieder = namen.into_iter().enumerate().map(|(n, name)| Lied { name, platz: n as u32 }).collect();
-    Some(Playlist { lieder, geprueft: crate::state::now_secs(), ..Playlist::default() })
+    Ok(Playlist { lieder, geprueft: crate::state::now_secs(), ..Playlist::default() })
 }
 
 /// „Sortiert, aber Soloist spielt noch in der alten Reihenfolge“: Der laufende Titel spielt ungestört zu Ende, erst
@@ -200,12 +200,16 @@ impl Drop for Nachholen {
 }
 
 /// Es noch einmal versuchen, mit wachsendem Abstand und einer Obergrenze
-async fn erneut<T, F: Future<Output = Option<T>>>(mut versuch: impl FnMut() -> F) -> Option<T> {
+async fn erneut<T, F: Future<Output = Seite<T>>>(mut versuch: impl FnMut() -> F) -> Option<T> {
     for n in 0..VERSUCHE {
         tokio::time::sleep(Duration::from_secs(PAUSEN[n.min(PAUSEN.len() - 1)])).await;
-        if let Some(da) = versuch().await {
-            log::info!("Titelliste beim {}. Versuch bekommen", n + 2);
-            return Some(da);
+        match versuch().await {
+            Ok(da) => {
+                log::info!("Titelliste beim {}. Versuch bekommen", n + 2);
+                return Some(da);
+            }
+            Err(Fehlt::ZuLang) => return None,
+            Err(Fehlt::Nochmal) => {}
         }
     }
     None
@@ -245,25 +249,43 @@ fn namen(seite: &Value) -> Vec<String> {
     items.iter().filter(|t| t["is_playable"].as_bool() != Some(false)).map(|t| t["name"].as_str().unwrap_or_default().trim().chars().take(200).collect()).collect()
 }
 
-/// Die Titel aus der öffentlichen Seite; None: anders aufgebaut als erwartet oder vielleicht nicht vollständig
-fn aus_seite(html: &str) -> Option<Vec<String>> {
-    let (_, rest) = html.split_once("id=\"__NEXT_DATA__\"")?;
-    let json = rest.split_once('>')?.1.split_once("</script>")?.0;
-    let v: Value = serde_json::from_str(json).ok()?;
-    let liste = v.pointer("/props/pageProps/state/data/entity/trackList")?.as_array()?;
-    if liste.is_empty() || liste.len() >= SEITE_HOECHSTENS {
-        return None;
+/// Warum die öffentliche Seite keine Titel hergab
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fehlt {
+    /// Vielleicht klappt es später
+    Nochmal,
+    /// Mehr Titel, als die Seite nennt: Es noch einmal zu versuchen bringt nichts
+    ZuLang,
+}
+
+type Seite<T> = Result<T, Fehlt>;
+
+/// Die Titel aus der öffentlichen Seite, wenn sie vollständig sind
+fn aus_seite(html: &str) -> Seite<Vec<String>> {
+    let liste = titel_der_seite(html).ok_or(Fehlt::Nochmal)?;
+    if liste.len() >= SEITE_HOECHSTENS {
+        return Err(Fehlt::ZuLang);
     }
     let titel: Vec<String> = liste
         .iter()
         .filter(|t| t["isPlayable"].as_bool() != Some(false))
         .map(|t| t["title"].as_str().unwrap_or_default().trim().chars().take(200).collect())
         .collect();
-    (!titel.is_empty() && !titel.iter().any(String::is_empty)).then_some(titel)
+    if titel.is_empty() || titel.iter().any(String::is_empty) { Err(Fehlt::Nochmal) } else { Ok(titel) }
+}
+
+fn titel_der_seite(html: &str) -> Option<Vec<Value>> {
+    let (_, rest) = html.split_once("id=\"__NEXT_DATA__\"")?;
+    let json = rest.split_once('>')?.1.split_once("</script>")?.0;
+    let mut v: Value = serde_json::from_str(json).ok()?;
+    match v.pointer_mut("/props/pageProps/state/data/entity/trackList")?.take() {
+        Value::Array(liste) => Some(liste),
+        _ => None,
+    }
 }
 
 /// Titel eines Albums von der öffentlichen Seite (ohne Zugang, zählt nicht zu den Anfragen, die Spotify bremst)
-async fn oeffentlich(http: &reqwest::Client, art: &str, id: &str, warten: Duration) -> Option<Vec<String>> {
+async fn oeffentlich(http: &reqwest::Client, art: &str, id: &str, warten: Duration) -> Seite<Vec<String>> {
     #[cfg(test)]
     if let Some(antwort) = tests::seite() {
         return antwort;
@@ -272,14 +294,14 @@ async fn oeffentlich(http: &reqwest::Client, art: &str, id: &str, warten: Durati
         let antwort = http.get(format!("https://open.spotify.com/embed/{art}/{id}")).send().await.ok()?.error_for_status().ok()?;
         crate::episodes::read_limited(antwort, 4 * 1024 * 1024).await.ok()
     };
-    let bytes = tokio::time::timeout(warten, seite).await.ok()??;
+    let bytes = tokio::time::timeout(warten, seite).await.ok().flatten().ok_or(Fehlt::Nochmal)?;
     aus_seite(&String::from_utf8_lossy(&bytes))
 }
 
 /// Alle Titel holen und merken
 pub async fn holen(http: &reqwest::Client, keys: Option<&Keys>, cache_dir: &Path, id: &str) -> Result<Vec<String>, ApiError> {
     // (am PC wird nur so getan: nichts ins Internet)
-    let titel = match if crate::spotify_api::simulated() || cfg!(test) { None } else { oeffentlich(http, "album", id, WARTEN_SEITE).await } {
+    let titel = match if crate::spotify_api::simulated() || cfg!(test) { None } else { oeffentlich(http, "album", id, WARTEN_SEITE).await.ok() } {
         Some(titel) => titel,
         None => mit_zugang(http, keys.ok_or(ApiError::Offline)?, id).await?,
     };
@@ -300,8 +322,9 @@ pub async fn vorrat(http: &reqwest::Client, cache_dir: &Path, ids: Vec<String>) 
                 continue;
             }
             match oeffentlich(http, "album", &id, WARTEN_NEBENBEI).await {
-                Some(titel) => merken(cache_dir, &id, &titel),
-                None => fehlt.push(id),
+                Ok(titel) => merken(cache_dir, &id, &titel),
+                Err(Fehlt::Nochmal) => fehlt.push(id),
+                Err(Fehlt::ZuLang) => {}
             }
             // (langsam: Es eilt nicht, und die Box hat anderes zu tun)
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -370,14 +393,14 @@ pub mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    type Seite = Option<Vec<String>>;
+    type Antwort = Option<Vec<String>>;
 
     thread_local! {
         /// Erfundene Antworten der öffentlichen Seite, der Reihe nach (leer: keine), und wie oft gefragt wurde
-        static SEITEN: RefCell<Option<(Vec<Seite>, usize)>> = const { RefCell::new(None) };
+        static SEITEN: RefCell<Option<(Vec<Antwort>, usize)>> = const { RefCell::new(None) };
     }
 
-    pub fn seiten(antworten: Vec<Seite>) {
+    pub fn seiten(antworten: Vec<Antwort>) {
         SEITEN.set(Some((antworten, 0)));
     }
 
@@ -385,11 +408,13 @@ pub mod tests {
         SEITEN.with_borrow(|s| s.as_ref().map_or(0, |s| s.1))
     }
 
-    pub(super) fn seite() -> Option<Seite> {
+    /// (eine erfundene Liste mit 100 Titeln steht wie bei Spotify für „vielleicht noch mehr“)
+    pub(super) fn seite() -> Option<Seite<Vec<String>>> {
         SEITEN.with_borrow_mut(|s| {
             let (antworten, n) = s.as_mut()?;
             *n += 1;
-            Some(if antworten.is_empty() { None } else { antworten.remove(0) })
+            let antwort = if antworten.is_empty() { None } else { antworten.remove(0) };
+            Some(antwort.ok_or(Fehlt::Nochmal).and_then(|t| if t.len() >= SEITE_HOECHSTENS { Err(Fehlt::ZuLang) } else { Ok(t) }))
         })
     }
 
@@ -417,6 +442,12 @@ pub mod tests {
         seiten(vec![]);
         vorrat(&http, &dir, vec!["C".into()]).await;
         assert_eq!(gefragt(), 1 + VORRAT_RUNDEN);
+        // zu lang für die Seite: nicht vergeblich weiterfragen
+        seiten(vec![Some(liste(0..100))]);
+        vorrat(&http, &dir, vec!["D".into()]).await;
+        assert_eq!(gefragt(), 1);
+        seiten(vec![Some(liste(0..100))]);
+        assert_eq!((album_nachholen(&http, &dir, "D").await, gefragt()), (None, 1));
     }
 
     fn liste(n: std::ops::Range<usize>) -> Vec<String> {
@@ -449,12 +480,12 @@ pub mod tests {
             format!("<html><script id=\"__NEXT_DATA__\" type=\"application/json\">{v}</script></html>")
         };
         let drei = serde_json::json!([{"title":" Eins ","isPlayable":true},{"title":"Zwei","isPlayable":false},{"title":"Drei"}]);
-        assert_eq!(aus_seite(&seite(drei)), Some(vec!["Eins".into(), "Drei".into()]));
+        assert_eq!(aus_seite(&seite(drei)), Ok(vec!["Eins".into(), "Drei".into()]));
         // Anders aufgebaut, leer oder vielleicht abgeschnitten: lieber keine Angabe als eine falsche
-        assert_eq!(aus_seite("<html></html>"), None);
-        assert_eq!(aus_seite(&seite(serde_json::json!([]))), None);
+        assert_eq!(aus_seite("<html></html>"), Err(Fehlt::Nochmal));
+        assert_eq!(aus_seite(&seite(serde_json::json!([]))), Err(Fehlt::Nochmal));
         let viele: Vec<Value> = (0..100).map(|n| serde_json::json!({"title":format!("Titel {n}")})).collect();
-        assert_eq!(aus_seite(&seite(viele.into())), None);
+        assert_eq!(aus_seite(&seite(viele.into())), Err(Fehlt::ZuLang));
     }
 
     /// Verschoben wird die gezeigte Liste und dasselbe bei Spotify, auch wenn dort Einträge dazwischen stehen, die die

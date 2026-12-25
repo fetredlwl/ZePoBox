@@ -313,6 +313,8 @@ impl SpeechConfig {
     pub const BEDTIME: &str = "Gute Nacht! Jetzt ist {name}.";
     pub const SLEEP: &str = "Gleich ist Schluss. Schlaf gut!";
     pub const HINT: &str = "Das geht gerade nicht. Hol bitte Mama oder Papa.";
+    /// Spotify startet noch: Dafür braucht es niemanden zu holen
+    pub const GLEICH: &str = "Einen Moment noch. Drück gleich noch mal.";
 
     pub fn clamped(mut self) -> SpeechConfig {
         if ![2, 5, 10, 15].contains(&self.rest_minutes) {
@@ -345,6 +347,11 @@ impl SpeechConfig {
 
     pub fn sleep_text(&self) -> String {
         Self::or(&self.text_sleep, Self::SLEEP).to_string()
+    }
+
+    /// Der Satz zu einem Hinweis am Display, wenn die Eltern ihn wollen
+    pub fn hinweis(&self, startet: bool) -> Option<String> {
+        self.hint.then(|| if startet { Self::GLEICH.to_string() } else { self.hint_text() })
     }
 
     pub fn hint_text(&self) -> String {

@@ -319,6 +319,30 @@ where
     }
 }
 
+/// So lange darf mpv zum Starten brauchen (gleich nach dem Einschalten hat der Pi viel zu tun). Es vorher abzubrechen
+/// und neu zu starten, kostete nur noch mehr Zeit
+#[cfg(any(unix, test))]
+const START_MAX: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Warten, bis mpv Verbindungen annimmt. `Ok(Err(…))`: Es hat sich vorher beendet. Befehle bleiben solange in der Schlange.
+#[cfg(any(unix, test))]
+async fn bereit<S, E, F: Future<Output = std::io::Result<S>>>(
+    mut verbinden: impl FnMut() -> F,
+    mut beendet: impl FnMut() -> std::io::Result<Option<E>>,
+) -> anyhow::Result<Result<S, E>> {
+    let seit = tokio::time::Instant::now();
+    while seit.elapsed() < START_MAX {
+        if let Some(ende) = beendet()? {
+            return Ok(Err(ende));
+        }
+        if let Ok(s) = verbinden().await {
+            return Ok(Ok(s));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    anyhow::bail!("mpv-Socket kommt nicht")
+}
+
 #[cfg(unix)]
 mod real {
     use std::path::PathBuf;
@@ -379,20 +403,14 @@ mod real {
             .spawn()?;
         diagnose::ereignis(D::MpvStart);
 
-        let mut stream = None;
-        for _ in 0..50 {
-            if let Some(status) = child.try_wait()? {
+        let stream = match super::bereit(|| UnixStream::connect(socket), || child.try_wait()).await? {
+            Ok(stream) => stream,
+            Err(status) => {
                 beendet(status);
                 start.endete_gleich();
                 anyhow::bail!("mpv endete gleich ({status})");
             }
-            if let Ok(s) = UnixStream::connect(socket).await {
-                stream = Some(s);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let stream = stream.ok_or_else(|| anyhow::anyhow!("mpv-Socket kommt nicht"))?;
+        };
         let (read, write) = stream.into_split();
         log::info!("mpv bereit");
         diagnose::ereignis(D::MpvBereit);
@@ -413,7 +431,7 @@ mod real {
 
 #[cfg(test)]
 mod tests {
-    use super::{NachEof, OHNE_SKRIPTE, Start, nach_eof, versuche_zurueck};
+    use super::{START_MAX, bereit, NachEof, OHNE_SKRIPTE, Start, nach_eof, versuche_zurueck};
     use std::time::Duration;
 
     /// Kennt mpv eine Einstellung nicht, startet es beim nächsten Mal ohne die Zusätze, und dabei bleibt es
@@ -426,6 +444,34 @@ mod tests {
             assert!(!start.einstellungen().iter().any(|e| OHNE_SKRIPTE.contains(e)));
             assert!(start.einstellungen().contains(&"--idle=yes"));
         }
+    }
+
+    /// Gleich nach dem Einschalten braucht mpv auch einmal länger: abwarten statt neu starten
+    #[tokio::test(start_paused = true)]
+    async fn mpv_darf_zum_starten_laenger_brauchen() {
+        let start = tokio::time::Instant::now();
+        let nach = |s: u64| move || {
+            let da = start.elapsed() >= Duration::from_secs(s);
+            async move { if da { Ok(s) } else { Err(std::io::ErrorKind::NotFound.into()) } }
+        };
+        let laeuft = || Ok(None::<i32>);
+        assert_eq!(bereit(nach(12), laeuft).await.unwrap(), Ok(12), "nach 5 s abgebrochen");
+        assert!(start.elapsed() < Duration::from_secs(13), "sobald es da ist, geht es los");
+        // endet es wirklich: gleich neu starten
+        let start = tokio::time::Instant::now();
+        assert_eq!(bereit(nach(3600), || Ok(Some(1))).await.unwrap(), Err(1));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        // hängt es: nicht ewig warten
+        assert!(bereit(nach(3600), laeuft).await.is_err());
+        assert!(start.elapsed() < START_MAX + Duration::from_secs(1));
+    }
+
+    /// Ein Befehl aus der Zeit, in der mpv noch startete, geht nicht verloren
+    #[tokio::test(start_paused = true)]
+    async fn befehl_waehrend_mpv_startet_kommt_an() {
+        let mut m = Mpv::neu();
+        m.tx.send(MpvCmd::Play { url: "https://radio.example/live".into(), title: "T".into(), subtitle: String::new(), start_ms: 0, live: true }).unwrap();
+        assert!(m.befehle(500, 0.0).await.iter().any(|c| c.contains("loadfile")));
     }
 
     /// Ein erfundenes mpv am anderen Ende der Verbindung; die Unterhaltung ist die echte (`sitzung`). Die Uhr steht

@@ -98,7 +98,7 @@ enum Internal {
     /// Eine Ansage ist zu Ende gesprochen
     Spoken,
     /// Ein Hinweis ist aufgegangen, wo das Kind ihn sieht: den Satz dazu sagen
-    HintShown,
+    HintShown { startet: bool },
     /// Hörschutz: So steht der Ausgang gerade
     Ausgang(system::Ausgang),
 }
@@ -178,6 +178,10 @@ pub struct App {
     speech: ansagen::Speech,
     /// Letzte Berührung (für Display aus)
     last_touch: Instant,
+    /// Gerade angetippt und noch kein Ton: So lange hält der große Knopf nicht an (`beginnt_noch`)
+    beginnt: Option<Instant>,
+    /// Angehalten hat ein Mensch, nicht das Ende des Albums
+    von_hand: bool,
     /// Zuletzt etwas gespielt (für Ausschalten ohne Wiedergabe)
     last_playing: Instant,
     display_on: bool,
@@ -325,6 +329,8 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         speaking_until: None,
         speech: ansagen::Speech::default(),
         last_touch: Instant::now(),
+        beginnt: None,
+        von_hand: false,
         last_playing: Instant::now(),
         display_on: true,
         brightness: 100,
@@ -414,6 +420,10 @@ fn fmt_time(ms: u64) -> String {
 const ABRISS: Duration = Duration::from_secs(60);
 /// So lange bleibt es nach dem Ausblenden leise
 const NACHKLANG: Duration = Duration::from_millis(1500);
+/// So lange hält der große Knopf beim ersten Laden nicht an
+const GEDULD: Duration = Duration::from_secs(15);
+/// Der eine Hinweis, der sich von selbst erledigt (`ui.rs` zeigt dazu keine traurige Wolke)
+pub const STARTET_NOCH: &str = "Spotify startet noch.\nGleich nochmal drücken.";
 /// So kurz vor dem Schluss gilt der letzte Titel als ausgehört
 const AUSGEHOERT_MS: u64 = 1_500;
 
@@ -786,7 +796,7 @@ impl App {
         self.ui.send(UiMsg::Popup(Some(text.to_string())));
         // (Kinder können den Text nicht lesen: dazu ein Satz, wenn die Box spricht; nicht in Einstellungen und Einrichtung)
         if matches!(self.screen, Screen::Home | Screen::List | Screen::Player | Screen::Resume | Screen::Search) {
-            let _ = self.internal.send(Internal::HintShown);
+            let _ = self.internal.send(Internal::HintShown { startet: text == STARTET_NOCH });
         }
     }
 
@@ -956,6 +966,8 @@ impl App {
             }
             Command::Stop => self.stop_playing(),
             Command::Shuffle => self.toggle_shuffle(),
+            // (ungeduldig noch einmal getippt: Es lädt schon, Anhalten wäre das Gegenteil)
+            Command::TogglePlay if self.beginnt_noch() => {}
             Command::TogglePlay => self.toggle_play(),
             Command::Next => self.blaettern(true),
             Command::Prev => self.blaettern(false),
@@ -1617,7 +1629,7 @@ impl App {
                 "Spotify ist mit keinem Konto verbunden.\nEltern: in der Spotify-App das Gerät „{}“ wählen.",
                 self.config.device_name
             )),
-            SpotifyState::Starting => Some("Spotify startet noch.\nGleich nochmal drücken.".to_string()),
+            SpotifyState::Starting => Some(STARTET_NOCH.to_string()),
             SpotifyState::Broken(why) => {
                 log::warn!("Spotify geht nicht: {why}");
                 Some("Spotify geht gerade nicht.".to_string())
@@ -1681,13 +1693,7 @@ impl App {
     fn play_item(&mut self, id: &str, resume: bool, from: Screen) {
         let Some(item) = self.media.item(id).cloned() else { return };
         self.diag_tippen(&item.id);
-        if self.playtime_refuses() {
-            return;
-        }
-        if self.current.as_ref().is_some_and(|c| c.item == item.id && c.episode.is_none()) && self.now.status != Status::Idle {
-            // Läuft schon: nur zum Player
-            self.player_back = from;
-            self.go(Screen::Player);
+        if self.laeuft_schon(|c| c.item == item.id && c.episode.is_none(), from) || self.playtime_refuses() {
             return;
         }
         match &item.source {
@@ -1724,14 +1730,7 @@ impl App {
 
     fn play_episode(&mut self, item_id: &str, episode: Episode, show_title: String, from: Screen) {
         self.diag_tippen(item_id);
-        if self.playtime_refuses() {
-            return;
-        }
-        if self.current.as_ref().is_some_and(|c| c.item == item_id && c.episode.as_ref().is_some_and(|e| e.id == episode.id))
-            && self.now.status != Status::Idle
-        {
-            self.player_back = from;
-            self.go(Screen::Player);
+        if self.laeuft_schon(|c| c.item == item_id && c.episode.as_ref().is_some_and(|e| e.id == episode.id), from) || self.playtime_refuses() {
             return;
         }
         let spotify = episode.url.starts_with("spotify:");
@@ -1797,6 +1796,7 @@ impl App {
         self.now = NowPlaying { status: Status::Loading, ..NowPlaying::default() };
         self.now_at = Instant::now();
         self.last_save = Instant::now();
+        (self.beginnt, self.von_hand) = (Some(Instant::now()), false);
         self.push_now();
         self.player_back = from;
         self.go(Screen::Player);
@@ -1820,12 +1820,32 @@ impl App {
         }
     }
 
+    /// Gerade erst angetippt, und zu hören ist noch nichts. Dauert es zu lange, lässt es sich wieder anhalten.
+    fn beginnt_noch(&self) -> bool {
+        self.now.status == Status::Loading && self.beginnt.is_some_and(|t| t.elapsed() < GEDULD)
+    }
+
+    /// Dieser Eintrag läuft schon (oder ist angehalten): nur den Player zeigen. Das geht auch im Nachlauf der
+    /// Spielzeit; hinter dem Sperrbildschirm öffnet sich nichts. Ergebnis: Es ist nichts mehr zu tun
+    fn laeuft_schon(&mut self, dieser: impl Fn(&Current) -> bool, from: Screen) -> bool {
+        if self.now.status == Status::Idle || !self.current.as_ref().is_some_and(dieser) {
+            return false;
+        }
+        if !self.playtime.locked(chrono::Local::now().timestamp()) {
+            self.player_back = from;
+            self.go(Screen::Player);
+        }
+        true
+    }
+
     fn toggle_play(&mut self) {
         let Some(current) = self.current.clone() else { return };
         let playing = matches!(self.now.status, Status::Playing | Status::Loading);
+        self.beginnt = None;
         if !playing && self.playtime_refuses() {
             return;
         }
+        self.von_hand = playing;
         self.speech_leaves_music();
         match (current.engine, playing) {
             (EngineKind::Spotify, true) => self.spotify.send(SpotifyCmd::Pause),
@@ -1901,6 +1921,7 @@ impl App {
                     }
                     if self.now.status == Status::Playing {
                         self.last_playing = Instant::now();
+                        self.beginnt = None;
                     }
                     self.push_now();
                     // Nachlauf „Titel zu Ende“: der nächste Titel beginnt, jetzt ist Schluss
@@ -1945,10 +1966,8 @@ impl App {
             // (kommen in der Hauptschleife zu on_settings bzw. setup_update_result)
             Internal::Settings(_) | Internal::Search(_) | Internal::Update(_) | Internal::UpdateEnded(_) | Internal::Ausgang(_) => {}
             Internal::Spoken => self.spoken(),
-            Internal::HintShown => {
-                let c = &self.config.speech;
-                if c.hint {
-                    let text = c.hint_text();
+            Internal::HintShown { startet } => {
+                if let Some(text) = self.config.speech.hinweis(startet) {
                     self.speak(ansagen::Kind::Hint, text);
                 }
             }
@@ -2105,7 +2124,9 @@ impl App {
     /// Der letzte Titel des Albums, der Playlist oder die Spotify-Folge ist bis zum Schluss gespielt
     fn spotify_ausgehoert(&self) -> bool {
         let spotify = self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify);
-        spotify && self.letzter_titel() && self.now.duration_ms > 0 && self.position_now() + AUSGEHOERT_MS >= self.now.duration_ms
+        // (ist nicht sicher, wie viele Titel es sind, kann nach dem vierten noch etwas kommen: Hat jemand angehalten, bleibt
+        // die Stelle; hält das Album selbst an, ist es zu Ende)
+        spotify && self.letzter_titel() && !(self.von_hand && self.gesamtzahl_unklar()) && self.now.duration_ms > 0 && self.position_now() + AUSGEHOERT_MS >= self.now.duration_ms
     }
 
     fn letzter_titel(&self) -> bool {
@@ -2511,6 +2532,7 @@ impl App {
         let _ = std::fs::remove_file(self.aus_nach_update_datei());
         log::warn!("Ausschalten ({why})");
         self.shutting_down = true;
+        self.von_hand = true;
         diagnose::bedient(if why == "Schlaftimer" { Grund::Schlaftimer } else { Grund::Ausschalten });
         if self.config.power.kind != PowerKind::Simulated {
             diagnose::beenden(if reboot { Grund::Neustart } else { Grund::Ausschalten });
