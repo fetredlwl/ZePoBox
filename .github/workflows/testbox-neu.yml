@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pruefung: [erstes, pakete]
+        pruefung: [pakete, kaltstart]
         lauf: [1, 2, 3, 4, 5]
     timeout-minutes: 45
     steps:

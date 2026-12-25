@@ -140,11 +140,19 @@ abstuerzen() {
 beendet() { [ "$(hauptprogramm)" != "$1" ]; }
 neu_da() { [ "$(hauptprogramm)" != 0 ] && [ "$(startzeit)" != "$1" ] && curl -sf -o /dev/null "${SEITE}/"; }
 
+# Steht MUSTER in der Ausgabe von BEFEHL? (erst ganz lesen, dann suchen: grep -q hört beim ersten Treffer auf, der Befehl davor
+# scheitert dann am Schreiben, und mit pipefail gälte der Fund als keiner)
+steht_in() { # BEFEHL MUSTER
+	local alles
+	alles=$("$1")
+	grep -q "$2" <<< "${alles}"
+}
+
 # Der Testsender: abreissen, aus, an, oder ein Wert daraus (radio, folge: so oft verbunden)
 sender() { curl -sf --max-time 5 "http://127.0.0.1:${RADIO}/$1"; }
 verbunden() { sender da | feld "$1"; }
 mehr_als() { [ "$(verbunden "$1")" -gt "$2" ]; }
-gemeldet() { protokoll_seit_start | grep -q ' Mpv: '; }
+gemeldet() { steht_in protokoll_seit_start ' Mpv: '; }
 stelle() { hol "${SEITE}/api/state" | feld position_ms; }
 
 # Was das Programm seit seinem letzten Start geschrieben hat
@@ -193,12 +201,13 @@ fertig_mit_update() { # Kennung im Paket
 }
 update_protokoll() { drin journalctl -u zepobox-update --no-pager -o cat | tail -n 40 | cut -c1-200; }
 # Nur das letzte Update, ganz
-dieses_update() { drin journalctl "_SYSTEMD_INVOCATION_ID=$(drin systemctl show -p InvocationID --value zepobox-update.service)" --no-pager -o cat; }
+dieses_update() { drin journalctl -u zepobox-update --since "@${UPDATE_BEGINN}" --no-pager -o cat; }
 # Wie in der Eltern-App: Version wählen, warten, bis der Dienst fertig ist (und die Box vielleicht neu gestartet hat)
 aktualisieren() { # Paket Name
 	github_hier "$1"
 	sitzung
 	rm -f "${WURZEL}/opt/zepobox/update-ergebnis"
+	UPDATE_BEGINN=$(date +%s)
 	hol -o /dev/null -d '{"channel":"tag","name":"'"$2"'"}' "${SEITE}/api/update" || schlecht "Die Eltern-App startet das Update nicht"
 	abwarten "$1" "$2"
 }
@@ -488,7 +497,7 @@ case "${1:-}" in
 		sitzung
 		hol -d '{"action":"play","id":"testradio"}' "${SEITE}/api/control" > /dev/null || schlecht "Radio startet nicht"
 		frueh=ja
-		! protokoll_seit_start | grep -q 'mpv bereit' || frueh=nein
+		! steht_in protokoll_seit_start 'mpv bereit' || frueh=nein
 		warten_auf 90 zustand playing || schlecht "Zu früh angetippt: Das Radio spielt nie"
 		sleep 3
 		rm "${WURZEL}/etc/systemd/system/zepobox.service.d/langsam.conf"
@@ -603,7 +612,7 @@ case "${1:-}" in
 		umbenannt "$2" abcdef1 "${ARBEIT}/anders.tar.gz"
 		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.7
 		[ "$(wort update-ergebnis)" = ok ] || schlecht "Ohne Firmware für WLAN-Sticks gelingt das Update nicht: $(wort update-ergebnis)"
-		dieses_update | grep -q 'Firmware für WLAN-Sticks nicht verfügbar' || schlecht "Die Warnung zur Firmware fehlt"
+		steht_in dieses_update 'Firmware für WLAN-Sticks nicht verfügbar' || schlecht "Die Warnung zur Firmware fehlt"
 		[ "$(paketstand)" = "${vor}" ] || schlecht "Das Update hat Programme des Systems verändert"
 
 		sage "Nichts fehlt, Quellen weg: Das Update gelingt, die Programme des Systems bleiben"
@@ -617,7 +626,7 @@ case "${1:-}" in
 		umbenannt "$2" abcdef2 "${ARBEIT}/anders.tar.gz"
 		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.6
 		[ "$(wort update-ergebnis)" = ok ] || { update_protokoll | hinweis "Protokoll des Updates"; schlecht "Ohne Paketquellen gelingt das Update nicht: $(wort update-ergebnis)"; }
-		! dieses_update | grep -q 'Firmware für WLAN-Sticks\|Es fehlen' || schlecht "Es fehlt nichts, trotzdem sucht das Update nach Paketen"
+		! steht_in dieses_update 'Firmware für WLAN-Sticks\|Es fehlen' || schlecht "Es fehlt nichts, trotzdem sucht das Update nach Paketen"
 		[ "$(paketstand)" = "${vor}" ] || schlecht "Das Update hat Programme des Systems verändert"
 
 		sage "Paketquellen da, eine neuere Fassung liegt bereit: Das Update lässt sie liegen"
@@ -636,8 +645,10 @@ case "${1:-}" in
 		aktualisieren "${ARBEIT}/anders.tar.gz" dev-9.9.4
 		[ "$(wort update-ergebnis)" = einspielen ] || schlecht "Fehlendes Paket: Ergebnis „$(wort update-ergebnis)“ statt „einspielen“"
 		[ "$(wort VERSION)" = abcdef3 ] || schlecht "Fehlendes Paket: Es läuft $(wort VERSION) statt der vorigen Version"
-		dieses_update | grep -q 'Diese Pakete ließen sich nicht holen: rfkill' || schlecht "Das Protokoll nennt das fehlende Paket nicht"
+		steht_in dieses_update 'Diese Pakete ließen sich nicht holen: rfkill' || schlecht "Das Protokoll nennt das fehlende Paket nicht"
 		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Danach antwortet die Eltern-App nicht"
+
+		dieses_update | grep -A3 'Pakete installieren\|ließen sich' | hinweis "Fehlendes Paket, Quellen weg" || true
 
 		sage "Quellen wieder da: Das Fehlende kommt, das Update gelingt"
 		quellen da
