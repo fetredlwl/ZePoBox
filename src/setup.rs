@@ -79,8 +79,8 @@ impl Setup {
 
 /// Hat die Box schon gelebt? (lief vor dem Assistenten)
 fn looks_used(config: &Config) -> bool {
-    // (state-unlesbar.json: beschädigte Hörstände, gerade zur Seite gelegt)
-    [config.auth_file(), config.state_file(), config.data_dir.join("state-unlesbar.json"), config.spotify.api_key_file.clone()].iter().any(|p| p.exists())
+    // (…-unlesbar.json: beschädigt, gerade zur Seite gelegt)
+    [config.auth_file(), config.state_file(), config.data_dir.join("state-unlesbar.json"), config.data_dir.join("auth-unlesbar.json"), config.spotify.api_key_file.clone()].iter().any(|p| p.exists())
 }
 
 /// Ein Name für die Box: 1–30 Zeichen, keine Steuerzeichen; Leerzeichen am Rand weg

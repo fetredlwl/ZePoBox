@@ -1837,7 +1837,6 @@ component SetupCheck inherits HorizontalLayout {
 // mit 12 Abstand, Antippen genügt immer.
 // ======================================================================================================
 
-// Runder Knopf mit Zeichen (Pfeile, Player)
 // Drei ruhige Punkte: Es lädt noch. Ohne Bewegung (der Pi Zero hat dann anderes zu tun)
 component Dots inherits HorizontalLayout {
     in property <length> dot;
@@ -1855,6 +1854,7 @@ component Dots inherits HorizontalLayout {
     }
 }
 
+// Runder Knopf mit Zeichen (Pfeile, Player)
 component SimpleButton inherits PressButton {
     in property <string> d;
     in property <bool> solid;
@@ -5642,7 +5642,8 @@ export component AppWindow inherits Window {
                 y: 336px;
                 width: parent.width - 80px;
                 height: 88px;
-                text: "Für Eltern: " + root.popup-text;
+                // („Startet noch“ gilt dem Kind)
+                text: root.popup-wait ? root.popup-text : "Für Eltern: " + root.popup-text;
                 font-size: 16px;
                 font-weight: 500;
                 color: #4a3f35;

@@ -78,6 +78,10 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 - **Spotify-Anmeldung, Konflikte, WLAN:** Erinnerung 14 und 3 Tage vorher, Konflikt übergeben, verstecktes Netz, neu starten.
 - **Sprachausgabe, eigene Cover, Geräteliste, „Anmeldung verlangen“, Zurücksetzen:** leere Texte und fremde
   Pfade abgewiesen, ohne „Verstanden“ bleibt die Anmeldung an, wieder an heißt: Gäste sind sofort draußen.
+- **Gäste** („Anmeldung verlangen“ aus): Jede ändernde Adresse ist als „darf ein Gast“ oder „nur angemeldet“
+  eingeordnet, sonst schlägt der Test fehl. Abgelehnt heißt auch: Keine Datei hat sich geändert.
+- **Karte voll oder defekt:** Nicht Gespeichertes meldet keinen Erfolg. Beschädigte Dateien ersetzt ihre Kopie, gültige
+  nie; der Spotify-Abgleich löscht dadurch keine Einträge; „Zurücksetzen“ löscht auch die Kopien.
 
 ### Ebene 5: Eltern-App im Browser
 
@@ -241,6 +245,8 @@ zurücknimmt (Gegenprobe vom 23.12.2026).
 
 - **Echte Spotify-Konten** (Soloist, Web API mit Anmeldung): dafür bräuchte GitHub echte Zugangsdaten. Die Antworten
   von Spotify werden mit erfundenen Beispielen geprüft; der echte Weg steht in der Checkliste.
+- **Neustart nach einem Absturz:** Geprüft ist, dass das Programm mit Fehlercode endet und danach alle Daten da sind.
+  Dass systemd es wirklich neu startet, zeigt erst ein echtes Gerät.
 - **Hardware** (Touch, Hintergrundbeleuchtung, MupiHAT, WLAN-Stick, Bluetooth): nur auf der Box.
 - **Aussehen im Detail:** Die Display-Bilder werden gebaut, aber nicht Pixel für Pixel verglichen; sie dienen dem
   Vergleich mit dem Handbuch des Forks von Hand.

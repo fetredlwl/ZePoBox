@@ -79,6 +79,20 @@ impl State {
         write_atomic(path, &text)
     }
 
+    /// Hörstände aus einem Backup: Die gemerkte Adresse einer Folge geht an den Abspieler, also nur Internet-Adressen
+    /// (am PC auch die Beispiele). Der Hörstand selbst bleibt: Die Folge kommt dann aus dem Feed.
+    pub fn nur_internet(mut self, allow_local: bool) -> State {
+        let gut = |a: &str| crate::web::is_web_url(a) || (allow_local && crate::web::is_local_example(a));
+        for r in self.resume.values_mut() {
+            for a in [&mut r.episode_url, &mut r.episode_image] {
+                if !gut(a) {
+                    a.clear();
+                }
+            }
+        }
+        self
+    }
+
     /// Kurzer Schlüssel einer Folge (die Kennungen der Feeds sind oft lange Adressen)
     pub fn episode_key(item: &str, episode: &str) -> String {
         format!("{:016x}", crate::episodes::fnv1a(&format!("{item}\n{episode}")))

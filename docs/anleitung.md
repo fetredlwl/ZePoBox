@@ -307,6 +307,10 @@ Auf der ZePoBox öffnest du **Bibliothek › Ideen und Anleitung** und wählst d
 | Spotify spielt gar nicht | Unter **Einstellungen › Neu starten** „Spotify neu starten“ antippen. |
 | Der Kopfhörer ist gekoppelt, bleibt aber stumm | Kopfhörer aus- und einschalten, dann im Player oben rechts auf die Lautstärke tippen und ihn auswählen. |
 | Eine neue Playlist erscheint nicht | Beginnt ihr Name mit dem Namen der Box? „Jetzt holen“ unter **Einstellungen › Spotify** holt sie sofort. |
+| Die Box startet mitten im Spielen neu | Nach einem Programmfehler hilft sie sich so selbst. Danach zeigt sie die Startseite, und das Kind kann weiterhören. Passiert es öfter: **Einstellungen › Problem melden**. |
+| „… aus der Sicherungskopie“ | Eine Datei auf der Speicherkarte war beschädigt, die Box hat ihre Kopie genommen. Sieh kurz nach, ob etwas fehlt. Passiert es öfter, ist vielleicht die Karte defekt. |
+| „… nicht gespeichert“ | Die Speicherkarte ist vielleicht voll oder defekt. Bis zum nächsten Neustart bleibt alles, wie es ist. |
+| „Bitte erst anmelden“ | Wichtiges wie Updates oder Zurücksetzen geht nur angemeldet: Code am Display unter „Eltern-App“ oder dein Passwort. |
 | „Update hat nicht geklappt“ | Die Box läuft mit der bisherigen Version weiter. Versuche es später noch einmal. |
 | Home Assistant: „Kopplung nicht erlaubt“ | Erst in der Eltern-App „Koppeln erlauben (60 s)“ antippen, dann innerhalb einer Minute in Home Assistant auf „Weiter“. |
 

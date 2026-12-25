@@ -10,7 +10,7 @@
 //! Regel für alles, was vom Display kommt: Die Box nimmt nur an, was sie selbst in den letzten 24 Stunden angeboten
 //! hat (`offered`), und entfernt nur, was das Kind selbst geholt hat (`MediaItem::kid`, `Abo::kid`).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -419,6 +419,8 @@ pub struct Suche {
     /// Änderungen des Kindes und der Eltern nacheinander (Doppeltippen, zwei Handys)
     work: tokio::sync::Mutex<()>,
     wake: tokio::sync::Notify,
+    /// Dateien, deren letztes Schreiben scheiterte
+    nicht_geschrieben: Mutex<BTreeMap<PathBuf, BTreeSet<Grund>>>,
     /// Podcast-Folgen auf der Karte
     pub offline: Arc<crate::offline::Offline>,
 }
@@ -552,6 +554,33 @@ fn load<T: serde::de::DeserializeOwned + Default>(path: PathBuf) -> T {
     }
 }
 
+/// Was nicht gespeichert ist, wenn die Karte nichts annimmt (Hinweis in der Eltern-App; am Display ändert sich nichts)
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Grund {
+    Wunsch,
+    Entscheidung,
+    Zurueck,
+    Aufraeumen,
+    Reihenfolge,
+    /// Vorrat und Playlists
+    Freigabe,
+}
+
+impl Grund {
+    pub fn text(self) -> String {
+        let was = match self {
+            Grund::Wunsch => "Ein neuer Wunsch ist nicht gespeichert. Nach einem Neustart könnte er fehlen.",
+            Grund::Entscheidung => "Deine Entscheidung ist nicht gespeichert. Nach einem Neustart könnte der Wunsch wieder offen sein.",
+            Grund::Zurueck => "Zurückgenommen, aber nicht gespeichert. Nach einem Neustart könnte die Freigabe wieder gelten.",
+            Grund::Aufraeumen => "Aufgeräumt, aber nicht gespeichert. Nach einem Neustart könnten die Wünsche wieder da sein.",
+            Grund::Reihenfolge => "Die neue Reihenfolge ist nicht gespeichert. Nach einem Neustart könnte die alte wieder gelten.",
+            Grund::Freigabe => "Das gilt jetzt, ist aber nicht gespeichert. Nach einem Neustart könnte es wieder wie vorher sein.",
+        };
+        format!("{was} Vielleicht ist die Speicherkarte voll oder defekt.")
+    }
+}
+
 /// Welche Dateien nach einer Änderung zu schreiben sind
 #[derive(Clone, Copy)]
 enum File {
@@ -579,15 +608,37 @@ impl Suche {
         };
         data.pages.retain(|_, p| p.at + DAY > now_secs());
         let offline = crate::offline::Offline::new(&config, http.clone());
-        Suche { offline, config, http, remote, media_lock, data: Mutex::new(data), work: tokio::sync::Mutex::new(()), wake: tokio::sync::Notify::new() }
+        Suche { offline, config, http, remote, media_lock, data: Mutex::new(data), nicht_geschrieben: Default::default(), work: tokio::sync::Mutex::new(()), wake: tokio::sync::Notify::new() }
     }
 
     fn data(&self) -> MutexGuard<'_, Data> {
         self.data.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    fn offene(&self) -> MutexGuard<'_, BTreeMap<PathBuf, BTreeSet<Grund>>> {
+        self.nicht_geschrieben.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Was gerade gilt, aber nicht auf der Karte steht: Nach einem Neustart könnte es wieder wie vorher sein. Jeder Grund
+    /// einmal, bis das Speichern klappt oder die Eltern den Hinweis angetippt haben
+    pub fn ungespeichert(&self) -> BTreeSet<Grund> {
+        self.offene().values().flatten().copied().collect()
+    }
+
+    /// Die Eltern haben den Hinweis angetippt. false: diesen Grund gibt es nicht
+    pub fn hinweis_gesehen(&self, was: &str) -> bool {
+        let Ok(grund) = serde_json::from_value::<Grund>(was.into()) else { return false };
+        self.offene().values_mut().for_each(|g| _ = g.remove(&grund));
+        true
+    }
+
+    /// Ein Backup ist zurückgenommen, die Dateien sind wieder die von vorher
+    pub fn steht_auf_der_karte(&self) {
+        self.offene().clear();
+    }
+
     /// true: alles steht auf der Karte
-    fn save(&self, d: &Data, files: &[File]) -> bool {
+    fn save(&self, d: &Data, files: &[File], grund: Grund) -> bool {
         let mut alles = true;
         let dir = &self.config.data_dir;
         for f in files {
@@ -606,6 +657,12 @@ impl Suche {
                 if let Err(e) = crate::state::write_atomic(&path, &bytes) {
                     log::warn!("{} nicht geschrieben: {e}", path.display());
                     alles = false;
+                    // (die gemerkten Seiten holt sich die Box wieder: kein Verlust für die Eltern)
+                    if !matches!(f, File::Pages) {
+                        self.offene().entry(path).or_default().insert(grund);
+                    }
+                } else {
+                    self.offene().remove(&path);
                 }
             }
         }
@@ -652,7 +709,7 @@ impl Suche {
     async fn change<T>(&self, f: impl FnOnce(&mut MediaList, &mut SyncSettings) -> R<T>) -> R<T> {
         let _lock = self.media_lock.lock().await;
         let mut media = MediaList::load(&self.config.media_file()).map_err(|e| Fehler::Text(e.to_string()))?;
-        let mut sync = SyncSettings::load(&self.config.spotify.sync_file);
+        let mut sync = SyncSettings::lesen(&self.config.spotify.sync_file).map_err(|e| Fehler::Text(format!("Die Abos lassen sich nicht lesen: {e}")))?;
         let (old_media, old_sync) = (serde_json::to_vec(&media).unwrap_or_default(), sync.clone());
         let out = f(&mut media, &mut sync)?;
         let io = |e: std::io::Error| Fehler::Text(format!("Nicht gespeichert: {e}"));
@@ -686,7 +743,7 @@ impl Suche {
         while d.events.len() > MAX_EVENTS {
             d.events.pop_front();
         }
-        self.save(d, &[File::Events]);
+        self.save(d, &[File::Events], Grund::Freigabe);
     }
 
     pub fn events(&self) -> Vec<Event> {
@@ -716,7 +773,7 @@ impl Suche {
             return err("Es sind schon sehr viele Sachen freigegeben.");
         }
         d.pool.push(PoolEntry { id: new_id("p_"), ding, added: now_secs(), albums: None, albums_at: 0, singles: false, own: false });
-        self.save(&d, &[File::Pool]);
+        self.save(&d, &[File::Pool], Grund::Freigabe);
         self.wake.notify_one();
         Ok(Put::Added)
     }
@@ -727,7 +784,7 @@ impl Suche {
         d.pool.retain(|p| p.id != id);
         let gone = d.pool.len() != before;
         if gone {
-            self.save(&d, &[File::Pool]);
+            self.save(&d, &[File::Pool], Grund::Freigabe);
         }
         gone
     }
@@ -735,7 +792,7 @@ impl Suche {
     pub fn pool_clear(&self) {
         let mut d = self.data();
         d.pool.clear();
-        self.save(&d, &[File::Pool]);
+        self.save(&d, &[File::Pool], Grund::Freigabe);
     }
 
     /// Schon freigegeben: der Eintrag, bei Alben eines freigegebenen Künstlers mit dem Album
@@ -833,7 +890,7 @@ impl Suche {
         for p in d.pool.iter_mut().filter(|p| p.ding.art == Art::Album && p.ding.key == album) {
             p.ding.tracks = page.total.max(page.items.len() as u32);
         }
-        self.save(&d, &[File::Pool]);
+        self.save(&d, &[File::Pool], Grund::Freigabe);
         Ok(())
     }
 
@@ -932,7 +989,7 @@ impl Suche {
             }
         }
         d.pages.insert(key, page);
-        self.save(&d, &[File::Pages]);
+        self.save(&d, &[File::Pages], Grund::Freigabe);
     }
 
     /// Treffer zeigen: merken, dass sie angeboten wurden, und was schon da ist
@@ -1167,7 +1224,7 @@ impl Suche {
         }
         let name = target.as_ref().map(|t| t.name.clone()).unwrap_or_default();
         d.wishes.push(Wish { id: new_id("w_"), ding: ding.clone(), category: category.into(), at: now_secs(), stand: Stand::Open, decided: 0, playlist: target });
-        self.save(&d, &[File::Wishes]);
+        self.save(&d, &[File::Wishes], Grund::Wunsch);
         self.event(&mut d, "wish", &ding, category, &name);
         Ok(Wished::Sent)
     }
@@ -1201,7 +1258,7 @@ impl Suche {
             w.stand = if approve { Stand::Approved } else { Stand::Rejected };
             w.decided = now;
         }
-        self.save(&d, &[File::Wishes]);
+        self.save(&d, &[File::Wishes], Grund::Entscheidung);
         Ok(())
     }
 
@@ -1265,7 +1322,7 @@ impl Suche {
             w.decided = now;
         }
         d.archive.retain(|w| w.ding.ident() != ident);
-        self.save(&d, &[File::Wishes, File::Pool]);
+        self.save(&d, &[File::Wishes, File::Pool], Grund::Zurueck);
         Ok(())
     }
 
@@ -1292,7 +1349,7 @@ impl Suche {
         let over = d.archive.len().saturating_sub(MAX_ARCHIVE);
         d.archive.drain(..over);
         if n > 0 {
-            self.save(&d, &[File::Wishes]);
+            self.save(&d, &[File::Wishes], Grund::Aufraeumen);
         }
         n
     }
@@ -1429,7 +1486,7 @@ impl Suche {
             if let Some(m) = &mut d.mine {
                 m.lists.push((id.clone(), true));
             }
-            self.save(&d, &[File::Lists, File::Pool]);
+            self.save(&d, &[File::Lists, File::Pool], Grund::Freigabe);
         }
         self.put(&ding, category, &pool_id, true, &[]).await?;
         self.event(&mut self.data(), "created", &ding, category, "");
@@ -1626,7 +1683,7 @@ impl Suche {
         if let Some(m) = &mut d.mine {
             m.lists.retain(|(i, _)| i != playlist);
         }
-        self.save(&d, &[File::Pool, File::Lists]);
+        self.save(&d, &[File::Pool, File::Lists], Grund::Freigabe);
         Ok(())
     }
 
@@ -1644,7 +1701,7 @@ impl Suche {
         } else {
             d.order.insert(tab.into(), keys.into_iter().take(MAX_ITEMS).collect());
         }
-        self.save(&d, &[File::Order]);
+        self.save(&d, &[File::Order], Grund::Reihenfolge);
     }
 
     // ---------- Sichern ----------
@@ -1676,7 +1733,7 @@ impl Suche {
         (d.pool, d.wishes, d.archive, d.lists, d.order) = (pool, wishes, archive, lists, order);
         // (die Playlists aus dem Backup gleich einmal prüfen)
         d.lists.geprueft = 0;
-        Ok(self.save(&d, &[File::Pool, File::Wishes, File::Lists, File::Order]))
+        Ok(self.save(&d, &[File::Pool, File::Wishes, File::Lists, File::Order], Grund::Freigabe))
     }
 
     // ---------- Im Hintergrund ----------
@@ -1698,7 +1755,7 @@ impl Suche {
             p.singles = true;
             p.albums_at = now_secs();
         }
-        self.save(&d, &[File::Pool]);
+        self.save(&d, &[File::Pool], Grund::Freigabe);
     }
 
     /// Selbst angelegte Playlists, die im Konto fehlen, auch von der Box nehmen
@@ -1732,7 +1789,7 @@ impl Suche {
             Ok(()) => {
                 let mut d = self.data();
                 d.lists.geprueft = now_secs();
-                self.save(&d, &[File::Lists]);
+                self.save(&d, &[File::Lists], Grund::Freigabe);
             }
             // (in einer Stunde oder nach dem nächsten Einschalten noch einmal)
             Err(e) => log::info!("Playlists des Kindes: {}", e.text()),
@@ -1752,7 +1809,7 @@ impl Suche {
             for p in d.pool.iter_mut().filter(|p| p.ding.ident() == ident) {
                 p.ding.cover = cover.clone();
             }
-            self.save(&d, &[File::Pool]);
+            self.save(&d, &[File::Pool], Grund::Freigabe);
         }
         self.change(|media, _| {
             for i in media.items.iter_mut().filter(|i| i.kid.is_some() && i.source.ident() == ident) {

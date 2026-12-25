@@ -143,8 +143,19 @@ impl SyncSettings {
         })
     }
 
+    /// Zum Ansehen (unlesbar: wie leer)
     pub fn load(path: &Path) -> SyncSettings {
-        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        Self::lesen(path).unwrap_or_default()
+    }
+
+    /// Wer danach speichert oder abgleicht: Eine unlesbare Datei ist nicht „keine Abos“, sonst ginge weg, was sie angelegt
+    /// haben
+    pub fn lesen(path: &Path) -> std::io::Result<SyncSettings> {
+        match std::fs::read(path) {
+            Ok(b) => serde_json::from_slice(&b).map_err(std::io::Error::other),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SyncSettings::default()),
+            Err(e) => Err(e),
+        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -290,7 +301,7 @@ pub struct Changes {
     pub newly_hidden: usize,
 }
 
-fn uri_of(item: &MediaItem) -> Option<&str> {
+pub fn uri_of(item: &MediaItem) -> Option<&str> {
     match &item.source {
         Source::Spotify { uri } => Some(uri),
         _ => None,
@@ -578,9 +589,16 @@ async fn all_pages(http: &reqwest::Client, token: &str, first: String, max: usiz
     Ok(out)
 }
 
+fn abos_lesen(files: &Files) -> Result<SyncSettings, Fail> {
+    SyncSettings::lesen(&files.settings).map(SyncSettings::clamped).map_err(|e| {
+        log::error!("Smart-Sync: Abos unlesbar: {e}");
+        Fail::Other("Die Abos lassen sich nicht lesen, es bleibt alles, wie es ist. Bitte starte die Box neu.".into())
+    })
+}
+
 /// Ein Abgleich. Ok: Satz für die Eltern; Err(Fail)
 async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::sync::Mutex<()>, pause: Duration) -> Result<(String, Vec<(String, String, usize)>, bool), Fail> {
-    let mut settings = SyncSettings::load(&files.settings).clamped();
+    let mut settings = abos_lesen(files)?;
     let Some(keys) = crate::spotify_search::load(&files.keys) else {
         return Err(Fail::Other("Für Spotify fehlen Client ID und Secret (Spotify-Seite › Suchen).".into()));
     };
@@ -685,7 +703,7 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
     // Anwenden (wie das Speichern der Eltern-App: eine Änderung zur Zeit)
     let _lock = media_lock.lock().await;
     // (während des Lesens kann ein Abo oder eine Einstellung geändert worden sein: dann gilt das Gelesene nicht mehr)
-    let fresh = SyncSettings::load(&files.settings).clamped();
+    let fresh = abos_lesen(files)?;
     if (&fresh.abos, fresh.enabled, &fresh.prefix, &fresh.frueher, &fresh.playlists) != (&settings.abos, settings.enabled, &settings.prefix, &settings.frueher, &settings.playlists) {
         trigger();
         return Ok(("Die Einstellungen haben sich geändert, gleich noch einmal …".into(), playlists, false));

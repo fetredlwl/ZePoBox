@@ -25,6 +25,7 @@ mod history;
 mod https;
 mod import;
 mod kanal;
+mod kopien;
 mod kuenstler;
 mod led;
 mod media;
@@ -57,6 +58,7 @@ mod themes;
 mod titel;
 mod ui;
 mod web;
+mod absturz;
 mod adresse;
 mod wps;
 
@@ -173,9 +175,11 @@ fn main() -> anyhow::Result<()> {
     let http = episodes::http_client();
     // Suche am Display: Vorrat, Wünsche, Playlists des Kindes (von Display und Eltern-App gemeinsam benutzt)
     let media_lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    let kopien_lock = media_lock.clone();
     let suche = std::sync::Arc::new(suche::Suche::new(config.clone(), http.clone(), remote_tx.clone(), media_lock.clone()));
     runtime.spawn(spotify_anfragen::fuer(diagnose::ereignis::SpotifyVon::Vorrat, suche.clone().run()));
     runtime.spawn(suche.offline.clone().run());
+    runtime.spawn(kopien::laufen(config.clone(), kopien_lock));
     // Home Assistant (eigener HTTPS-Port, nur wenn die Eltern es einschalten)
     let ha = ha::Ha::new(config.clone(), shared.clone(), remote_tx.clone(), bt.clone(), http.clone(), handle.clone(), suche.clone());
     runtime.spawn(ha.clone().run());
@@ -215,7 +219,10 @@ fn main() -> anyhow::Result<()> {
         }
     });
     let links = app::Links { auth, shared, remote: remote_rx, net, bt, ha, suche, https, http };
-    runtime.spawn(app::run(config, handle, command_rx, command_tx, links));
+    let abstuerze = config.data_dir.join("absturz.json");
+    let kern = runtime.spawn(app::run(config, handle, command_rx, command_tx, links));
+    // (ohne `diagnose::beenden`: Der nächste Start soll wissen, dass es kein sauberes Ende war)
+    runtime.spawn(absturz::waechter(kern, abstuerze, || std::process::exit(70)));
     // Diagnose: Herzschlag der Oberfläche (hängt sie, merkt es der Wächter)
     let herz = slint::Timer::default();
     herz.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), diagnose::herzschlag);

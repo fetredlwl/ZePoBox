@@ -25,7 +25,7 @@ pub async fn stand(State(web): Ctx, headers: HeaderMap) -> Response {
 }
 
 pub async fn einschalten(State(web): Ctx, headers: HeaderMap, Json(f): Json<Freigabe>) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     // (die Antwort verrät nicht, woran es lag; das steht im Protokoll der Box)

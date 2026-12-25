@@ -175,7 +175,7 @@ pub struct SessionBody {
 }
 
 pub async fn end_session(State(web): Ctx, headers: HeaderMap, Json(b): Json<SessionBody>) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     match web.auth.logout_device(&b.id) {
@@ -194,7 +194,9 @@ pub struct LoginRequiredBody {
 
 /// „Anmeldung verlangen“; ausschalten nur mit der Bestätigung „Verstanden“ und nur von einem angemeldeten Gerät
 pub async fn set_login_required(State(web): Ctx, headers: HeaderMap, Json(b): Json<LoginRequiredBody>) -> Response {
-    let token = match guard(&web, &headers, true) {
+    // (einschalten darf auch ein Gast: Danach kommt nur noch hinein, wer sich anmeldet)
+    let darf = if b.required { guard(&web, &headers, true) } else { guard_eltern(&web, &headers) };
+    let token = match darf {
         Ok(t) => t,
         Err(r) => return r,
     };
@@ -418,7 +420,7 @@ pub struct ResetBody {
 
 /// Einstellungen oder Bibliothek auf den Stand ab Werk (Spotify, WLAN, Name und Passwort bleiben)
 pub async fn reset(State(web): Ctx, headers: HeaderMap, Json(b): Json<ResetBody>) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     let _lock = web.media_lock.lock().await;
@@ -435,6 +437,14 @@ pub async fn reset(State(web): Ctx, headers: HeaderMap, Json(b): Json<ResetBody>
     };
     if let Err(e) = result {
         return internal(e);
+    }
+    // (sonst käme mit der Kopie zurück, was gerade weg sollte)
+    use crate::kopien::Was;
+    let kopien = if b.what == "library" { &[Was::Bibliothek, Was::Abos][..] } else { &[Was::Einstellungen] };
+    for was in kopien {
+        if let Err(e) = crate::kopien::weg(&web.config, *was) {
+            log::warn!("Kopie nicht gelöscht: {e}");
+        }
     }
     let _ = web.remote.send(Remote::Reload);
     ok()

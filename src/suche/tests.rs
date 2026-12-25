@@ -358,3 +358,52 @@ async fn freigegebenes_album_wird_gezaehlt() {
     b.s.add_from_pool(&pool[0].id, None, "music").await.unwrap();
     assert!(b.s.own()[0].ding.is_song());
 }
+
+/// Karte voll: Jede Entscheidung gilt, die alte Datei bleibt, wie sie ist, und die Eltern erfahren genau, was nicht
+/// gespeichert ist. Klappt es wieder, ist der Hinweis weg
+#[tokio::test]
+async fn karte_voll_jeder_fall_hat_seinen_hinweis() {
+    let b = box_with("karte-voll", all_on());
+    b.s.artist("Artist1", 0).await.unwrap();
+    let sperre = |an: bool| {
+        for n in ["wuensche", "startreihenfolge"] {
+            let ort = b.dir.join(format!("{n}.neu"));
+            if an { std::fs::create_dir_all(ort.join("x")).unwrap() } else { std::fs::remove_dir_all(ort).unwrap() }
+        }
+    };
+    let datei = |n: &str| std::fs::read(b.dir.join(n)).ok();
+    let offen = |soll: Grund| {
+        assert_eq!(b.s.ungespeichert().into_iter().collect::<Vec<_>>(), [soll]);
+        b.s.hinweis_gesehen(serde_json::to_value(soll).unwrap().as_str().unwrap());
+        assert!(b.s.ungespeichert().is_empty());
+    };
+    let wunsch = |n: u8| format!("album:Artist1Album{n}");
+    let nummer = |n: u8| b.s.wishes().0.iter().find(|w| w.ding.ident() == wunsch(n)).unwrap().id.clone();
+    for n in [3, 4] {
+        assert_eq!(b.s.wish(&wunsch(n), "audiobook", None).await.unwrap(), Wished::Sent);
+    }
+    b.s.set_order("music", vec!["artist:A".into()]);
+    assert!(b.s.ungespeichert().is_empty());
+    let vorher = (datei("wuensche.json"), datei("startreihenfolge.json"));
+    assert!(vorher.0.is_some() && vorher.1.is_some());
+    sperre(true);
+    assert_eq!(b.s.wish(&wunsch(5), "audiobook", None).await.unwrap(), Wished::Sent);
+    offen(Grund::Wunsch);
+    b.s.decide(&nummer(3), true).await.unwrap();
+    offen(Grund::Entscheidung);
+    b.s.decide(&nummer(4), false).await.unwrap();
+    offen(Grund::Entscheidung);
+    assert_eq!(b.s.approve_all().await.0, 1);
+    offen(Grund::Entscheidung);
+    b.s.revoke(&nummer(3)).await.unwrap();
+    offen(Grund::Zurueck);
+    assert!(b.s.forget("rejected") > 0);
+    offen(Grund::Aufraeumen);
+    b.s.set_order("music", vec!["artist:B".into()]);
+    offen(Grund::Reihenfolge);
+    b.s.set_order("music", Vec::new());
+    assert_eq!((datei("wuensche.json"), datei("startreihenfolge.json")), vorher, "die alten Dateien bleiben ganz");
+    sperre(false);
+    b.s.set_order("music", vec!["artist:C".into()]);
+    assert!(b.s.ungespeichert().is_empty(), "es hat geklappt");
+}

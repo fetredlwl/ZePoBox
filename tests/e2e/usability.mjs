@@ -90,7 +90,9 @@ try {
     await page.click('[data-sleep="15"]')
     const sofort = await page.locator('.toast', { hasText: weg }).first().waitFor({ timeout: 4000 }).then(() => true, () => false)
     await page.waitForSelector('#away', { timeout: 15000 })
-    await page.locator('.toast').first().waitFor({ state: 'detached', timeout: 6000 }).catch(() => {})
+    // (Fehler bleiben neun Sekunden stehen; ein Tipp räumt sie weg)
+    for (const t of await page.locator('.toast').all()) await t.click({ timeout: 1000 }).catch(() => {})
+    const weggetippt = (await page.locator('.toast').count()) === 0
     await page.locator('[data-ctl="toggle"], #q-quiet').first().click({ force: true })
     const gesperrt = await page.locator('.toast', { hasText: weg }).first().waitFor({ timeout: 2000 }).then(() => true, () => false)
     await geh('lautstaerke', 800)

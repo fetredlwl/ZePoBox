@@ -687,10 +687,10 @@ try {
   const verloren = await text('#blocker')
   await page.locator('#blocker').click({ timeout: 3000 }).catch(() => {})
   await page.waitForSelector('#pt-schaden', { timeout: 5000 }).catch(() => {})
-  const bleibt = (await text('#pt-schaden')).includes('Bitte stelle die Spielzeit neu ein') && !gesehen
+  const bleibt = (await text('#pt-schaden')).includes('Bitte stelle sie neu ein') && !gesehen
   await page.locator('#pt-schaden-weg').click({ timeout: 3000 }).catch(() => {})
   await warte(400)
-  pruefe(verloren.includes('Zurzeit gilt keine Begrenzung') && bleibt && gesehen?.was === 'spielzeit' && !(await page.locator('#pt-schaden').count()), 'Beschädigte Spielzeit-Regeln: Hinweis führt zur Spielzeit')
+  pruefe(verloren.includes('Gerade gilt keine Begrenzung') && bleibt && gesehen?.was === 'spielzeit' && !(await page.locator('#pt-schaden').count()), 'Beschädigte Spielzeit-Regeln: Hinweis führt zur Spielzeit')
 
   // Karte voll oder defekt: Die Meldung bleibt stehen, und die Eingaben auch
   absicht = '/api/password'

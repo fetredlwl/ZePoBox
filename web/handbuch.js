@@ -241,6 +241,8 @@ export const KAPITEL = [
       li('Der Anbieter kann kurz nicht erreichbar sein. Später noch einmal versuchen.', 'Gespeicherte Folgen spielen auch ohne WLAN.') +
       h('Neue Playlist taucht nicht auf') +
       li('Beginnt ihr Name mit den Wörtern, die du unter „Automatisch von Spotify holen“ eingestellt hast?', 'Bibliothek › Spotify › „Jetzt holen“.') +
+      h('„Beschädigt“ oder „nicht gespeichert“') +
+      li('Die Box hält Kopien der wichtigen Dateien und nimmt sie von selbst. Sieh kurz nach, ob etwas fehlt.', 'Passiert das öfter, ist vielleicht die Speicherkarte voll oder defekt.') +
       h('Nichts davon hilft') +
       p('Einstellungen › <b>Problem melden</b> zeigt, wo es hakt, und „Problem jetzt melden“ schickt einen anonymen Bericht. Unter „Protokolle“ steht, was die Box zuletzt gemeldet hat. Bleibt der Ton weg, obwohl etwas läuft: noch nicht neu starten, sondern dort zuerst „Ton“ herunterladen.'),
   ],

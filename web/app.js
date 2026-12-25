@@ -78,6 +78,7 @@ async function api(path, opts = {}) {
     app.csrf = ''
     renderLogin()
   }
+  if (res.status === 403 && body?.anmelden) ersteAnmelden(body.error)
   return { ok: res.ok, status: res.status, body }
 }
 /* Nach einem Update der Box ist diese Seite veraltet: neu laden. Nie mitten in einer Eingabe, dann beim nächsten
@@ -117,7 +118,7 @@ const errText = (r) => r.body?.error || ([400, 404, 405, 415, 422].includes(r.st
 const suche = suchePages({ connectSpotify: (...a) => connectSpotify(...a), $, $$, esc, api, errText, toast, card: (...a) => card(...a), note: (...a) => note(...a), confirmSheet, go, refreshChrome: async () => (await loadSnap(), renderChrome(currentId())) })
 
 const mehr = mehrPages({
-  $, $$, esc, api, errText, toast, confirmSheet, stehen, openSheet, go, every, loadSettings, saveSettings, app,
+  $, $$, esc, api, errText, toast, confirmSheet, stehen, openSheet, go, every, loadSettings, saveSettings, app, anmelden: () => renderLogin(),
   card: (...a) => card(...a),
   note: (...a) => note(...a),
   currentId: () => currentId(),
@@ -316,11 +317,20 @@ function wireSlider(main, key, fmt, onChange) {
   el.addEventListener('change', () => onChange(Number(el.value)))
 }
 function toast(text, kind = 'ok') {
+  // (steht schon im Fenster „Bitte erst anmelden“)
+  if (kind !== 'ok' && $('#anmelden') && $('#sheet').textContent.includes(text)) return
   const el = document.createElement('div')
   el.className = `toast ${kind}`
   el.innerHTML = `${icon(kind === 'ok' ? 'check' : 'info', 18)}<span>${esc(text)}</span>`
+  // (Fehler bleiben, bis man sie gelesen hat: neun Sekunden, ein Tipp darauf oder eine Taste)
+  if (kind !== 'ok') {
+    el.setAttribute('role', 'alert')
+    el.tabIndex = 0
+    el.onkeydown = (e) => ['Enter', ' ', 'Escape'].includes(e.key) && (e.preventDefault(), el.remove())
+  }
+  el.onclick = () => el.remove()
   $('#toasts').append(el)
-  setTimeout(() => el.remove(), 3500)
+  setTimeout(() => el.remove(), kind === 'ok' ? 3500 : 9000)
 }
 const mins = (s) => (s >= 60 ? `${Math.ceil(s / 60)} min` : `${s} s`)
 const fmtTime = (ms) => {
@@ -416,6 +426,13 @@ function openPowerSheet() {
 
 /* ---------- Anmeldung ---------- */
 
+// Ohne Anmeldung geht nur Alltägliches: erklären, und von hier aus anmelden
+function ersteAnmelden(text) {
+  openSheet(`<h2>Bitte erst anmelden</h2><p class="help">${esc(text)}</p><div class="btns"><button class="btn primary" id="anmelden">Anmelden</button></div>`, (sheet) => {
+    $('#anmelden', sheet).onclick = () => renderLogin()
+  })
+}
+
 function renderLogin(message = '') {
   stopTimers()
   closeSheet()
@@ -424,6 +441,14 @@ function renderLogin(message = '') {
   $('#sidebar').innerHTML = ''
   $('#topbar').innerHTML = `<div class="login-bar"><button class="icon-btn" id="manual-btn" aria-label="Handbuch">${icon('book')}</button><button class="icon-btn" id="theme-btn" aria-label="Hell oder dunkel">${icon(document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun')}</button></div>`
   $('#theme-btn').onclick = toggleTheme
+  // (ein Gast kann auch ohne Anmeldung zurück)
+  if (app.guest) {
+    $('.login-bar').insertAdjacentHTML('afterbegin', `<button class="icon-btn" id="gast-back" aria-label="Zurück">${icon('back')}</button>`)
+    $('#gast-back').onclick = () => {
+      $('#shell').classList.remove('no-nav')
+      route()
+    }
+  }
   // (das Handbuch geht wie bei der MuPiBox auch ohne Anmeldung)
   $('#manual-btn').onclick = () => {
     $('#topbar').innerHTML = `<button class="icon-btn" id="back" aria-label="Zurück">${icon('back')}</button><div class="title">Handbuch</div>`
@@ -466,6 +491,7 @@ async function loggedIn(body) {
   $('#shell').classList.remove('no-nav')
   app.csrf = body.csrf
   app.hasPassword = !!body.hasPassword
+  app.guest = !!body.guest
   if (!PAGES[currentId()] || location.hash.startsWith('#login')) history.replaceState(null, '', '#/start')
   // Neue Box: gleich in den Assistenten
   if (currentId() === 'start') {
@@ -503,7 +529,7 @@ async function boot() {
   }
   app.hasPassword = !!s.body.hasPassword
   if (s.body.loggedIn) loggedIn(s.body)
-  else renderLogin()
+  else renderLogin(s.body.beschaedigt ? 'Bitte melde dich neu an. Die Datei mit den Anmeldungen war beschädigt. Hol dir dafür den Code am Display.' : '')
 }
 
 /* ---------- Start ---------- */
@@ -695,7 +721,7 @@ async function refreshStart() {
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
   for (const el of $$('[data-schaden]', main))
     el.onclick = () => {
-      api('/api/schaden', { method: 'POST', body: { was: el.dataset.schaden } })
+      for (const was of el.dataset.schaden.split(' ')) api('/api/schaden', { method: 'POST', body: { was } })
       go(el.dataset.go)
     }
   $('#up-close', main)?.addEventListener('click', () => {
@@ -724,7 +750,7 @@ function lockStart(main) {
 const noticeCard = (page, ic, title, text) =>
   `<button class="notice-body notice" id="blocker" data-go="${page}">${icon(ic, 20)}<span class="lbl"><b>${esc(title)}</b><small>${esc(text)}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`
 function blocker(s) {
-  if (s.schaden?.includes('spielzeit')) return noticeCard('spielzeit', 'time', 'Spielzeit-Regeln verloren', 'Die Datei war beschädigt. Zurzeit gilt keine Begrenzung. Bitte stelle die Spielzeit neu ein.')
+  if (s.schaden?.includes('spielzeit')) return noticeCard('spielzeit', 'time', 'Spielzeit einstellen', 'Die Regeln für die Spielzeit sind beschädigt. Gerade gilt keine Begrenzung. Bitte stelle sie neu ein.')
   if (limitReached(s.playtime)) return unlockCard(s)
   if (s.setup) return noticeCard('einrichten', 'check', 'Einrichtung fortsetzen', 'Noch ein paar Schritte, dann ist die Box bereit.')
   if (!['ready', 'off', 'starting'].includes(s.spotify)) return noticeCard('spotify', 'music', `Spotify: ${SPOTIFY_TEXT[s.spotify] || s.spotify}`, 'Ansehen und einrichten.')
@@ -737,14 +763,37 @@ const youRow = (page, ic, title, text) =>
   `<button class="navrow" data-go="${page}"><span class="tile">${icon(ic, 18)}</span><span class="lbl"><b>${esc(title)}</b><small>${esc(text)}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`
 // Beschädigte Dateien (SD-Karte): einmal sagen, angetippt ist es weg. Verlorene Spielzeit-Regeln stehen ganz oben
 // (blocker), bis neue gespeichert sind oder jemand auf ihrer Seite „So lassen“ wählt
+const kopieText = (was) => `Eine Datei war beschädigt. Die Box nutzt jetzt einen früheren Stand. Bitte prüfe kurz, ob ${was}. Passiert das öfter, ist vielleicht die Speicherkarte defekt.`
 const SCHADEN = {
+  'bibliothek-kopie': ['inhalte', 'shield', 'Bibliothek aus der Sicherungskopie', kopieText('die Bibliothek noch stimmt')],
+  bibliothek: ['backup', 'shield', 'Bibliothek verloren', 'Die Datei war beschädigt, und es gab keine Kopie. Hast du ein Backup, kannst du es einspielen.'],
+  // (beide zugleich: ein Hinweis für beide)
+  'bibliothek-kopie abos-kopie': ['inhalte', 'shield', 'Bibliothek und Abos aus der Sicherungskopie', kopieText('die Bibliothek und die Abos noch stimmen')],
+  'abos-kopie': ['spotify', 'shield', 'Spotify-Abos aus der Sicherungskopie', kopieText('die Abos noch stimmen')],
+  abos: ['spotify', 'shield', 'Spotify-Abos verloren', 'Neues von Spotify kommt gerade nicht. Die Liste deiner Abos ist beschädigt. Deine Einträge bleiben auf der Box.'],
+  'spielzeit-kopie': ['spielzeit', 'time', 'Spielzeit aus der Sicherungskopie', kopieText('die Spielzeit noch stimmt')],
+  zaehler: ['spielzeit', 'time', 'Spielzeit zählt heute neu', 'Die Box weiß nicht mehr, wie viel heute schon gehört wurde. Die Spielzeit zählt ab jetzt neu.'],
+  'einstellungen-kopie': ['zustand', 'shield', 'Einstellungen aus der Sicherungskopie', kopieText('die Einstellungen noch stimmen')],
+  anmeldung: ['passwort', 'shield', 'Anmeldung zurückgesetzt', 'Die Datei mit den Anmeldungen war beschädigt. Bitte lege dein Passwort neu fest.'],
   einstellungen: ['backup', 'shield', 'Einstellungen verloren', 'Die Datei war beschädigt. Es gelten die Werte ab Werk, auch bei der Lautstärke. Hast du ein Backup, kannst du es einspielen. Es ersetzt auch die Einträge.'],
   hoerstaende: ['zustand', 'shield', 'Hörstände verloren', 'Die Datei war beschädigt. Hörspiele und Podcasts beginnen einmal von vorn, danach merkt sich die Box die Stellen wieder. Passiert das öfter, ist vielleicht die Speicherkarte defekt.'],
 }
 const schadenRow = (was) => (SCHADEN[was] ? youRow(...SCHADEN[was]).replace('<button ', `<button data-schaden="${was}" `) : '')
+function schadenRows(alle) {
+  const beide = ['bibliothek-kopie', 'abos-kopie']
+  if (!beide.every((x) => alle.includes(x))) return alle.map(schadenRow)
+  return [schadenRow(beide.join(' ')), ...alle.filter((x) => !beide.includes(x)).map(schadenRow)]
+}
+// Gilt, steht aber nicht auf der Karte: bis es klappt oder jemand den Hinweis antippt
+const UNGESPEICHERT = { wunsch: ['wuensche', 'Wunsch nicht gespeichert'], entscheidung: ['wuensche', 'Entscheidung nicht gespeichert'], zurueck: ['wuensche', 'Nicht gespeichert'], aufraeumen: ['wuensche', 'Nicht gespeichert'], reihenfolge: ['zustand', 'Reihenfolge nicht gespeichert'] }
+const ungespeichertRow = ({ was, text }) => {
+  const [page, title] = UNGESPEICHERT[was] || ['zustand', 'Nicht gespeichert']
+  return youRow(page, 'shield', title, text).replace('<button ', `<button data-schaden="${esc(was)}" `)
+}
 function forYou(s) {
   return [
-    ...(s.schaden || []).map(schadenRow),
+    ...schadenRows(s.schaden || []),
+    ...(s.nicht_gespeichert || []).map(ungespeichertRow),
     s.wishes_open ? youRow('wuensche', 'bulb', s.wishes_open === 1 ? 'Ein Wunsch wartet' : `${s.wishes_open} Wünsche warten`, 'Ansehen und freigeben') : '',
     s.spotify_blocked_until ? youRow('spotify', 'time', `Spotify macht Pause bis ${whenText(s.spotify_blocked_until)}`, 'So lange keine Suche und nichts Neues. Was auf der Box ist, spielt weiter.') : '',
     s.spotify_login ? youRow('spotify', 'music', LOGIN_TITLE[s.spotify_login.state] || '', loginText(s.spotify_login)) : '',
@@ -1213,7 +1262,7 @@ function drawPlaytime(main) {
   const graceText = (m) => GRACE.find(([v]) => v === m)?.[1] || ''
   const verloren = s.schaden?.includes('spielzeit')
   main.innerHTML = `
-    ${verloren ? `<section class="card" id="pt-schaden">${note('Die Spielzeit-Regeln sind verloren gegangen. Die Datei dazu war beschädigt. Zurzeit gilt keine Begrenzung. Bitte stelle die Spielzeit neu ein.', true)}<div class="btns"><button class="btn" id="pt-schaden-weg">So lassen</button></div></section>` : ''}
+    ${verloren ? `<section class="card" id="pt-schaden">${note('Die Regeln für die Spielzeit sind beschädigt. Gerade gilt keine Begrenzung. Bitte stelle sie neu ein.', true)}<div class="btns"><button class="btn" id="pt-schaden-weg">So lassen</button></div></section>` : ''}
     <section class="card hero pt-hero" id="pt-hero"></section>
     ${capCard(l)}
     ${toggleCard(

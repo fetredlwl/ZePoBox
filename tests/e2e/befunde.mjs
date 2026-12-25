@@ -362,6 +362,80 @@ try {
     await page.setViewportSize({ width: 390, height: 844 })
     return [falsch.length === 0, falsch.join(', ')]
   })
+
+  await fall('Fehlermeldungen bleiben neun Sekunden stehen, ein Tipp räumt sie weg', async () => {
+    await geh('passwort')
+    await page.fill('#pw1', 'kurz')
+    await page.click('#pw-save')
+    const t = page.locator('.toast', { hasText: 'Mindestens 6 Zeichen' })
+    await warte(5000)
+    const steht = await t.count()
+    await t.click({ timeout: 1000 }).catch(() => {})
+    const weg = (await t.count()) === 0
+    await page.click('#pw-save')
+    await warte(9800)
+    return [steht === 1 && weg && (await t.count()) === 0, JSON.stringify({ steht, weg, danach: await t.count() })]
+  })
+
+  await fall('Beschädigte Dateien: Jeder Hinweis steht auf „Start“ und führt weiter', async () => {
+    const alle = { 'bibliothek-kopie abos-kopie': 'inhalte', bibliothek: 'backup', abos: 'spotify', 'spielzeit-kopie': 'spielzeit', zaehler: 'spielzeit', 'einstellungen-kopie': 'zustand', anmeldung: 'passwort' }
+    await page.route('**/api/state', async (r) => {
+      const antwort = await r.fetch()
+      return r.fulfill({ response: antwort, json: { ...(await antwort.json()), schaden: Object.keys(alle).flatMap((x) => x.split(' ')), nicht_gespeichert: [{ was: 'wunsch', text: 'Ein neuer Wunsch ist nicht gespeichert.' }, { was: 'reihenfolge', text: 'Die neue Reihenfolge ist nicht gespeichert.' }] } })
+    })
+    await geh('zustand', 300)
+    await geh('start', 1500)
+    const falsch = []
+    for (const [was, ziel] of Object.entries(alle)) {
+      const z = page.locator(`[data-schaden="${was}"]`)
+      if ((await z.count()) !== 1 || (await z.getAttribute('data-go')) !== ziel || !/beschädigt|weiß nicht mehr|Passwort neu/.test(await z.innerText())) falsch.push(was)
+    }
+    if ((await page.locator('[data-schaden="abos-kopie"]').count()) !== 0) falsch.push('Bibliothek und Abos doppelt')
+    for (const was of ['wunsch', 'reihenfolge']) if (!(await text(`[data-schaden="${was}"]`)).includes('nicht gespeichert')) falsch.push(was)
+    if (process.env.BILD) await page.screenshot({ path: `${process.env.BILD}/hinweise.png`, fullPage: true })
+    await page.unroute('**/api/state')
+    return [falsch.length === 0, falsch.join(', ')]
+  })
+
+  await fall('Gast: Alltägliches geht, Heikles erst nach dem Anmelden', async () => {
+    const aus = await api('/api/login-required', { method: 'POST', body: { required: false, confirmed: true } })
+    const gastCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'de-DE' })
+    const g = await gastCtx.newPage()
+    try {
+      await g.goto(BASE)
+      await g.waitForSelector('#tabbar .tab', { timeout: 10000 })
+      const steuern = await g.evaluate(async () => {
+        const csrf = (await (await fetch('/api/session')).json()).csrf
+        return (await fetch('/api/control', { method: 'POST', headers: { 'content-type': 'application/json', 'X-CSRF': csrf }, body: '{"action":"volume","value":20}' })).status
+      })
+      await g.evaluate(() => (location.hash = '#/passwort'))
+      await g.waitForSelector('#gast-an', { timeout: 5000 })
+      const gesperrt = (await g.locator('#pw1').count()) === 0 && (await g.locator('#content').innerText()).includes('So kann niemand sonst im Heimnetz das Passwort ändern.')
+      // die anderen heiklen Aktionen erklären es beim Antippen
+      await g.click('#others')
+      await g.waitForSelector('#c-yes, #anmelden', { timeout: 5000 })
+      await g.locator('#c-yes').click({ timeout: 1000 }).catch(() => {})
+      await g.waitForSelector('#anmelden', { timeout: 5000 })
+      const erklaert = gesperrt && (await g.locator('.toast').count()) === 0 && (await g.locator('#sheet').innerText()).includes('Dafür musst du dich anmelden. So kann das niemand sonst im Heimnetz ändern.')
+      if (process.env.BILD) await g.screenshot({ path: `${process.env.BILD}/gast.png` })
+      await g.click('#anmelden')
+      const seite = await g.locator('#code-form').count()
+      const passwort = (await api('/api/session')).b.hasPassword
+      // zurück geht auch ohne Anmeldung; nach dem Anmelden dieselbe Seite, und nun geht es
+      await g.click('#gast-back')
+      await g.waitForSelector('#gast-an', { timeout: 5000 })
+      await g.click('#gast-an')
+      await g.route('**/api/login/code', async (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, csrf: 'x', hasPassword: false }) }))
+      await g.fill('#code', '123456')
+      await g.click('#code-form button')
+      await g.waitForSelector('#pw-save', { timeout: 5000 })
+      const dort = await g.evaluate(() => location.hash)
+      return [aus.s === 200 && steuern === 200 && erklaert && seite === 1 && passwort === false && dort === '#/passwort', JSON.stringify({ aus: aus.s, steuern, erklaert, seite, passwort, dort })]
+    } finally {
+      await gastCtx.close()
+      await api('/api/login-required', { method: 'POST', body: { required: true } })
+    }
+  })
 } catch (e) {
   fehler.push(`Abbruch: ${e.message}`)
 } finally {

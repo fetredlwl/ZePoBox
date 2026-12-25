@@ -120,6 +120,20 @@ fn guard(web: &Web, headers: &HeaderMap, write: bool) -> Result<String, Response
     Ok(token)
 }
 
+/// Heikles, womit ein Besucher die Eltern aussperren oder die Box verstellen könnte (Passwort, Zugänge, Backup, Updates,
+/// Zurücksetzen): nur mit Anmeldung, auch wenn „Anmeldung verlangen“ aus ist
+fn guard_eltern(web: &Web, headers: &HeaderMap) -> Result<String, Response> {
+    guard_eltern_weil(web, headers, "Dafür musst du dich anmelden. So kann das niemand sonst im Heimnetz ändern.")
+}
+
+fn guard_eltern_weil(web: &Web, headers: &HeaderMap, text: &str) -> Result<String, Response> {
+    let token = guard(web, headers, true)?;
+    if web.auth.angemeldet(&token) {
+        return Ok(token);
+    }
+    Err((StatusCode::FORBIDDEN, Json(json!({ "error": text, "anmelden": true }))).into_response())
+}
+
 fn session_cookie(token: &str, secure: bool) -> HeaderValue {
     let (name, flag) = if secure { (COOKIE_SECURE, " Secure;") } else { (COOKIE, "") };
     HeaderValue::from_str(&format!("{name}={token}; Path=/;{flag} HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE}")).expect("Cookie")
@@ -145,7 +159,7 @@ fn logged_in(token: String, web: &Web, headers: &HeaderMap) -> Response {
 async fn session(State(web): Ctx, headers: HeaderMap) -> Response {
     match session_token(&web, &headers) {
         Some(token) => {
-            let mut res = Json(json!({ "loggedIn": true, "csrf": auth::csrf_of(&token), "hasPassword": web.auth.has_password() })).into_response();
+            let mut res = Json(json!({ "loggedIn": true, "guest": !web.auth.angemeldet(&token), "csrf": auth::csrf_of(&token), "hasPassword": web.auth.has_password() })).into_response();
             // „Nur sichere Verbindung“ ist an: das bisherige Cookie gegen eines tauschen, das nur verschlüsselt mitgeht
             if web.https.only() {
                 res.headers_mut().insert(header::SET_COOKIE, session_cookie(&token, true));
@@ -161,7 +175,7 @@ async fn session(State(web): Ctx, headers: HeaderMap) -> Response {
                 res.headers_mut().insert(header::SET_COOKIE, session_cookie(&token, web.https.only()));
                 res
             }
-            None => Json(json!({ "loggedIn": false, "hasPassword": web.auth.has_password() })).into_response(),
+            None => Json(json!({ "loggedIn": false, "hasPassword": web.auth.has_password(), "beschaedigt": crate::schaden::offen(&web.config).iter().any(|x| x == "anmeldung") })).into_response(),
         },
     }
 }
@@ -214,7 +228,13 @@ async fn login_password(State(web): Ctx, headers: HeaderMap, Json(b): Json<Passw
         return fail(StatusCode::UNAUTHORIZED, "Das Passwort stimmt nicht.");
     }
     let auth = web.auth.clone();
-    let result = tokio::task::spawn_blocking(move || auth.login(&b.password)).await;
+    let dran = auth.dran().await;
+    let result = tokio::task::spawn_blocking(move || {
+        // (bis zum Ende der Prüfung, auch wenn der Browser die Verbindung vorher trennt)
+        let _dran = dran;
+        auth.login(&b.password)
+    })
+    .await;
     match result {
         Ok(Ok(token)) => logged_in(token, &web, &headers),
         Ok(Err(LoginError::Wrong)) => fail(StatusCode::UNAUTHORIZED, "Das Passwort stimmt nicht."),
@@ -236,7 +256,7 @@ async fn logout(State(web): Ctx, headers: HeaderMap) -> Response {
 }
 
 async fn set_password(State(web): Ctx, headers: HeaderMap, Json(b): Json<PasswordBody>) -> Response {
-    let token = match guard(&web, &headers, true) {
+    let token = match guard_eltern_weil(&web, &headers, "Dafür musst du dich anmelden. So kann niemand sonst im Heimnetz das Passwort ändern.") {
         Ok(t) => t,
         Err(r) => return r,
     };
@@ -246,7 +266,12 @@ async fn set_password(State(web): Ctx, headers: HeaderMap, Json(b): Json<Passwor
         (true, true) => "Nicht gespeichert. Das Passwort gilt weiter. Vielleicht ist die Speicherkarte voll oder defekt.",
         (false, _) => "Nicht gespeichert. Die Box hat weiter kein Passwort. Vielleicht ist die Speicherkarte voll oder defekt.",
     };
-    match tokio::task::spawn_blocking(move || auth.set_password(&b.password, &token)).await {
+    let dran = auth.dran().await;
+    let gesetzt = tokio::task::spawn_blocking(move || {
+        let _dran = dran;
+        auth.set_password(&b.password, &token)
+    });
+    match gesetzt.await {
         Ok(Ok(())) => ok(),
         Ok(Err(e)) if e.is::<auth::NichtGespeichert>() => nicht_gespeichert(e, weiter),
         Ok(Err(e)) => bad(&e.to_string()),
@@ -255,7 +280,7 @@ async fn set_password(State(web): Ctx, headers: HeaderMap, Json(b): Json<Passwor
 }
 
 async fn logout_others(State(web): Ctx, headers: HeaderMap) -> Response {
-    match guard(&web, &headers, true) {
+    match guard_eltern(&web, &headers) {
         Ok(token) => match web.auth.logout_others(&token) {
             Ok(()) => ok(),
             Err(e) => nicht_gespeichert(e, NICHT_ABGEMELDET),
@@ -274,6 +299,7 @@ async fn get_state(State(web): Ctx, headers: HeaderMap) -> Response {
     let mut state = serde_json::to_value(&snapshot).unwrap_or_default();
     state["wishes_open"] = json!(web.suche.open_wishes());
     state["tls_warning"] = json!(web.https.warning());
+    state["nicht_gespeichert"] = json!(web.suche.ungespeichert().iter().map(|g| json!({ "was": g, "text": g.text() })).collect::<Vec<_>>());
     state["schaden"] = json!(crate::schaden::offen(&web.config));
     // (nur wenn die Eltern etwas tun müssen)
     state["spotify_blocked_until"] = json!(crate::spotify_api::gesperrt_bis().unwrap_or(0));
@@ -286,10 +312,13 @@ struct SchadenBody {
     was: String,
 }
 
-/// Der Hinweis auf eine beschädigte Datei ist angetippt: nicht mehr zeigen
+/// Der Hinweis auf eine beschädigte Datei oder auf nicht Gespeichertes ist angetippt: nicht mehr zeigen
 async fn schaden_gesehen(State(web): Ctx, headers: HeaderMap, Json(b): Json<SchadenBody>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
+    }
+    if web.suche.hinweis_gesehen(&b.was) {
+        return ok();
     }
     match crate::schaden::gesehen(&web.config, &b.was) {
         Ok(()) => ok(),
@@ -348,7 +377,7 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn is_web_url(url: &str) -> bool {
+pub fn is_web_url(url: &str) -> bool {
     (url.starts_with("https://") || url.starts_with("http://"))
         && url.len() <= 2000
         && reqwest::Url::parse(url).is_ok_and(|u| u.host_str().is_some_and(|h| !h.is_empty()))
@@ -369,7 +398,7 @@ pub fn valid_spotify_uri(uri: &str) -> bool {
 }
 
 /// Ein Pfad zu einer Beispieldatei (nur am PC, für die erfundenen Beispiele)
-fn is_local_example(path: &str) -> bool {
+pub fn is_local_example(path: &str) -> bool {
     !path.is_empty() && !path.starts_with('/') && !path.starts_with('\\') && !path.contains("..") && !path.contains(':')
 }
 
@@ -905,7 +934,7 @@ struct KontoStartBody {
 
 /// Spotify-Konto verbinden, Schritt 1: Adresse der Spotify-Seite „Zustimmen“
 async fn spotify_konto_start(State(web): Ctx, headers: HeaderMap, Json(b): Json<KontoStartBody>) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     let Some(keys) = crate::spotify_search::load(&web.config.spotify.search_file) else {
@@ -929,7 +958,7 @@ struct KontoFinishBody {
 
 /// Spotify-Konto verbinden, Schritt 2: Rückkehr von Spotify
 async fn spotify_konto_finish(State(web): Ctx, headers: HeaderMap, Json(b): Json<KontoFinishBody>) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     if b.back.len() > 4096 {
@@ -959,7 +988,7 @@ async fn spotify_konto_finish(State(web): Ctx, headers: HeaderMap, Json(b): Json
 
 /// Spotify-Konto trennen (Smart-Sync hört auf; die abgeglichenen Einträge gehen beim nächsten Abgleich)
 async fn spotify_konto_end(State(web): Ctx, headers: HeaderMap) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     forget_konto(&web);
@@ -982,6 +1011,8 @@ struct SyncBody {
 }
 
 /// Smart-Sync einstellen
+const ABOS_UNLESBAR: &str = "Nicht gespeichert. Die Abos lassen sich gerade nicht lesen. Bitte starte die Box neu.";
+
 async fn set_spotify_sync(State(web): Ctx, headers: HeaderMap, Json(b): Json<SyncBody>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
@@ -991,7 +1022,10 @@ async fn set_spotify_sync(State(web): Ctx, headers: HeaderMap, Json(b): Json<Syn
     }
     let _lock = web.media_lock.lock().await;
     let file = &web.config.spotify.sync_file;
-    let mut s = crate::spotify_sync::SyncSettings::load(file);
+    let mut s = match crate::spotify_sync::SyncSettings::lesen(file) {
+        Ok(s) => s,
+        Err(e) => return nicht_gespeichert(e, ABOS_UNLESBAR),
+    };
     s.enabled = b.enabled;
     s = s.clamped();
     s.setze_anfang(&b.prefix, &web.shared.read().map(|s| s.box_name.clone()).unwrap_or_default());
@@ -1074,7 +1108,10 @@ async fn spotify_sync_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<
     }
     let _lock = web.media_lock.lock().await;
     let file = &web.config.spotify.sync_file;
-    let mut s = crate::spotify_sync::SyncSettings::load(file);
+    let mut s = match crate::spotify_sync::SyncSettings::lesen(file) {
+        Ok(s) => s,
+        Err(e) => return nicht_gespeichert(e, ABOS_UNLESBAR),
+    };
     match (b.action.as_str(), b.abo) {
         ("now", _) => {}
         ("unhide", _) => s.hidden.clear(),
@@ -1135,7 +1172,7 @@ struct SearchKeysBody {
 /// Client ID und Secret für die Spotify-Suche: erst bei Spotify ausprobieren, dann speichern.
 /// Beide leer: Suche wieder ausschalten
 async fn set_spotify_search(State(web): Ctx, headers: HeaderMap, Json(b): Json<SearchKeysBody>) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     let file = &web.config.spotify.search_file;
@@ -1180,7 +1217,7 @@ struct KeyBody {
 }
 
 async fn set_spotify_key(State(web): Ctx, headers: HeaderMap, Json(b): Json<KeyBody>) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     let Some(key) = clean_key(&b.key) else {
@@ -1481,7 +1518,7 @@ struct UpdateBody {
 }
 
 async fn start_update(State(web): Ctx, headers: HeaderMap, Json(b): Json<UpdateBody>) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     let Some(wahl) = crate::kanal::Wahl::lesen(&b.channel, &b.name) else {
@@ -1513,7 +1550,7 @@ async fn get_system_update(State(web): Ctx, headers: HeaderMap) -> Response {
 }
 
 async fn start_system_update(State(web): Ctx, headers: HeaderMap) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     match crate::system_update::starten(web.config.simulate).await {
@@ -1587,7 +1624,7 @@ struct Backup {
 }
 
 async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     if b.format != "zepobox-backup-1" {
@@ -1603,7 +1640,8 @@ async fn restore(State(web): Ctx, headers: HeaderMap, Json(b): Json<Backup>) -> 
     if let Err(e) = mehr::restore_covers(&web.config.own_cover_dir(), &b.covers) {
         return bad(e);
     }
-    match backup::einspielen(&web, backup::Vorher::default(), &b.media, b.settings, b.suche, b.spotify_sync, b.state, playtime).await {
+    let state = b.state.map(|s| s.nur_internet(web.config.simulate));
+    match backup::einspielen(&web, backup::Vorher::default(), &b.media, b.settings, b.suche, b.spotify_sync, state, playtime).await {
         Ok(()) => ok(),
         Err(r) => r,
     }
@@ -1911,7 +1949,7 @@ struct OnBody {
 }
 
 async fn set_ha(State(web): Ctx, headers: HeaderMap, Json(b): Json<OnBody>) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     match web.ha.set_enabled(b.on).await {
@@ -1924,7 +1962,7 @@ async fn set_ha(State(web): Ctx, headers: HeaderMap, Json(b): Json<OnBody>) -> R
 }
 
 async fn ha_pair_open(State(web): Ctx, headers: HeaderMap) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     if !web.ha.listening().await {
@@ -1937,7 +1975,7 @@ async fn ha_pair_open(State(web): Ctx, headers: HeaderMap) -> Response {
 }
 
 async fn ha_pair_end(State(web): Ctx, headers: HeaderMap) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     web.ha.end_pairing();
@@ -1945,7 +1983,7 @@ async fn ha_pair_end(State(web): Ctx, headers: HeaderMap) -> Response {
 }
 
 async fn ha_remove(State(web): Ctx, headers: HeaderMap, Path(id): Path<String>) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     match web.ha.remove_client(&id) {
@@ -2378,6 +2416,87 @@ mod tests {
         });
     }
 
+    /// Viele falsche Passwörter auf einmal: Nur eines wird zur Zeit geprüft, nach den freien Versuchen greift die Bremse
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn passwoerter_gleichzeitig_umgehen_die_bremse_nicht() {
+        let b = test_box("bremse-gleichzeitig");
+        let session = b.web.auth.redeem(&b.web.auth.magic_link()).unwrap();
+        b.web.auth.set_password("geheimes-wort", &session).unwrap();
+        let mut alle = Vec::new();
+        for _ in 0..50 {
+            let web = b.web.clone();
+            alle.push(tokio::spawn(async move { login_password(State(web), HeaderMap::new(), Json(PasswordBody { password: "falsch".into() })).await.status() }));
+        }
+        let (mut falsch, mut gebremst) = (0, 0);
+        for a in alle {
+            match a.await.unwrap() {
+                StatusCode::UNAUTHORIZED => falsch += 1,
+                StatusCode::TOO_MANY_REQUESTS => gebremst += 1,
+                s => panic!("{s}"),
+            }
+        }
+        assert_eq!((falsch, gebremst), (5, 45));
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Hörstände aus einem Backup: Adressen, die nicht ins Internet zeigen, kommen nicht zum Abspieler; die Stelle bleibt
+    #[tokio::test]
+    async fn backup_bringt_keine_dateien_der_box() {
+        let mut b = test_box("backup-adressen");
+        let (session, csrf) = log_in(&b);
+        for (adresse, bleibt) in [("https://feed.example/1.mp3", true), ("http://feed.example/1.mp3", true), ("/etc/hostname", false), ("file:///etc/hostname", false), ("av://lavfi:sine", false), ("../x.mp3", false)] {
+            while b.remote.try_recv().is_ok() {}
+            let backup = json!({ "format": "zepobox-backup-1", "media": { "items": [] }, "settings": {},
+                "state": { "resume": { "k1": { "episode": "1", "episode_url": adresse, "episode_image": adresse, "position_ms": 7000 } } } })
+            .to_string();
+            let (status, _, text) = send(&b, req("POST", "/api/restore", Some(&session), Some(&csrf), Some(&backup))).await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+            let Ok(Remote::RestoreState(s)) = b.remote.try_recv() else { panic!("{adresse}") };
+            let r = &s.resume["k1"];
+            assert_eq!(r.position_ms, 7000);
+            let soll = if bleibt { adresse } else { "" };
+            assert_eq!((r.episode_url.as_str(), r.episode_image.as_str()), (soll, soll), "{adresse}");
+            assert!(bleibt || !std::fs::read_to_string(b.web.config.state_file()).unwrap().contains(adresse));
+        }
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Karte voll: Wünsche, Vorrat und Reihenfolge melden keinen Erfolg, und die Eltern sehen es, bis es wieder geht
+    #[tokio::test]
+    async fn wuensche_nicht_gespeichert_wird_gesagt() {
+        let b = test_box("wunsch-voll");
+        let (session, csrf) = log_in(&b);
+        let vorrat = |titel: &str| json!({ "action": "add", "title": titel, "source": { "kind": "podcast", "feed": format!("https://feed.example/{titel}") } }).to_string();
+        let offen = async || serde_json::from_str::<Value>(&send(&b, req("GET", "/api/state", Some(&session), None, None)).await.2).unwrap()["nicht_gespeichert"].as_array().unwrap().iter().map(|h| h["was"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(send(&b, req("POST", "/api/suche/vorrat", Some(&session), Some(&csrf), Some(&vorrat("eins")))).await.0, StatusCode::OK);
+        assert!(offen().await.is_empty());
+        let sperre = |n: &str| b.web.config.data_dir.join(n);
+        std::fs::create_dir_all(sperre("suche-vorrat.neu").join("x")).unwrap();
+        let (status, _, text) = send(&b, req("POST", "/api/suche/vorrat", Some(&session), Some(&csrf), Some(&vorrat("zwei")))).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(text.contains("nicht gespeichert"), "{text}");
+        assert_eq!(offen().await, ["freigabe"]);
+        std::fs::remove_dir_all(sperre("suche-vorrat.neu")).unwrap();
+        assert_eq!(send(&b, req("POST", "/api/suche/vorrat", Some(&session), Some(&csrf), Some(&vorrat("drei")))).await.0, StatusCode::OK);
+        assert!(offen().await.is_empty());
+        // die Reihenfolge des Kindes: Am Display ändert sich nichts, die Eltern erfahren es
+        std::fs::create_dir_all(sperre("startreihenfolge.neu").join("x")).unwrap();
+        b.web.suche.set_order("music", vec!["artist:A".into()]);
+        b.web.suche.set_order("music", vec!["artist:B".into()]);
+        assert_eq!((b.web.suche.order()["music"].len(), offen().await), (1, vec!["reihenfolge".to_string()]), "einmal, auch nach zwei Versuchen");
+        // ein Fehlschlag am Display lässt andere Aktionen der Eltern nicht scheitern
+        assert_eq!(send(&b, req("POST", "/api/suche/vorrat", Some(&session), Some(&csrf), Some(&vorrat("vier")))).await.0, StatusCode::OK);
+        // angetippt: weg, bis wieder etwas schiefgeht; und weg, sobald es klappt
+        assert_eq!(send(&b, req("POST", "/api/schaden", Some(&session), Some(&csrf), Some(r#"{"was":"reihenfolge"}"#))).await.0, StatusCode::OK);
+        assert!(offen().await.is_empty());
+        b.web.suche.set_order("music", vec!["artist:C".into()]);
+        assert_eq!(offen().await, ["reihenfolge"]);
+        std::fs::remove_dir_all(sperre("startreihenfolge.neu")).unwrap();
+        b.web.suche.set_order("music", vec!["artist:D".into()]);
+        assert!(offen().await.is_empty());
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
     /// BUG-30: Geht beim Einspielen etwas schief, ist danach alles wie vorher, egal an welcher Stelle, und die Seite
     /// erfährt es
     #[tokio::test]
@@ -2652,7 +2771,13 @@ mod tests {
         assert_eq!(send(&b, req("GET", "/api/state", Some(&guest), None, None)).await.0, StatusCode::UNAUTHORIZED);
         // Zurücksetzen
         assert_eq!(send(&b, post("/api/reset", r#"{"what":"alles"}"#)).await.0, StatusCode::BAD_REQUEST);
+        crate::kopien::auffrischen(&b.web.config);
+        assert!(crate::kopien::holen(&b.web.config, crate::kopien::Was::Bibliothek).is_some());
         assert_eq!(send(&b, post("/api/reset", r#"{"what":"library"}"#)).await.0, StatusCode::OK);
+        // (auch nach einem Neustart kommt nichts zurück)
+        assert!(crate::kopien::holen(&b.web.config, crate::kopien::Was::Bibliothek).is_none());
+        crate::schaden::pruefen(&b.web.config);
+        assert!(crate::schaden::offen(&b.web.config).is_empty());
         assert!(!send(&b, get("/api/media")).await.2.contains("Titel"));
         let set = r#"{"volume_max":40,"diagnose_gefragt":true,"display":{"scrollbar":"full","resume_count":0,"episode_new_days":5},"speech":{"names_music":"boese","level":3}}"#;
         let (_, _, body) = send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(set))).await;
@@ -2715,6 +2840,85 @@ mod tests {
             }
         }
         assert!(falsch.is_empty(), "{}", falsch.join("\n"));
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Was ein Gast ändern darf („Anmeldung verlangen“ ist aus). Jede ändernde Adresse steht hier oder in `NUR_ELTERN`:
+    /// Eine neue muss jemand einordnen, sonst scheitert `gast_darf_nur_alltaegliches`
+    const GAST_DARF: [&str; 41] = [
+        "/api/logout", "/api/control", "/api/media", "/api/media/resolve", "/api/episodes", "/api/episodes/probe", "/api/offline", "/api/media/import-mupibox", "/api/setup/done",
+        "/api/media/search", "/api/media/suggest", "/api/settings", "/api/playtime", "/api/playtime/action", "/api/announce", "/api/spotify/sync", "/api/spotify/sync/action",
+        "/api/spotify/artist", "/api/suche/settings", "/api/suche/vorrat", "/api/suche/wuensche", "/api/wifi/onboard", "/api/wifi/connect", "/api/wifi/forget", "/api/wifi/restart",
+        "/api/wifi/wps", "/api/bt", "/api/name", "/api/adresse", "/api/entwickler/anfrage", "/api/logs", "/api/speech", "/api/cover", "/api/bilder-foto", "/api/cover-suche",
+        "/api/cover-holen", "/api/schaden", "/api/diagnose/senden", "/api/diagnose/seite", "/api/poweruser", "/api/diagnose",
+    ];
+    const NUR_ELTERN: [&str; 19] = [
+        "/api/password", "/api/logout-others", "/api/sessions", "/api/login-required", "/api/tls", "/api/ha/enabled", "/api/ha/pairing", "/api/ha/clients/x", "/api/spotify/key",
+        "/api/spotify/search", "/api/spotify/konto/start", "/api/spotify/konto/finish", "/api/spotify/konto/end", "/api/restore", "/api/restore/mupibox", "/api/update",
+        "/api/system-update", "/api/reset", "/api/entwickler/freigabe",
+    ];
+
+    /// Inhalt, mit dem die Adresse bis zur Prüfung der Anmeldung kommt
+    fn inhalt_fuer(pfad: &str) -> &'static str {
+        match pfad {
+            "/api/password" => r#"{"password":"fremdes-wort"}"#,
+            "/api/sessions" => r#"{"id":"0123456789abcdef"}"#,
+            "/api/login-required" => r#"{"required":false,"confirmed":true}"#,
+            "/api/tls" => r#"{"action":"box"}"#,
+            "/api/ha/enabled" => r#"{"on":true}"#,
+            "/api/spotify/key" => r#"{"key":""}"#,
+            "/api/spotify/search" => r#"{"clientId":"","clientSecret":""}"#,
+            "/api/spotify/konto/start" => "{}",
+            "/api/spotify/konto/finish" => r#"{"back":"x"}"#,
+            "/api/restore" => r#"{"format":"x","media":{"items":[]},"settings":{}}"#,
+            "/api/update" => r#"{"channel":"dev"}"#,
+            "/api/entwickler/freigabe" => r#"{"kennung":"x","zahl":"x","von":0,"bis":0,"signatur":"x"}"#,
+            "/api/reset" => r#"{"what":"library"}"#,
+            _ => "{}",
+        }
+    }
+
+    /// „Anmeldung verlangen“ ist aus: Ein Besucher kann die Eltern nicht aussperren und die Box nicht verstellen;
+    /// Alltägliches geht wie bisher. Angemeldet geht alles
+    #[tokio::test]
+    async fn gast_darf_nur_alltaegliches() {
+        let b = test_box("gast");
+        let (session, csrf) = log_in(&b);
+        b.web.auth.set_open(true).unwrap();
+        let gast = b.web.auth.guest().unwrap();
+        let gast_csrf = auth::csrf_of(&gast);
+        let mut falsch = Vec::new();
+        let dateien = || {
+            let mut alle: Vec<_> = std::fs::read_dir(&b.dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().is_file()).map(|e| (e.file_name(), std::fs::read(e.path()).unwrap())).collect();
+            alle.sort();
+            alle
+        };
+        let vorher = dateien();
+        for (methode, pfad) in alle_adressen().iter().filter(|(m, p)| m != "GET" && p.starts_with("/api/") && !OFFEN.contains(&p.as_str()) && !p.starts_with("/api/ha/v1")) {
+            let (gast_darf, nur_eltern) = (GAST_DARF.contains(&pfad.as_str()), NUR_ELTERN.contains(&pfad.as_str()));
+            if gast_darf == nur_eltern {
+                falsch.push(format!("{pfad}: nicht eingeordnet"));
+            } else if nur_eltern {
+                let (status, _, text) = send(&b, req(methode, pfad, Some(&gast), Some(&gast_csrf), Some(inhalt_fuer(pfad)))).await;
+                if status != StatusCode::FORBIDDEN || !text.contains("\"anmelden\":true") {
+                    falsch.push(format!("{methode} {pfad} als Gast: {status} {text}"));
+                }
+            }
+        }
+        assert!(falsch.is_empty(), "{}", falsch.join("\n"));
+        assert!(vorher == dateien(), "abgelehnt, und trotzdem etwas geschrieben");
+        assert!(!b.web.auth.has_password() && b.web.auth.check(&session) && b.web.auth.is_open());
+        // Einschalten macht es nur sicherer: Das darf auch ein Gast, und danach ist er draußen
+        assert_eq!(send(&b, req("POST", "/api/login-required", Some(&gast), Some(&gast_csrf), Some(r#"{"required":true}"#))).await.0, StatusCode::OK);
+        assert_eq!(send(&b, req("GET", "/api/state", Some(&gast), None, None)).await.0, StatusCode::UNAUTHORIZED);
+        b.web.auth.set_open(true).unwrap();
+        let gast = b.web.auth.guest().unwrap();
+        let gast_csrf = auth::csrf_of(&gast);
+        // Alltägliches geht, und wer angemeldet ist, darf auch das Heikle
+        let (status, _, text) = send(&b, req("POST", "/api/playtime/action", Some(&gast), Some(&gast_csrf), Some(r#"{"action":"quatsch"}"#))).await;
+        assert!(!text.contains("anmelden"), "{status} {text}");
+        assert_eq!(send(&b, req("POST", "/api/password", Some(&session), Some(&csrf), Some(r#"{"password":"geheimes-wort"}"#))).await.0, StatusCode::OK);
+        assert!(b.web.auth.has_password());
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 
