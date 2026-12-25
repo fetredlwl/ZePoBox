@@ -8,8 +8,8 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
   const sw = (id, label, help, on, off = false) =>
     `<div class="row"><span class="lbl"><b>${esc(label)}</b>${help ? `<small>${esc(help)}</small>` : ''}</span><label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} ${off ? 'disabled' : ''} aria-label="${esc(label)}"><span></span></label></div>`
   // Auswahl nebeneinander
-  const seg = (id, options, value) =>
-    `<div class="seg" id="${id}">${options.map(([v, l]) => `<button type="button" data-v="${esc(v)}" aria-pressed="${String(v) === String(value)}">${esc(l)}</button>`).join('')}</div>`
+  const seg = (id, options, value, off = false) =>
+    `<div class="seg" id="${id}">${options.map(([v, l]) => `<button type="button" ${off ? 'disabled' : ''} data-v="${esc(v)}" aria-pressed="${String(v) === String(value)}">${esc(l)}</button>`).join('')}</div>`
   const onSeg = (root, id, fn) => {
     for (const b of $$(`#${id} button`, root))
       b.onclick = () => {
@@ -123,17 +123,27 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
   /* ---------- Ansicht ---------- */
 
   async function pageView(main) {
-    const st = await loadSettings()
+    const [st, snap] = await Promise.all([loadSettings(), api('/api/state')])
     const d = st.display
     const save = async (change) => {
       const saved = await saveSettings({ display: change })
       if (saved) Object.assign(d, saved.display)
     }
+    const einfach = d.simple_view
+    const ruht = 'Gilt wieder, wenn die Einfache Ansicht aus ist.'
+    const ohne = (snap.ok && snap.body.without_cover) || 0
     main.innerHTML =
       card(
+        '',
+        sw('vw-simple', 'Einfache Ansicht', 'Für Kinder, die noch nicht lesen (3–7 Jahre): große Bilder und Knöpfe, kaum Text.', einfach) +
+          (einfach && ohne
+            ? `<div id="vw-ohne">${note(`${ohne === 1 ? '1 Eintrag hat' : `${ohne} Einträge haben`} kein eigenes Cover. Mit Bild findet dein Kind ${ohne === 1 ? 'ihn' : 'sie'} leichter.`)}<div class="btns"><button class="btn" data-go="bibliothek">Zur Bibliothek</button></div></div>`
+            : ''),
+      ) +
+      card(
         'Startseite',
-        sw('vw-stage', 'Cover im Bogen (Bühne)', 'Ein großes Cover in der Mitte. Aus: drei gleich große nebeneinander.', d.stage) +
-          `<div class="field"><label>Scrollleiste unter den Covern</label>${seg('vw-bar', [['standard', 'Standard'], ['full', 'Breit'], ['hide', 'Keine']], d.scrollbar)}<small>Breit: über die ganze Seite und dicker, leichter zu treffen.</small></div>`,
+        sw('vw-stage', 'Cover im Bogen (Bühne)', einfach ? ruht : 'Ein großes Cover in der Mitte. Aus: drei gleich große nebeneinander.', d.stage, einfach) +
+          `<div class="field"><label>Scrollleiste unter den Covern</label>${seg('vw-bar', [['standard', 'Standard'], ['full', 'Breit'], ['hide', 'Keine']], d.scrollbar, einfach)}<small>${einfach ? ruht : 'Breit: über die ganze Seite und dicker, leichter zu treffen.'}</small></div>`,
       ) +
       card(
         'Einfarbige Farben',
@@ -145,6 +155,18 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     links(main)
     for (const [id, key] of [['vw-stage', 'stage'], ['vw-band', 'header_band'], ['vw-panel', 'player_panel']]) $(`#${id}`, main).onchange = (e) => save({ [key]: e.target.checked })
     onSeg(main, 'vw-bar', (v) => save({ scrollbar: v }))
+    const schalten = async (an) => {
+      await save({ simple_view: an })
+      if (currentId() === 'ansicht') await pageView(main)
+    }
+    $('#vw-simple', main).onchange = (e) => {
+      const an = e.target.checked
+      const s = st.search || {}
+      if (!an || !(s.display || s.sort_start || s.playlist_sort)) return schalten(an)
+      // (erst nach „Einschalten“ gilt es; Abbrechen ändert nichts)
+      e.target.checked = false
+      confirmSheet('Einfache Ansicht einschalten?', 'Zum Suchen und Sortieren muss man lesen können. Solange die Einfache Ansicht an ist, blendet die Box beides aus. Deine Einstellungen bleiben gespeichert.', 'Einschalten', () => schalten(true), false)
+    }
   }
 
   /* ---------- Texte auf dem Display ---------- */
@@ -481,7 +503,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
   // Was auf den Seiten steht (Wort für die Suche → Seite)
   const FIND = {
     aussehen: 'Aussehen|Hintergrund',
-    ansicht: 'Cover im Bogen|Cover-Flow|Bühne|Drei Cover nebeneinander|Scrollleiste|Kopfzeile|Player-Fläche',
+    ansicht: 'Einfache Ansicht|Lesen|Kleinkind|Kindergarten|Vorschule|Klein|Einfach|Große Knöpfe|Große Bilder|Cover im Bogen|Cover-Flow|Bühne|Drei Cover nebeneinander|Scrollleiste|Kopfzeile|Player-Fläche',
     startbilder: 'Bootscreen|Wartungsbild|Bild beim Ausschalten|Eigenes Foto|Zufälliges Bild',
     texte: 'Limit erreicht|Ruhezeit-Text|QR-Code für Eltern|Countdown',
     display: 'Abends dunkler|Rubriken ausblenden|Startet mit|Weiterhören: Anzahl der Einträge|Haltezeit Titelliste|Haltezeit Einstellungen|Podcasts weiterhören|Neue Folgen markieren|Hörstand zeigen|Zurück im Player: Minimieren oder Beenden',

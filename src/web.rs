@@ -3099,7 +3099,7 @@ mod tests {
         assert_eq!(send(&b, req("GET", "/api/backup/mupibox", None, None, None)).await.0, StatusCode::UNAUTHORIZED);
         let media = r#"{"items":[{"id":"a1","artist":"Bande","title":"Folge 1","category":"audiobook","cover":"","source":{"kind":"spotify","uri":"spotify:album:A1"}},{"id":"a2","artist":"","title":"Sender","category":"other","cover":"","source":{"kind":"radio","stream":"https://radio.example/1"}}]}"#;
         std::fs::write(b.dir.join("media.json"), media).unwrap();
-        let set = r#"{"volume_max":45,"bt_auto":true,"diagnose_gefragt":true,"led":{"pin":12,"max":80,"min":5},"display":{"brightness":60}}"#;
+        let set = r#"{"volume_max":45,"bt_auto":true,"diagnose_gefragt":true,"led":{"pin":12,"max":80,"min":5},"display":{"brightness":60,"simple_view":true}}"#;
         assert_eq!(send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(set))).await.0, StatusCode::OK);
         let keys = crate::spotify_search::Keys { client_id: "0123456789abcdef0123456789abcdef".into(), client_secret: "fedcba9876543210fedcba9876543210".into(), ..Default::default() };
         std::fs::write(&b.web.config.spotify.search_file, serde_json::to_vec(&keys).unwrap()).unwrap();
@@ -3110,7 +3110,8 @@ mod tests {
         std::fs::write(b.dir.join("media.json"), r#"{"items":[]}"#).unwrap();
         std::fs::remove_file(&b.web.config.spotify.search_file).unwrap();
         // (Einstellungen zurück auf ab Werk; die Seite schickt nur Änderungen, also direkt in die Datei)
-        std::fs::write(b.web.config.parent_settings_file(), r#"{"diagnose_gefragt":true}"#).unwrap();
+        // (die Einfache Ansicht kennt die MuPiBox nicht: Sie bleibt, wie sie auf dieser Box gerade ist)
+        std::fs::write(b.web.config.parent_settings_file(), r#"{"diagnose_gefragt":true,"display":{"simple_view":true}}"#).unwrap();
         assert_eq!(einspielen(&b, zip.to_vec(), None).await.0, StatusCode::FORBIDDEN);
         assert_eq!(einspielen(&b, b"kein zip".to_vec(), Some(&csrf)).await.0, StatusCode::BAD_REQUEST);
         while b.remote.try_recv().is_ok() {}
@@ -3123,6 +3124,7 @@ mod tests {
         let (_, _, body) = send(&b, req("GET", "/api/settings", Some(&session), None, None)).await;
         let s: ParentSettings = serde_json::from_str(&body).unwrap();
         assert_eq!((s.volume_max, s.display.brightness, s.led.pin, s.diagnose_gefragt), (45, 60, 12, true));
+        assert!(s.display.simple_view, "die Einfache Ansicht bleibt an");
         assert_eq!(s.bt_auto, ParentSettings::default().bt_auto, "das gibt es auf der MuPiBox nicht: bleibt, wie es hier ist");
         let mut neu_geladen = false;
         while let Ok(r) = b.remote.try_recv() {

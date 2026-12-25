@@ -256,6 +256,83 @@ try {
     return [alt.felder === soll && neu.felder === soll && alt.knopf && neu.knopf && !alt.adresse && !neu.adresse && allein === 1, JSON.stringify({ alt, neu, allein })]
   })
 
+  await fall('Einfache Ansicht: Nachfrage nur mit Suche oder Sortieren, Abbrechen ändert nichts, danach gilt alles wieder', async () => {
+    const st = async () => (await api('/api/settings')).b
+    const setze = (body) => api('/api/settings', { method: 'PUT', body })
+    const schalter = () => page.locator('label.switch:has(#vw-simple)').click()
+    const anfang = await st()
+    try {
+      // ohne Suche und Sortieren: keine Frage
+      await setze({ search: { display: false, sort_start: false, playlist_sort: false }, display: { simple_view: false } })
+      await geh('ansicht')
+      const erste = await page.locator('#content .card').first().innerText()
+      await schalter()
+      await warte(900)
+      const direkt = (await st()).display.simple_view && !(await page.locator('#c-yes').count())
+      const ohne = await text('#vw-ohne')
+      await schalter()
+      await warte(900)
+      const aus = !(await st()).display.simple_view && !(await page.locator('#vw-bar button').first().isDisabled())
+      // mit Suche: erst die Frage
+      await setze({ search: { display: true, sort_start: true } })
+      const vorher = await st()
+      await geh('start', 300)
+      await geh('ansicht')
+      await schalter()
+      await warte(300)
+      const frage = await text('#sheet')
+      await page.click('#c-no')
+      await warte(300)
+      const abgebrochen = JSON.stringify(await st()) === JSON.stringify(vorher) && !(await page.locator('#vw-simple').isChecked())
+      await schalter()
+      await page.click('#c-yes')
+      await warte(900)
+      const an = await st()
+      const gleich = JSON.stringify({ ...an, display: { ...an.display, simple_view: false } }) === JSON.stringify(vorher)
+      const gesperrt = (await page.locator('#vw-stage').isDisabled()) && (await page.locator('#vw-bar button').first().isDisabled()) && (await text()).split('Gilt wieder, wenn die Einfache Ansicht aus ist.').length === 3
+      await geh('suche')
+      const seite = await text()
+      const suche = (await page.locator('[data-s="display"]').isChecked()) && (await page.locator('[data-s]:not(:disabled)').count()) === 0
+      await page.locator('#content .btn', { hasText: 'Einfache Ansicht' }).click()
+      await warte(700)
+      const hin = page.url().endsWith('#/ansicht')
+      const gut = erste.includes('Einfache Ansicht') && direkt && /kein eigenes Cover/.test(ohne) && aus && frage.includes('Zum Suchen und Sortieren muss man lesen können.') && abgebrochen && an.display.simple_view && gleich && gesperrt && seite.includes('Dein Kind sieht gerade keine Suche.') && suche && hin
+      return [gut, JSON.stringify({ direkt, ohne, aus, frage, abgebrochen, gleich, gesperrt, suche, hin })]
+    } finally {
+      await schliessen()
+      await setze({ search: anfang.search, display: { simple_view: false } })
+    }
+  })
+
+  await fall('Einfache Ansicht: Wünsche lassen sich weiter freigeben, Suchwörter führen hin, auf jeder Breite passt alles', async () => {
+    const setze = (body) => api('/api/settings', { method: 'PUT', body })
+    const anfang = (await api('/api/settings')).b
+    const schlecht = []
+    try {
+      await setze({ search: { display: true, wishes: true }, display: { simple_view: true } })
+      await geh('wuensche', 900)
+      if (!(await page.locator('.hit .btn').first().isEnabled())) schlecht.push('Wunsch gesperrt')
+      await geh('einstellungen', 600)
+      for (const wort of ['lesen', 'Kleinkind', 'Kindergarten', 'Vorschule', 'klein', 'einfach', 'große Knöpfe']) {
+        await page.fill('#set-q', wort)
+        if (!(await page.locator('#set-hits [data-hit="ansicht"]').count())) schlecht.push(`Suchwort ${wort}`)
+      }
+      for (const width of [320, 390, 430, 1280]) {
+        await page.setViewportSize({ width, height: 844 })
+        for (const id of ['ansicht', 'suche']) {
+          await geh('start', 300)
+          await geh(id, 800)
+          const m = await page.evaluate(() => ({ quer: document.documentElement.scrollWidth - innerWidth, ab: [...document.querySelectorAll('#content .btn, #content .seg button, #content .lbl b')].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline').map((e) => e.textContent) }))
+          if (m.quer > 0 || m.ab.length) schlecht.push(`${id} ${width}: ${JSON.stringify(m)}`)
+        }
+      }
+    } finally {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await setze({ search: anfang.search, display: { simple_view: false } })
+    }
+    return [schlecht.length === 0, schlecht.join(' / ')]
+  })
+
   await fall('N-03, N-04 Wünsche und Suche: ein Hinweis mit Knopf, der dorthin führt', async () => {
     const alt = (await api('/api/suche')).b
     const antwort = (aendern) => page.route('**/api/suche', (r) => r.fulfill({ json: { ...alt, ...aendern } }))

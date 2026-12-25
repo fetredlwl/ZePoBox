@@ -281,6 +281,48 @@ fn search_scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
     ]
 }
 
+/// Einfache Ansicht: Einträge, zwei davon ohne Bild (eigene Zeichnung)
+fn einfach_start() -> Vec<StageData> {
+    let mut l = home();
+    for i in [2, 3] {
+        (l[i].cover, l[i].tile) = (String::new(), Some(crate::app::zeichnung(&l[i].name)));
+    }
+    l
+}
+
+/// Einfache Ansicht (alle Szenen heißen „einfach-…“)
+fn einfach_scenes() -> Vec<(String, Vec<UiMsg>)> {
+    let an = || look(|d| d.simple_view = true);
+    let rest = |m| UiMsg::Playtime(LockView { chip: Some(m), ..LockView::default() });
+    let liste = |items: Vec<StageData>| UiMsg::List { title: "Lumi".into(), items, loading: false, reset: true };
+    let mut folgen = stage(&[("Folge 3: Der Mond hat Schluckauf", 6), ("Folge 2", 6), ("Folge 1", 6)], false);
+    (folgen[0].progress, folgen[1].done, folgen[0].fresh) = (0.4, true, true);
+    let ohne_bild = NowData { cover: String::new(), tile: Some(crate::app::zeichnung("Nuri")), can_skip: false, ..now("spotify") };
+    let popup = "Spotify ist mit keinem Konto verbunden.\nEltern: in der Spotify-App das Gerät „ZePoBox“ wählen.";
+    let mut list: Vec<(&str, Vec<UiMsg>)> = vec![
+        ("start", vec![an(), UiMsg::Home { items: einfach_start(), reset: true }]),
+        ("start-laeuft", vec![an(), UiMsg::Categories { icons: vec![0, 1, 2], active: 1 }, UiMsg::Now(now("spotify")), rest(42)]),
+        ("start-eine-rubrik", vec![an(), UiMsg::Categories { icons: vec![2], active: 0 }, UiMsg::Home { items: home()[..1].to_vec(), reset: true }]),
+        ("start-leer", vec![an(), UiMsg::Home { items: vec![], reset: true }]),
+        ("start-stumm", vec![UiMsg::Look(Box::new(crate::app::look(&DisplayConfig { simple_view: true, ..DisplayConfig::default() }, false)))]),
+        ("liste", vec![an(), liste(folgen), UiMsg::Now(now("radio")), UiMsg::Screen(Screen::List)]),
+        ("liste-laedt", vec![an(), UiMsg::List { title: "Lumi".into(), items: vec![], loading: true, reset: true }, UiMsg::Screen(Screen::List)]),
+        ("weiterhoeren", vec![an(), UiMsg::Resume(einfach_start()), UiMsg::Screen(Screen::Resume)]),
+        ("player", vec![an(), UiMsg::Now(now("spotify")), rest(15), UiMsg::Screen(Screen::Player)]),
+        ("player-ohne-bild", vec![an(), UiMsg::Now(ohne_bild), UiMsg::Volume(100), rest(1), UiMsg::Output { field: true, state: 1, choosable: true, battery: Some(80), devices: hoeren_mit(|_| {}) }, UiMsg::Screen(Screen::Player)]),
+        ("player-radio", vec![an(), UiMsg::Now(NowData { state: NowState::Paused, ..now("radio") }), UiMsg::Volume(0), UiMsg::Screen(Screen::Player)]),
+        ("hinweis", vec![an(), UiMsg::Popup(Some(popup.into()))]),
+        ("sperre", vec![an(), UiMsg::Playtime(LockView { locked: true, heading: "Heute war genug Musik".into(), sub: "Morgen geht's weiter".into(), clock: "18:42".into(), ..LockView::default() })]),
+    ];
+    list.push(("rest-gleich", vec![an(), rest(3)]));
+    let mut alle: Vec<(String, Vec<UiMsg>)> = list.into_iter().map(|(n, m)| (format!("einfach-{n}"), m)).collect();
+    for t in &crate::themes::THEMES[1..] {
+        alle.push((format!("einfach-design-{}-start", t.id), vec![an(), UiMsg::Theme(t.id), UiMsg::Now(now("spotify")), rest(8)]));
+        alle.push((format!("einfach-design-{}-player", t.id), vec![an(), UiMsg::Theme(t.id), UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]));
+    }
+    alle
+}
+
 fn scenes() -> Vec<(String, Vec<UiMsg>)> {
     let albums = stage(&[("Lumi 1: Der Mondgarten", 1), ("Lumi 2: Sternschnuppen", 1), ("Lumi 3: Die Nachtwolke", 1)], false);
     let mut episodes = stage(
@@ -428,6 +470,7 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
             list.push((format!("design-{id}-sperre"), vec![UiMsg::Theme(id), UiMsg::Playtime(lock)]));
         }
     }
+    list.extend(einfach_scenes());
     list
 }
 
@@ -438,6 +481,27 @@ mod tests {
     use slint::LogicalPosition;
     use std::cell::RefCell;
     use std::time::{Duration, Instant};
+
+    /// Höchstens drei Display-Tests zugleich: Zeichnen lastet in der Prüffassung einen ganzen Kern aus. Liefen alle auf
+    /// einmal, käme „eine Sekunde gedrückt“ auf einem vollen Rechner nicht mehr rechtzeitig an.
+    fn platz() {
+        static BELEGT: (std::sync::Mutex<u8>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+        struct Platz;
+        impl Drop for Platz {
+            fn drop(&mut self) {
+                *BELEGT.0.lock().unwrap() -= 1;
+                BELEGT.1.notify_one();
+            }
+        }
+        thread_local! {
+            // (jeder Test hat seinen Thread: Mit ihm wird der Platz frei, auch wenn der Test fehlschlägt)
+            static MEINER: Platz = {
+                *BELEGT.1.wait_while(BELEGT.0.lock().unwrap(), |n| *n >= 3).unwrap() += 1;
+                Platz
+            };
+        }
+        MEINER.with(|_| ());
+    }
 
     /// Eine Weile vergehen lassen, wie auf der Box Bild für Bild
     fn frames(window: &MinimalSoftwareWindow, buffer: &mut [Rgb8Pixel], millis: u64) {
@@ -456,6 +520,7 @@ mod tests {
     #[test]
     fn sort_by_dragging() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platz();
         slint::platform::set_platform(Box::new(ShotPlatform { window: window.clone() })).unwrap();
         let ui = AppWindow::new().unwrap();
         window.set_size(PhysicalSize::new(800, 480));
@@ -533,7 +598,7 @@ mod tests {
         assert!(matches!(befehle()[..], [Command::Track(1)]));
         // lange drücken: Die Box erlaubt es, und derselbe Finger zieht gleich weiter
         druecken(zeile(1.0));
-        warte(1300);
+        warte(2000);
         assert!(matches!(befehle()[..], [Command::TrackHeld]));
         apply_now(&ui, UiMsg::TrackSorting(true));
         for s in 1..=10 {
@@ -566,7 +631,7 @@ mod tests {
         // (wie am Display: Zwischen zwei Berührungen wird gezeichnet)
         frames(&window, &mut buffer, 50);
         druecken(zeile(1.0) - 20.0);
-        warte(1300);
+        warte(2000);
         assert_eq!(ui.get_track_list_y(), -220.0, "die Liste steht noch, wo sie war");
         ziehen(zeile(2.0));
         los(zeile(2.0));
@@ -588,7 +653,7 @@ mod tests {
         let (position, button) = (LogicalPosition::new(400.0, 230.0), PointerEventButton::Left);
         let lange = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Command>| {
             window.dispatch_event(WindowEvent::PointerPressed { position, button });
-            let bis = Instant::now() + Duration::from_millis(1300);
+            let bis = Instant::now() + Duration::from_millis(2000);
             while Instant::now() < bis {
                 slint::platform::update_timers_and_animations();
                 std::thread::sleep(Duration::from_millis(4));
@@ -653,6 +718,7 @@ mod tests {
     fn usable_while_pictures_load() {
         use slint::Model;
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platz();
         slint::platform::set_platform(Box::new(ShotPlatform { window: window.clone() })).unwrap();
         let ui = AppWindow::new().unwrap();
         window.set_size(PhysicalSize::new(800, 480));
@@ -674,7 +740,7 @@ mod tests {
         ui.on_back(move || *z.borrow_mut() += 1);
         let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
         frames(&window, &mut buffer, 300);
-        let punkte = crate::covers::Bildpunkte::Rgb(slint::SharedPixelBuffer::new(400, 400));
+        let punkte = crate::covers::Bildpunkte::new(400, 400);
         let sprung = ui.get_list_jump();
         let button = PointerEventButton::Left;
         let mut dauer = Vec::new();
@@ -718,8 +784,69 @@ mod tests {
         println!("MESSUNG längste {laengste:?}, {n} Bilder je Sekunde");
     }
 
+    /// 300 Folgen, jede mit eigenem Bild, einmal ganz durch und zurück: Jedes Bild kommt genau einmal aus dem Netz. Beim
+    /// Zurückblättern sind die vorderen nicht mehr im Speicher (dort sind höchstens 64), aber auf der Karte.
+    #[test]
+    fn zurueckblaettern_holt_kein_bild_neu() {
+        use slint::Model;
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let _drin = rt.enter();
+        let (server, geholt, _) = rt.block_on(crate::covers::tests::server(Duration::ZERO));
+        let dir = std::env::temp_dir().join(format!("zepobox-blaettern-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (tx, da) = std::sync::mpsc::channel();
+        let covers = crate::covers::Covers::new(dir.join("cover"), dir.join("eigen"), crate::episodes::http_client(), move |s, b| drop(tx.send((s, b))));
+        covers.start();
+        let (window, ui, _rx) = fenster();
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        for m in base().into_iter().chain([UiMsg::Covers(covers)]) {
+            apply_now(&ui, m);
+        }
+        // (ab hier zählt nur die Folgenliste)
+        let items = (0..300).map(|i| StageData { name: format!("Folge {i}"), cover: format!("{server}/folge{i}"), ..StageData::default() }).collect();
+        apply_now(&ui, UiMsg::List { title: "Lumi".into(), items, loading: false, reset: true });
+        apply_now(&ui, UiMsg::Screen(Screen::List));
+        let hin: Vec<i32> = (0..300).step_by(8).chain([299]).collect();
+        let mut laengste = Duration::ZERO;
+        let mut gehe = |stellen: &mut dyn Iterator<Item = i32>| {
+            for i in stellen {
+                ui.set_list_index(i);
+                // (erst eine gezeichnete Seite merkt, dass eine andere Folge in der Mitte ist)
+                frames(&window, &mut buffer, 1);
+                slint::platform::update_timers_and_animations();
+                let bis = Instant::now() + Duration::from_secs(20);
+                // bis das Bild in der Mitte und alle bis zur nächsten Stelle zu sehen sind
+                let fertig = |ui: &AppWindow| (i - 8..=i + 8).filter(|n| (0..300).contains(n)).all(|n| ui.get_list_items().row_data(n as usize).unwrap().has_cover);
+                while !fertig(&ui) {
+                    assert!(Instant::now() < bis, "Folge {i}: kein Bild");
+                    let t = Instant::now();
+                    slint::platform::update_timers_and_animations();
+                    while let Ok((s, b)) = da.try_recv() {
+                        apply_now(&ui, UiMsg::Cover(s, b));
+                    }
+                    laengste = laengste.max(t.elapsed());
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        };
+        gehe(&mut hin.iter().copied());
+        let einmal: Vec<String> = geholt.lock().unwrap().clone();
+        let folgen = |alle: &[String]| alle.iter().filter(|n| n.starts_with("folge")).cloned().collect::<Vec<_>>();
+        let verschieden: std::collections::HashSet<String> = folgen(&einmal).into_iter().collect();
+        assert_eq!((folgen(&einmal).len(), verschieden.len()), (300, 300), "jedes genau einmal");
+        gehe(&mut hin.iter().rev().copied());
+        assert_eq!(geholt.lock().unwrap().len(), einmal.len(), "beim Zurückblättern neu aus dem Netz geholt");
+        // die Einfache Ansicht blättert durch dieselben Bilder
+        apply_now(&ui, einfach_an());
+        gehe(&mut hin.iter().copied().step_by(6));
+        assert_eq!(geholt.lock().unwrap().len(), einmal.len());
+        println!("MESSUNG längste {laengste:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn fenster() -> (Rc<MinimalSoftwareWindow>, AppWindow, tokio::sync::mpsc::UnboundedReceiver<crate::ui::Command>) {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platz();
         slint::platform::set_platform(Box::new(ShotPlatform { window: window.clone() })).unwrap();
         let ui = AppWindow::new().unwrap();
         window.set_size(PhysicalSize::new(800, 480));
@@ -733,6 +860,317 @@ mod tests {
         let (position, button) = (LogicalPosition::new(x as f32, y as f32), PointerEventButton::Left);
         window.dispatch_event(WindowEvent::PointerPressed { position, button });
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    // ---------- Einfache Ansicht ----------
+
+    fn einfach_an() -> UiMsg {
+        look(|d| d.simple_view = true)
+    }
+
+    fn warten(ms: u64) {
+        let bis = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < bis {
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+
+    fn halten(window: &MinimalSoftwareWindow, x: f32, y: f32, ms: u64) {
+        let (position, button) = (LogicalPosition::new(x, y), PointerEventButton::Left);
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        warten(ms);
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    /// Tippt das ganze Display ab und misst so jeden Knopf: mindestens 88 × 80, mindestens 12 Abstand
+    #[test]
+    fn einfach_knoepfe_gross_genug() {
+        use crate::ui::Command;
+        const S: i32 = 10;
+        let (window, ui, mut rx) = fenster();
+        for m in base() {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        let geraet = || UiMsg::Output { field: true, state: 0, choosable: true, battery: None, devices: hoeren_mit(|_| {}) };
+        let rest = || UiMsg::Playtime(LockView { chip: Some(8), ..LockView::default() });
+        let liste = UiMsg::List { title: "Lumi".into(), items: home(), loading: false, reset: true };
+        type Seite = (&'static str, Vec<UiMsg>, Vec<&'static str>);
+        let seiten: Vec<Seite> = vec![
+            ("Startseite", vec![UiMsg::Now(now("spotify")), rest(), UiMsg::Screen(Screen::Home)], vec!["Category(0)", "Category(1)", "Category(2)", "OpenHome(2)", "OpenPlayer", "ResumePage", "Say", "mehr", "weniger"]),
+            ("Liste", vec![liste, UiMsg::Screen(Screen::List)], vec!["Back", "OpenList(2)", "OpenPlayer", "Say", "mehr", "weniger"]),
+            ("Weiterhören", vec![UiMsg::Resume(home()), UiMsg::Screen(Screen::Resume)], vec!["Back", "OpenPlayer", "OpenResume(2)", "Say", "mehr", "weniger"]),
+            ("Player", vec![geraet(), UiMsg::Screen(Screen::Player)], vec!["Back", "Next", "OutputOpen", "Prev", "TogglePlay", "Volume(-1)", "Volume(1)"]),
+            ("Player bei Radio", vec![UiMsg::Now(now("radio")), geraet(), UiMsg::Screen(Screen::Player)], vec!["Back", "OutputOpen", "TogglePlay", "Volume(-1)", "Volume(1)"]),
+            ("Hinweis", vec![UiMsg::Popup(Some("Erfunden".into()))], vec!["PopupOk"]),
+        ];
+        for (seite, msgs, soll) in seiten {
+            for m in [einfach_an()].into_iter().chain(msgs) {
+                apply_now(&ui, m);
+            }
+            let mitte = |ui: &AppWindow| {
+                ui.set_home_index(2);
+                ui.set_list_index(2);
+                ui.set_resume_index(2);
+            };
+            mitte(&ui);
+            frames(&window, &mut buffer, 700);
+            // Was ein Tipp an dieser Stelle tut
+            let mut was = |x: i32, y: i32| {
+                tipp(&window, x, y);
+                ui.set_simple_rest(false);
+                ui.set_out_pick_open(false);
+                let mut name = rx.try_recv().ok().map(|c| match c {
+                    Command::Say(_) => "Say".to_string(),
+                    c => format!("{c:?}"),
+                });
+                let stelle = [ui.get_home_index(), ui.get_list_index(), ui.get_resume_index()].into_iter().find(|i| *i != 2);
+                if let Some(i) = stelle {
+                    // (Nachbar-Cover und Pfeil sind zwei Knöpfe mit derselben Wirkung)
+                    let pfeil = !(120..680).contains(&x);
+                    name = Some(format!("{}{}", if i > 2 { "mehr" } else { "weniger" }, if pfeil { "" } else { " (Cover)" }));
+                    mitte(&ui);
+                }
+                assert!(rx.try_recv().is_err(), "{seite}: ein Tipp, zwei Befehle bei {x},{y}");
+                name
+            };
+            // Erst grob, dann die Ränder jedes Knopfs auf den Pixel genau
+            let mut felder: std::collections::BTreeMap<String, [i32; 4]> = Default::default();
+            for y in (0..480).step_by(S as usize) {
+                for x in (0..800).step_by(S as usize) {
+                    if let Some(n) = was(x, y) {
+                        let f = felder.entry(n).or_insert([x, y, x, y]);
+                        *f = [f[0].min(x), f[1].min(y), f[2].max(x), f[3].max(y)];
+                    }
+                }
+            }
+            for (n, f) in &mut felder {
+                let (mx, my) = ((f[0] + f[2]) / 2, (f[1] + f[3]) / 2);
+                let mut hier = |x: i32, y: i32| (0..800).contains(&x) && (0..480).contains(&y) && was(x, y).as_ref() == Some(n);
+                let [mut l, mut o, mut r, mut u] = *f;
+                while hier(l - 1, my) { l -= 1; }
+                while hier(r + 1, my) { r += 1; }
+                while hier(mx, o - 1) { o -= 1; }
+                while hier(mx, u + 1) { u += 1; }
+                *f = [l, o, r, u];
+            }
+            let da: Vec<&str> = felder.keys().map(String::as_str).filter(|n| !n.ends_with("(Cover)")).collect();
+            assert_eq!(da, soll, "{seite}");
+            let alle: Vec<(&String, &[i32; 4])> = felder.iter().collect();
+            for (i, (n, a)) in alle.iter().enumerate() {
+                let (b, h) = (a[2] - a[0] + 1, a[3] - a[1] + 1);
+                let hoch = if *n == "Say" { 64 } else { 80 };
+                assert!(b >= 88 && h >= hoch, "{seite}: {n} ist nur {b} × {h}");
+                for (m, c) in &alle[i + 1..] {
+                    let (dx, dy) = ((c[0] - a[2]).max(a[0] - c[2]) - 1, (c[1] - a[3]).max(a[1] - c[3]) - 1);
+                    assert!(dx.max(dy) >= 12, "{seite}: {n} und {m} sind nur {} auseinander", dx.max(dy));
+                }
+            }
+        }
+    }
+
+    /// Blättern mit Pfeilen, Nachbar-Cover und Wischen erreicht alles; am Ende fehlt der Pfeil
+    #[test]
+    fn einfach_blaettern() {
+        let (window, ui, mut rx) = fenster();
+        for m in base().into_iter().chain([einfach_an(), UiMsg::SearchOn { search: false, sort: false }]) {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        let mut tippe = |x, y| {
+            tipp(&window, x, y);
+            // (auslaufen lassen, dann zeichnen: In der Prüffassung dauert ein Bild eine halbe Sekunde)
+            warten(700);
+            frames(&window, &mut buffer, 10);
+            ui.get_home_index()
+        };
+        assert_eq!(tippe(62, 242), 0, "links vom ersten ist kein Pfeil");
+        for i in 1..=5 {
+            assert_eq!(tippe(738, 242), i);
+        }
+        assert_eq!(tippe(738, 242), 5, "rechts vom letzten auch nicht");
+        assert_eq!(tippe(186, 242), 4, "das kleine Cover blättert auch");
+        assert_eq!(tippe(62, 242), 3);
+        assert!(rx.try_recv().is_err(), "Blättern öffnet nichts und liest nichts vor");
+        let button = PointerEventButton::Left;
+        let an = |x: f32| LogicalPosition::new(x, 242.0);
+        window.dispatch_event(WindowEvent::PointerPressed { position: an(500.0), button });
+        for x in [480.0, 440.0, 390.0, 340.0, 300.0] {
+            window.dispatch_event(WindowEvent::PointerMoved { position: an(x) });
+            warten(16);
+        }
+        window.dispatch_event(WindowEvent::PointerReleased { position: an(300.0), button });
+        warten(500);
+        assert_eq!(ui.get_home_index(), 4, "Wischen geht weiter");
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// Dreimal schnell auf ein Cover getippt: einmal starten, nicht gleich wieder Pause. Danach geht Pause sofort
+    #[test]
+    fn einfach_dreimal_tippen_startet_einmal() {
+        use crate::ui::Command;
+        let (window, ui, mut rx) = fenster();
+        for m in base().into_iter().chain([einfach_an()]) {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 100);
+        // (an dieser Stelle liegen Cover und Pausenknopf übereinander; ist der Rechner gerade so beschäftigt, dass
+        // „schnell getippt“ nicht mehr schnell war, zählt der Versuch nicht)
+        let mut versuch = || {
+            apply_now(&ui, UiMsg::Screen(Screen::Home));
+            warten(700);
+            frames(&window, &mut buffer, 10);
+            let seit = Instant::now();
+            tipp(&window, 515, 200);
+            apply_now(&ui, UiMsg::Now(now("spotify")));
+            apply_now(&ui, UiMsg::Screen(Screen::Player));
+            for _ in 0..2 {
+                warten(150);
+                tipp(&window, 530, 200);
+            }
+            let schnell = seit.elapsed() < Duration::from_millis(550);
+            (schnell, std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<Command>>())
+        };
+        let befehle = (0..20).map(|_| versuch()).find(|(schnell, _)| *schnell).expect("Rechner zu beschäftigt").1;
+        assert!(matches!(befehle[..], [Command::OpenHome(0)]), "{befehle:?}");
+        warten(500);
+        frames(&window, &mut buffer, 30);
+        tipp(&window, 530, 200);
+        assert!(matches!(rx.try_recv(), Ok(Command::TogglePlay)));
+    }
+
+    /// Langes Drücken sortiert nichts und öffnet keine Titelliste, auch wenn die Eltern beides erlaubt haben; lange auf
+    /// das WLAN-Zeichen führt weiter in die Einstellungen
+    #[test]
+    fn einfach_langes_druecken() {
+        use crate::ui::Command;
+        let (window, ui, mut rx) = fenster();
+        for m in base().into_iter().chain([UiMsg::TrackSortable(true), UiMsg::SearchOn { search: false, sort: true }, einfach_an(), UiMsg::Now(now("spotify"))]) {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 100);
+        halten(&window, 400.0, 242.0, 1300);
+        let b: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(b.iter().all(|c| matches!(c, Command::OpenHome(0))) && b.len() <= 1, "{b:?}");
+        apply_now(&ui, UiMsg::Screen(Screen::Player));
+        warten(650);
+        frames(&window, &mut buffer, 50);
+        halten(&window, 190.0, 270.0, 2800);
+        assert!(rx.try_recv().is_err() && !ui.get_track_list_open());
+        halten(&window, 764.0, 46.0, 3200);
+        assert!(matches!(rx.try_recv(), Ok(Command::Settings)));
+        // die Titelliste war offen, als die Eltern umschalten: zu
+        apply_now(&ui, look(|_| {}));
+        ui.set_track_list_open(true);
+        apply_now(&ui, einfach_an());
+        assert!(!ui.get_track_list_open());
+    }
+
+    /// Vorlesen: von selbst nur, wenn die Eltern es wollen, und dann nur das letzte; ein Tipp auf den Namen immer,
+    /// außer die Box spricht nicht
+    #[test]
+    fn einfach_vorlesen() {
+        use crate::ui::Command;
+        let (window, ui, mut rx) = fenster();
+        for m in base().into_iter().chain([einfach_an()]) {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 50);
+        let mut befehle = || std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<Command>>();
+        tipp(&window, 738, 242);
+        warten(1200);
+        assert!(befehle().is_empty(), "Blättern bleibt still");
+        tipp(&window, 400, 434);
+        assert!(matches!(&befehle()[..], [Command::Say(t)] if t == "Tilo"));
+        apply_now(&ui, look(|d| (d.simple_view, d.auto_read) = (true, true)));
+        for _ in 0..4 {
+            tipp(&window, 738, 242);
+            warten(120);
+            frames(&window, &mut buffer, 10);
+        }
+        warten(1200);
+        let b = befehle();
+        assert!(matches!(&b[..], [Command::Say(t)] if t == "Sami"), "nur das letzte: {b:?}");
+        let stumm = DisplayConfig { simple_view: true, auto_read: true, ..DisplayConfig::default() };
+        apply_now(&ui, UiMsg::Look(Box::new(crate::app::look(&stumm, false))));
+        frames(&window, &mut buffer, 50);
+        tipp(&window, 62, 242);
+        warten(1200);
+        tipp(&window, 400, 434);
+        assert!(befehle().is_empty(), "die Box spricht nicht");
+    }
+
+    /// Fünf Balken: voll ist die Grenze der Eltern, leise ist noch einer, stumm keiner
+    #[test]
+    fn einfach_lautstaerke_balken() {
+        let (_window, ui, _rx) = fenster();
+        apply_now(&ui, einfach_an());
+        for (laut, grenze, soll) in [(0, 60, 0), (3, 60, 1), (30, 60, 3), (55, 60, 4), (60, 60, 5), (60, 100, 3), (100, 100, 5), (60, 40, 5)] {
+            apply_now(&ui, UiMsg::VolumeMax(grenze));
+            apply_now(&ui, UiMsg::Volume(laut));
+            assert_eq!(ui.get_simple_loud(), soll, "{laut} von {grenze}");
+        }
+    }
+
+    /// Sperrbild: Beim Tageslimit meldet ein Tipp auf die Figur das Vorlesen, in der Ruhezeit und ohne Einfache Ansicht nicht
+    #[test]
+    fn einfach_figur_im_sperrbild() {
+        use crate::ui::Command;
+        let (window, ui, mut rx) = fenster();
+        for m in base() {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        for (an, quiet, soll) in [(false, false, 0), (true, true, 0), (true, false, 1)] {
+            apply_now(&ui, look(|d| d.simple_view = an));
+            apply_now(&ui, UiMsg::Playtime(LockView { locked: true, quiet, heading: "Heute war genug Musik".into(), sub: "Morgen geht's weiter".into(), ..LockView::default() }));
+            frames(&window, &mut buffer, 40);
+            tipp(&window, 180, 260);
+            let b: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+            assert!(b.len() == soll && b.iter().all(|c| matches!(c, Command::LockSay)), "{an} {quiet}: {b:?}");
+        }
+    }
+
+    /// An und wieder aus: Jede Seite sieht danach genau so aus wie vorher
+    #[test]
+    fn einfach_an_und_aus_ist_wie_vorher() {
+        let (window, ui, _rx) = fenster();
+        let bild = |msgs: &[UiMsg], umweg: bool| {
+            for m in base().into_iter().chain([UiMsg::Playtime(LockView::default())]).chain(msgs.iter().cloned()) {
+                apply_now(&ui, m);
+            }
+            warten(30);
+            if umweg {
+                apply_now(&ui, einfach_an());
+                window.request_redraw();
+                window.draw_if_needed(|r| {
+                    r.render(&mut vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480], 800);
+                });
+                apply_now(&ui, look(|_| {}));
+            }
+            let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+            window.request_redraw();
+            window.draw_if_needed(|r| {
+                r.render(&mut buffer, 800);
+            });
+            buffer
+        };
+        let sperre = LockView { locked: true, heading: "Heute war genug Musik".into(), sub: "Morgen geht's weiter".into(), clock: "18:42".into(), ..LockView::default() };
+        // (das laufende Lied auf der Startseite hat hüpfende Striche: angehalten vergleichen)
+        let pause = NowData { state: NowState::Paused, ..now("spotify") };
+        for (name, msgs) in [
+            ("Startseite", vec![UiMsg::Now(pause), UiMsg::Playtime(LockView { chip: Some(8), ..LockView::default() })]),
+            ("Player", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
+            ("Weiterhören", vec![UiMsg::Resume(home()), UiMsg::Screen(Screen::Resume)]),
+            ("Hinweis", vec![UiMsg::Popup(Some("Erfunden".into()))]),
+            ("Sperrbild", vec![UiMsg::Playtime(sperre)]),
+        ] {
+            assert!(bild(&msgs, false) == bild(&msgs, true), "{name} sieht nach dem Umschalten anders aus");
+        }
     }
 
     /// Nachfrage „löschen?“ offen, dann ändert sich die Liste (neuer Suchlauf): Es muss das gemeinte Netz bleiben
@@ -774,35 +1212,6 @@ mod tests {
             }
         }
         assert_eq!(befehl.expect("Löschen kommt an"), "Nachbar-WLAN", "gelöscht würde ein anderes Netz");
-    }
-
-    /// Dasselbe Cover mit drei und mit vier Bytes je Punkt sieht am Display genau gleich aus (auch bei ungerader Breite)
-    #[test]
-    fn cover_als_rgb_sieht_gleich_aus() {
-        use crate::covers::Bildpunkte;
-        let bunt = image::RgbImage::from_fn(399, 251, |x, y| image::Rgb([(x / 2) as u8, y as u8, ((x + y) / 3) as u8]));
-        let rgb = Bildpunkte::from(image::DynamicImage::ImageRgb8(bunt.clone()));
-        let rgba = Bildpunkte::Rgba(slint::SharedPixelBuffer::clone_from_slice(image::DynamicImage::ImageRgb8(bunt).into_rgba8().as_raw(), 399, 251));
-        let (window, ui, _rx) = fenster();
-        let leer = std::env::temp_dir().join("zepobox-gibt-es-nicht");
-        let covers = crate::covers::Covers::new(leer.clone(), leer, crate::episodes::http_client(), |_, _| ());
-        for m in base().into_iter().chain([UiMsg::Covers(covers)]) {
-            apply_now(&ui, m);
-        }
-        let zeigen = |bild: &str, punkte: Bildpunkte| {
-            let items = vec![StageData { name: "Bunt".into(), cover: bild.into(), ..StageData::default() }];
-            for m in [UiMsg::List { title: "Bunt".into(), items, loading: false, reset: true }, UiMsg::Screen(Screen::List), UiMsg::Cover(bild.into(), punkte)] {
-                apply_now(&ui, m);
-            }
-            assert!(slint::Model::row_data(&ui.get_list_items(), 0).unwrap().has_cover);
-            let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
-            frames(&window, &mut buffer, 300);
-            buffer
-        };
-        let (drei, vier) = (zeigen("https://bilder.example/3.jpg", rgb), zeigen("https://bilder.example/4.jpg", rgba));
-        assert!(drei == vier, "das Bild unterscheidet sich");
-        // (und es ist wirklich zu sehen)
-        assert!(drei != zeigen("https://bilder.example/anders.jpg", Bildpunkte::Rgb(slint::SharedPixelBuffer::new(399, 251))));
     }
 
     /// BUG-24: „Netz hinzufügen“ bei offener Tastatur: „Verbinden“ liegt über der Tastatur und lässt sich antippen

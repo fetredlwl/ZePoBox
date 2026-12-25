@@ -78,6 +78,9 @@ export global T {
     // (beide rechnet src/themes.rs aus den Farben des Themes)
     in-out property <color> lock-ink: #3B2F2A;
     in-out property <color> accent-edge: #3B2F2A;
+    // Einfache Ansicht: Rand um Knöpfe, die sich kaum vom Hintergrund abheben, und Zeichen auf dem Pausenknopf
+    in-out property <color> simple-edge;
+    in-out property <color> simple-play-ink: #3B2F2A;
     // Sperrbildschirm der Spielzeit (sonnenhof.css: .playtime-blocked-overlay, Maskottchen schlafend)
     in-out property <color> overlay: #F6EBD9;
     in-out property <color> rose: #E85A5A;
@@ -88,6 +91,9 @@ export global T {
 export global Opt {
     in-out property <string> theme;
     in-out property <bool> light;
+    // Einfache Ansicht für Kinder, die noch nicht lesen; die Box spricht
+    in-out property <bool> simple;
+    in-out property <bool> speech: true;
     // Bühne; aus: drei gleich große Cover nebeneinander
     in-out property <bool> stage: true;
     in-out property <bool> auto-read;
@@ -1825,6 +1831,374 @@ component SetupCheck inherits HorizontalLayout {
     }
 }
 
+// ======================================================================================================
+// Einfache Ansicht: für Kinder, die noch nicht lesen (Eltern-App › Startseite & Player). Eigene Bauteile, damit sich
+// an den anderen Seiten nichts ändert. Regeln: Nichts muss gelesen werden, jeder Knopf ist mindestens 88 × 80 groß
+// mit 12 Abstand, Antippen genügt immer.
+// ======================================================================================================
+
+// Runder Knopf mit Zeichen (Pfeile, Player)
+component SimpleButton inherits PressButton {
+    in property <string> d;
+    in property <bool> solid;
+    in property <length> sign: self.width * 0.48;
+    in property <float> line: 3;
+    in property <color> sign-ink: T.on-btn;
+    fill: T.btn;
+    shadow: 5px;
+    // (in manchen Farben hebt sich der Knopf kaum vom Hintergrund ab)
+    edge: T.simple-edge;
+    Glyph {
+        d: root.d;
+        ink: root.sign-ink;
+        size: root.sign;
+        solid: root.solid;
+        line: root.line;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+// Ein großes Cover in der Mitte, daneben klein die Nachbarn, zwei Pfeile, darunter der Name. Maße für 800 × 480
+component SimpleStage inherits Rectangle {
+    in property <[StageItem]> items;
+    in-out property <int> index;
+    in-out property <float> at;
+    in property <string> speaking;
+    in property <int> jump-count;
+    callback open(int);
+    callback say(string);
+    callback seen(int);
+    width: 800px;
+    height: 480px;
+    property <int> last: Math.max(0, root.items.length - 1);
+    property <int> current: Math.max(0, Math.min(root.index, root.last));
+    property <float> shown;
+    property <float> drag;
+    property <float> pos: Math.max(-0.4, Math.min(root.shown - root.drag, root.last + 0.4));
+    init => {
+        root.shown = root.current;
+    }
+    changed jump-count => {
+        root.shown = root.current;
+        root.drag = 0;
+        root.drag-ziel = 0;
+    }
+    changed pos => {
+        root.at = root.pos;
+    }
+    changed current => {
+        root.seen(root.current);
+    }
+    // Namen vorlesen nur, wenn die Eltern das eingeschaltet haben (wie auf der Bühne: nach 0,8 s Ruhe)
+    property <int> wait;
+    Timer {
+        interval: 100ms;
+        running: root.wait > 0;
+        triggered => {
+            root.wait -= 1;
+            if root.wait == 0 && root.items.length > 0 {
+                root.say(root.items[root.current].name);
+            }
+        }
+    }
+    function go(i: int) {
+        let to = Math.max(0, Math.min(i, root.last));
+        if to != root.current && Opt.auto-read {
+            root.wait = 8;
+        }
+        root.index = to;
+    }
+    // Der Finger gibt nur das Ziel vor, ein Takt holt auf (wie auf der Bühne, sonst wackelt es auf der Box)
+    property <float> drag-ziel;
+    property <duration> drag-tick;
+    property <bool> drag-frisch;
+    Timer {
+        interval: 16ms;
+        running: swipe.swiping && Math.abs(root.drag - root.drag-ziel) > 0.001;
+        triggered => {
+            let now = animation-tick();
+            let dt = root.drag-frisch ? 16 : Math.min(100, Math.max(0, (now - root.drag-tick) / 1ms));
+            root.drag-tick = now;
+            root.drag-frisch = false;
+            let rest = Math.pow(0.5, dt / 20);
+            root.drag = Math.abs(root.drag-ziel - root.drag) < 0.004 ? root.drag-ziel : root.drag-ziel + (root.drag - root.drag-ziel) * rest;
+        }
+    }
+    Timer {
+        interval: 16ms;
+        running: !swipe.swiping && Math.abs(root.shown - root.current) > 0.001;
+        triggered => {
+            root.shown = Math.abs(root.current - root.shown) < 0.004 ? root.current : root.shown + (root.current - root.shown) * 0.2;
+        }
+    }
+    swipe := SwipeGestureHandler {
+        y: 100px;
+        height: 292px;
+        handle-swipe-left: true;
+        handle-swipe-right: true;
+        moved => {
+            if Math.abs(root.drag - root.drag-ziel) <= 0.001 {
+                root.drag-frisch = true;
+            }
+            root.drag-ziel = (self.current-position.x - self.pressed-position.x) / 214px;
+        }
+        swiped => {
+            let moved-by = Math.round((self.current-position.x - self.pressed-position.x) / 214px);
+            root.drag = root.drag-ziel;
+            root.shown = root.pos;
+            root.drag = 0;
+            root.drag-ziel = 0;
+            root.go(root.current - moved-by);
+        }
+        cancelled => {
+            root.drag = root.drag-ziel;
+            root.shown = root.pos;
+            root.drag = 0;
+            root.drag-ziel = 0;
+        }
+        for item[i] in root.items: Rectangle {
+            property <float> off: i - root.pos;
+            property <float> a: Math.min(Math.abs(self.off), 2);
+            property <length> offset: self.a <= 1 ? 214px * self.a : 214px + 60px * (self.a - 1);
+            visible: self.a < 2;
+            z: 10 - self.a;
+            width: self.a <= 1 ? 264px - 140px * self.a : 124px - 40px * (self.a - 1);
+            height: self.width;
+            x: 400px + (self.off < 0 ? -1 : 1) * self.offset - self.width / 2;
+            y: 142px - self.height / 2;
+            opacity: self.a <= 1 ? 1 - 0.3 * self.a : 0.7 - 0.7 * (self.a - 1);
+            StageCard {
+                property <float> size: tap.pressed ? 0.95 : 1;
+                item: item;
+                s: parent.width / 280px * self.size;
+                width: parent.width * self.size;
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            // neue Folge
+            if item.fresh: Rectangle {
+                x: item.round ? parent.width * 0.107 : parent.width * 0.036;
+                y: self.x;
+                width: parent.width * 0.11;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: #e5484d;
+                border-width: 3px;
+                border-color: white;
+            }
+            tap := TouchArea {
+                clicked => {
+                    if i != root.current {
+                        root.go(i);
+                    } else {
+                        root.wait = 0;
+                        root.open(i);
+                    }
+                }
+            }
+        }
+    }
+    if root.current > 0: SimpleButton {
+        x: 16px;
+        y: 196px;
+        width: 92px;
+        height: 92px;
+        d: Icons.back-one;
+        line: 3.4;
+        clicked => {
+            root.go(root.current - 1);
+        }
+    }
+    if root.current < root.last: SimpleButton {
+        x: 692px;
+        y: 196px;
+        width: 92px;
+        height: 92px;
+        d: "M 9 5.5 L 15.5 12 L 9 18.5";
+        line: 3.4;
+        clicked => {
+            root.go(root.current + 1);
+        }
+    }
+    // der Name: antippen liest ihn vor
+    if root.items.length > 0: PressButton {
+        property <string> name: root.items[root.current].name;
+        property <bool> reading: root.speaking != "" && root.speaking == self.name;
+        x: 210px;
+        y: 402px;
+        width: 380px;
+        height: 64px;
+        radius: 26px;
+        fill: self.reading ? T.moon : T.cream;
+        pressed-scale: Opt.speech ? 0.96 : 1;
+        clicked => {
+            if Opt.speech {
+                root.say(self.name);
+            }
+        }
+        if Opt.speech: Glyph {
+            x: 18px;
+            y: (parent.height - self.height) / 2;
+            d: Icons.speaker;
+            ink: T.ink;
+            size: 36px;
+            solid: true;
+        }
+        if Opt.speech: Glyph {
+            x: 18px;
+            y: (parent.height - self.height) / 2;
+            d: "M 14.2 9.2 C 15.8 10.8 15.8 13.2 14.2 14.8 M 16.8 6.6 C 19.9 9.8 19.9 14.2 16.8 17.4";
+            ink: T.ink;
+            size: 36px;
+            line: 2.2;
+        }
+        Text {
+            x: Opt.speech ? 60px : 16px;
+            width: parent.width - self.x - 16px;
+            text: parent.name;
+            font-size: 28px;
+            font-weight: 600;
+            color: T.ink;
+            overflow: elide;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// „Läuft gerade“ ohne Text: rundes Bild mit den hüpfenden Strichen
+component SimplePill inherits PressButton {
+    in property <image> cover;
+    in property <bool> has-cover;
+    in property <string> icon;
+    in property <color> icon-fill;
+    in property <color> icon-ink;
+    in property <int> kind;
+    in property <int> state;
+    width: 88px;
+    height: 80px;
+    radius: 40px;
+    fill: T.night-2;
+    shadow: 0px;
+    edge: T.simple-edge;
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 68px;
+        height: 68px;
+        border-radius: 34px;
+        clip: true;
+        background: root.icon != "" ? root.icon-fill : root.kind == 1 ? #e0344e : root.kind == 2 ? #6b4fd6 : T.night-4;
+        if root.has-cover: Image {
+            width: 100%;
+            height: 100%;
+            source: root.cover;
+            image-fit: ImageFit.cover;
+        }
+        if !root.has-cover && (root.icon != "" || root.kind != 0): Glyph {
+            d: root.icon != "" ? root.icon : root.kind == 1 ? Icons.radio : Icons.mic;
+            ink: root.icon != "" ? root.icon-ink : white;
+            size: 40px;
+            line: 2;
+            x: 14px;
+            y: 14px;
+        }
+    }
+    // (auf eigenem Grund, damit die Striche auf jedem Bild zu sehen sind)
+    Rectangle {
+        x: parent.width - self.width - 2px;
+        y: parent.height - self.height - 2px;
+        width: 34px;
+        height: 34px;
+        border-radius: 17px;
+        background: #2a1d00;
+        if root.state != 1: Bars {
+            x: 8px;
+            y: 7px;
+        }
+        if root.state == 1: Glyph {
+            d: Icons.pause;
+            ink: white;
+            size: 22px;
+            solid: true;
+            x: 6px;
+            y: 6px;
+        }
+    }
+}
+
+// Rubrik: großes Zeichen in eigener Farbe, die offene ist ausgefüllt
+component SimpleTab inherits PressButton {
+    in property <int> icon;
+    in property <bool> active;
+    width: 100px;
+    height: 80px;
+    radius: 26px;
+    shadow: 0px;
+    fill: !self.active ? #ffffff : self.icon == 0 ? #ff9d45 : self.icon == 1 ? #ffd23f : #7ccb74;
+    edge: self.active ? #2a1d00 : self.icon == 0 ? #a84300 : self.icon == 1 ? #7a5600 : #1f6b2e;
+    Glyph {
+        d: root.icon == 0 ? Icons.book : root.icon == 1 ? Icons.music : Icons.radio;
+        ink: root.active ? #2a1d00 : root.icon == 0 ? #a84300 : root.icon == 1 ? #7a5600 : #1f6b2e;
+        size: 46px;
+        line: 2.2;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+// Restzeit: eine Scheibe, die kleiner wird (voll: eine Stunde oder mehr)
+component SimpleRest inherits Rectangle {
+    in property <int> minutes;
+    // 0 normal, 1 bald, 2 gleich
+    in property <int> level;
+    out property <float> part: Math.max(0.04, Math.min(1, root.minutes / 60));
+    width: 76px;
+    height: 76px;
+    Rectangle {
+        border-radius: 38px;
+        background: white;
+        border-width: 4px;
+        border-color: #2a1d00;
+    }
+    if root.part >= 1: Rectangle {
+        x: 9px;
+        y: 9px;
+        width: 58px;
+        height: 58px;
+        border-radius: 29px;
+        background: #2f8f4e;
+    }
+    if root.part < 1: Path {
+        x: 9px;
+        y: 9px;
+        width: 58px;
+        height: 58px;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        fill: root.level == 2 ? #d3303f : root.level == 1 ? #e07a1f : #2f8f4e;
+        MoveTo {
+            x: 50;
+            y: 50;
+        }
+        LineTo {
+            x: 50;
+            y: 0;
+        }
+        ArcTo {
+            radius-x: 50;
+            radius-y: 50;
+            large-arc: root.part > 0.5;
+            sweep: true;
+            x: 50 + 50 * Math.sin(root.part * 360deg);
+            y: 50 - 50 * Math.cos(root.part * 360deg);
+        }
+        Close { }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "ZePoBox";
     preferred-width: 800px;
@@ -1918,6 +2292,11 @@ export component AppWindow inherits Window {
     // (wie weit sie gezogen ist: 0 oder weniger)
     in-out property <length> track-list-y;
     in property <int> volume;
+    in property <int> volume-max: 100;
+    // Einfache Ansicht: Zeichnung statt des Covers
+    in property <string> now-icon;
+    in property <color> now-icon-fill;
+    in property <color> now-icon-ink;
     in property <bool> wifi: true;
 
     in property <bool> popup-visible;
@@ -1953,6 +2332,7 @@ export component AppWindow inherits Window {
     callback track-held;
     callback track-move(int, int);
     callback list-held;
+    callback lock-say;
     callback settings;
     callback wake;
     callback popup-ok;
@@ -2095,7 +2475,7 @@ export component AppWindow inherits Window {
         x: 0;
         y: 0;
         width: 100%;
-        height: 72px;
+        height: Opt.simple && root.screen < 4 ? 96px : 72px;
         background: T.band;
         Rectangle {
             y: parent.height - 1px;
@@ -2105,7 +2485,7 @@ export component AppWindow inherits Window {
     }
 
     // ---------- Startseite ----------
-    if root.screen == 0: Rectangle {
+    if root.screen == 0 && !Opt.simple: Rectangle {
         HorizontalLayout {
             y: 0;
             height: 72px;
@@ -2211,7 +2591,7 @@ export component AppWindow inherits Window {
     }
 
     // ---------- Albumliste ----------
-    if root.screen == 1: Rectangle {
+    if root.screen == 1 && !Opt.simple: Rectangle {
         ListHeader {
             y: 0;
             title: root.list-title;
@@ -2510,7 +2890,7 @@ export component AppWindow inherits Window {
     }
 
     // ---------- Weiterhören ----------
-    if root.screen == 3: Rectangle {
+    if root.screen == 3 && !Opt.simple: Rectangle {
         ListHeader {
             y: 0;
             title: "Weiterhören";
@@ -2554,7 +2934,7 @@ export component AppWindow inherits Window {
     }
 
     // ---------- Player ----------
-    if root.screen == 2: Rectangle {
+    if root.screen == 2 && !Opt.simple: Rectangle {
         HorizontalLayout {
             y: 0;
             height: 72px;
@@ -3150,6 +3530,325 @@ export component AppWindow inherits Window {
         }
     }
 
+    // ---------- Einfache Ansicht ----------
+    // (die Seiten liegen mittig: 800 × 480, größere Displays bekommen mehr Rand)
+    property <length> simple-x: (root.width - 800px) / 2;
+    property <length> simple-y: (root.height - 480px) / 2;
+    // Nach dem Öffnen eines Covers einen Moment lang keine weiteren Tipps: Kleine Kinder tippen oft mehrmals, der
+    // zweite Tipp träfe sonst schon den Pausenknopf
+    in-out property <bool> simple-rest;
+    if Opt.simple && root.screen < 4 && root.screen != 2: Rectangle {
+        // links oben: Weiterhören bzw. zurück
+        SimpleButton {
+            x: 14px;
+            y: 6px;
+            width: 88px;
+            height: 80px;
+            radius: 28px;
+            shadow: 0px;
+            sign: 44px;
+            d: root.screen == 0 ? Icons.history : Icons.back;
+            line: 2.6;
+            clicked => {
+                if root.screen == 0 {
+                    root.resume-page();
+                } else {
+                    root.back();
+                }
+            }
+        }
+        if root.screen == 0: Rectangle {
+            property <length> need: root.categories.length * 112px - 12px;
+            // (läuft etwas, rücken die Rubriken nach links)
+            property <length> room: parent.width - 114px - (root.now-active ? 170px : 114px);
+            x: 114px + (self.room - self.need) / 2;
+            y: 6px;
+            width: self.need;
+            height: 80px;
+            for icon[i] in root.categories: SimpleTab {
+                x: i * 112px;
+                icon: icon;
+                active: i == root.category;
+                clicked => {
+                    root.category-chosen(i);
+                }
+            }
+        }
+        if root.now-active: SimplePill {
+            x: parent.width - 158px;
+            y: 6px;
+            cover: root.now-cover;
+            has-cover: root.now-has-cover;
+            icon: root.now-icon;
+            icon-fill: root.now-icon-fill;
+            icon-ink: root.now-icon-ink;
+            kind: root.now-kind;
+            state: root.now-state;
+            clicked => {
+                root.open-player();
+            }
+        }
+        StatusGroup {
+            x: parent.width - 58px;
+            y: 16px;
+            wifi: root.wifi;
+            hold => {
+                root.settings();
+            }
+        }
+    }
+    if Opt.simple && root.screen == 0: SimpleStage {
+        x: root.simple-x;
+        y: root.simple-y;
+        items: root.home-items;
+        index <=> root.home-index;
+        at <=> root.home-at;
+        jump-count: root.home-jump;
+        speaking: root.speaking;
+        seen => {
+            root.cover-seen();
+        }
+        open(i) => {
+            root.simple-rest = true;
+            root.home-open(i);
+        }
+        say(t) => {
+            root.say(t);
+        }
+    }
+    if Opt.simple && root.screen == 1: SimpleStage {
+        x: root.simple-x;
+        y: root.simple-y;
+        items: root.list-items;
+        index <=> root.list-index;
+        jump-count: root.list-jump;
+        speaking: root.speaking;
+        seen => {
+            root.cover-seen();
+        }
+        open(i) => {
+            root.simple-rest = true;
+            root.list-open(i);
+        }
+        say(t) => {
+            root.say(t);
+        }
+    }
+    if Opt.simple && root.screen == 1 && root.list-loading: HorizontalLayout {
+        y: root.simple-y + 226px;
+        height: 32px;
+        alignment: center;
+        spacing: 20px;
+        for k in 3: Rectangle {
+            width: 32px;
+            height: 32px;
+            border-radius: 16px;
+            background: T.btn;
+        }
+    }
+    if Opt.simple && root.screen == 3: SimpleStage {
+        x: root.simple-x;
+        y: root.simple-y;
+        items: root.resume-items;
+        index <=> root.resume-index;
+        speaking: root.speaking;
+        seen => {
+            root.cover-seen();
+        }
+        open(i) => {
+            root.simple-rest = true;
+            root.resume-open(i);
+        }
+        say(t) => {
+            root.say(t);
+        }
+    }
+    if Opt.simple && root.screen == 2: Rectangle {
+        SimpleButton {
+            x: 14px;
+            y: 6px;
+            width: 88px;
+            height: 80px;
+            radius: 28px;
+            shadow: 0px;
+            sign: 44px;
+            d: Opt.player-stops ? Icons.back-one : Icons.minimize;
+            line: 3;
+            clicked => {
+                root.back();
+            }
+        }
+        // „Hören mit“, wenn die Eltern es erlauben: nur das Zeichen
+        if root.out-choosable: SimpleButton {
+            x: parent.width - 158px;
+            y: 6px;
+            width: 88px;
+            height: 80px;
+            radius: 28px;
+            shadow: 0px;
+            sign: 44px;
+            solid: root.out-state == 0;
+            d: root.out-state == 0 ? Icons.speaker : "M 4 14 L 4 12 A 8 8 0 0 1 20 12 L 20 14 M 4 14 L 7 14 L 7 20 L 5.5 20 A 1.5 1.5 0 0 1 4 18.5 Z M 20 14 L 17 14 L 17 20 L 18.5 20 A 1.5 1.5 0 0 0 20 18.5 Z";
+            line: 2.2;
+            clicked => {
+                root.out-pick-open = true;
+                root.output-open();
+            }
+        }
+        StatusGroup {
+            x: parent.width - 58px;
+            y: 16px;
+            wifi: root.wifi;
+            hold => {
+                root.settings();
+            }
+        }
+        Rectangle {
+            x: root.simple-x;
+            y: root.simple-y;
+            width: 800px;
+            height: 480px;
+            Rectangle {
+                x: 30px;
+                y: 120px;
+                width: 320px;
+                height: 320px;
+                border-radius: 32px;
+                background: T.shadow;
+            }
+            Rectangle {
+                x: 30px;
+                y: 112px;
+                width: 320px;
+                height: 320px;
+                border-radius: 32px;
+                background: root.now-icon != "" && !root.now-has-cover ? root.now-icon-fill : T.night-4;
+                clip: true;
+                if root.now-has-cover || root.now-icon == "": Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.now-has-cover ? root.now-cover : T.cover-placeholder;
+                    image-fit: ImageFit.cover;
+                }
+                if !root.now-has-cover && root.now-icon != "": Glyph {
+                    d: root.now-icon;
+                    ink: root.now-icon-ink;
+                    size: 170px;
+                    line: 1.8;
+                    x: 75px;
+                    y: 75px;
+                }
+            }
+            SimpleButton {
+                x: 500px;
+                y: 98px;
+                width: 156px;
+                height: 156px;
+                fill: T.apricot;
+                shadow-color: T.apricot-shadow;
+                sign: 74px;
+                sign-ink: T.simple-play-ink;
+                solid: true;
+                d: root.now-state == 0 ? Icons.pause : Icons.play;
+                clicked => {
+                    root.toggle-play();
+                }
+            }
+            if !root.now-live && root.now-can-skip: SimpleButton {
+                x: 384px;
+                y: 126px;
+                width: 96px;
+                height: 96px;
+                solid: true;
+                d: Icons.prev;
+                clicked => {
+                    root.prev-track();
+                }
+            }
+            if !root.now-live && root.now-can-skip: SimpleButton {
+                x: 676px;
+                y: 126px;
+                width: 96px;
+                height: 96px;
+                solid: true;
+                d: Icons.next;
+                clicked => {
+                    root.next-track();
+                }
+            }
+            // wie weit es schon ist (nur zum Ansehen)
+            if !root.now-live: Rectangle {
+                x: 384px;
+                y: 272px;
+                width: 388px;
+                height: 22px;
+                border-radius: 11px;
+                background: white;
+                border-width: 3px;
+                border-color: #2a1d00;
+                Rectangle {
+                    x: 3px;
+                    y: 3px;
+                    width: Math.max(16px, (parent.width - 6px) * root.now-progress);
+                    height: 16px;
+                    border-radius: 8px;
+                    background: #e07a1f;
+                }
+            }
+            SimpleButton {
+                x: 384px;
+                y: 306px;
+                width: 110px;
+                height: 110px;
+                sign: 54px;
+                solid: true;
+                d: Icons.speaker;
+                clicked => {
+                    root.volume-step(-1);
+                }
+                Glyph {
+                    d: Icons.minus-sign;
+                    ink: T.on-btn;
+                    size: 54px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            SimpleButton {
+                x: 662px;
+                y: 306px;
+                width: 110px;
+                height: 110px;
+                sign: 54px;
+                solid: true;
+                d: Icons.speaker;
+                clicked => {
+                    root.volume-step(1);
+                }
+                Glyph {
+                    d: Icons.plus-sign;
+                    ink: T.on-btn;
+                    size: 54px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            // Lautstärke: fünf wachsende Balken, alle voll heißt: lauter lassen es die Eltern nicht zu
+            for n in 5: Rectangle {
+                x: 509px + n * 29px;
+                y: 416px - self.height;
+                width: 22px;
+                height: 30px + n * 20px;
+                border-radius: 7px;
+                background: n < root.simple-loud ? #e07a1f : white;
+                border-width: 3px;
+                border-color: #2a1d00;
+            }
+        }
+    }
+    // So viele Balken sind voll (leise ist immer noch einer, aus keiner)
+    out property <int> simple-loud: root.volume <= 0 ? 0 : root.volume >= root.volume-max ? 5 : Math.max(1, Math.min(4, Math.round(5 * root.volume / Math.max(1, root.volume-max))));
+
     // ---------- „Hören mit“ (Fenster des Forks: eine Kachel für die Box, eine je Gerät) ----------
     if root.screen == 2 && root.out-pick-open && root.out-devices.length > 0: Rectangle {
         background: #0a081499;
@@ -3237,7 +3936,14 @@ export component AppWindow inherits Window {
     }
 
     // ---------- Spielzeit: Restzeit oben rechts (playtime-chip, km-Runde 2: unter der Kopfzeile) ----------
-    if root.chip-visible && !root.lock-visible && root.screen < 4: Rectangle {
+    if root.chip-visible && !root.lock-visible && root.screen < 4 && Opt.simple: SimpleRest {
+        // (im Player steht rechts der Knopf „weiter“, dort kommt die Scheibe in die Kopfzeile)
+        x: root.screen == 2 ? root.width - 248px : root.simple-x + 708px;
+        y: root.screen == 2 ? 10px : root.simple-y + 104px;
+        minutes: root.chip-minutes;
+        level: root.chip-level;
+    }
+    if root.chip-visible && !root.lock-visible && root.screen < 4 && !Opt.simple: Rectangle {
         x: parent.width - self.width - 14px;
         y: 74px;
         height: 30px;
@@ -3339,6 +4045,12 @@ export component AppWindow inherits Window {
                     width: 220px;
                     height: 220px;
                     source: T.mascot-sleeping;
+                }
+                // Einfache Ansicht: Die Figur sagt, was dasteht (nicht in der Ruhezeit)
+                if Opt.simple && !root.lock-quiet: TouchArea {
+                    clicked => {
+                        root.lock-say();
+                    }
                 }
                 // Abzeichen: Sanduhr beim Tageslimit, „Zzz“ bei Ruhezeit und „Ruhe sofort“
                 Rectangle {
@@ -4837,7 +5549,78 @@ export component AppWindow inherits Window {
     }
 
     // ---------- Hinweis (nur bei echtem Problem) ----------
-    if root.popup-visible: Rectangle {
+    // (Einfache Ansicht: Bilder statt Text – es geht nicht, hol einen Großen; grüner Haken schließt)
+    if root.popup-visible && Opt.simple: Rectangle {
+        background: #0a081499;
+        TouchArea { }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 720px;
+            height: 440px;
+            border-radius: 36px;
+            background: white;
+            Glyph {
+                x: 110px;
+                y: 24px;
+                d: Icons.sad-cloud;
+                ink: #c2410c;
+                size: 176px;
+                line: 1.5;
+            }
+            Glyph {
+                x: 318px;
+                y: 70px;
+                d: "M 9 5 L 16 12 L 9 19";
+                ink: #2a1d00;
+                size: 84px;
+                line: 3;
+            }
+            Glyph {
+                x: 430px;
+                y: 20px;
+                d: "M 6.4 5 A 2.6 2.6 0 1 0 11.6 5 A 2.6 2.6 0 1 0 6.4 5 M 5 21.5 L 5 14 A 4 4 0 0 1 13 14 L 13 21.5 M 15.4 13 A 2.1 2.1 0 1 0 19.6 13 A 2.1 2.1 0 1 0 15.4 13 M 15 21.5 L 15 20 A 2.5 2.5 0 0 1 20 20 L 20 21.5 M 13 16.5 L 15.6 18.4";
+                ink: #1f5fa8;
+                size: 184px;
+                line: 1.5;
+            }
+            PressButton {
+                x: (parent.width - self.width) / 2;
+                y: 222px;
+                width: 110px;
+                height: 96px;
+                radius: 32px;
+                fill: #2f8f4e;
+                shadow-color: #1c6233;
+                clicked => {
+                    root.popup-ok();
+                }
+                Glyph {
+                    d: Icons.check;
+                    ink: white;
+                    size: 66px;
+                    line: 3.4;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            Text {
+                x: 40px;
+                y: 336px;
+                width: parent.width - 80px;
+                height: 88px;
+                text: "Für Eltern: " + root.popup-text;
+                font-size: 16px;
+                font-weight: 500;
+                color: #4a3f35;
+                wrap: word-wrap;
+                overflow: elide;
+                horizontal-alignment: center;
+                vertical-alignment: top;
+            }
+        }
+    }
+    if root.popup-visible && !Opt.simple: Rectangle {
         background: #0a081499;
         TouchArea { }
         Rectangle {
@@ -5241,6 +6024,16 @@ export component AppWindow inherits Window {
         }
         TouchArea { }
     }
+
+    // ---------- Einfache Ansicht: kurz nach dem Öffnen eines Covers zählt kein Tipp ----------
+    Timer {
+        interval: 600ms;
+        running: root.simple-rest;
+        triggered => {
+            root.simple-rest = false;
+        }
+    }
+    if Opt.simple && root.simple-rest: TouchArea { }
 
     // ---------- Display aus: schwarz, die erste Berührung weckt nur ----------
     if root.display-off: Rectangle {

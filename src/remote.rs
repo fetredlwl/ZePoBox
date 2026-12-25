@@ -116,6 +116,8 @@ pub struct Snapshot {
     pub live: bool,
     pub volume: u8,
     pub volume_max: u8,
+    /// So viele Einträge haben kein Bild, weder ein eigenes noch eins der Quelle
+    pub without_cover: usize,
     pub muted: bool,
     /// Restzeit des Schlaftimers in Sekunden (0: aus)
     pub sleep_left: u64,

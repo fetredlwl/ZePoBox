@@ -28,7 +28,7 @@ enum Music {
 #[derive(Default)]
 pub(super) struct Speech {
     /// So viele Ansagen stehen noch aus
-    pending: u32,
+    pub(super) pending: u32,
     music: Option<Music>,
     /// Schon gesagt: Restzeit, Ruhezeit, Schlaftimer
     rest_said: bool,

@@ -310,6 +310,14 @@ mod tests {
         assert!(neueste(&json!({ "message": "?" }), false).is_empty());
     }
 
+    /// GitHub sortiert nach dem Namen: dev-0.0.10 steht dort hinter dev-0.0.9. Es gilt trotzdem als das neueste
+    #[test]
+    fn zweistellige_nummer_ist_neuer() {
+        let alle = json!([r("dev-0.0.9", true, &text("9999999", "20")), r("dev-0.0.2", true, &text("2222222", "10")), r("dev-0.0.10", true, &text("aaaaaaa", "21"))]);
+        let v = neueste(&alle, false);
+        assert_eq!((v.len(), v[0].name.as_str()), (1, "dev-0.0.10"));
+    }
+
     #[test]
     fn bremse_von_github() {
         let kopf = |paare: &[(&'static str, &str)]| paare.iter().map(|(k, v)| (axum::http::HeaderName::from_static(k), v.parse().unwrap())).collect::<HeaderMap>();

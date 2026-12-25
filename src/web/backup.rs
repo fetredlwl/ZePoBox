@@ -164,6 +164,7 @@ pub async fn von_mupibox(State(web): Ctx, headers: HeaderMap, body: axum::body::
     neu.settings.diagnose_senden = jetzt.diagnose.senden;
     neu.settings.diagnose_gefragt = jetzt.diagnose.gefragt;
     neu.settings.bt_auto = jetzt.bt_auto;
+    neu.settings.display.simple_view = jetzt.display.simple_view;
     let rest = serde_json::to_vec(&neu.rest).unwrap_or_default();
     if let Err(e) = state::write_private(&web.config.mupibox_rest_file(), &rest) {
         return internal(e);

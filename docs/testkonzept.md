@@ -47,11 +47,12 @@ einer echten Box prüfen lässt, steht in einer festen Liste (Ebene 7).
 | Sprache | lange Texte teilen, gemerkte Ansagen ohne Internet, Platz begrenzt, Fehlerseiten sind keine Ansage |
 | Diagnose | Format jeder Zeile, keine Namen/Inhalte, Verschlüsselung, Auswertung |
 | Konfiguration | Teil-Dateien behalten Vorgaben, eigener Datenordner nimmt die Spotify-Dateien mit, Anzeige-Schalter nur erlaubte Schlüssel |
-| Cover | große Bilder werden klein gerechnet, eigene Cover nur mit gültigem Namen; Bilder überstehen einen Neustart, sichtbare zuerst, die ältesten gehen zuerst; Bedienung mit 300 Einträgen, während ständig Bilder ankommen (jeder Tipp zählt, auch „Zurück“) |
+| Cover | große Bilder werden klein gerechnet, eigene Cover nur mit gültigem Namen; Bilder überstehen einen Neustart, sichtbare zuerst, die ältesten gehen zuerst; Bedienung mit 300 Einträgen, während ständig Bilder ankommen (jeder Tipp zählt, auch „Zurück“); beim Zurückblättern kommt kein Bild neu aus dem Netz |
 | Künstler-Kachel | öffnet die Alben statt loszuspielen, Titel wählen, Weiterhören je Album (auch nach Neustart), Auswahl der Eltern, gemerkte Liste wird mit einer Anfrage aufgefrischt |
 | Suche am Display | Song und Album sind zu unterscheiden, eine Single mit einem Titel bleibt vor und nach der Freigabe ein Song und steht nur einmal da, Wünsche brauchen eine Freigabe, Vorrat, Playlists und Songs, Sortieren, ausgeschaltet heißt aus |
-| Speicher | Cover ohne durchsichtige Stellen brauchen drei Bytes je Punkt und sehen genau gleich aus, Soloist landet Stück für Stück auf der Karte, mpv startet ohne seine Skripte und notfalls mit ihnen; die Einstellung der glibc wirkt nur auf der Box und zeigt sich in der Diagnose |
+| Speicher | Soloist landet Stück für Stück auf der Karte, mpv startet ohne seine Skripte und notfalls mit ihnen; die Einstellung der glibc wirkt nur auf der Box und zeigt sich in der Diagnose |
 | Eigene Playlists sortieren | Finger zieht ein Lied (auch am Rand), Spotify bekommt dieselbe Stelle, das laufende Lied spielt zu Ende und danach gilt die neue Reihenfolge, misslungen heißt zurück, Hinweis bei Podcasts, Alben, fremden Playlists und Zufall |
+| Einfache Ansicht | aus: jedes Bild wie vorher, an und wieder aus: ebenso; ein Finger tippt jede Seite ab und misst die Knöpfe (mindestens 88 × 80, 12 Abstand); dreimal tippen startet einmal; langes Drücken tut nichts; Vorlesen nur wie eingestellt; Suche und Sortieren ruhen, alle Einstellungen bleiben |
 | Ansagen | Musik leiser/angehalten/unverändert, mehrere Ansagen nacheinander, nichts startet gegen den Willen des Kindes |
 | Podcasts | neue Folgen, Stelle merken mit Frist, Hörstand, Auswahl und Reihenfolge |
 | Bluetooth | verbindet von selbst, aber nicht nach Trennen von Hand |

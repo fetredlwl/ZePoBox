@@ -16,6 +16,8 @@ use crate::{AppWindow, BtRow, Key, KeyRow, NetRow, Opt, StageItem, T, TrackRow};
 /// Was die Oberfläche dem Kern meldet
 #[derive(Debug, Clone)]
 pub enum Command {
+    /// Einfache Ansicht: Figur auf dem Sperrbild angetippt
+    LockSay,
     /// Reiter der Startseite (Nummer unter den gezeigten)
     Category(usize),
     /// Cover in der Mitte der Bühne angetippt: Startseite, Albumliste, Weiterhören
@@ -213,6 +215,8 @@ pub enum NowState {
 
 #[derive(Debug, Clone, Default)]
 pub struct NowData {
+    /// Einfache Ansicht: eigene Zeichnung, wenn es kein Cover gibt
+    pub tile: Option<Tile>,
     pub active: bool,
     pub state: NowState,
     pub kind: NowKind,
@@ -339,6 +343,8 @@ pub enum UiMsg {
     Resume(Vec<StageData>),
     Now(NowData),
     Volume(u8),
+    /// Lauter geht es gerade nicht (Grenze der Eltern; Einfache Ansicht: dann ist der Balken voll)
+    VolumeMax(u8),
     /// Name, der gerade vorgelesen wird (leer: keiner)
     Speaking(String),
     Popup(Option<String>),
@@ -414,6 +420,10 @@ pub struct LockView {
 /// Aussehen und Bedienung, wie die Eltern es eingestellt haben
 #[derive(Debug, Clone)]
 pub struct Look {
+    /// Einfache Ansicht (eigene Seiten für Startseite, Listen, Player und Hinweise)
+    pub simple: bool,
+    /// Die Box spricht (sonst trägt der Name kein Lautsprecherzeichen)
+    pub speech: bool,
     pub stage: bool,
     pub auto_read: bool,
     /// 0 wie im Theme, 1 durchgehend, 2 keine
@@ -593,7 +603,7 @@ pub fn qr_image(text: &str) -> Image {
 /// So weit neben der Mitte werden Bilder geladen; weiter weg als `FERN` gibt eine Kachel ihres wieder her
 const NAH: usize = 8;
 const FERN: usize = 14;
-/// So viele ausgepackte Bilder bleiben im Speicher (je höchstens 480 KB, mit durchsichtigen Stellen 640 KB)
+/// So viele ausgepackte Bilder bleiben im Speicher (je höchstens 640 KB)
 const IM_SPEICHER: usize = 64;
 
 /// Die Listen mit Bildern
@@ -714,7 +724,7 @@ fn bilder_nachladen(w: &AppWindow) {
 /// Ein Bild ist da: in seine Kacheln und den Player
 fn bild_da(w: &AppWindow, source: String, punkte: crate::covers::Bildpunkte) {
     use slint::Model;
-    let bild = Image::from(punkte);
+    let bild = Image::from_rgba8(punkte);
     BILDER.with_borrow_mut(|b| {
         if b.player == source {
             w.set_now_cover(bild.clone());
@@ -861,6 +871,8 @@ fn apply_theme(w: &AppWindow, id: &str) {
     t.set_lock_bg(col(c.lock_bg));
     t.set_lock_shade(col(c.lock_shade));
     t.set_lock_ink(col(crate::themes::lock_ink(c)));
+    t.set_simple_edge(col(crate::themes::simple_edge(theme)));
+    t.set_simple_play_ink(col(crate::themes::simple_play_ink(c)));
     t.set_accent_edge(col(crate::themes::accent_edge(c)));
     t.set_legacy(theme.legacy);
     let svg = |data: &[u8]| Image::load_from_svg_data(data).unwrap_or_default();
@@ -934,6 +946,11 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
             let neu = BILDER.with_borrow_mut(|b| std::mem::replace(&mut b.player, n.cover.clone()) != n.cover);
             let bild = BILDER.with_borrow_mut(|b| b.holen(&n.cover));
             let (img, has) = (bild.clone().unwrap_or_default(), bild.is_some());
+            let tile = n.tile.unwrap_or(Tile::theme(""));
+            let (fill, ink) = tile.colors.unwrap_or_default();
+            w.set_now_icon(tile.icon.into());
+            w.set_now_icon_fill(slint::Color::from_argb_encoded(fill));
+            w.set_now_icon_ink(slint::Color::from_argb_encoded(ink));
             w.set_now_active(n.active);
             w.set_now_state(n.state as i32);
             w.set_now_kind(n.kind as i32);
@@ -964,6 +981,7 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
             }
         }
         UiMsg::Volume(v) => w.set_volume(i32::from(v)),
+        UiMsg::VolumeMax(v) => w.set_volume_max(i32::from(v)),
         UiMsg::Speaking(name) => w.set_speaking(name.into()),
         UiMsg::Popup(text) => {
             w.set_popup_visible(text.is_some());
@@ -1104,6 +1122,12 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
         }
         UiMsg::Look(l) => {
             let o = w.global::<Opt>();
+            o.set_simple(l.simple);
+            o.set_speech(l.speech);
+            if l.simple {
+                w.set_track_list_open(false);
+                w.set_track_sorting(false);
+            }
             o.set_stage(l.stage);
             o.set_auto_read(l.auto_read);
             o.set_scrollbar(l.scrollbar);
@@ -1308,6 +1332,7 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_sort_move, |a, b| Command::SortMove(a.max(0) as usize, b.max(0) as usize));
     on!(on_sort_done, | | Command::SortDone);
     on!(on_sort_reset, | | Command::SortReset);
+    on!(on_lock_say, | | Command::LockSay);
     on!(on_track_held, | | Command::TrackHeld);
     on!(on_list_held, | | Command::ListHeld);
     {

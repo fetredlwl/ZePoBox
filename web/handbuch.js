@@ -152,6 +152,22 @@ export const KAPITEL = [
       p('Soll das Kind das nicht selbst können: Einstellungen › Kopfhörer &amp; Bluetooth › „Box oder Kopfhörer am Display wählen“ ausschalten.'),
   ],
   [
+    'einfach',
+    'grid',
+    'Einfache Ansicht für kleine Kinder',
+    'Große Bilder und Knöpfe, kaum Text',
+    p('Für Kinder, die noch nicht lesen (etwa 3 bis 7 Jahre). Einschalten: Einstellungen › Startseite &amp; Player › „Einfache Ansicht“. Ab Werk ist sie aus.') +
+      li(
+        '<b>Startseite</b>: ein großes Cover, daneben Pfeile zum Blättern. Antippen spielt, ein Tipp auf den Namen liest ihn vor.',
+        '<b>Player</b>: Pause, vor und zurück, leiser und lauter. Alle fünf Balken voll heißt: Lauter lässt es deine Höchstlautstärke nicht zu.',
+        '<b>Restzeit</b>: Eine Scheibe wird immer kleiner. Voll steht sie für eine Stunde oder mehr.',
+        '<b>Etwas geht nicht</b>: Das Bild sagt „hol einen Großen“, der grüne Haken schließt es. Klein darunter steht der Grund für dich.',
+        '<b>Tageslimit erreicht</b>: Tippt dein Kind auf die Figur, liest die Box den Text vor.',
+        '<b>Ohne Cover</b>: Die Box malt ein einfaches Bild, für jeden Eintrag immer dasselbe.',
+      ) +
+      p('Suche, Sortieren, Titelliste und Spulen sind dann ausgeblendet. Alle deine Einstellungen bleiben gespeichert und gelten wieder, sobald du die Einfache Ansicht ausschaltest.'),
+  ],
+  [
     'aussehen',
     'pal',
     'Aussehen und Anzeige',

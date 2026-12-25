@@ -12,6 +12,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 mod alben;
 mod ansagen;
+mod einfach;
 mod folgen;
 mod reihe;
 mod settings;
@@ -33,6 +34,7 @@ use settings::{SettingsMsg, SettingsState};
 use suche::{SearchMsg, SearchUi};
 use wizard::Wizard;
 use crate::covers::{self, Covers};
+pub use einfach::zeichnung;
 use crate::episodes::{self, Episode, Show};
 use crate::media::{Artist, MediaItem, MediaList, Source};
 use crate::mpv::{self, MpvHandle};
@@ -110,6 +112,8 @@ struct Sleep {
 pub fn look(d: &crate::config::DisplayConfig, speech: bool) -> Look {
     let texts = d.texts.shown();
     Look {
+        simple: d.simple_view,
+        speech,
         stage: d.stage,
         auto_read: d.auto_read && speech,
         scrollbar: match d.scrollbar.as_str() {
@@ -219,6 +223,9 @@ pub struct App {
     popups: std::sync::Mutex<Vec<String>>,
     /// Zuletzt ans Display geschickt
     lock_view: LockView,
+    /// Einfache Ansicht: zuletzt gemeldete Höchstlautstärke; wann das Sperrbild zuletzt vorgelesen wurde
+    grenze_gezeigt: Option<u8>,
+    sperre_gesagt: Option<Instant>,
     /// Hör-Verlauf
     history: crate::history::History,
     last_history_save: Instant,
@@ -346,6 +353,8 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         #[cfg(test)]
         popups: Default::default(),
         lock_view: LockView::default(),
+        grenze_gezeigt: None,
+        sperre_gesagt: None,
         history: crate::history::History::load(&history_file),
         last_history_save: Instant::now(),
         diag_tipp: None,
@@ -512,6 +521,16 @@ impl App {
         self.ui.send(UiMsg::Categories { icons, active: self.category });
     }
 
+    /// Einfache Ansicht: Einträge ohne Bild bekommen eine eigene Zeichnung, immer dieselbe
+    fn zeichnung(&self, id: &str, cover: &str) -> Option<crate::ui::Tile> {
+        (self.config.display.simple_view && cover.is_empty()).then(|| einfach::zeichnung(id))
+    }
+
+    /// Was das Kind nur mit Lesen bedienen kann (Suche, Sortieren), ruht in der Einfachen Ansicht
+    fn kind_darf(&self, eingestellt: bool) -> bool {
+        eingestellt && !self.config.display.simple_view
+    }
+
     /// Cover-Adresse eines Eintrags: eigenes, sonst das der Quelle
     fn item_cover(&self, item: &MediaItem) -> String {
         if !item.cover.is_empty() {
@@ -539,7 +558,9 @@ impl App {
         let items: Vec<StageData> = artists
             .iter()
             .map(|a| {
-                StageData { name: a.name.clone(), cover: self.artist_cover(a), round: true, fresh: self.has_new_episode(&a.items), ..StageData::default() }
+                let cover = self.artist_cover(a);
+                let tile = self.zeichnung(a.items.first().map_or("", String::as_str), &cover);
+                StageData { name: a.name.clone(), cover, tile, round: true, fresh: self.has_new_episode(&a.items), ..StageData::default() }
             })
             .collect();
         self.covers.vorrat(items.iter().map(|i| i.cover.as_str()));
@@ -602,7 +623,8 @@ impl App {
                 Entry::Item(id) => {
                     let Some(item) = self.media.item(id).cloned() else { continue };
                     let cover = self.item_cover(&item);
-                    items.push(StageData { name: item.title.clone(), cover, ..StageData::default() });
+                    let tile = self.zeichnung(id, &cover);
+                    items.push(StageData { name: item.title.clone(), cover, tile, ..StageData::default() });
                 }
                 Entry::Episode(id, i) => {
                     let Some(Some(show)) = self.shows.get(id) else { continue };
@@ -610,7 +632,8 @@ impl App {
                     let fallback = self.media.item(id).map(|item| self.item_cover(item)).unwrap_or_default();
                     let cover = [episode.image.clone(), show.image.clone(), fallback].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
                     let (progress, done) = self.episode_progress(id, &episode);
-                    items.push(StageData { name: episode.title.clone(), cover, progress, done, fresh: self.episode_is_new(id, &episode), ..StageData::default() });
+                    let tile = self.zeichnung(id, &cover);
+                    items.push(StageData { name: episode.title.clone(), cover, tile, progress, done, fresh: self.episode_is_new(id, &episode), ..StageData::default() });
                 }
             }
         }
@@ -662,7 +685,8 @@ impl App {
                     (item.title.clone(), self.item_cover(&item))
                 };
                 let progress = if r.duration_ms > 0 { (r.position_ms as f32 / r.duration_ms as f32).clamp(0.02, 1.0) } else { 0.0 };
-                Some(StageData { name, cover, progress, ..StageData::default() })
+                let tile = self.zeichnung(id, &cover);
+                Some(StageData { name, cover, tile, progress, ..StageData::default() })
             })
             .collect();
         self.ui.send(UiMsg::Resume(items));
@@ -726,6 +750,7 @@ impl App {
             String::new()
         };
         let data = NowData {
+            tile: self.zeichnung(&current.item, &cover_source),
             active: true,
             state: match self.now.status {
                 Status::Playing => NowState::Playing,
@@ -962,6 +987,7 @@ impl App {
             }
             Command::Settings => self.open_settings(),
             Command::PopupOk => self.popup_close(),
+            Command::LockSay => self.sperre_vorlesen(),
             Command::PowerButton => self.shutdown("Taster", false).await,
             Command::SettingsTile(i) => self.settings_tile(i),
             Command::Power(reboot) => self.shutdown(if reboot { "Neustart am Display" } else { "Ausschalten am Display" }, reboot).await,
@@ -1428,6 +1454,7 @@ impl App {
     /// Neue Medienliste oder Einstellungen von der Eltern-App
     async fn reload(&mut self) {
         let tab = self.categories().get(self.category).copied();
+        let einfach = self.config.display.simple_view;
         self.config.apply_parent_settings();
         crate::led::anschluss_merken(&self.config.led_pin_file(), self.config.led.pin, self.config.simulate);
         let d = &self.config.display;
@@ -1451,7 +1478,11 @@ impl App {
         self.push_categories();
         self.push_home(false);
         self.refresh_list();
-        if self.screen == Screen::Resume {
+        let umgestellt = einfach != self.config.display.simple_view;
+        if umgestellt {
+            self.push_now();
+        }
+        if umgestellt || self.screen == Screen::Resume {
             self.build_resume_page();
             self.push_resume();
         }
@@ -1533,6 +1564,7 @@ impl App {
             live: self.current.as_ref().is_some_and(|c| c.live),
             volume: self.volume,
             volume_max: self.volume_cap(),
+            without_cover: self.media.items.iter().filter(|i| i.cover.is_empty() && !self.item_covers.contains_key(&i.id)).count(),
             muted: self.muted,
             sleep_left: self.sleep.as_ref().map(|s| s.until.saturating_duration_since(Instant::now()).as_secs().max(1)).unwrap_or(0),
             spotify: spotify.into(),
@@ -2338,6 +2370,10 @@ impl App {
             clock_hint: locked && !st.clock_synced,
             chip: (st.limit_enabled && st.state == "normal").then(|| st.remaining_seconds.div_ceil(60) as u32),
         };
+        let grenze = self.volume_cap();
+        if self.grenze_gezeigt.replace(grenze) != Some(grenze) {
+            self.ui.send(UiMsg::VolumeMax(grenze));
+        }
         if view != self.lock_view {
             self.lock_view = view.clone();
             self.ui.send(UiMsg::Playtime(view));

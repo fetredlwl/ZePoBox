@@ -84,7 +84,7 @@ impl App {
 
     /// Ein Titel lange gedrückt
     pub(super) fn titel_gehalten(&mut self) {
-        if !self.config.search.playlist_sort {
+        if !self.kind_darf(self.config.search.playlist_sort) {
             return;
         }
         match self.sortieren_verboten() {
@@ -95,7 +95,7 @@ impl App {
 
     /// Ein Cover in einer Albumliste oder bei den Folgen lange gedrückt: Dort lässt sich nichts sortieren
     pub(super) fn liste_gehalten(&mut self) {
-        if !self.config.search.playlist_sort {
+        if !self.kind_darf(self.config.search.playlist_sort) {
             return;
         }
         let folgen = self.list.as_ref().is_some_and(|l| l.entries.iter().any(|e| matches!(e, Entry::Episode(..))));
@@ -104,7 +104,7 @@ impl App {
 
     /// Losgelassen: Titel `von` steht jetzt an Stelle `nach`
     pub(super) fn titel_verschieben(&mut self, von: usize, nach: usize) {
-        if !self.config.search.playlist_sort || self.sortieren_verboten().is_some() {
+        if !self.kind_darf(self.config.search.playlist_sort) || self.sortieren_verboten().is_some() {
             self.ui.send(UiMsg::TrackSorting(false));
             return self.push_now();
         }

@@ -50,8 +50,27 @@ pub fn accent_edge(c: &Colors) -> u32 {
     if contrast(c.apricot, c.sheet) >= 3.0 { 0 } else { c.ink }
 }
 
+/// Einfache Ansicht: Rand um die Knöpfe, wenn sie sich kaum vom Hintergrund oder vom Kopfband abheben (0: keiner nötig)
+pub fn simple_edge(t: &Theme) -> u32 {
+    let c = &t.colors;
+    // (Sonnenhof und Weltkugel: helles Bild bzw. dunkles Bild, dort zählt der Grundton)
+    let grund = if t.legacy { vec![c.night, over(c.band, c.night)] } else { vec![c.night] };
+    if grund.iter().all(|g| contrast(c.btn, *g) >= 3.0) { 0 } else { c.on_btn }
+}
+
+/// Einfache Ansicht: Zeichen auf dem großen Knopf in der Akzentfarbe
+pub fn simple_play_ink(c: &Colors) -> u32 {
+    if contrast(c.ink, c.apricot) >= 3.0 {
+        c.ink
+    } else if contrast(0xFFFF_FFFF, c.apricot) >= contrast(0xFF00_0000, c.apricot) {
+        0xFFFF_FFFF
+    } else {
+        0xFF00_0000
+    }
+}
+
 /// Kontrast nach WCAG (deckende Farben)
-fn contrast(a: u32, b: u32) -> f64 {
+pub fn contrast(a: u32, b: u32) -> f64 {
     let lum = |c: u32| {
         let ch = |s: u32| {
             let v = f64::from((c >> s) & 0xFF) / 255.0;
@@ -92,6 +111,27 @@ mod tests {
         for t in THEMES {
             let k = contrast(lock_ink(&t.colors), lock_ground(&t.colors));
             assert!(k >= 4.5, "{}: {k:.1}", t.id);
+        }
+    }
+
+    /// Einfache Ansicht: Jeder Knopf hebt sich vom Grund ab (selbst oder mit Rand), sein Zeichen vom Knopf, der Name
+    /// ist gut zu lesen
+    #[test]
+    fn einfache_ansicht_in_allen_farben_erkennbar() {
+        for t in THEMES {
+            let c = &t.colors;
+            let band = over(c.band, c.night);
+            let edge = simple_edge(t);
+            for grund in if t.legacy { vec![c.night, band] } else { vec![c.night] } {
+                let k = if edge == 0 { contrast(c.btn, grund) } else { contrast(edge, c.btn).max(contrast(edge, grund)) };
+                assert!(k >= 3.0, "{}: Knopf {k:.1}", t.id);
+            }
+            assert!(contrast(c.on_btn, c.btn) >= 3.0, "{}: Zeichen", t.id);
+            assert!(contrast(simple_play_ink(c), c.apricot) >= 3.0, "{}: Pause", t.id);
+            for (grund, was) in [(c.cream, "Name"), (c.moon, "Name beim Vorlesen")] {
+                let k = contrast(c.ink, over(grund, c.night));
+                assert!(k >= 4.5, "{}: {was} {k:.1}", t.id);
+            }
         }
     }
 

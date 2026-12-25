@@ -349,12 +349,12 @@ impl App {
 
     /// Neue Einstellungen oder Bibliothek
     pub(super) fn search_reload(&mut self) {
-        self.ui.send(UiMsg::SearchOn { search: self.config.search.display, sort: self.config.search.sort_start });
-        self.ui.send(UiMsg::TrackSortable(self.config.search.playlist_sort));
-        if self.search.sorting && !self.config.search.sort_start {
+        self.ui.send(UiMsg::SearchOn { search: self.kind_darf(self.config.search.display), sort: self.kind_darf(self.config.search.sort_start) });
+        self.ui.send(UiMsg::TrackSortable(self.kind_darf(self.config.search.playlist_sort)));
+        if self.search.sorting && !self.kind_darf(self.config.search.sort_start) {
             self.sort_end();
         }
-        if !self.config.search.display {
+        if !self.kind_darf(self.config.search.display) {
             self.search.pages.clear();
             self.search.page_nrs.clear();
             if self.screen == Screen::Search {
@@ -371,7 +371,7 @@ impl App {
     // ---------- Seite öffnen, zurück ----------
 
     pub(super) fn search_open_page(&mut self) {
-        if !self.config.search.display {
+        if !self.kind_darf(self.config.search.display) {
             return;
         }
         let toast_until = self.search.toast_until;
@@ -1307,7 +1307,7 @@ impl App {
 
     pub(super) fn sort_start(&mut self) {
         let here = self.screen == Screen::Home || (self.screen == Screen::Search && self.search.at_start() && !self.search.keys);
-        if self.config.search.sort_start && here && !self.search.sorting {
+        if self.kind_darf(self.config.search.sort_start) && here && !self.search.sorting {
             self.search.sorting = true;
             self.ui.send(UiMsg::Sorting(true));
         }

@@ -145,6 +145,9 @@ impl SearchConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct DisplayConfig {
+    /// Einfache Ansicht für Kinder, die noch nicht lesen: große Bilder und Knöpfe, kaum Text. Ändert nur, was das
+    /// Display zeigt; alle anderen Einstellungen bleiben gespeichert und gelten danach wieder
+    pub simple_view: bool,
     /// Helligkeit in Prozent (10–100)
     pub brightness: u8,
     /// Abends dunkler: von `night_from` bis `night_to` Uhr mit `night_brightness` Prozent
@@ -351,7 +354,7 @@ impl SpeechConfig {
 
 impl Default for DisplayConfig {
     fn default() -> Self {
-        DisplayConfig { brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40,
+        DisplayConfig { simple_view: false, brightness: 100, night_dim: false, night_from: 19, night_to: 7, night_brightness: 40,
             hidden: Vec::new(),
             start_category: "audiobook".into(),
             start_picture: crate::bilder::ZUFALL.into(),
