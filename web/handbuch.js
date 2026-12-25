@@ -221,7 +221,7 @@ export const KAPITEL = [
       ol('Hier: Einstellungen › Backup &amp; Zurücksetzen › „Backup für eine MuPiBox“, dann <b>Backup für die MuPiBox</b> herunterladen.', 'An der MuPiBox unter Einstellungen › Backup wiederherstellen.', 'Dort kurz Passwort und Ton-Ausgabe ansehen.') +
       p('In dieser Datei stehen wie bei der MuPiBox auch die Spotify-Zugangsdaten. Bitte sicher aufheben.') +
       h('Updates') +
-      p('Gibt es eine neue Version, steht das auf der Startseite. Einstellungen › Updates › „Aktualisieren“: Das dauert 5 bis 15 Minuten, dabei nicht ausschalten. Startet die neue Version nicht, kommt die vorige von selbst zurück.') +
+      p('Gibt es eine neue Version, steht das auf der Startseite. Einstellungen › Updates › „Aktualisieren“: Das dauert 5 bis 15 Minuten, dabei nicht ausschalten. Startet die neue Version nicht, kommt die vorige von selbst zurück. Läuft sie, macht aber Ärger: siehe „Wenn etwas nicht geht“.') +
       p('Unter „Andere Versionen“ wählst du, woher die Box ihre Versionen holt:') +
       li('<b>Stabil</b>: die geprüfte Version für den Alltag. Sie heißt v1.0, v1.1 …', '<b>Entwicklung</b>: der allerneueste Stand, kann Fehler haben.', '<b>Fester Entwicklungsstand</b>: ein festgehaltener Entwicklungsstand mit Datum im Namen.') +
       p('Die nächsten Updates kommen aus dem Kanal, den du zuletzt installiert hast. Manche Boxen bieten nur „Stabil“ an: Das wurde beim Bau ihrer SD-Karte so festgelegt.'),
@@ -233,6 +233,10 @@ export const KAPITEL = [
     'Kein Ton, kein WLAN, Spotify spielt nicht',
     h('Die Eltern-App öffnet sich nicht') +
       ol('Ist die Box an und das Handy im selben WLAN (nicht im Gast-WLAN)?', 'Am Display unter „Eltern-App“ steht die richtige Adresse. Sie kann sich ändern.', 'Router und Box einmal neu starten.') +
+      h('Nach einem Update stimmt etwas nicht') +
+      ol('Die Box einmal neu starten. Manchmal reicht das schon.', 'Einstellungen › Updates › „Seit dem Update stimmt etwas nicht?“ › <b>Vorige Version holen</b>. So kommt die Version wieder, die vorher auf der Box lief. Die Box braucht dafür Internet.', '5 bis 15 Minuten warten, dabei nicht ausschalten.') +
+      p('Bibliothek, Hörstände und Einstellungen bleiben. Die Box meldet sich, sobald es eine neuere Version gibt als die mit dem Fehler. Nur wenn du zu dev-0.0.18 oder älter zurückgehst, bietet sie die mit dem Fehler gleich wieder an: Dann nicht „Aktualisieren“ antippen, sondern auf eine Version mit späterem Datum warten.') +
+      p('Fehlt die Zeile „Seit dem Update stimmt etwas nicht?“, ist die Box gerade nicht im Internet, es läuft schon die Version von vorher, oder es gibt keine ältere.') +
       h('Kein Ton') +
       li('Lautstärke und Maximum ansehen.', 'Im Player prüfen, ob „Hören mit“ auf einem Kopfhörer steht.', 'Die Box neu starten.') +
       h('Spotify spielt nicht') +

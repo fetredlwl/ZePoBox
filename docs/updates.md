@@ -15,7 +15,9 @@ geprüft.
 
 Die Box bleibt in dem Kanal, aus dem zuletzt installiert wurde: Von dort kommen die Hinweise auf neue Versionen. Ein
 Tipp auf den Knopf eines anderen Kanals wechselt. Das geht auch zu einer älteren Version („Installieren (älter)“).
-Startet eine Version nicht, holt die Box die vorige samt Kanal von selbst zurück.
+Startet eine Version nicht, holt die Box die vorige samt Kanal von selbst zurück. Läuft sie, macht aber Ärger, geht es unter
+„Seit dem Update stimmt etwas nicht?“ mit „Vorige Version holen“ zu der Version, die vorher auf der Box lief
+([Schritt für Schritt](anleitung.md#nach-einem-update-stimmt-etwas-nicht)).
 
 GitHub nimmt je Internetanschluss höchstens 60 Anfragen in der Stunde an, alle Geräte im Heimnetz zusammen. Die Box
 merkt sich darum die Liste: Für die Eltern-App ist sie höchstens eine Minute alt, für Home Assistant höchstens eine

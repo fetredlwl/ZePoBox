@@ -216,7 +216,8 @@ das WLAN-Zeichen drücken, dann „Netzwerk“. Strom braucht die Box überall, 
 
 **Updates:** Gibt es eine neue Version, steht das auf der Startseite der Eltern-App. Tippe unter **Einstellungen › Updates**
 auf „Aktualisieren“ und lass die Box 5 bis 15 Minuten in Ruhe. Startet die neue Version nicht, kommt die vorige von
-selbst zurück. Was die verschiedenen Versionen bedeuten, steht unter [Updates](updates.md).
+selbst zurück. Läuft sie, macht aber Ärger, hilft dir [dieser Abschnitt](#nach-einem-update-stimmt-etwas-nicht). Was die
+verschiedenen Versionen bedeuten, steht unter [Updates](updates.md).
 
 **Backup:** Unter **Einstellungen › Backup & Zurücksetzen** lädst du Bibliothek, Cover, Einstellungen und Spielzeit als Datei
 herunter. Auf einer neuen Karte spielst du sie dort wieder ein. Passwort und Spotify-Schlüssel sind aus
@@ -313,7 +314,34 @@ Auf der ZePoBox öffnest du **Bibliothek › Ideen und Anleitung** und wählst d
 | „… nicht gespeichert“ | Die Speicherkarte ist vielleicht voll oder defekt. Bis zum nächsten Neustart bleibt alles, wie es ist. |
 | „Bitte erst anmelden“ | Wichtiges wie Updates oder Zurücksetzen geht nur angemeldet: Code am Display unter „Eltern-App“ oder dein Passwort. |
 | „Update hat nicht geklappt“ | Die Box läuft mit der bisherigen Version weiter. Versuche es später noch einmal. |
+| Seit einem Update stimmt etwas nicht | [Zurück zur vorigen Version](#nach-einem-update-stimmt-etwas-nicht) |
 | Home Assistant: „Kopplung nicht erlaubt“ | Erst in der Eltern-App „Koppeln erlauben (60 s)“ antippen, dann innerhalb einer Minute in Home Assistant auf „Weiter“. |
+
+### Nach einem Update stimmt etwas nicht
+
+Du kannst zu der Version zurück, die vorher auf der Box lief. Die Box muss dafür im Internet sein.
+
+1. **Neu starten.** Tippe in der Eltern-App auf **Einstellungen › Neu starten** und probiere es noch einmal. Manchmal reicht das schon.
+2. **Zurückgehen.** Öffne **Einstellungen › Updates** und tippe auf „Seit dem Update stimmt etwas nicht?“. Tippe dort auf
+   „Vorige Version holen“ und bestätige.
+3. **Warten.** Das dauert 5 bis 15 Minuten. Schalte die Box solange nicht aus. Sie startet von selbst neu.
+4. **Nachsehen.** Unter „Andere Versionen“ steht bei „Installiert“ jetzt die Version von vorher.
+
+Die Bibliothek, die Stellen in den Hörspielen und deine Einstellungen bleiben erhalten.
+
+**Und danach?** Die Box meldet sich, sobald es eine neuere Version gibt als die, die Ärger gemacht hat.
+
+> **Beim ersten Mal ist es anders:** Gehst du zu dev-0.0.18 oder einer älteren Version zurück, bietet dir die Box die neue Version
+> gleich wieder an. Tippe dann nicht auf „Aktualisieren“, sonst ist der Fehler wieder da. Merk dir das Datum, das dort steht, und
+> warte, bis eine Version mit einem späteren Datum kommt.
+
+**Du findest „Seit dem Update stimmt etwas nicht?“ nicht?** Das kann drei Gründe haben:
+
+- Die Box ist gerade nicht im Internet. Prüfe das WLAN und öffne die Seite noch einmal.
+- Es läuft schon die Version von vorher: Du bist bereits zurückgegangen, oder die Box hat es von selbst getan.
+- Es gibt keine ältere Version, zu der die Box zurück kann.
+
+Sag uns bitte kurz Bescheid, was nicht stimmt: **Einstellungen › Problem melden**.
 
 ### Die Box startet nicht oder nichts geht mehr
 
