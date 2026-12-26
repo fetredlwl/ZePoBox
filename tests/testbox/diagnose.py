@@ -2,7 +2,7 @@
 
 diagnose.py ORDNER MERKE [NAME=ANZAHL …]   prüft die Zeilen seit dem vorigen Aufruf (MERKE merkt sich, wie viele das waren)
 
-Ohne Angabe darf nichts davon vorkommen; mit Angabe muss es genau so oft da sein. Nichts verlässt die Testbox.
+Ohne Angabe darf nichts davon vorkommen; mit Angabe muss es genau so oft da sein, mit NAME<=ANZAHL höchstens so oft. Nichts verlässt die Testbox.
 UI_STEHT (ab 10 Sekunden) zählt, auch wenn das Fenster hier unsichtbar ist. Der kurze UI_HAENGT (ab 3 Sekunden) steht nur in der
 Ausgabe: Ein geteilter Rechner darf einmal stocken.
 """
@@ -17,7 +17,8 @@ import time
 EREIGNISSE = {"PANIK", "OOM_KILL", "KERN_STEHT", "UI_STEHT", "LAUTSTAERKE_UNLESBAR"}
 ERNST = EREIGNISSE | {"PANIK", "OOM_KILL", "STOPP_UNERWARTET", "START_OHNE_TON", "MPV_ABSTURZ", "UNSAUBER_BEENDET", "UPDATE_FEHLER", "SD_FEHLER", "KERN_HAENGT"}
 ordner, merke = sys.argv[1:3]
-erwartet = {n: int(z) for n, z in (a.split("=") for a in sys.argv[3:])}
+erwartet = {n: int(z) for n, z in (a.split("=") for a in sys.argv[3:] if "<=" not in a)}
+hoechstens = {n: int(z) for n, z in (a.split("<=") for a in sys.argv[3:] if "<=" in a)}
 
 
 def zeilen():
@@ -49,7 +50,7 @@ ende = time.time() + (120 if erwartet else 0)
 while True:
     alle = zeilen()
     ist = gefunden(alle[ab:])
-    ernst = {n: z for n, z in ist.items() if n in ERNST or n in erwartet}
+    ernst = {n: z for n, z in ist.items() if (n in ERNST or n in erwartet) and z > hoechstens.get(n, 0)}
     if ernst == erwartet or time.time() > ende:
         break
     time.sleep(2)
@@ -59,6 +60,9 @@ if not alle:
     sys.exit("Die Box hat gar keine Diagnose geschrieben")
 if len(alle) <= ab:
     sys.exit("Seit der vorigen Prüfung keine einzige Zeile: So ist nichts geprüft")
+for n in hoechstens:
+    if 0 < ist[n] <= hoechstens[n]:
+        print(f"Bekannt und hier erlaubt: {n} {ist[n]}-mal.", end=" ")
 print(f"{len(alle) - ab} Zeilen, Befunde: {dict(ist) or 'keine'}")
 if ernst != erwartet:
     sys.exit(f"erwartet war {erwartet or 'nichts davon'}")
