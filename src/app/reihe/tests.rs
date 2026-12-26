@@ -699,3 +699,66 @@ async fn veraltete_liste_ohne_spotify_nennt_keine_zahl() {
 }
 
 mod ablauf;
+
+/// Was wirklich in der Playlist steht
+fn dort(id: &str) -> Vec<String> {
+    ablauf::nummern_dort(id).iter().map(|l| format!("Lied {}", l.rsplit("Lied").next().unwrap())).collect()
+}
+
+fn lieder(nummern: &[u32]) -> Vec<String> {
+    nummern.iter().map(|n| format!("Lied {n}")).collect()
+}
+
+/// Ablauf-Test 26.12.2026: verschoben, ein Lied herausgenommen und noch einmal verschoben, während sie läuft. Danach
+/// stand das entfernte Lied wieder in der Liste, und ein Tipp spielte das Lied daneben
+#[tokio::test]
+async fn sortieren_und_herausnehmen_spielt_das_richtige_lied() {
+    let (mut p, mut rx, id, eintrag) = kinderliste("SortiertUndWeg", 6).await;
+    p.app.titel_verschieben(5, 1);
+    uebernommen(&mut p).await;
+    assert_eq!(dort(&id), lieder(&[1, 6, 2, 3, 4, 5]));
+    p.app.suche.take_out(&id, "Artist2Album1Lied3").await.unwrap();
+    // „Lied 5“ hinter das erste
+    p.app.titel_verschieben(5, 1);
+    uebernommen(&mut p).await;
+    let soll = lieder(&[1, 5, 6, 2, 4]);
+    assert_eq!(dort(&id), soll);
+    assert_eq!(p.app.titelliste(true), (soll.clone(), 0));
+    assert_eq!(crate::titel::playlist_gemerkt(&p.app.config.cache_dir, &id).unwrap().namen(), soll);
+    alles(&mut rx);
+    p.app.titel_waehlen(4);
+    assert_eq!(alles(&mut rx), [play_cmd(&id, 4)]);
+    p.app.stop_playing();
+    p.app.play_item(&eintrag, false, Screen::Home);
+    assert_eq!(p.app.titelliste(true).0, soll);
+}
+
+/// Verschoben, dann ein Lied herausgenommen: Die Box startet die Playlist für den nächsten Titel neu, und dann zählt,
+/// was jetzt darin steht
+#[tokio::test]
+async fn nach_dem_herausnehmen_zaehlt_die_neue_liste() {
+    for (name, weg, tipp, platz) in [("WegDavor", 2, 4, 3), ("WegDanach", 5, 3, 3), ("WegSelbst", 4, 4, 4)] {
+        let (mut p, mut rx, id, _) = kinderliste(name, 6).await;
+        p.app.titel_verschieben(5, 1);
+        uebernommen(&mut p).await;
+        p.app.suche.take_out(&id, &format!("Artist2Album1Lied{weg}")).await.unwrap();
+        alles(&mut rx);
+        // gezeigt: 1 6 2 3 4 5
+        p.app.titel_waehlen(tipp);
+        assert_eq!(alles(&mut rx), [play_cmd(&id, platz)], "{name}");
+        // (Soloist fängt neu an und kennt noch keinen Titel)
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { status: Status::Loading, track_index: Some(platz), ..NowPlaying::default() }));
+        assert_eq!(p.app.titelliste(true), (dort(&id), platz as usize), "{name}");
+    }
+}
+
+/// Wer das laufende Lied herausgenommen hat, sortiert erst nach dem nächsten Antippen wieder; nichts gerät durcheinander
+#[tokio::test]
+async fn laufendes_lied_herausgenommen_und_sortiert() {
+    let (mut p, _rx, id, _) = kinderliste("LaufendesWeg", 5).await;
+    p.app.suche.take_out(&id, "Artist2Album1Lied1").await.unwrap();
+    p.app.titel_verschieben(3, 1);
+    assert!(p.app.umzug.offen.is_empty());
+    assert_eq!(p.app.popups.lock().unwrap().pop().as_deref(), Some(LAEDT));
+    assert_eq!(dort(&id), lieder(&[2, 3, 4, 5]));
+}

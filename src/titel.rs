@@ -194,6 +194,13 @@ fn anzahl_im_kopf(html: &str) -> Seite<usize> {
     zahl().filter(|n| (SEITE_HOECHSTENS..=ANZAHL_HOECHSTENS).contains(n)).ok_or(Fehlt::ZuLang)
 }
 
+/// Wo das Lied, das in `alt` an Stelle `n` steht, in `neu` steht (gleiche Namen: das wievielte es ist)
+pub fn umrechnen(alt: &[String], n: usize, neu: &[String]) -> Option<usize> {
+    let name = alt.get(n)?;
+    let davor = alt[..n].iter().filter(|t| *t == name).count();
+    neu.iter().enumerate().filter(|(_, t)| *t == name).nth(davor).map(|(i, _)| i)
+}
+
 pub fn playlist_vergessen(cache_dir: &Path, id: &str) {
     let _ = std::fs::remove_file(datei(cache_dir, &format!("playlist-{id}")));
 }

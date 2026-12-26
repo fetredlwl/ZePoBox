@@ -26,7 +26,9 @@ use serde_json::{Value, json};
 use super::*;
 use crate::soloist::probe::Probe;
 
-const ABFOLGEN: u64 = 300;
+/// So viele im normalen Testlauf (mehr würden zeitabhängige Tests daneben stören). Vor einer Version viele:
+/// `ABLAEUFE=300 cargo test abfolgen_`
+const ABFOLGEN: u64 = 60;
 const SCHRITTE: usize = 25;
 const DAUER_MS: u64 = 180_000;
 
@@ -44,9 +46,6 @@ enum Bekannt {
     ZufallUndSpringen,
     /// Zwei Lieder heißen gleich
     GleicherName,
-    /// Während sie läuft, an der Box geändert; danach startet die Box sie selbst neu (nach dem Sortieren oder nach
-    /// „Zufall aus“) und zählt noch in der alten Liste
-    GeaendertUndNeuGestartet,
     /// Der Name des laufenden Lieds kam nach der Warteschlange, und von Spotify gibt es keine Liste: Eine Zeile ist leer
     /// oder heißt wie das Lied davor
     NameZuSpaet,
@@ -60,8 +59,6 @@ enum Bekannt {
     /// Sortiert und dann „Zufall“ an und wieder aus: Gezeigt wird die neue Reihenfolge, Soloist spielt bis zum nächsten
     /// Start in der alten weiter
     SortiertDannZufall,
-    /// Bei „Zufall“ ein zweites Lied angetippt, während die Box noch zum ersten springt: Der zweite Tipp zählt nicht
-    ZweiterTippBeiZufall,
 }
 
 /// Womit eine Abfolge beginnt
@@ -269,7 +266,7 @@ fn am_handy_lesen(id: &str) -> Vec<String> {
     }
 }
 
-fn nummern_dort(id: &str) -> Vec<String> {
+pub(super) fn nummern_dort(id: &str) -> Vec<String> {
     let v = crate::spotify_api::am_handy("GET", &format!("/playlists/{id}/items?limit=50"), None);
     v["items"].as_array().unwrap().iter().map(|e| e["item"]["id"].as_str().unwrap().to_string()).collect()
 }
@@ -304,14 +301,10 @@ struct Welt {
     box_geaendert: bool,
     /// Beim letzten Tipp kannte die Box die ganze Liste sicher
     sicher: bool,
-    /// Zweimal schnell getippt, und „Zufall“ war an
-    zweimal: bool,
     /// Mehrere schnelle Tipps, und dabei hat die Box die Playlist neu gestartet
     neu_gestartet: bool,
     /// Vor diesem Schritt passten Liste und Nummer von Soloist nicht zusammen
     verwechselt: bool,
-    /// Danach hat die Box sie neu gestartet, oder das Kind hat sortiert: Das Gemerkte kann bis zu zehn Minuten falsch sein
-    karte_falsch: bool,
     /// „Weiterhören“ ist hinter dem letzten Lied gelandet
     dahinter: bool,
     /// Höchste Gesamtzahl in diesem Abspielen
@@ -375,10 +368,8 @@ impl Welt {
             geladen: vec![],
             box_geaendert: false,
             sicher: false,
-            zweimal: false,
             neu_gestartet: false,
             verwechselt: false,
-            karte_falsch: false,
             dahinter: false,
             gesamt: 0,
             gemerkt: None,
@@ -401,9 +392,9 @@ impl Welt {
         if std::env::var("VERGLEICH").is_ok() {
             use std::hash::{Hash, Hasher};
             let mut h = std::hash::DefaultHasher::new();
-            let schritte = self.protokoll.iter().filter(|z| !z.contains(" ! (") && !z.contains(") bekannt, "));
+            let mut schritte = self.protokoll.iter().filter(|z| !z.contains(" ! (") && !z.contains(") bekannt, "));
             schritte.clone().for_each(|z| z.split(" bei ").next().hash(&mut h));
-            println!("VGL|{:?}|{}|{:x}|{was}|{}", self.lage, self.nr, h.finish(), schritte.last().unwrap_or(&String::new()));
+            println!("VGL|{:?}|{}|{:x}|{was}|{}", self.lage, self.nr, h.finish(), schritte.next_back().unwrap_or(&String::new()));
         }
     }
 
@@ -517,11 +508,10 @@ impl Welt {
         if self.zufall && (liste.len() > self.sp.lieder.len() && "aef".contains(regel) || regel == 'd' && self.gesamt > self.sp.lieder.len()) {
             return Some(Bekannt::ZufallUndSpringen);
         }
-        if (self.box_geaendert && self.sp.lieder != self.geladen || self.karte_falsch) && ("aefghij".contains(regel) || berichtigt) {
-            return Some(Bekannt::GeaendertUndNeuGestartet);
-        }
         let alle = &self.p.app.titel.alle;
-        if self.zufall && regel == 'e' && *alle != self.sp.lieder && sortiert(alle) == sortiert(&self.sp.lieder) {
+        let nur_sortiert = regel == 'e' && *alle != self.sp.lieder && sortiert(alle) == sortiert(&self.sp.lieder);
+        // (dasselbe, wenn die Box davor noch ein Lied dazugelegt oder herausgenommen hat)
+        if self.zufall && (nur_sortiert || regel == 'h' && self.box_geaendert) {
             return Some(Bekannt::SortiertDannZufall);
         }
         let namenlos = |l: &[String]| l.iter().any(|t| t.is_empty()) || !self.doppelt && sortiert(l).windows(2).any(|p| p[0] == p[1]);
@@ -536,9 +526,6 @@ impl Welt {
         }
         if self.neu_gestartet && regel == 'e' {
             return Some(Bekannt::TippGleichNachDemStart);
-        }
-        if self.zweimal && regel == 'e' {
-            return Some(Bekannt::ZweiterTippBeiZufall);
         }
         if self.dahinter && "aei".contains(regel) {
             return Some(Bekannt::WeiterhoerenNachAenderung);
@@ -591,7 +578,10 @@ impl Welt {
         if von < z.tracks.len() || von > z.tracks.len() && von != self.sp.lieder.len() {
             self.fund('c', format!("Zahl {von}, Liste {}", z.tracks.len()));
         }
-        if von < self.gesamt {
+        // (die Box hat ein Lied herausgenommen und die Playlist neu gestartet: Dann sind es weniger)
+        let gezogen = self.p.app.titel.sortiert.is_some() && von == self.p.app.titel.alle.len();
+        let weniger = self.box_geaendert && (gezogen || [self.sp.lieder.len(), self.sp.dort().len()].contains(&von));
+        if von < self.gesamt && !weniger {
             self.fund('d', format!("erst {}, dann {von}", self.gesamt));
         }
         self.gesamt = von;
@@ -611,7 +601,11 @@ impl Welt {
         if !z.tracks.is_empty() && z.tracks.get(z.track_index) != Some(&laeuft) {
             self.fund('a', "falsches Lied markiert".into());
         }
-        if self.gesamtzahl().is_some_and(|(_, von)| von != self.sp.lieder.len()) {
+        // (nach dem Sortieren zeigt die Box schon, was jetzt darin steht; Soloist spielt noch das laufende Lied der alten)
+        // (ändert die Box danach noch etwas, zählt das ab dem nächsten Lied oder Ziehen)
+        let t = &self.p.app.titel;
+        let schon = t.sortiert.is_some().then(|| if self.box_geaendert { t.alle.len() } else { self.sp.dort().len() });
+        if self.gesamtzahl().is_some_and(|(_, von)| von != self.sp.lieder.len() && Some(von) != schon) {
             self.fund('f', format!("es sind {}", self.sp.lieder.len()));
         }
         if self.gesamtzahl().is_some() {
@@ -623,7 +617,9 @@ impl Welt {
     }
 
     fn erwarte(&mut self, regel: char, lied: &str, was: &str) {
-        if self.sp.jetzt != lied {
+        // (von der Box herausgenommen: Dann kommt das nächste, das noch darin steht)
+        let weg = self.box_geaendert && !self.sp.dort().iter().any(|l| l == lied);
+        if self.sp.jetzt != lied && !weg {
             self.fund_zu(regel, format!("{was}: erwartet {lied:?}"), lied);
         }
     }
@@ -666,7 +662,7 @@ impl Welt {
         // (jetzt hat die Box nachgesehen, wenn sie wollte)
         let karte = crate::titel::playlist_gemerkt(&self.p.app.config.cache_dir, &self.id).map(|k| k.namen());
         if karte.as_ref() == Some(&dort) {
-            (self.handy, self.karte_falsch) = (false, false);
+            self.handy = false;
         }
         if self.p.app.shuffle {
             return;
@@ -708,7 +704,7 @@ impl Welt {
         self.sp.verlangt.clear();
         let n = &self.p.app.now;
         self.verwechselt = self.laeuft() && n.track_index.and_then(|i| n.tracks.get(i as usize)).is_some_and(|t| *t != self.sp.jetzt);
-        (self.sicher, self.zweimal, self.neu_gestartet) = (self.p.app.now.tracks_ganz, false, false);
+        (self.sicher, self.neu_gestartet) = (self.p.app.now.tracks_ganz, false);
         if !self.laeuft() {
             // Nichts läuft: etwas ändern oder antippen
             match self.w.wurf(8) {
@@ -732,6 +728,7 @@ impl Welt {
                 self.notiz(format!("Tipp auf {} {:?}", n + 1, liste[n]));
                 self.p.app.on_command(Command::Track(n)).await;
                 // Ungeduldig: gleich noch ein anderes, während die Box noch unterwegs ist
+                let (mut schnell, erster) = (0, n);
                 while self.w.prozent(25) {
                     let k = self.w.wurf(6);
                     self.zustellen(k);
@@ -742,7 +739,11 @@ impl Welt {
                     }
                     n = self.w.wurf(liste.len());
                     self.sicher &= self.p.app.now.tracks_ganz;
-                    self.zweimal |= self.p.app.shuffle;
+                    let j = &self.p.app.now;
+                    self.verwechselt |= j.status != Status::Loading && j.track_index.and_then(|i| j.tracks.get(i as usize)).is_some_and(|t| *t != self.sp.jetzt);
+                    // (drei und mehr Tipps bei „Zufall“, oder der erste sprang weit: Mehrere Antworten sind zugleich unterwegs)
+                    schnell += 1;
+                    self.verwechselt |= self.p.app.shuffle && (schnell > 1 || z.track_index.abs_diff(erster) > 20);
                     self.notiz(format!("  gleich danach Tipp auf {} {:?}", n + 1, liste[n]));
                     self.p.app.on_command(Command::Track(n)).await;
                 }
@@ -862,6 +863,7 @@ impl Welt {
 
     async fn sortieren(&mut self, vorher: &(String, bool)) {
         let vorher_dort = self.sp.dort();
+        let vorher_karte = crate::titel::playlist_gemerkt(&self.p.app.config.cache_dir, &self.id).map(|k| k.namen());
         let n = self.zeigt().tracks.len();
         if n < 2 {
             return;
@@ -880,7 +882,10 @@ impl Welt {
             let ist = self.zeigt().tracks;
             bewegt |= ist != davor;
             self.notiz(format!("Lied {} an Stelle {}{}", von + 1, nach + 1, if ist == davor { " (geht nicht)" } else { "" }));
-            if ist != davor && ist != soll {
+            // (hat die Box inzwischen ein Lied dazugelegt oder herausgenommen, stimmt die Liste ab dem Ziehen wieder)
+            let nur = |l: &[String], in_: &[String]| l.iter().filter(|t| in_.contains(t)).cloned().collect::<Vec<_>>();
+            let berichtigt = self.box_geaendert && vorher_karte.as_ref().is_some_and(|k| sortiert(&ist) == sortiert(k)) && nur(&ist, &soll) == nur(&soll, &ist);
+            if ist != davor && ist != soll && !berichtigt {
                 self.fund('j', format!("nach dem Ziehen steht {ist:?} statt {soll:?}"));
             }
         }
@@ -900,7 +905,17 @@ impl Welt {
             self.ruhe(false).await;
             self.sp.verlangt.clear();
         }
+        if self.box_geaendert && self.p.app.popups.lock().unwrap().last().is_some_and(|t| t == LAEDT) {
+            // (das Lied ist nicht mehr in der Playlist; für den vorgelesenen Hinweis hält sie kurz an)
+            self.notiz("    Hinweis: Einen Moment noch".into());
+            for _ in 0..5 {
+                self.p.app.spoken();
+            }
+            self.ruhe(false).await;
+            self.sp.verlangt.clear();
+        }
         self.p.app.on_command(Command::PopupOk).await;
+        self.p.app.popups.lock().unwrap().clear();
         self.ungestoert(vorher, "Sortieren");
         let dort = self.sp.dort();
         if sortiert(&dort) != sortiert(&vorher_dort) {
@@ -911,7 +926,6 @@ impl Welt {
             let karte = crate::titel::playlist_gemerkt(&self.p.app.config.cache_dir, &self.id).map(|k| k.namen());
             // (keine ist gut: Dann liest die Box sie beim nächsten Mal neu)
             let falsch = karte.as_ref().is_some_and(|k| *k != dort);
-            self.karte_falsch |= falsch && self.box_geaendert;
             if falsch {
                 self.fund('j', format!("gemerkt {karte:?}, bei Spotify {dort:?}"));
             }

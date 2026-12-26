@@ -573,6 +573,8 @@ struct Session {
     shuffle: bool,
     /// Nach dem Vorspulen „Zufall“ wieder einschalten
     danach_mischen: bool,
+    /// Bei Zufall noch einmal getippt, während die Box zum vorigen Titel springt: Dorthin geht es gleich danach
+    tipp: Option<(u32, String)>,
     now: NowPlaying,
     position_anchor: (u64, u64, f64),
     resume: Option<PendingResume>,
@@ -704,6 +706,7 @@ impl Session {
             duck_from: None,
             shuffle: false,
             danach_mischen: false,
+            tipp: None,
             now: NowPlaying::default(),
             position_anchor: (0, 0, 0.0),
             resume: None,
@@ -796,6 +799,19 @@ impl Session {
             return vec![];
         }
         self.on_command(SpotifyCmd::Shuffle(true))
+    }
+
+    /// Der letzte Sprung ist zu Ende: Weiter zu dem Titel, den das Kind inzwischen angetippt hat
+    fn tipp_nachholen(&mut self) -> Vec<Value> {
+        if self.tipp.is_none() || self.stumm() || self.warte.is_some() || self.now.status == Status::Idle {
+            return vec![];
+        }
+        let Some((n, name)) = self.tipp.take() else { return vec![] };
+        // (die Liste kann sich verschoben haben; Titel, deren Namen noch fehlen, findet nur die Nummer)
+        let da = &self.now.tracks;
+        let hier = name.is_empty() || da.get(n as usize) == Some(&name);
+        let n = if hier { n } else { da.iter().position(|t| *t == name).map_or(n, |i| i as u32) };
+        self.on_command(SpotifyCmd::Track(n))
     }
 
     /// Was das Display während eines stummen Sprungs zeigt: gleich den gewählten Titel. Die Titel dazwischen rauschten
@@ -1036,6 +1052,9 @@ impl Session {
             }
             return vec![];
         }
+        if matches!(command, SpotifyCmd::Play { .. } | SpotifyCmd::Pause | SpotifyCmd::Next | SpotifyCmd::Prev | SpotifyCmd::Track(_) | SpotifyCmd::AlbumTitel(_) | SpotifyCmd::Shuffle(_)) {
+            self.tipp = None;
+        }
         match command {
             SpotifyCmd::Play { uri, track, position_ms, shuffle } => {
                 self.warte = Some((now_ms(), SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle }, 0));
@@ -1125,6 +1144,7 @@ impl Session {
                 }
                 // (Zufall: ein neues Abspielen finge in Album-Reihenfolge an)
                 if self.shuffle {
+                    self.tipp = self.now.tracks.get(n as usize).map(|t| (n, t.clone()));
                     return vec![];
                 }
                 // Sonst wie Weiterhören: vom Anfang des Albums n Titel weiter, leise bis dahin
@@ -1292,6 +1312,10 @@ impl Session {
                 // Die Nummer des Titels: wie viele Titel aus dem Album schon vorbei sind.
                 // Ungefragt geschickte Listen sind auf 10 gekürzt; dann zählt sie nur, wenn sie kürzer ist.
                 let requested = std::mem::take(&mut self.queue_requested);
+                // (gerade etwas Neues gestartet, und noch kein Titel davon da: Das ist die Liste von vorher)
+                if self.warte.is_some() && self.now.title.is_empty() {
+                    return out;
+                }
                 let previous = v["previous"].as_array().map(Vec::as_slice).unwrap_or_default();
                 let upcoming = v["upcoming"].as_array().map(Vec::as_slice).unwrap_or_default();
                 let from_context = |e: &&Value| e["source"].as_str() == Some("context");
@@ -1351,6 +1375,7 @@ impl Session {
             _ => {}
         }
         out.extend(self.mischen_nachholen());
+        out.extend(self.tipp_nachholen());
         out
     }
 
@@ -2053,6 +2078,53 @@ mod tests {
         s.sprung.as_mut().unwrap().seit -= SPRUNG_MAX_MS;
         assert_eq!(names(&s.on_tick()), ["set_volume"]);
         assert!(s.shuffle && !s.stumm());
+    }
+
+    /// Ablauf-Test 26.12.2026: zwei schnelle Tipps bei Zufall. Der zweite kam an, während die Box noch zum ersten sprang,
+    /// und ging verloren
+    #[test]
+    fn zweiter_schneller_tipp_bei_zufall_gilt() {
+        let unterwegs = || {
+            let (mut s, _rx) = album(1);
+            s.on_command(SpotifyCmd::Shuffle(true));
+            s.on_message(&schlange(1, 6));
+            s.on_command(SpotifyCmd::Track(3));
+            assert!(s.on_command(SpotifyCmd::Track(4)).is_empty(), "erst ankommen");
+            s.on_command(SpotifyCmd::Track(5));
+            s
+        };
+        let mut s = unterwegs();
+        assert!(s.stumm());
+        s.sprung.as_mut().unwrap().seit -= SPRUNG_FRAGEN_MS;
+        s.on_tick();
+        let out = names(&s.on_message(&schlange(3, 6)));
+        assert_eq!(out.iter().filter(|n| *n == "skip_next").count(), 2, "der letzte Tipp zählt: {out:?}");
+        assert_eq!(out.last().unwrap(), "skip_next");
+        s.sprung.as_mut().unwrap().seit -= SPRUNG_FRAGEN_MS;
+        s.on_tick();
+        let out = s.on_message(&schlange(5, 6));
+        assert!(!s.stumm() && !names(&out).contains(&"skip_next".into()), "einmal genügt");
+        // inzwischen etwas anderes gedrückt: Der alte Tipp ist vorbei
+        for anderes in [SpotifyCmd::Pause, SpotifyCmd::Next, SpotifyCmd::Shuffle(false)] {
+            let mut s = unterwegs();
+            s.on_command(anderes);
+            s.sprung.as_mut().unwrap().seit -= SPRUNG_FRAGEN_MS;
+            s.on_tick();
+            s.on_message(&schlange(3, 6));
+            assert!(!s.stumm());
+        }
+    }
+
+    /// Ablauf-Test 26.12.2026: Die Box startet die Playlist neu, und erst danach kommt die Antwort zur alten Liste
+    #[test]
+    fn verspaetete_alte_liste_zaehlt_nicht() {
+        let (mut s, _rx) = album(2);
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
+        s.on_message(&schlange(3, 9));
+        assert!(s.now.tracks.is_empty() && s.now.track_index == Some(0));
+        s.on_message(r#"{"type":"track_changed","item":{"decorations":{"identity":{"name":"Titel 0"}}}}"#);
+        s.on_message(&schlange(0, 5));
+        assert_eq!((s.now.tracks.len(), s.now.track_index), (5, Some(0)));
     }
 
     /// Ein Titel, den Soloist bei Zufall noch nicht eingereiht hat: genau der läuft, danach geht es gemischt weiter

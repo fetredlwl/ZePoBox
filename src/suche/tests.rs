@@ -336,7 +336,7 @@ async fn gemerkte_titelliste_geht_mit() {
 
     // eine angefangene lange bringt den alten Stand nicht zurück
     assert!(b.s.playlist_titel("EigeneMit140", None).await.is_none());
-    b.s.data().songs.insert("EigeneMit140".into(), (Instant::now(), Vec::new()));
+    b.s.data().songs.insert("EigeneMit140".into(), (Some(Instant::now()), Vec::new()));
     b.s.song_to_playlist("EigeneMit140", &lied(9)).await.unwrap();
     im_vorrat(b.s.playlist_schritt()).await;
     let p = crate::titel::playlist_gemerkt(&b.s.config.cache_dir, "EigeneMit140").unwrap();

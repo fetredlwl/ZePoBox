@@ -1343,6 +1343,10 @@ impl App {
             // (der laufende noch einmal: von vorn, dafür muss nichts neu starten)
             return if s.stelle == n { self.spotify.send(SpotifyCmd::Seek(0)) } else { self.ab_titel(n) };
         }
+        // (noch unterwegs zum vorigen Tipp: Dann startet die Playlist neu, und es zählt, was jetzt darin steht)
+        if !self.titel.gemischt && self.now.status == Status::Loading && self.playlist_geaendert().is_some() {
+            return self.ab_titel(n);
+        }
         let alle = &self.titel.alle;
         if self.soloist_haengt_nach()
             && let Some(dort) = alle.get(n).and_then(|name| self.now.tracks.iter().position(|t| t == name))
@@ -1357,6 +1361,11 @@ impl App {
             gezeigt.get(n).and_then(|name| alle.iter().position(|t| t == name))
         } else {
             Some(n)
+        };
+        // (Soloist lädt die Playlist dafür neu, so wie sie jetzt ist)
+        let platz = match self.playlist_geaendert() {
+            Some(neu) => platz.and_then(|n| crate::titel::umrechnen(alle, n, &neu.namen())),
+            None => platz,
         };
         if let Some(platz) = platz {
             self.titel.gemischt = self.shuffle;
