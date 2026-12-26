@@ -67,8 +67,9 @@ class Sender(http.server.BaseHTTPRequestHandler):
             while runde == welt["runde"] and (was == "radio" or stelle < FOLGE):
                 self.wfile.write((DATEN[stelle % len(DATEN) :] + DATEN)[:STUECK])
                 stelle += STUECK
-                # (zwei Sekunden Vorsprung, wie echte Sender)
-                time.sleep(max(0, (stelle - ab) / 16000 - 2 - (time.monotonic() - beginn)))
+                # (zwei Sekunden Vorsprung wie echte Sender. Eine Folge ist eine Datei und kommt schneller: Zum Weiterhören liest
+                # der Abspieler sie vom Anfang bis zur gemerkten Stelle)
+                time.sleep(max(0, (stelle - ab) / 16000 - (2 if was == "radio" else 30) - (time.monotonic() - beginn)))
         except OSError:
             pass
         self.close_connection = True
