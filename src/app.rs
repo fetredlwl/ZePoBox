@@ -684,7 +684,7 @@ impl App {
         let title = list.artist.name.clone();
         let entries = list.entries.clone();
         let loading = entries.is_empty()
-            && list.artist.items.iter().any(|id| self.media.item(id).is_some_and(|i| self.opens(i) && !self.list_loaded(i)));
+            && list.artist.items.iter().any(|id| self.media.item(id).is_some_and(|i| self.opens(i) && (!self.list_loaded(i) || self.alben_unfertig.contains(id))));
         let mut items = Vec::new();
         for entry in &entries {
             match entry {
@@ -1355,11 +1355,39 @@ impl App {
 
     /// Weder Spotify noch Soloist sagen sicher, wie viele Titel es sind: Dann steht dort keine Zahl
     fn gesamtzahl_unklar(&self) -> bool {
-        self.titel.unklar && !self.now.tracks_ganz
+        let t = &self.titel;
+        let laenge = t.alle.len().max(self.now.tracks.len());
+        // (nie „22 / 21“)
+        if self.now.track_index.is_some_and(|i| i as usize >= laenge) {
+            return true;
+        }
+        match t.soloist {
+            Some(sicher) => !sicher && !self.now.tracks_ganz,
+            None => !self.now.tracks_ganz && (t.unklar || t.playlist.is_some() && !t.gemischt && self.now.tracks.len() > t.alle.len()),
+        }
     }
 
-    /// Titelliste und der laufende Titel darin
+    /// Titelliste und der laufende Titel darin. Kennt noch niemand so viele Titel, stehen die fehlenden ohne Namen da
     fn titelliste(&self, liste: bool) -> (Vec<String>, usize) {
+        let (mut l, mut bei) = self.titelliste_bekannt(liste);
+        let name = &self.now.title;
+        if l.is_empty() || self.titel.sortiert.is_some() {
+            return (l, bei);
+        }
+        // (die Playlist hat sich geändert: Markiert ist das laufende Lied, wenn es eindeutig ist)
+        if self.titel.playlist.is_some() && !self.titel.gemischt && !name.is_empty() && l.get(bei).is_some_and(|t| t != name) {
+            let mut stellen = l.iter().enumerate().filter(|(_, t)| *t == name).map(|(n, _)| n);
+            if let (Some(n), None) = (stellen.next(), stellen.next()) {
+                bei = n;
+            }
+        }
+        while l.len() <= bei {
+            l.push(if l.len() == bei && !name.is_empty() { name.clone() } else { format!("Titel {}", l.len() + 1) });
+        }
+        (l, bei)
+    }
+
+    fn titelliste_bekannt(&self, liste: bool) -> (Vec<String>, usize) {
         let index = self.now.track_index.unwrap_or(0) as usize;
         // (kennt Soloist schon das ganze Album, muss niemand auf die Antwort von Spotify warten)
         if !liste || self.titel.laedt && !self.now.tracks_ganz {
@@ -1376,7 +1404,36 @@ impl App {
             // „Zufall“ ist wieder aus: das Album in seiner Reihenfolge
             return (alle.clone(), alle.iter().position(|t| *t == self.now.title).unwrap_or(index));
         }
+        // (Spotify fehlt noch, und Soloist kennt alle: Das Gemerkte ist veraltet)
+        let alle = if self.titel.unklar && self.now.tracks_ganz { &[][..] } else { alle };
         (crate::titel::zeigen(&self.now.tracks, alle, self.titel.gemischt), index)
+    }
+
+    /// Eine Playlist hat sich geändert, und Spotifys Liste weiß es noch nicht (am Handy, oder keine Verbindung): Für
+    /// dieses Abspielen gilt, was Soloist spielt. Das bleibt so, auch wenn er für einen Titel neu anfängt und dann erst
+    /// wieder wenige nennt
+    fn playlist_abgleichen(&mut self) {
+        let (t, da) = (&mut self.titel, &self.now.tracks);
+        if da.is_empty() || t.gemischt || t.sortiert.is_some() || !self.umzug.offen.is_empty() || crate::titel::playlist_id(&t.uri).is_none() {
+            return;
+        }
+        let passt = da.iter().zip(&t.alle).all(|(a, b)| a == b || a.is_empty() || b.is_empty());
+        let gleich = passt && da.len() == t.alle.len();
+        if self.now.tracks_ganz {
+            // (gleich viele, aber anders sortiert, und Spotify hat seine Liste bestätigt: Dann hängt Soloist nach)
+            if !gleich && (t.unklar || t.soloist.is_some() || da.len() != t.alle.len()) {
+                t.alle.clone_from(da);
+                t.soloist = Some(true);
+            } else if gleich && (t.unklar || t.soloist.is_some()) {
+                t.soloist = Some(true);
+            }
+        } else if gleich && t.unklar && t.soloist.is_none() && da.len() > crate::titel::ANFANGS_BEKANNT {
+            // (das Gemerkte und Soloist sagen unabhängig dasselbe)
+            t.soloist = Some(true);
+        } else if passt && da.len() > t.alle.len() && !t.alle.is_empty() {
+            t.alle.clone_from(da);
+            t.soloist = Some(false);
+        }
     }
 
     fn stop_playing(&mut self) {
@@ -1531,6 +1588,9 @@ impl App {
         }
         if self.is_album_tile(&item) {
             if !self.play_artist(&item) {
+                if self.alben_unfertig.contains(id) && item.options.pick_neueste().is_none() {
+                    return Err(alben::NOCH_NICHT_ALLE.replace('\n', " "));
+                }
                 self.pending_play = Some(id.to_string());
                 self.load_show(&item);
             }
@@ -1741,10 +1801,18 @@ impl App {
             return;
         }
         let (http, cache, tx, uri) = (self.http.clone(), self.config.cache_dir.clone(), self.internal.clone(), self.titel.uri.clone());
+        let (suche, leer) = (self.suche.clone(), self.titel.alle.is_empty() && !self.config.simulate);
         let aufgabe = tokio::spawn(async move {
             if let Some(id) = titel::playlist_id(&uri) {
-                if let Some(p) = titel::playlist_nachholen(&http, id).await {
-                    let _ = tx.send(Internal::PlaylistGeladen { uri, playlist: Some(p) });
+                // (was zuerst da ist: die öffentliche Seite, oder der Hintergrund hat die eigene zu Ende gelesen)
+                let seite = async { if leer { titel::playlist_nachholen(&http, id).await } else { None } };
+                let p = tokio::select! {
+                    Some(p) = seite => Some(p),
+                    Some(p) = suche.playlist_abwarten(id) => Some(p),
+                    else => None,
+                };
+                if p.is_some() {
+                    let _ = tx.send(Internal::PlaylistGeladen { uri, playlist: p });
                 }
             } else if let Some(id) = titel::album_id(&uri)
                 && let Some(alle) = titel::album_nachholen(&http, &cache, id).await
@@ -1982,6 +2050,7 @@ impl App {
                     }
                     self.now = now;
                     self.now_at = Instant::now();
+                    self.playlist_abgleichen();
                     if stops && self.now.status == Status::Paused || track_changed {
                         self.save_progress(true);
                     }
@@ -2104,7 +2173,7 @@ impl App {
             self.go(self.list_back);
             let what = if self.media.item(item).is_some_and(|i| crate::kuenstler::Woher::von(&i.source).is_some()) { "Alben" } else { "Folgen" };
             // geladen, aber leer (keine Folgen oder alle ausgeblendet) ist kein WLAN-Problem
-            let geladen = artist.items.iter().any(|id| matches!(self.shows.get(id), Some(Some(_))));
+            let geladen = artist.items.iter().any(|id| matches!(self.shows.get(id), Some(Some(_))) || matches!(self.artist_albums.get(id), Some(Some(_))));
             let spotify = self.media.item(item).is_some_and(|i| matches!(i.source, Source::Spotify { .. }));
             let was = if self.media.item(item).is_some_and(|i| i.source.search_term().is_some()) {
                 SpotifyWas::Suche
@@ -2114,9 +2183,9 @@ impl App {
                 SpotifyWas::Sonstiges
             };
             if self.alben_unfertig.contains(item) {
-                self.popup("Die Box holt die Alben noch.\nDas dauert ein bisschen.");
-            } else if geladen && what == "Folgen" {
-                self.popup("Hier gibt es gerade keine Folgen.");
+                self.popup(alben::NOCH_NICHT_ALLE);
+            } else if geladen {
+                self.popup(&format!("Hier gibt es gerade keine {what}."));
             } else if spotify && crate::spotify_api::gesperrt(crate::spotify_api::bereich(was)).is_some() {
                 crate::spotify_anfragen::abgewiesen();
                 self.popup("Spotify macht gerade Pause.\nVersuch es später noch einmal.");

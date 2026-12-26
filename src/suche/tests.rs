@@ -285,17 +285,109 @@ async fn playlist_titel_und_umsortieren() {
     assert!(b.s.umsortieren("EigeneSuche", 0, 1, "").await.is_err());
 }
 
+/// Eigene Playlists bis 100 Titel stehen beim ersten Antippen ganz da
+#[tokio::test]
+async fn playlist_bis_hundert_titel_gleich_ganz() {
+    let b = box_with("bis-hundert", all_on());
+    for (n, seiten) in [(50, 1), (51, 2), (81, 2), (100, 2)] {
+        let id = format!("EigeneMit{n}");
+        let p = b.s.playlist_titel(&id, None).await.expect("ganz");
+        assert_eq!((p.lieder.len(), p.eigen, b.s.playlist_unfertig(&id)), (n, true, false));
+        assert_eq!(spotify_api::gefragt(&format!("/playlists/{id}/items")), seiten);
+    }
+    assert!(b.s.playlist_titel("EigeneMit101", None).await.is_none() && b.s.playlist_unfertig("EigeneMit101"));
+}
+
+/// Hinzufügen und Herausnehmen ändern die gemerkte Titelliste mit, ohne Spotify zu fragen
+#[tokio::test]
+async fn gemerkte_titelliste_geht_mit() {
+    let b = box_with("gehtmit", all_on());
+    b.s.offered_alle("Artist2Album1", 90);
+    let lied = |n: usize| b.s.offered(&format!("track:Artist2Album1Lied{n}")).unwrap();
+    let karte = |id: &str| crate::titel::playlist_gemerkt(&b.s.config.cache_dir, id).map(|p| p.namen());
+    // (sechs Lieder)
+    b.s.playlist_titel("EigeneGeht1", None).await.unwrap();
+    b.s.songs("EigeneGeht1").await.unwrap();
+    let gefragt = spotify_api::gefragt("/playlists/EigeneGeht1");
+    b.s.song_to_playlist("EigeneGeht1", &lied(9)).await.unwrap();
+    assert_eq!(karte("EigeneGeht1").unwrap().last().unwrap(), "Lied 9");
+    assert_eq!(b.s.song_to_playlist("EigeneGeht1", &lied(9)).await.unwrap(), Put::Already);
+    b.s.out_of_playlist("EigeneGeht1", "Artist2Album1Lied2").await.unwrap();
+    assert_eq!(karte("EigeneGeht1").unwrap(), ["Lied 1", "Lied 3", "Lied 4", "Lied 5", "Lied 6", "Lied 9"]);
+    let alt = crate::titel::playlist_gemerkt(&b.s.config.cache_dir, "EigeneGeht1").unwrap();
+    assert_eq!(alt.lieder.iter().map(|l| l.platz).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(spotify_api::gefragt("/playlists/EigeneGeht1"), gefragt + 2, "nur hinzufügen und herausnehmen");
+    // beim nächsten Nachsehen liest die Box sie neu (inzwischen kann auch jemand am Handy etwas geändert haben)
+    assert_eq!(b.s.playlist_titel("EigeneGeht1", Some(alt)).await.unwrap().lieder.len(), 6);
+    assert_eq!(spotify_api::gefragt("/playlists/EigeneGeht1"), gefragt + 4);
+
+    // ein Lied doppelt (am Handy): Spotify nimmt beide heraus
+    let uri = json!({ "uris": ["spotify:track:Artist2Album1Lied3"] });
+    b.s.account(reqwest::Method::GET, "/playlists/EigeneGeht2", None).await.unwrap();
+    b.s.account(reqwest::Method::POST, "/playlists/EigeneGeht2/items", Some(uri)).await.unwrap();
+    assert_eq!(b.s.playlist_titel("EigeneGeht2", None).await.unwrap().lieder.len(), 7);
+    b.s.songs("EigeneGeht2").await.unwrap();
+    b.s.out_of_playlist("EigeneGeht2", "Artist2Album1Lied3").await.unwrap();
+    assert_eq!(karte("EigeneGeht2").unwrap(), ["Lied 1", "Lied 2", "Lied 4", "Lied 5", "Lied 6"]);
+    // nicht zu erkennen, welche es waren: lieber keine gemerkte Liste als eine falsche
+    b.s.data().songs.clear();
+    b.s.out_of_playlist("EigeneGeht2", "Artist2Album1Lied1").await.unwrap();
+    assert_eq!(karte("EigeneGeht2"), None);
+
+    // eine angefangene lange bringt den alten Stand nicht zurück
+    assert!(b.s.playlist_titel("EigeneMit140", None).await.is_none());
+    b.s.data().songs.insert("EigeneMit140".into(), (Instant::now(), Vec::new()));
+    b.s.song_to_playlist("EigeneMit140", &lied(9)).await.unwrap();
+    im_vorrat(b.s.playlist_schritt()).await;
+    let p = crate::titel::playlist_gemerkt(&b.s.config.cache_dir, "EigeneMit140").unwrap();
+    assert_eq!((p.lieder.len(), p.lieder[140].name.as_str(), p.stand.as_str()), (141, "Lied 9", ""));
+    assert!(b.s.playlist_titel("EigeneMit150", None).await.is_none());
+    b.s.out_of_playlist("EigeneMit150", "Artist2Album1Lied7").await.unwrap();
+    for _ in 0..3 {
+        im_vorrat(b.s.playlist_schritt()).await;
+    }
+    let namen = karte("EigeneMit150").unwrap();
+    assert!(namen.len() == 149 && !namen.contains(&"Lied 7".into()) && namen.contains(&"Lied 101".into()));
+
+    // beim Lesen geändert: Die Antwort von davor ersetzt die neue Liste nicht
+    let neues = lied(9);
+    for n in 0..36 {
+        let (warten, dauer, bekannt) = (n / 4, if n % 2 == 0 { (3, 1) } else { (1, 6) }, n % 4 < 2);
+        spotify_api::DAUER.set(dauer);
+        let id = format!("EigeneGeht4x{n}");
+        b.s.playlist_titel(&id, None).await.unwrap();
+        b.s.songs(&id).await.unwrap();
+        let hinzu = async {
+            for _ in 0..warten {
+                tokio::task::yield_now().await;
+            }
+            b.s.song_to_playlist(&id, &neues).await.unwrap()
+        };
+        let alt = crate::titel::playlist_gemerkt(&b.s.config.cache_dir, &id).filter(|_| bekannt);
+        tokio::join!(b.s.playlist_titel(&id, alt), hinzu);
+        assert!(karte(&id).is_none_or(|k| k.len() == 7), "nach {warten} {dauer:?}: {:?}", karte(&id));
+    }
+    spotify_api::DAUER.set((0, 0));
+
+    // in der Spotify-Pause: Es klappt nicht, und die Box tut auch nicht so
+    b.s.playlist_titel("EigeneGeht3", None).await.unwrap();
+    b.s.songs("EigeneGeht3").await.unwrap();
+    spotify_api::ablehnen(600, true, crate::diagnose::ereignis::SpotifyWas::Playlists);
+    assert!(b.s.song_to_playlist("EigeneGeht3", &lied(9)).await.is_err());
+    assert_eq!(karte("EigeneGeht3").unwrap().len(), 6);
+}
+
 /// Eine Playlist mit 400 Titeln: Antippen kostet höchstens drei Anfragen, den Rest liest der Hintergrund
 #[tokio::test]
 async fn lange_playlist_kostet_beim_antippen_wenig() {
     let b = box_with("lange-reihe", all_on());
     let gefragt = || spotify_api::gefragt("/playlists/EigeneLang1");
     assert!(b.s.playlist_titel("EigeneLang1", None).await.is_none() && b.s.playlist_unfertig("EigeneLang1"));
-    assert_eq!((gefragt(), spotify_api::gefragt("/playlists/EigeneLang1/items")), (2, 1), "dazu einmal das Konto");
+    assert_eq!((gefragt(), spotify_api::gefragt("/playlists/EigeneLang1/items")), (3, 2), "dazu einmal das Konto");
     assert!(b.s.playlist_titel("EigeneLang1", None).await.is_none());
-    assert_eq!(gefragt(), 4);
+    assert_eq!(gefragt(), 6);
     // (ein Schritt des Hintergrunds je Seite, dann ist sie ganz da)
-    for _ in 0..6 {
+    for _ in 0..4 {
         assert!(b.s.playlist_unfertig("EigeneLang1"));
         im_vorrat(b.s.vorrat_schritt(&mut HashSet::new())).await;
     }

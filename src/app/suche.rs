@@ -600,8 +600,8 @@ impl App {
                         (f.more, f.failed) = (false, true);
                         // (von selbst nachgeladen hat das Kind nichts)
                         let text = if offset == 0 { Self::absage(&e) } else { Self::error_text(&e) };
-                        // (in der Pause steht der Satz schon über den Treffern)
-                        let steht_da = mode == Mode::Spotify && self.search.mode == Some(mode) && pause();
+                        // (in der Pause steht der Satz schon über den Treffern, solange die Tastatur offen ist)
+                        let steht_da = mode == Mode::Spotify && self.search.mode == Some(mode) && self.search.keys && pause();
                         if self.screen == Screen::Search && !steht_da {
                             self.toast(text);
                         }

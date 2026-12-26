@@ -126,6 +126,7 @@ const mehr = mehrPages({
 })
 const pageHttps = httpsPage({ $, $$, esc, api, errText, toast, confirmSheet, every, card: (...a) => card(...a), note: (...a) => note(...a), currentId: () => currentId() })
 const bib = bibliothekPages({
+  nochNichtAlle: (...a) => nochNichtAlle(...a),
   $, $$, esc, api, errText, toast, openSheet, confirmSheet, go, every, app, loadMedia, itemForm, readForm, wireSeg, openItemSheet, spotifySearchSetup,
   catSeg: (v) => catSeg(v),
   card: (...a) => card(...a),
@@ -157,7 +158,7 @@ const PAGES = {
   radiosuche: { parent: 'bibliothek', title: 'Radiosender suchen', icon: 'vol', render: bib.pageRadio },
   link: { parent: 'bibliothek', title: 'Link einfügen', icon: 'link', render: bib.pageLink },
   verwaltet: { parent: 'bibliothek', title: 'Abos & Alben', icon: 'lib', render: bib.pageManaged },
-  spotify: { parent: 'bibliothek', title: 'Spotify', icon: 'music', sub: 'Konto, Suche, automatisch holen', render: pageSpotify },
+  spotify: { parent: 'einstellungen', title: 'Spotify', icon: 'music', sub: 'Konto, Suche, automatisch holen', render: pageSpotify },
   wuensche: { parent: 'bibliothek', title: 'Wünsche', icon: 'bulb', sub: 'Was sich das Kind am Display wünscht', render: suche.pageWishes },
   freigaben: { parent: 'bibliothek', title: 'Freigaben', icon: 'search', sub: 'Was das Kind selbst holen darf', render: suche.pageReleases },
   inhalte: { parent: 'bibliothek', title: 'Ideen und Anleitung', icon: 'bulb', sub: 'So kommt etwas auf die Box', render: pageContent },
@@ -1678,23 +1679,31 @@ function wirePick(s) {
   }
 }
 
+// Was vom ältesten Album an zählt, geht erst, wenn die Box alle kennt
+const nochNichtAlle = (da, alle) => `Die Box kennt erst ${da} von ${alle} Alben. Einzelne Alben und „Folge von–bis“ gehen, sobald alle da sind. Das kann ein paar Tage dauern.`
+
 // die Alben eines ganzen Künstlers in seinem Eintrag: die ersten zehn, die übrigen auf Wunsch
-async function loadArtistAlbums(id, box) {
+async function loadArtistAlbums(id, box, s) {
   const r = await api('/api/spotify/artist', { method: 'POST', body: { id, tile: true } })
   if (!box.isConnected) return
   if (!r.ok) return (box.innerHTML = note(esc(errText(r)), true))
   const albums = r.body.albums || []
   const rest = r.body.complete === false ? ` Davon kennt die Box ${albums.length}, den Rest holt sie nach und nach.` : ''
   const total = rest ? r.body.total : albums.length
+  const pick = $('#f-pick', s)
+  const von = $('#f-pick-a', s)
+  const vomAeltesten = () => ['oldest', 'range'].includes(pick?.value) || (pick?.value === 'span' && Number(von.value) > 1)
   const draw = (n) => {
-    box.innerHTML = `<p class="help">${total === 1 ? 'Ein Album' : `${total} Alben`} bei Spotify.${rest}</p>${albums
+    box.innerHTML = `${rest && vomAeltesten() ? note(nochNichtAlle(albums.length, total)) : ''}<p class="help">${total === 1 ? 'Ein Album' : `${total} Alben`} bei Spotify.${rest}</p>${albums
       .slice(0, n)
       .map((a) => `<div class="hit"><span class="hit-cover">${icon('music', 20)}${a.cover ? `<img src="${esc(a.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span><span class="lbl"><b>${esc(a.name)}</b><small>${esc((a.release || '').slice(0, 4))}</small></span></div>`)
       .join('')}${albums.length > n ? `<div class="btns"><button type="button" class="btn" data-all>${rest ? `Diese ${albums.length}` : `Alle ${albums.length}`} Alben zeigen</button></div>` : ''}`
     const all = $('[data-all]', box)
-    if (all) all.onclick = () => draw(albums.length)
+    if (all) all.onclick = () => draw((shown = albums.length))
   }
-  draw(10)
+  let shown = 10
+  draw(shown)
+  if (rest) for (const e of [pick, von]) e?.addEventListener('change', () => draw(shown))
 }
 
 // after: danach (Liste neu); back: { title, open } – die Gruppe, aus der er geöffnet wurde
@@ -1709,7 +1718,7 @@ function openItemSheet(item, after, back = null) {
     <div class="btns"><button class="btn danger" id="i-del">Löschen</button></div>
     <div class="sheet-foot"><button class="btn primary block" id="i-save">Speichern</button></div>`, (s, close) => {
     wireSeg(s)
-    if (artist) loadArtistAlbums(artist, $('#i-albums', s))
+    if (artist) loadArtistAlbums(artist, $('#i-albums', s), s)
     $('#i-back', s)?.addEventListener('click', () => back.open())
     $('#i-save', s).onclick = async () => {
       const changed = readForm(s, item)

@@ -140,6 +140,12 @@ pub fn init(file: PathBuf, simulate: bool) {
     mit_sperre(|b| *b = Block::lesen(file, now_secs()));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// So lange braucht eine erfundene Antwort: (Lesen, Ändern)
+    pub static DAUER: std::cell::Cell<(u8, u8)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 pub fn simulated() -> bool {
     SIMULATE.load(Ordering::Relaxed)
 }
@@ -248,7 +254,13 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
         }
         #[cfg(test)]
         GEFRAGT.lock().unwrap().push(url.clone());
-        return erfunden::answer(method.as_str(), &url, body);
+        let antwort = erfunden::answer(method.as_str(), &url, body);
+        // (die Antwort braucht ihre Zeit: Anderes kommt dazwischen)
+        #[cfg(test)]
+        for _ in 0..if method == reqwest::Method::GET { DAUER.get().0 } else { DAUER.get().1 } {
+            tokio::task::yield_now().await;
+        }
+        return antwort;
     }
     if !crate::spotify_anfragen::frei() {
         return Err(ApiError::Spaeter);
@@ -322,10 +334,13 @@ mod erfunden {
 
     static LISTEN: Mutex<Vec<Liste>> = Mutex::new(Vec::new());
 
-    /// Playlists, deren Nummer mit „Eigene“ beginnt, gehören dem erfundenen Konto und haben sechs Lieder
+    /// Playlists, deren Nummer mit „Eigene“ beginnt, gehören dem erfundenen Konto und haben sechs Lieder („EigeneMit81“: 81)
     fn eigene(lists: &mut Vec<Liste>, id: &str) {
         if id.starts_with("Eigene") && !lists.iter().any(|l| l.id == id) {
-            lists.push(Liste { id: id.into(), name: "Eigene Lieder".into(), songs: (1..=if id.starts_with("EigeneLang") { 400 } else { 6 }).map(|n| format!("Artist2Album1Lied{n}")).collect() });
+            lists.push(Liste { id: id.into(), name: "Eigene Lieder".into(), songs: (1..=match id.strip_prefix("EigeneMit") {
+                Some(n) => n.parse().unwrap_or(6),
+                None => if id.starts_with("EigeneLang") { 400 } else { 6 },
+            }).map(|n| format!("Artist2Album1Lied{n}")).collect() });
         }
     }
 

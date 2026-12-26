@@ -575,6 +575,65 @@ try {
   const ende = await inhalte()
   pruefe(!ende.some((i) => i.sync) && ende.some((i) => i.source.uri === 'spotify:album:Artist1Album2'), 'Abo beendet: seine Folgen gehen, das einzelne Album bleibt')
 
+  // Die Spotify-Seite steht unter Einstellungen › Verbindung und ist dort markiert; „Zurück“ führt, woher man kam
+  const reiter = () => page.getAttribute('#tabbar [aria-current="page"]', 'data-go')
+  for (const von of ['einstellungen', 'bibliothek']) {
+    await page.evaluate((v) => (location.hash = `#/${v}`), von)
+    await page.locator('#content [data-go="spotify"]').first().click({ timeout: 8000 })
+    await page.waitForFunction(() => location.hash === '#/spotify')
+    pruefe((await reiter()) === 'einstellungen', `Spotify aus ${von}: Einstellungen ist markiert (${await reiter()})`)
+    await page.click('#back')
+    await warte(300)
+    pruefe(page.url().endsWith(`#/${von}`), `Spotify: „Zurück“ führt nach ${von} (${page.url().split('#')[1]})`)
+  }
+  await page.goto('about:blank')
+  await page.goto(`${BASE}/#spotify-back?error=access_denied&state=erfunden`)
+  await page.waitForFunction(() => location.hash === '#/spotify' && document.querySelector('#back'), null, { timeout: 10000 })
+  await page.click('#back')
+  await warte(300)
+  pruefe(page.url().endsWith('#/einstellungen'), `nach dem Anmelden bei Spotify: „Zurück“ führt in die Einstellungen (${page.url().split('#')[1]})`)
+
+  // Große Reihe, von der die Box erst zehn Alben kennt: Die Seite sagt, was noch nicht geht und wie lange es dauert
+  const aendern = (pfad, method, body) =>
+    page.evaluate(async ([p, m, b]) => {
+      const csrf = (await (await fetch('/api/session')).json()).csrf
+      return (await fetch(p, { method: m, headers: { 'content-type': 'application/json', 'X-CSRF': csrf }, body: JSON.stringify(b) })).ok
+    }, [pfad, method, body])
+  pruefe(await aendern('/api/spotify/sync/action', 'POST', { action: 'abo', abo: { id: 'RieseAbo', name: 'Große Reihe', category: 'audiobook', from: 1, to: 0 } }), 'Große Reihe abonniert')
+  await bis((l) => l.some((i) => i.sync))
+  await page.evaluate(() => (location.hash = '#/bibliothek'))
+  await warte(300)
+  await page.evaluate(() => (location.hash = '#/verwaltet'))
+  await page.locator('[data-abo]', { hasText: 'Große Reihe' }).click({ timeout: 8000 })
+  await page.click('#sheet [data-albums]')
+  await page.locator('#abo-albums', { hasText: 'von 400 Alben' }).waitFor({ timeout: 8000 })
+  pruefe(/kennt erst \d+ von 400 Alben\. Einzelne Alben und „Folge von–bis“ gehen, sobald alle da sind\. Das kann ein paar Tage dauern\./.test(await text('#abo-albums')), 'Große Reihe: Alben ein-/ausschließen geht noch nicht')
+  await page.fill('#abo-to', '5')
+  await page.click('#sheet [data-range]')
+  pruefe(await meldung('Der Bereich gilt, sobald die Box alle Alben kennt'), 'Große Reihe: Folge von–bis gilt später')
+  await warte(600)
+  await aendern('/api/spotify/sync/action', 'POST', { action: 'unabo', abo: { id: 'RieseAbo' } })
+  // … und dieselbe Reihe als Kachel mit „Nur die ältesten“
+  const mitKachel = async () => {
+    const m = await page.evaluate(async () => (await fetch('/api/media')).json())
+    return aendern('/api/media', 'PUT', { version: m.version, items: [...m.items, { id: 'riese1', title: 'Große Kachel', artist: '', category: 'audiobook', cover: '', source: { kind: 'spotify', uri: 'spotify:artist:RieseKachel' }, options: {} }] })
+  }
+  for (let i = 0; i < 5 && !(await mitKachel()); i++) await warte(500)
+  await page.evaluate(() => (location.hash = '#/bibliothek'))
+  await page.waitForSelector('#lib-src', { timeout: 8000 })
+  await page.selectOption('#lib-src', 'all')
+  await page.locator('#lib-list [data-group]', { hasText: 'Große Kachel' }).click({ timeout: 8000 })
+  await page.locator('#i-albums', { hasText: '400 Alben' }).waitFor({ timeout: 8000 })
+  pruefe(!(await text('#i-albums')).includes('kennt erst'), 'Große Kachel: alle Alben, kein Hinweis nötig')
+  await page.locator('#sheet details').first().evaluate((d) => (d.open = true))
+  await page.selectOption('#f-pick', 'oldest')
+  pruefe(/kennt erst \d+ von 400 Alben/.test(await text('#i-albums')), 'Große Kachel: „die ältesten“ gehen erst später')
+  await page.selectOption('#f-pick', 'newest')
+  pruefe(!(await text('#i-albums')).includes('kennt erst'), 'Große Kachel: „die neuesten“ gehen gleich')
+  await page.click('#i-del')
+  await page.click('#c-yes')
+  await bis((l) => !l.some((i) => i.id === 'riese1'))
+
   // „Startet mit“: gespeichert und nach dem Neuladen noch da
   await page.evaluate(() => (location.hash = '#/display'))
   await warte(1200)

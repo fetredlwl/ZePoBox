@@ -101,6 +101,74 @@ async fn lange_playlist_zeigt_keine_falsche_gesamtzahl() {
     assert!(p.app.titel.unklar && p.app.titel.alle.len() == 2);
 }
 
+/// Eine lange eigene Playlist läuft, der Hintergrund liest sie zu Ende: Die Zahl erscheint von selbst
+#[tokio::test]
+async fn gesamtzahl_erscheint_wenn_der_hintergrund_fertig_ist() {
+    crate::titel::tests::seiten(vec![]);
+    let (mut p, mut rx) = spielt("EigeneMit120").await;
+    bis(&mut p, |a| !a.titel.laedt).await;
+    assert_eq!(anzeige(&mut p.app), ("2".into(), false));
+    alles(&mut rx);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let suche = p.app.suche.clone();
+    crate::spotify_anfragen::fuer(crate::diagnose::ereignis::SpotifyVon::Vorrat, suche.playlist_schritt()).await;
+    assert!(!suche.playlist_unfertig("EigeneMit120"));
+    geladen(&mut p).await;
+    assert_eq!(anzeige(&mut p.app), ("2 / 120".into(), true));
+    assert!(alles(&mut rx).is_empty(), "die Musik läuft ungestört");
+
+    // (zweimal angetippt sind 200 gelesen)
+    // länger geworden, seit die Box sie zuletzt gelesen hat: erst keine Zahl, dann die neue
+    let alt = Playlist { lieder: crate::titel::lieder(&[serde_json::json!({"item":{"name":"Lied 1"}})]), eigen: true, stand: "alt".into(), ..Default::default() };
+    let (mut p, _rx) = spielt("EigeneMit210").await;
+    crate::titel::playlist_merken(&p.app.config.cache_dir, "EigeneMit210", &alt);
+    p.app.titel_holen("spotify:playlist:EigeneMit210", false);
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 2", 1, 4, Status::Playing)));
+    bis(&mut p, |a| a.titel.nachholen.is_some()).await;
+    assert_eq!(anzeige(&mut p.app), ("2".into(), false));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let suche = p.app.suche.clone();
+    crate::spotify_anfragen::fuer(crate::diagnose::ereignis::SpotifyVon::Vorrat, suche.playlist_schritt()).await;
+    bis(&mut p, |a| !a.titel.unklar).await;
+    assert_eq!(anzeige(&mut p.app), ("2 / 210".into(), true));
+
+    // aufgegeben: Die gemerkte alte Liste gilt nicht als neue
+    let (mut p, _rx) = spielt("EigeneMit130").await;
+    bis(&mut p, |a| !a.titel.laedt).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    crate::titel::playlist_merken(&p.app.config.cache_dir, "EigeneMit130", &alt);
+    p.app.suche.umsortieren("EigeneMit130", 0, 1, "").await.unwrap();
+    tokio::time::pause();
+    assert!(tokio::time::timeout(Duration::from_secs(60), p.inbox.internal.recv()).await.is_err());
+    tokio::time::resume();
+    assert!(p.app.titel.unklar);
+}
+
+/// Eine private eigene Playlist in der Spotify-Pause: Weder das Konto noch die öffentliche Seite hilft, Soloist schon
+#[tokio::test]
+async fn gesamtzahl_einer_privaten_playlist_in_der_pause() {
+    crate::titel::tests::seiten(vec![]);
+    let (mut p, _rx) = spielt("Privat81").await;
+    p.app.config.simulate = false;
+    bis(&mut p, |a| !a.titel.laedt).await;
+    let mut melden = |bekannt, ganz| {
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { tracks_ganz: ganz, ..stand("Lied 2", 1, bekannt, Status::Playing) }));
+        anzeige(&mut p.app)
+    };
+    assert_eq!(melden(81, false), ("2".into(), false));
+    assert_eq!(melden(81, true), ("2 / 81".into(), true));
+}
+
+/// Was sich Spotify gemerkt hat, ist veraltet, Soloist kennt alle: Es gilt seine Liste
+#[tokio::test]
+async fn gesamtzahl_von_soloist_statt_der_veralteten() {
+    let (mut p, _rx) = spielt("EigeneAlt").await;
+    geladen(&mut p).await;
+    p.app.titel.unklar = true;
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { tracks_ganz: true, ..stand("Lied 2", 1, 5, Status::Playing) }));
+    assert_eq!(anzeige(&mut p.app), ("2 / 5".into(), true));
+}
+
 /// Was am Display steht: „3 / 24“ oder nur „3“, und ob die Titelliste „von 24“ zeigt
 fn anzeige(app: &mut App) -> (String, bool) {
     app.push_now();
@@ -374,4 +442,168 @@ async fn soloist_kennt_noch_die_alte_reihenfolge() {
     assert_eq!(nummern(&p.app), (vec![6, 1, 2, 3, 4, 5], 3));
     p.app.on_command(Command::Track(0)).await;
     assert_eq!(alles(&mut rx), ["Track(5)"], "Lied 6 steht bei Soloist noch hinten");
+}
+
+/// Gilt immer: Die Nummer ist nie größer als die Gesamtzahl, und markiert ist das laufende Lied. Ergebnis: was unter dem
+/// Cover steht
+fn stimmig(app: &mut App) -> String {
+    let (zahl, _) = anzeige(app);
+    if let Some((n, von)) = zahl.split_once(" / ") {
+        assert!(n.parse::<usize>().unwrap() <= von.parse().unwrap(), "{zahl}");
+    }
+    let (liste, bei) = app.titelliste(true);
+    assert_eq!(liste.get(bei), Some(&app.now.title), "markiert ist das laufende Lied: {liste:?}");
+    zahl
+}
+
+/// Eine Playlist des Kindes mit den Liedern 1 bis `n`, am Display angelegt und einmal geöffnet
+async fn kinderliste(name: &str, n: usize) -> (Play, Rx, String, String) {
+    let mut p = play(name, SearchConfig { display: true, pool: true, wishes: true, playlists: true, playlist_create: true, tracks: true, playlist_sort: true, ..SearchConfig::default() });
+    let (tx, rx) = unbounded_channel();
+    p.app.spotify = SpotifyHandle::from_sender(tx);
+    p.app.suche.create(name, "music").await.unwrap();
+    let id = p.app.suche.info().await.targets[0].id.clone();
+    p.app.suche.pool_add(crate::suche::Ding::new(crate::suche::Art::Album, "Artist2Album1", "Folge 1", "", "")).unwrap();
+    p.app.suche.search("band", 0).await.unwrap();
+    p.app.suche.offered_alle("Artist2Album1", 12);
+    for lied in 1..=n {
+        hinzu(&p, &id, lied).await;
+    }
+    p.app.reload().await;
+    let eintrag = p.app.media.items.iter().find(|i| matches!(&i.source, Source::Spotify { uri } if uri.ends_with(&id))).unwrap().id.clone();
+    p.app.play_item(&eintrag, false, Screen::Home);
+    geladen(&mut p).await;
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 1", 0, n, Status::Playing)));
+    assert_eq!(stimmig(&mut p.app), format!("1 / {n}"));
+    (p, rx, id, eintrag)
+}
+
+async fn hinzu(p: &Play, id: &str, lied: usize) {
+    assert_eq!(p.app.suche.put_track(&format!("track:Artist2Album1Lied{lied}"), id).await.unwrap(), crate::suche::Put::Added);
+}
+
+fn melden(p: &mut Play, lied: usize, bekannt: usize, ganz: bool) -> String {
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { tracks_ganz: ganz, ..stand(&format!("Lied {lied}"), lied as u32 - 1, bekannt, Status::Playing) }));
+    stimmig(&mut p.app)
+}
+
+/// Rückmeldung 26.12.2026: Lied hinzugefügt, Playlist geöffnet, das neue Lied angetippt: „22 / 21“, markiert war Lied 21
+#[tokio::test]
+async fn neues_lied_in_der_playlist_zaehlt_mit() {
+    let (mut p, mut rx, id, eintrag) = kinderliste("Neues", 5).await;
+    p.app.stop_playing();
+    hinzu(&p, &id, 6).await;
+    let gefragt = crate::spotify_api::gefragt(&format!("/playlists/{id}"));
+    p.app.play_item(&eintrag, false, Screen::Home);
+    assert_eq!((melden(&mut p, 1, 4, false), p.app.titelliste(true).0.len()), ("1 / 6".into(), 6));
+    assert_eq!(melden(&mut p, 1, 6, false), "1 / 6");
+    alles(&mut rx);
+    p.app.on_command(Command::Track(5)).await;
+    assert_eq!(alles(&mut rx), ["Track(5)"]);
+    // (Soloist fängt dafür neu an und kennt erst wieder wenige Titel)
+    for (bekannt, ganz) in [(0, false), (4, false), (5, false), (6, false), (6, true)] {
+        assert_eq!(melden(&mut p, 6, bekannt, ganz), "6 / 6");
+    }
+    assert_eq!(crate::spotify_api::gefragt(&format!("/playlists/{id}")), gefragt, "keine Anfrage zusätzlich");
+}
+
+/// Am Handy hinzugefügt: Die Box weiß nichts davon, bis Soloist es meldet
+#[tokio::test]
+async fn am_handy_hinzugefuegt_nie_mehr_als_alle() {
+    let (mut p, _rx, _, _) = kinderliste("Handy", 5).await;
+    assert_eq!(melden(&mut p, 1, 6, false), "1", "nicht sicher, ob es alle sind");
+    for bekannt in [0, 4, 5, 6] {
+        assert_eq!(melden(&mut p, 6, bekannt, false), "6");
+    }
+    assert_eq!(melden(&mut p, 6, 6, true), "6 / 6");
+    // bestätigt bleibt bestätigt, auch wenn Soloist für einen Titel neu anfängt
+    assert_eq!(melden(&mut p, 2, 4, false), "2 / 6");
+    // ohne dass Soloist je mehr gemeldet hat
+    let (mut p, _rx, _, _) = kinderliste("Handy2", 5).await;
+    assert_eq!(melden(&mut p, 6, 4, false), "6");
+    // in der Mitte eingefügt: markiert bleibt das laufende
+    let mut neu = stand("Neu", 2, 0, Status::Playing);
+    neu.tracks = ["Lied 1", "Lied 2", "Neu", "Lied 3", "Lied 4", "Lied 5"].map(String::from).to_vec();
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, neu.clone()));
+    assert_eq!(stimmig(&mut p.app), "3");
+    neu.tracks_ganz = true;
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, neu.clone()));
+    assert_eq!(stimmig(&mut p.app), "3 / 6");
+    // am Handy entfernt: Was Soloist bestätigt, gilt, auch wenn von Spotify danach noch die alte Liste kommt
+    let (mut p, _rx, _, _) = kinderliste("Handy3", 5).await;
+    let alt = p.app.titel.playlist.clone();
+    assert_eq!(melden(&mut p, 2, 4, true), "2 / 4");
+    assert_eq!(melden(&mut p, 2, 2, false), "2 / 4");
+    let uri = p.app.titel.uri.clone();
+    p.app.playlist_geladen(&uri, alt);
+    assert_eq!(stimmig(&mut p.app), "2 / 4");
+}
+
+/// Hinzugefügt, während die Playlist läuft; danach umsortiert: Die Karte verliert das neue Lied nicht
+#[tokio::test]
+async fn hinzugefuegt_waehrend_sie_laeuft() {
+    let (mut p, _rx, id, eintrag) = kinderliste("Laeuft", 5).await;
+    hinzu(&p, &id, 6).await;
+    assert_eq!(melden(&mut p, 2, 5, true), "2 / 5", "Soloist spielt noch die alte");
+    p.app.titel_verschieben(0, 4);
+    uebernommen(&mut p).await;
+    let karte = || crate::titel::playlist_gemerkt(&p.app.config.cache_dir, &id).unwrap().namen();
+    assert_eq!(karte(), ["Lied 2", "Lied 3", "Lied 4", "Lied 5", "Lied 1", "Lied 6"]);
+    p.app.stop_playing();
+    p.app.play_item(&eintrag, false, Screen::Home);
+    assert_eq!(p.app.titelliste(true).0.len(), 6);
+}
+
+/// Entfernt und neu gestartet: Die kleinere Zahl stimmt
+#[tokio::test]
+async fn entferntes_lied_zaehlt_nicht_mehr() {
+    let (mut p, _rx, id, eintrag) = kinderliste("Weniger", 5).await;
+    p.app.suche.take_out(&id, "Artist2Album1Lied5").await.unwrap();
+    p.app.stop_playing();
+    p.app.play_item(&eintrag, false, Screen::Home);
+    for bekannt in [0, 2, 4] {
+        assert_eq!(melden(&mut p, 2, bekannt, false), "2 / 4");
+    }
+}
+
+/// Die Playlist ein zweites Mal öffnen, lange nach dem letzten Nachsehen; Spotify antwortet nicht
+async fn veraltet_ohne_spotify(name: &str) -> (Play, Rx) {
+    crate::titel::tests::seiten(vec![]);
+    let (mut p, mut rx, id, eintrag) = kinderliste(name, 6).await;
+    p.app.stop_playing();
+    let cache = p.app.config.cache_dir.clone();
+    let alt = crate::titel::playlist_gemerkt(&cache, &id).unwrap();
+    crate::titel::playlist_merken(&cache, &id, &Playlist { geprueft: 1, ..alt });
+    crate::spotify_api::ablehnen(600, true, crate::diagnose::ereignis::SpotifyWas::Playlists);
+    p.app.play_item(&eintrag, false, Screen::Home);
+    let m = tokio::time::timeout(Duration::from_secs(20), p.inbox.internal.recv()).await.unwrap().unwrap();
+    assert!(matches!(&m, Internal::PlaylistGeladen { playlist: None, .. }));
+    assert_eq!(melden(&mut p, 1, 4, false), "1", "noch nicht bestätigt");
+    p.app.on_internal(m);
+    assert_eq!(stimmig(&mut p.app), "1");
+    assert_eq!(p.app.titelliste(true).0.len(), 6, "die Titel stehen trotzdem da");
+    alles(&mut rx);
+    (p, rx)
+}
+
+/// Spotify-Pause oder kein WLAN: Was gemerkt ist, kann veraltet sein
+#[tokio::test]
+async fn veraltete_liste_ohne_spotify_nennt_keine_zahl() {
+    // Soloist nennt dieselben Lieder: Dann stimmt sie
+    let (mut p, _rx) = veraltet_ohne_spotify("Alt1").await;
+    assert_eq!(melden(&mut p, 1, 6, false), "1 / 6");
+    assert_eq!(melden(&mut p, 5, 2, false), "5 / 6");
+    // am Handy ein Lied herausgenommen: Liste, Platz und Tippen nach Soloist, sobald er alle kennt
+    let (mut p, mut rx) = veraltet_ohne_spotify("Alt2").await;
+    let mut neu = stand("Lied 4", 2, 0, Status::Playing);
+    neu.tracks = ["Lied 1", "Lied 3", "Lied 4", "Lied 5", "Lied 6"].map(String::from).to_vec();
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, neu.clone()));
+    let zahl = stimmig(&mut p.app);
+    assert!(!zahl.contains('/'), "{zahl}");
+    neu.tracks_ganz = true;
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, neu.clone()));
+    assert_eq!(stimmig(&mut p.app), "3 / 5");
+    let n = p.app.titelliste(true).0.iter().position(|t| t == "Lied 6").unwrap();
+    p.app.on_command(Command::Track(n)).await;
+    assert_eq!(alles(&mut rx), ["Track(4)"], "das angetippte Lied");
 }

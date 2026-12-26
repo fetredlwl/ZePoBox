@@ -422,4 +422,15 @@ async fn spotify_pause_zeigt_was_trotzdem_geht() {
     p.app.search.text = "gibtsnirgends".into();
     p.app.push_search(None);
     assert!(p.names().is_empty() && p.app.search_rows().1 == PAUSE);
+    // „Suchen“ schließt die Tastatur und mit ihr die Zeile über den Treffern: dann kurz als Hinweis
+    let hinweise = |p: &Play| p.app.ui.gesendet.lock().unwrap().iter().filter(|m| matches!(m, UiMsg::Toast(t) if t == PAUSE)).count();
+    let vorher = hinweise(&p);
+    (p.app.search.text, p.app.search.keys) = ("mond".into(), true);
+    p.app.ask(Mode::Spotify, 0);
+    p.cmd(Command::Wake).await;
+    assert_eq!(hinweise(&p), vorher, "steht schon da");
+    p.app.search.text = "sterne".into();
+    p.cmd(Command::SearchKey("OK".into())).await;
+    assert!(!p.app.search.keys);
+    assert_eq!(hinweise(&p), vorher + 1);
 }

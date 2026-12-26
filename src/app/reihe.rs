@@ -11,7 +11,7 @@ use crate::titel::{Playlist, Sortiert};
 
 /// Eine Verschiebung, die Spotify noch nicht kennt
 #[derive(Debug, Clone, PartialEq)]
-struct Zug {
+pub(super) struct Zug {
     von: u32,
     vor: u32,
 }
@@ -21,7 +21,7 @@ struct Zug {
 pub(super) struct Umzug {
     /// Playlist und wie sie bei Spotify wirklich steht
     bestaetigt: Option<(String, Playlist)>,
-    offen: VecDeque<Zug>,
+    pub(super) offen: VecDeque<Zug>,
     laeuft: bool,
     /// Dieser Titel soll laufen, sobald Spotify alles übernommen hat
     pub(super) danach: Option<usize>,
@@ -62,7 +62,7 @@ impl App {
         match &self.titel.playlist {
             None if self.titel.laedt => Some(LAEDT),
             // (geändert und noch nicht ganz gelesen: Die gezeigten Titel stehen bei Spotify vielleicht anders)
-            Some(p) if p.eigen && self.titel.unklar => Some(UNFERTIG),
+            Some(p) if p.eigen && self.titel.unklar => Some(if self.suche.playlist_unfertig(crate::titel::playlist_id(uri).unwrap_or_default()) { UNFERTIG } else { LAEDT }),
             Some(p) if p.eigen => {
                 if self.shuffle {
                     Some(GEMISCHT)
@@ -158,7 +158,14 @@ impl App {
                 p.nachziehen(zug.von, zug.vor);
                 p.stand = stand;
                 p.geprueft = crate::state::now_secs();
-                crate::titel::playlist_merken(&self.config.cache_dir, id, p);
+                // (inzwischen kam ein Lied dazu oder weg: Das steht schon auf der Karte und bleibt)
+                match crate::titel::playlist_gemerkt(&self.config.cache_dir, id).filter(|k| k.lieder.len() != p.lieder.len()) {
+                    Some(mut karte) => {
+                        karte.nachziehen(zug.von, zug.vor);
+                        crate::titel::playlist_merken(&self.config.cache_dir, id, &karte);
+                    }
+                    None => crate::titel::playlist_merken(&self.config.cache_dir, id, p),
+                }
                 if !self.umzug.offen.is_empty() {
                     return self.umzug_weiter();
                 }
@@ -276,6 +283,8 @@ impl App {
             if p.frisch(crate::state::now_secs()) {
                 return;
             }
+            // (bis Spotify sie bestätigt, kann sie sich geändert haben)
+            self.titel.unklar = true;
         } else {
             self.titel.laedt = true;
         }
@@ -292,22 +301,31 @@ impl App {
             return;
         }
         self.titel.laedt = false;
-        match p {
+        // (geändert und noch nicht ganz gelesen: Die gemerkten Titel zeigen, aber ihre Zahl stimmt nicht mehr)
+        let id = crate::titel::playlist_id(uri).unwrap_or_default();
+        let unfertig = self.suche.playlist_unfertig(id);
+        // (inzwischen kann der Hintergrund fertig geworden sein)
+        match p.or_else(|| if unfertig { None } else { crate::titel::playlist_gemerkt(&self.config.cache_dir, id).filter(|k| self.titel.playlist.as_ref() != Some(k)) }) {
             Some(p) => {
                 self.titel.unklar = false;
-                self.titel.alle = p.namen();
+                // (was Soloist nachweislich spielt, gilt bis zum nächsten Antippen)
+                let bleibt = self.titel.soloist.is_some_and(|sicher| if sicher { p.lieder.len() != self.titel.alle.len() } else { p.lieder.len() < self.titel.alle.len() });
+                if !bleibt {
+                    self.titel.alle = p.namen();
+                    self.titel.soloist = None;
+                }
                 self.titel.playlist = Some(p);
             }
             None => {
                 let leer = self.titel.alle.is_empty();
-                // (geändert und noch nicht ganz gelesen: Die gemerkten Titel zeigen, aber ihre Zahl stimmt nicht mehr)
-                let unfertig = crate::titel::playlist_id(uri).is_some_and(|id| self.suche.playlist_unfertig(id));
-                self.titel.unklar = unfertig || leer && !self.config.simulate;
-                if leer && self.titel.unklar && !self.config.simulate {
+                let frisch = self.titel.playlist.as_ref().is_some_and(|p| p.frisch(crate::state::now_secs()));
+                self.titel.unklar = unfertig || if leer { !self.config.simulate } else { !frisch };
+                if unfertig || leer && self.titel.unklar {
                     self.titel_nachholen();
                 }
             }
         }
+        self.playlist_abgleichen();
         self.push_now();
     }
 }

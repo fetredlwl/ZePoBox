@@ -416,6 +416,8 @@ struct Data {
     covers_due: HashMap<String, Instant>,
     /// Lange eigene Playlists, deren Titel der Hintergrund noch zu Ende liest
     playlists_offen: Vec<String>,
+    /// So oft hat die Box Lieder hinzugefügt oder herausgenommen
+    aenderungen: u64,
 }
 
 /// Was schon auf der Box ist
@@ -1590,9 +1592,10 @@ impl Suche {
     }
 
     /// Alle Titel einer Playlist für die Titelliste, in ihrer Reihenfolge. `alt`: die gemerkte; hat sie sich nicht
-    /// geändert, kostet das Nachsehen eine einzige Anfrage, sonst höchstens drei. None auch, solange von einer langen
+    /// geändert, kostet das Nachsehen eine einzige Anfrage, sonst höchstens drei (dazu einmal das Konto). None auch, solange von einer langen
     /// noch Titel fehlen ([`Suche::playlist_unfertig`]). Fremde Playlists kommen von der öffentlichen Seite.
     pub async fn playlist_titel(&self, id: &str, alt: Option<crate::titel::Playlist>) -> Option<crate::titel::Playlist> {
+        let aenderungen = self.data().aenderungen;
         let neu = match self.eigene_playlist(id, alt.as_ref()).await {
             Ok(Some(p)) => Some(p),
             Ok(None) => crate::titel::fremde_playlist(&self.http, id).await,
@@ -1602,6 +1605,10 @@ impl Suche {
                 if alt.as_ref().is_some_and(|a| a.eigen) { None } else { crate::titel::fremde_playlist(&self.http, id).await }
             }
         }?;
+        // (inzwischen hat die Box selbst etwas geändert: Die Antwort kann von davor sein)
+        if self.data().aenderungen != aenderungen {
+            return None;
+        }
         crate::titel::playlist_merken(&self.config.cache_dir, id, &neu);
         Some(neu)
     }
@@ -1618,20 +1625,21 @@ impl Suche {
         if let Some(a) = alt.filter(|a| a.eigen && !stand.is_empty() && a.stand == stand) {
             return Ok(Some(crate::titel::Playlist { geprueft, ..a.clone() }));
         }
-        // Wer tippt, holt eine Seite; bei mehr als 50 Titeln liest der Hintergrund den Rest
+        // Wer tippt, holt höchstens zwei Seiten; bei mehr als 100 Titeln liest der Hintergrund den Rest
         if crate::titel::teil_gemerkt(&self.config.cache_dir, id).is_none_or(|t| t.stand != stand) {
             crate::titel::teil_merken(&self.config.cache_dir, id, Some(&crate::titel::Teil { stand, eintraege: Vec::new() }));
         }
-        match self.playlist_seite(id).await? {
-            Some(p) => Ok(Some(crate::titel::Playlist { geprueft, ..p })),
-            None => {
-                let mut d = self.data();
-                if !d.playlists_offen.iter().any(|i| i == id) {
-                    d.playlists_offen.push(id.into());
-                }
-                Err(Fehler::Spaeter)
+        // (vorher vormerken: Kommt eine Pause oder das Zeitlimit dazwischen, liest der Hintergrund weiter)
+        if !self.playlist_unfertig(id) {
+            self.data().playlists_offen.push(id.into());
+        }
+        for _ in 0..2 {
+            if let Some(p) = self.playlist_seite(id).await? {
+                self.data().playlists_offen.retain(|i| i != id);
+                return Ok(Some(crate::titel::Playlist { geprueft, ..p }));
             }
         }
+        Err(Fehler::Spaeter)
     }
 
     /// Die nächste Seite einer angefangenen Playlist, eine Anfrage. Some: Das war die letzte
@@ -1672,8 +1680,18 @@ impl Suche {
         self.data().playlists_offen.iter().any(|i| i == id)
     }
 
+    /// Warten, bis der Hintergrund eine angefangene Playlist zu Ende gelesen hat (fragt Spotify nicht). None: Es fehlte
+    /// nichts, oder er hat aufgegeben
+    pub async fn playlist_abwarten(&self, id: &str) -> Option<crate::titel::Playlist> {
+        let stand = crate::titel::teil_gemerkt(&self.config.cache_dir, id)?.stand;
+        while self.playlist_unfertig(id) {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        crate::titel::playlist_gemerkt(&self.config.cache_dir, id).filter(|p| p.eigen && (p.stand == stand || p.stand.is_empty() && p.geprueft == 0))
+    }
+
     /// Hintergrund: eine Seite der ersten angefangenen Playlist. false: Es gibt keine
-    async fn playlist_schritt(&self) -> bool {
+    pub(crate) async fn playlist_schritt(&self) -> bool {
         let Some(id) = self.data().playlists_offen.first().cloned() else { return false };
         if spotify_api::gesperrt(Bereich::Playlists).is_some() {
             return false;
@@ -1727,25 +1745,65 @@ impl Suche {
         })
     }
 
+    /// Songs eines erfundenen Albums, als hätte das Kind sie gesehen
+    #[cfg(test)]
+    pub fn offered_alle(&self, album: &str, n: usize) {
+        let mut d = self.data();
+        for lied in 1..=n {
+            let ding = Ding { album: album.into(), ..Ding::new(Art::Track, &format!("{album}Lied{lied}"), &format!("Lied {lied}"), "", "") };
+            d.offered.insert(ding.ident(), (now_secs(), ding));
+        }
+    }
+
     async fn song_to_playlist(&self, playlist: &str, song: &Ding) -> R<Put> {
         if self.songs(playlist).await?.iter().any(|s| s.key == song.key) {
             return Ok(Put::Already);
         }
+        let vorher = crate::titel::playlist_gemerkt(&self.config.cache_dir, playlist);
         self.account(reqwest::Method::POST, &format!("/playlists/{playlist}/items"), Some(json!({ "uris": [format!("spotify:track:{}", song.key)] }))).await?;
         let mut d = self.data();
         if let Some((_, songs)) = d.songs.get_mut(playlist) {
             songs.push(song.clone());
         }
+        let geaendert = vorher.map(|mut p| {
+            p.anhaengen(&song.name);
+            p
+        });
+        self.titelliste_anpassen(&mut d, playlist, geaendert, false);
         d.covers_due.insert(playlist.into(), Instant::now() + Duration::from_secs(60));
         Ok(Put::Added)
     }
 
+    /// Die Box hat an einer Playlist etwas geändert: Das gilt gleich auch für die gemerkte Titelliste, ohne zu fragen.
+    /// `geaendert` None: Es ist nicht zu erkennen, wie sie jetzt aussieht
+    fn titelliste_anpassen(&self, d: &mut Data, id: &str, geaendert: Option<crate::titel::Playlist>, von_vorn: bool) {
+        use crate::titel;
+        let cache = &self.config.cache_dir;
+        d.aenderungen += 1;
+        match geaendert {
+            Some(p) => titel::playlist_merken(cache, id, &p),
+            None => titel::playlist_vergessen(cache, id),
+        }
+        // Eine angefangene liest der Hintergrund weiter (Hinzugefügtes steht am Ende); was gerade unterwegs ist, gilt nicht
+        if let Some(mut teil) = titel::teil_gemerkt(cache, id) {
+            teil.stand.clear();
+            if von_vorn {
+                teil.eintraege.clear();
+            }
+            titel::teil_merken(cache, id, Some(&teil));
+        }
+    }
+
     async fn out_of_playlist(&self, playlist: &str, song: &str) -> R<()> {
+        let vorher = crate::titel::playlist_gemerkt(&self.config.cache_dir, playlist);
         self.account(reqwest::Method::DELETE, &format!("/playlists/{playlist}/items"), Some(json!({ "items": [{ "uri": format!("spotify:track:{song}") }] }))).await?;
         let mut d = self.data();
+        let mut weg = Vec::new();
         if let Some((_, songs)) = d.songs.get_mut(playlist) {
-            songs.retain(|s| s.key != song);
+            weg = songs.extract_if(.., |s| s.key == song).collect();
         }
+        let geaendert = vorher.zip(weg.first()).and_then(|(mut p, s)| p.herausnehmen(&s.name, weg.len()).then_some(p));
+        self.titelliste_anpassen(&mut d, playlist, geaendert, true);
         d.covers_due.insert(playlist.into(), Instant::now() + Duration::from_secs(60));
         Ok(())
     }

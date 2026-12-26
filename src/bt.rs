@@ -222,11 +222,7 @@ impl Bt {
             }
             return Ok(());
         }
-        let text = run(&["--timeout", "15", "connect", mac], Duration::from_secs(25)).await?;
-        if strip_ansi(&text).contains("Failed") {
-            anyhow::bail!("nicht verbunden");
-        }
-        Ok(())
+        verbinden(mac, async |args: &[&str], timeout| run(args, timeout).await).await
     }
 
     pub async fn disconnect(&self, mac: &str) -> anyhow::Result<()> {
@@ -251,6 +247,19 @@ impl Bt {
     }
 }
 
+/// Verbinden, und danach nachsehen: Läuft das Zeitlimit ab, weil kein Kopfhörer antwortet, meldet bluetoothctl keinen
+/// Fehler. Manche trennen sich auch gleich wieder
+async fn verbinden(mac: &str, rufen: impl AsyncFn(&[&str], Duration) -> anyhow::Result<String>) -> anyhow::Result<()> {
+    let text = rufen(&["--timeout", "15", "connect", mac], Duration::from_secs(25)).await?;
+    if strip_ansi(&text).contains("Failed") {
+        anyhow::bail!("nicht verbunden");
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let info = rufen(&["info", mac], Duration::from_secs(5)).await?;
+    anyhow::ensure!(field(&info, "Connected").as_deref() == Some("yes"), "nicht verbunden");
+    Ok(())
+}
+
 /// BlueZ ab 5.66 unterscheidet gekoppelt und gespeichert: „Bonded: no“ ist nach dem nächsten Start vergessen
 fn nicht_gespeichert(info: &str) -> bool {
     field(info, "Bonded").as_deref() == Some("no")
@@ -265,6 +274,28 @@ mod tests {
         assert!(nicht_gespeichert("Device 00:11:22:33:44:55 (public)\n\tPaired: yes\n\tBonded: no\n\tTrusted: yes\n"));
         assert!(!nicht_gespeichert("Device 00:11:22:33:44:55 (public)\n\tPaired: yes\n\tBonded: yes\n"));
         assert!(!nicht_gespeichert("Device 00:11:22:33:44:55\n\tPaired: yes\n"), "ältere BlueZ kennen das Feld nicht");
+    }
+
+    /// Rückmeldung 26.12.2026: „Bluetooth von selbst verbunden“ stand jede Minute im Protokoll, ohne dass ein Kopfhörer an war
+    #[tokio::test(start_paused = true)]
+    async fn verbunden_ist_nur_was_wirklich_verbunden_ist() {
+        const MAC: &str = "00:11:22:33:44:55";
+        let versuch = async |antwort: &str, danach: Option<&str>| {
+            verbinden(MAC, async |args: &[&str], _| match args {
+                ["--timeout", "15", "connect", MAC] => Ok(antwort.to_string()),
+                ["info", MAC] => danach.map(|d| format!("Device {MAC} (public)\n\tPaired: yes\n\tConnected: {d}\n")).ok_or_else(|| anyhow::anyhow!("bluetoothctl antwortet nicht")),
+                _ => panic!("{args:?}"),
+            })
+            .await
+            .is_ok()
+        };
+        let versucht = "Attempting to connect to 00:11:22:33:44:55\n";
+        assert!(!versuch(versucht, Some("no")).await, "Zeitlimit ohne Antwort");
+        assert!(!versuch(&format!("{versucht}Failed to connect: org.bluez.Error.Failed br-connection-page-timeout\n"), Some("no")).await);
+        let geklappt = format!("{versucht}[CHG] Device 00:11:22:33:44:55 Connected: yes\nConnection successful\n");
+        assert!(versuch(&geklappt, Some("yes")).await);
+        assert!(!versuch(&geklappt, Some("no")).await, "gleich wieder weg");
+        assert!(!versuch(&geklappt, None).await, "nicht nachzusehen");
     }
 
     #[test]
