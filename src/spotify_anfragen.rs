@@ -55,7 +55,14 @@ pub const GLEICH: u32 = 5;
 /// es sonst 39 kurz hintereinander; den Rest liest der Hintergrund
 pub const BLAETTERN: usize = 20;
 
+/// Alben von Künstlern: So viele Anfragen in 24 Stunden, Hintergrund und Antippen zusammen. Bei genau 100 sperrte Spotify
+/// den Bereich am 26.12.2026 für zwölf Stunden; ob das die Grenze ist, sagt es nicht. Danach zeigt die Box, was sie kennt
+const ALBEN_TAG: u32 = 60;
+/// Etwas mehr, wenn sie von dem Künstler noch gar nichts kennt
+const ALBEN_TAG_ERSTE: u32 = 80;
+
 tokio::task_local! {
+    static ERSTE: ();
     static VON: SpotifyVon;
     static BLAETTERT: ();
     static NOCH: std::cell::Cell<u32>;
@@ -74,7 +81,8 @@ pub fn mit_budget() -> bool {
     von() != SpotifyVon::Wunsch || NOCH.try_with(|_| ()).is_ok() || blaettert()
 }
 
-fn blaettert() -> bool {
+/// Blättert das Kind gerade weiter?
+pub fn blaettert() -> bool {
     BLAETTERT.try_with(|_| ()).is_ok()
 }
 
@@ -83,9 +91,15 @@ pub async fn blaettern<T>(arbeit: impl Future<Output = T>) -> T {
     BLAETTERT.scope((), arbeit).await
 }
 
-/// Darf ein Kind noch weiterblättern?
+/// Ohne diese Anfrage hätte die Box zu dem Künstler gar nichts zu zeigen
+pub async fn erste<T>(arbeit: impl Future<Output = T>) -> T {
+    ERSTE.scope((), arbeit).await
+}
+
+/// Darf ein Kind noch weiterblättern? (Sind die Alben für heute verbraucht, ruht auch das Blättern in Treffern)
 pub fn blaettern_frei() -> bool {
-    mit(|s| s.buch.blaettern_frei(now_secs()))
+    let jetzt = now_secs();
+    mit(|s| s.buch.blaettern_frei(jetzt) && s.buch.alben(jetzt) < ALBEN_TAG)
 }
 
 /// Jemand hat den Abgleich verlangt: die ersten Anfragen sofort, was mehr ist, im Budget des Hintergrunds
@@ -261,6 +275,11 @@ impl Buch {
         self.stunden.iter().filter(|s| s.ab + STUNDE + spanne > jetzt && s.ab <= jetzt + TAG + STUNDE).flat_map(|s| &s.zahl).filter(zaehlt).map(|a| a.n).sum()
     }
 
+    /// Alben von Künstlern in den letzten 24 Stunden, eher zu viele (wie [`Buch::hintergrund`])
+    fn alben(&self, jetzt: u64) -> u32 {
+        self.stunden.iter().filter(|s| s.ab + STUNDE + TAG > jetzt && s.ab <= jetzt + TAG + STUNDE).flat_map(|s| &s.zahl).filter(|a| a.was == SpotifyWas::KuenstlerAlben).map(|a| a.n).sum()
+    }
+
     /// Spotify bremst. Falsch: Es ist noch dieselbe Pause (eine zweite Anfrage war schon unterwegs)
     fn pause(&mut self, jetzt: u64, bis: u64, sekunden: Option<u64>, grund: SpotifyGrund, ausloeser: Option<Anfrage>, nur: Option<SpotifyBereich>) -> bool {
         if let Some(p) = self.pausen.iter_mut().rev().find(|p| p.laeuft(jetzt) && p.nur == nur) {
@@ -297,6 +316,10 @@ impl Buch {
         if let Some(mut p) = self.pause.take().filter(|_| self.pausen.is_empty()) {
             p.gemeldet = true;
             self.pausen.push(p);
+        }
+        // (0.0.19 schrieb den Grund schon auf, kannte das halbe Budget danach aber noch nicht)
+        if self.halb_bis == 0 && let Some(p) = self.pausen.iter().rev().find(|p| p.genau.as_ref().is_some_and(|g| g.grund == SpotifyGrund::Kontingent)) {
+            self.halb_bis = p.seit + HALB;
         }
         // (eine Pause, von der nur das Ende bekannt ist; beide Zeiten entstehen kurz nacheinander)
         if sperre > 0 && !self.pausen.iter().any(|p| p.bis + 5 >= sperre) {
@@ -401,7 +424,8 @@ impl Stand {
             return false;
         }
         let je_stunde = if self.buch.pause_vor(dann, ruht, ruht + STUNDE) { BUDGET_DANACH } else { BUDGET_STUNDE };
-        gezaehlt(TAG, None) < BUDGET_TAG / teiler
+        self.buch.alben(dann) < ALBEN_TAG
+            && gezaehlt(TAG, None) < BUDGET_TAG / teiler
             && gezaehlt(STUNDE, None) < je_stunde.min(BUDGET_STUNDE / teiler)
             && (von != SpotifyVon::Vorrat || gezaehlt(TAG, Some(SpotifyVon::Vorrat)) < BUDGET_VORRAT / teiler)
     }
@@ -497,7 +521,9 @@ pub fn nehmen(was: SpotifyWas, url: &str) -> Option<u64> {
     let von = von();
     let jetzt = now_secs();
     let (nr, ende, faellig) = mit(|s| {
-        if !s.frei(jetzt, von, 0) || blaettert() && !s.buch.blaettern_frei(jetzt) {
+        let alben = was == SpotifyWas::KuenstlerAlben;
+        let erste = ERSTE.try_with(|_| ()).is_ok();
+        if !s.frei(jetzt, von, 0) || blaettert() && !s.buch.blaettern_frei(jetzt) || alben && s.buch.alben(jetzt) >= if erste { ALBEN_TAG_ERSTE } else { ALBEN_TAG } {
             return None;
         }
         if blaettert() {
@@ -507,11 +533,11 @@ pub fn nehmen(was: SpotifyWas, url: &str) -> Option<u64> {
         let nr = s.anfrage(jetzt, was, von, url);
         s.offen += 1;
         if von == SpotifyVon::Wunsch {
-            return Some((nr, ende, s.offen >= SCHREIBEN_ANZAHL || s.geschrieben.is_none_or(|g| g.elapsed() >= SCHREIBEN_ZEIT)));
+            return Some((nr, ende, alben || s.offen >= SCHREIBEN_ANZAHL || s.geschrieben.is_none_or(|g| g.elapsed() >= SCHREIBEN_ZEIT)));
         }
         s.laufend.retain(|(t, _)| t.elapsed().as_secs() < TAG);
         s.laufend.push((Instant::now(), von));
-        // (gleich auf die Karte, höchstens 60-mal am Tag: Aus- und Einschalten bringt kein neues Budget)
+        // (gleich auf die Karte, höchstens 60-mal am Tag, ebenso die Alben von Künstlern: Aus- und Einschalten bringt kein neues Budget)
         Some((nr, ende, true))
     })?;
     let _ = NOCH.try_with(|n| n.set(n.get().saturating_sub(1)));
@@ -571,6 +597,12 @@ pub fn gebremst(nr: u64, sekunden: u64, laut: Option<u64>, grund: SpotifyGrund, 
     if let Some((davor, genau)) = neu {
         crate::diagnose::ereignis(crate::diagnose::ereignis::Ereignis::SpotifyBremst { minuten: sekunden.div_ceil(60), davor, genau });
     }
+}
+
+/// Als hätte die Box noch nie gefragt
+#[cfg(test)]
+pub fn vergessen() {
+    mit(|s| *s = Stand::default());
 }
 
 /// Weiterblättern aufgebraucht oder wieder frei
@@ -638,6 +670,50 @@ mod tests {
         let b: Buch = serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
         assert!(!b.blaettern_frei(UHR_AB + STUNDE - 1) && b.blaettern_frei(UHR_AB + STUNDE));
         assert!(b.blaettern_frei(UHR_AB - TAG));
+    }
+
+    /// Sperre vom 26.12.2026 nach genau 100 Anfragen: Alben von Künstlern bleiben weit darunter, egal wer fragt
+    #[tokio::test]
+    async fn alben_von_kuenstlern_am_tag() {
+        let dir = std::env::temp_dir().join(format!("zepobox-alben-tag-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let datei = dir.join("anfragen.json");
+        let _ = std::fs::remove_file(&datei);
+        init(&datei, 0);
+        let nimmt = |was| nehmen(was, "").is_some();
+        // der Hintergrund, dann ein Kind, das jeden Künstler antippt
+        while fuer(Vorrat, async { nimmt(KuenstlerAlben) }).await {}
+        assert_eq!(mit(|s| s.buch.alben(now_secs())), BUDGET_STUNDE);
+        while nimmt(KuenstlerAlben) {}
+        assert_eq!(mit(|s| s.buch.alben(now_secs())), ALBEN_TAG);
+        assert!(!blaettern_frei() && !blaettern(async { nimmt(KuenstlerAlben) }).await);
+        assert!(frei_in(Abgleich) > 0 && !fuer(Abgleich, async { nimmt(KuenstlerAlben) }).await);
+        // Suchen geht weiter, und ein ganz neuer Künstler auch noch eine Weile
+        assert!(nimmt(Suche));
+        while erste(async { nimmt(KuenstlerAlben) }).await {}
+        assert_eq!(mit(|s| s.buch.alben(now_secs())), ALBEN_TAG_ERSTE);
+        // Stecker ziehen hilft nicht
+        init(&datei, 0);
+        assert!(!erste(async { nimmt(KuenstlerAlben) }).await && nimmt(Suche));
+        // am nächsten Tag geht es wieder
+        assert_eq!(mit(|s| s.buch.alben(now_secs() + TAG + STUNDE)), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Die Sperre kam noch unter 0.0.19: Das halbe Budget gilt trotzdem
+    #[test]
+    fn halbes_budget_auch_nach_einer_sperre_vor_dem_update() {
+        let genau = SpotifyDavor { grund: SpotifyGrund::Kontingent, was: KuenstlerAlben, von: Vorrat, seite: 22, in_30_s: 1, in_5_min: 3, in_60_min: 46, in_24_h: 134, kuenstler_60_min: 4 };
+        let pause = |grund| Pause { seit: UHR_AB + TAG, bis: UHR_AB + TAG + 42_000, davor: Vec::new(), sekunden: Some(42_000), genau: Some(SpotifyDavor { grund, ..genau.clone() }), nur: None, abgewiesen: 0, gemeldet: false };
+        let alt = |grund| {
+            let mut v = serde_json::to_value(Buch { pausen: vec![pause(grund)], ..Buch::default() }).unwrap();
+            v.as_object_mut().unwrap().remove("halb_bis");
+            let mut b: Buch = serde_json::from_value(v).unwrap();
+            b.uebernehmen(UHR_AB + TAG + 42_000);
+            b.halb_bis
+        };
+        assert_eq!(alt(SpotifyGrund::Kontingent), UHR_AB + TAG + HALB);
+        assert_eq!(alt(SpotifyGrund::Keiner), 0);
     }
 
     #[test]

@@ -1086,7 +1086,8 @@ impl Suche {
         let page = match self.page(&key, Bereich::KuenstlerAlben) {
             Some(p) => p,
             None => {
-                let v = self.catalog(&format!("/artists/{id}/albums?include_groups={}&market=DE&limit={PAGE}&offset={offset}", crate::spotify_sync::ALLES)).await?;
+                let pfad = format!("/artists/{id}/albums?include_groups={}&market=DE&limit={PAGE}&offset={offset}", crate::spotify_sync::ALLES);
+                let v = if offset == 0 { crate::spotify_anfragen::erste(self.catalog(&pfad)).await? } else { self.catalog(&pfad).await? };
                 let items = v["items"].as_array().into_iter().flatten().filter_map(|x| ding(x, Art::Album)).collect();
                 let p = Page { at: now_secs(), items, more: v["next"].is_string(), explicit: false, total: 0 };
                 self.keep_page(key, p.clone());

@@ -249,7 +249,7 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
     frei()?;
     if simulated() {
         // (am PC zählt nur, wofür ein Budget gilt)
-        if crate::spotify_anfragen::mit_budget() && crate::spotify_anfragen::nehmen(was, &url).is_none() {
+        if (crate::spotify_anfragen::mit_budget() || cfg!(test) && was == SpotifyWas::KuenstlerAlben) && crate::spotify_anfragen::nehmen(was, &url).is_none() {
             return Err(ApiError::Spaeter);
         }
         #[cfg(test)]

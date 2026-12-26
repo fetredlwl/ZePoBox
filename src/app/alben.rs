@@ -200,11 +200,19 @@ mod tests {
 
     /// Meldungen abarbeiten, bis eine Weile nichts mehr kommt
     async fn settle(p: &mut Play) {
+        // (alle Tests teilen sich eine Schlange für Künstlerlisten: erst zu Ende, wenn die eigene Frage dran war)
+        let mut still = 0;
         loop {
             tokio::select! {
                 Some(m) = p.inbox.internal.recv() => p.app.on_internal(m),
                 Some(e) = p.inbox.events.recv() => p.app.on_event(e),
-                () = tokio::time::sleep(Duration::from_millis(800)) => break,
+                () = tokio::time::sleep(Duration::from_millis(800)) => {
+                    still += 1;
+                    if still > 1 {
+                        break;
+                    }
+                    crate::kuenstler::schlange_frei().await;
+                }
             }
         }
     }
@@ -397,6 +405,45 @@ mod tests {
         p.app.on_command(Command::ListNearEnd(209)).await;
         settle(&mut p).await;
         assert_eq!(titles(&p).len(), 220);
+    }
+
+    /// Für heute sind die Anfragen nach Alben verbraucht: Bekanntes öffnet sich wie immer, auch nach dem Einschalten, und
+    /// zu einem neuen Künstler sagt die Box, dass sie die Alben noch holt. Nie „WLAN“ oder „Pause“
+    #[tokio::test]
+    async fn alben_fuer_heute_verbraucht() {
+        use crate::spotify_anfragen::{erste, nehmen};
+        let mut p = with_tile("heute-genug", "{}").await;
+        p.app.on_command(Command::OpenHome(0)).await;
+        settle(&mut p).await;
+        nachlesen(&mut p).await;
+        p.app.go(Screen::Home);
+        p.app.on_command(Command::OpenHome(0)).await;
+        let da = titles(&p);
+        assert!(!da.is_empty());
+        while nehmen(SpotifyWas::KuenstlerAlben, "").is_some() {}
+        // (gleich wieder fällig, und die Box war aus)
+        for f in std::fs::read_dir(p.app.config.cache_dir.join("kuenstler")).unwrap() {
+            let f = f.unwrap().path();
+            let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+            v["gesehen"] = 1.into();
+            std::fs::write(&f, v.to_string()).unwrap();
+        }
+        crate::kuenstler::aus_und_an(&p.app.config.cache_dir);
+        p.app.go(Screen::Home);
+        p.app.artist_albums.clear();
+        p.app.reload().await;
+        p.app.on_command(Command::OpenHome(0)).await;
+        settle(&mut p).await;
+        assert_eq!(titles(&p), da);
+        assert!(p.app.popups.lock().unwrap().is_empty());
+        // ganz neu: Dafür ist noch etwas übrig, und danach der Satz
+        while erste(async { nehmen(SpotifyWas::KuenstlerAlben, "").is_some() }).await {}
+        std::fs::write(p.app.config.media_file(), format!(r#"{{"items":[{}]}}"#, TILE.replace("Artist1", "ArtistNeu"))).unwrap();
+        p.app.go(Screen::Home);
+        p.app.reload().await;
+        p.app.on_command(Command::OpenHome(0)).await;
+        settle(&mut p).await;
+        assert_eq!((p.app.screen, p.app.popups.lock().unwrap().pop().as_deref()), (Screen::Home, Some(NOCH_NICHT_ALLE)));
     }
 
     /// Spotify macht Pause, und von dem Künstler ist noch nichts da: Das liegt nicht am WLAN
