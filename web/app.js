@@ -3151,17 +3151,39 @@ async function zepoboxUpdateCard(main) {
     }
 }
 
+// Was die Datei für eine MuPiBox nicht mitnehmen kann (src/mupibox.rs, `zeile`): dort gibt es keine einzelnen Lieder,
+// Folgen und Hörbücher von Spotify, und Sendungen, Künstler und Suchen liegen nie in einem Ordner
+const MUPI_OHNE = 'Eine MuPiBox kennt keine einzelnen Lieder, Folgen und Hörbücher von Spotify: Die fehlen in der Datei. Podcasts, Künstler und Suchen liegen dort nicht in einem Ordner.'
+function mupiOhne(items) {
+  const liste = (l, name) => `${l.slice(0, 5).map(name).join(', ')}${l.length > 5 ? ` und ${l.length - 5} weitere` : ''}`
+  const fehlt = items.filter((i) => ['track', 'episode', 'audiobook'].includes(i.source.uri?.split(':')[1]))
+  const lose = items.filter((i) => (hasEpisodes(i) || artistIdOf(i) || searchOf(i)) && inFolder(i))
+  return [
+    fehlt.length ? `<b>Nicht in der Datei</b>, weil die MuPiBox so etwas nicht kennt: ${liste(fehlt, (i) => `„${esc(i.title)}“ (${artOf(i)})`)}.` : '',
+    lose.length ? `<b>Dort nicht mehr im Ordner</b>, sondern einzeln: ${liste(lose, (i) => `„${esc(i.title)}“ (Ordner „${esc(i.artist)}“)`)}.` : '',
+  ].filter(Boolean).join('<br>')
+}
+
 async function pageBackup(main) {
   main.innerHTML = `${card('Sichern', `<p class="help">Eine Datei mit allen Einträgen, den Einstellungen und wo jedes Hörspiel weiterläuft. Ohne Passwort und ohne Spotify-Schlüssel.</p>
       <div class="btns"><a class="btn primary" href="/api/backup" download>${icon('download', 18)}Backup herunterladen</a></div>`)}
     ${card('Zurückholen', `<p class="help">Ersetzt Einträge und Einstellungen der Box durch die aus dem Backup: von einer ZePoBox (.json) oder von einer MuPiBox (.zip, dort reicht das Backup der Einstellungen). Name und Passwort dieser Box bleiben.</p>
       <div class="field"><input class="input" type="file" id="file" accept="application/json,.json,application/zip,.zip"></div>
       <div class="btns"><button class="btn danger" id="restore">Backup einspielen und Einträge ersetzen</button></div><div id="restore-out"></div>`)}
-    ${card('', `<details class="fold"><summary>Backup für eine MuPiBox</summary><p class="help">Dasselbe als Datei, die eine MuPiBox versteht (dort: Einstellungen › Backup). War diese Box früher eine MuPiBox, steht auch wieder darin, was es hier nicht gibt, z. B. NAS und TIDAL.</p>
+    ${card('', `<details class="fold" id="mb-fold"><summary>Backup für eine MuPiBox</summary><p class="help">Dasselbe als Datei, die eine MuPiBox versteht (dort: Einstellungen › Backup). War diese Box früher eine MuPiBox, steht auch wieder darin, was es hier nicht gibt, z. B. NAS und TIDAL.</p>
       <p class="help">In dieser Datei stehen wie auf der MuPiBox auch Zugangsdaten (Spotify). Bitte sicher aufheben. Danach an der MuPiBox kurz Passwort und Ton-Ausgabe ansehen.</p>
+      <div id="mb-ohne">${note(MUPI_OHNE)}</div>
       <div class="btns" id="mb-btns"><a class="btn" href="/api/backup/mupibox" download>${icon('download', 18)}Backup für die MuPiBox</a></div></details>`)}
     ${card('Zurücksetzen', `<p class="help">Spotify, WLAN, Name, Passwort und Spielzeit bleiben, wie sie sind. Am besten vorher ein Backup herunterladen.</p>
       <div class="btns"><button class="btn danger" data-reset="settings">Einstellungen zurücksetzen</button><button class="btn danger" data-reset="library">Bibliothek leeren</button></div>`)}`
+  // (beim Aufklappen neu fragen: Die Einträge können sich inzwischen geändert haben)
+  $('#mb-fold', main).addEventListener('toggle', async (e) => {
+    if (!e.target.open) return
+    const r = await api('/api/media')
+    const box = $('#mb-ohne', main)
+    const ohne = r.ok ? mupiOhne(r.body.items || []) : MUPI_OHNE
+    box.innerHTML = ohne ? note(ohne) : ''
+  })
   // („Anmeldung verlangen“ ist aus: ohne Anmeldung gibt es die Zugangsdaten nicht)
   api('/api/sessions').then((r) => {
     const btns = $('#mb-btns')

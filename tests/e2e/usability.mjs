@@ -1135,6 +1135,23 @@ try {
     page.off('pageerror', merken)
     return [js.length === 0, js.slice(0, 5).join(' / ')]
   })
+  await fall('R-08 Backup für eine MuPiBox: sagt vor dem Laden, was nicht mitgeht', async () => {
+    const lesen = async () => {
+      await geh('start', 300)
+      await geh('backup', 900)
+      await page.click('#mb-fold summary')
+      await warte(900)
+      return (await page.locator('#mb-ohne').innerText()).replace(/\s+/g, ' ')
+    }
+    const da = (await medien()).items
+    const podcast = { id: 'rgPod', title: 'Lose Sendung', category: 'other', cover: '', artist: 'Meine Sendungen', source: { kind: 'podcast', feed: 'https://pod.example/feed' } }
+    await setzen([...da, eintrag('rgLied', 'Ein <b>Lied</b>', 'track'), podcast])
+    const mit = await lesen()
+    await setzen([eintrag('rgNur', 'Nur ein Album', 'album')])
+    const ohne = await lesen()
+    await setzen(da)
+    return [mit.includes('„Ein <b>Lied</b>“ (Titel)') && mit.includes('„Lose Sendung“ (Ordner „Meine Sendungen“)') && ohne === '', JSON.stringify({ mit, ohne })]
+  })
   await page.unroute('**/api/media/resolve')
   await geh('start', 300)
   if ((await setzen(vorherMedien)) !== 200) fehler.push('Rundgang: Beispiele nicht zurückgestellt')
