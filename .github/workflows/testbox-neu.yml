@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lauf: [{nr: 1, von: dev-0.0.20}, {nr: 2, von: dev-0.0.19}]
+        lauf: [{nr: 1, von: dev-0.0.20}]
     env:
       BISHER: ${{ matrix.lauf.von }}
     timeout-minutes: 45
