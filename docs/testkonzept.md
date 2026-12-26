@@ -120,6 +120,7 @@ in `tests/testbox/version-der-boxen.txt` und wird nach jedem Update der Boxen na
 - **Erstes Update nach der Installation:** startet die Box nicht neu und lässt die Boot-Einstellungen in Ruhe. Sonst prüfte niemand die
   neue Version, und eine kaputte bliebe drauf.
 - **Zurück zur vorigen Version,** im Browser auf der Update-Seite angetippt: Alle Daten sind gleich, danach geht es wieder vor.
+  Auch was sich die neue Version von Spotify merkt (Pausen, Anfragen, Vorrat der Suche, angefangene Playlist; erfunden), stört die alte nicht.
 - **Programme des Systems:** Ein Update lässt sie, wie sie sind, und gelingt ohne Paketquellen. Fehlt etwas Nötiges, bleibt die vorige.
 - **Rückkehr von einem kaputten Update** (`testbox.sh rueckkehr`): auch wenn systemd gerade neu startet oder das kaputte Programm
   sich nicht beenden lässt, läuft die vorige Version, und die Diagnose meldet keinen Absturz, den es nicht gab

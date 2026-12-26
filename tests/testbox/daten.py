@@ -1,7 +1,8 @@
 """Erfundene Daten einer Familie für die digitale Testbox.
 
 daten.py anlegen ORDNER RADIO_PORT ANMELDUNG    in den Datenordner der Box schreiben
-daten.py anfragen DATEI                             Anfragen an Spotify mit einer vergangenen Pause
+daten.py spotify ORDNER ZWISCHENSPEICHER            was sich die neue Version von Spotify merkt, erfunden
+daten.py spotify-da alt|neu ORDNER SUCHE SPOTIFY    Hat die laufende Version es gelesen? (Antworten von /api/suche und /api/spotify)
 daten.py vergleichen VORHER NACHHER [geaendert]   Ist alles noch da? (Neues darf dazukommen, nichts darf fehlen oder anders sein)
                                       geaendert: mit dem, was die Eltern und das Kind in der neuen Version getan haben
 """
@@ -44,6 +45,76 @@ def geaendert(alles):
     return alles
 
 
+# Was die Box sich von Spotify merkt, wie die neue Version es schreibt. Ohne Schlüssel fragt die Testbox dort nie an, deshalb erfunden
+KUENSTLER, ALBUM, LISTE = "0000000000000000000001", "0000000000000000000002", "0000000000000000000003"
+
+
+def spotify_schreiben(ordner, zwischen):
+    jetzt = int(time.time())
+    alles, suche = jetzt + 6 * 3600, jetzt + 24 * 3600
+    davor = [{"was": "kuenstler_alben", "von": "wunsch", "n": 40}]
+    genau = {"grund": "kontingent", "was": "kuenstler_alben", "von": "wunsch", "seite": 40, "in_30_s": 38, "in_5_min": 40, "in_60_min": 40, "in_24_h": 40, "kuenstler_60_min": 1}
+    pause = {"davor": davor, "sekunden": 3600, "genau": genau, "nur": None, "abgewiesen": 3, "gemeldet": True}
+    alben = [{"id": ALBUM, "name": "Erfundenes Album", "cover": "", "release": "2026-12-01", "tracks": 12}, {"id": KUENSTLER, "name": "Erfundene Single", "cover": "", "release": "2026-11-01", "single": True, "tracks": 1}]
+    kuenstler = {"id": "p_1", "art": "artist", "key": KUENSTLER, "name": "Die Erfundenen", "artist": "", "cover": "", "added": jetzt, "albums": alben, "albums_at": jetzt, "singles": True, "mehr": True, "own": False}
+    dateien = {
+        # (alles ruht noch sechs Stunden, die Suche noch einen Tag)
+        os.path.join(ordner, "spotify-sperre.json"): {"until": alles, "bereiche": {"suche": suche, "kuenstler_alben": 0, "playlists": 0, "rest": 0}},
+        os.path.join(ordner, "spotify-anfragen.json"): {
+            "stunden": [{"ab": jetzt - jetzt % 3600, "zahl": davor}],
+            "pausen": [
+                {"seit": jetzt - 7200, "bis": jetzt - 3600, **pause, "nur": "kuenstler_alben"},
+                {"seit": jetzt - 60, "bis": alles, **pause},
+                {"seit": jetzt - 30, "bis": suche, **pause, "nur": "suche"},
+            ],
+            "einzeln": [[jetzt - 100 - i, "kuenstler_alben", "wunsch", 200, 40 - i, 1] for i in range(39, -1, -1)],
+            "starts": [{"um": jetzt - 600, "kuenstler": 5, "offen": 2, "listen": 1}],
+            "halb_bis": jetzt + 7 * 86400,
+            "geblaettert": [jetzt - i for i in range(20)],
+        },
+        os.path.join(ordner, "suche-vorrat.json"): [kuenstler, {**kuenstler, "id": "p_2", "key": LISTE, "name": "Die Ungelesenen", "albums_at": 0, "singles": False, "mehr": False, "albums": None}],
+        # (eine lange Playlist, von der noch Seiten fehlen)
+        os.path.join(zwischen, "titel", f"teil-{LISTE}.json"): {"stand": "erfunden", "eintraege": [{"is_local": False, "item": {"name": f"Lied {n}", "is_playable": True}} for n in range(1, 101)]},
+        # (und ein Künstler mit vielen Alben: zwei neu gelesen, eins noch aus dem Anlauf davor)
+        os.path.join(zwischen, "kuenstler", f"{KUENSTLER}.teil.json"): {"alben": alben, "vorher": [{**alben[0], "id": LISTE, "name": "Älteres Album"}], "offset": 2, "gesamt": 90, "name": "Die Erfundenen", "begonnen": jetzt - 3600},
+    }
+    # (None schreibt die Box nicht mit)
+    del dateien[os.path.join(ordner, "suche-vorrat.json")][1]["albums"]
+    for name, inhalt in dateien.items():
+        os.makedirs(os.path.dirname(name), exist_ok=True)
+        with open(name, "w", encoding="utf-8") as f:
+            json.dump(inhalt, f)
+
+
+def spotify_da(version, ordner, suche, spotify):
+    """Hat die laufende Version alles davon gelesen? Es zählt, was sie selbst antwortet"""
+    fehler = []
+    suche, spotify = json.loads(suche), json.loads(spotify)
+    vorrat = [(p["name"], p["albums"]) for p in suche["pool"]]
+    if vorrat != [("Die Erfundenen", 2), ("Die Ungelesenen", None)]:
+        fehler.append(f"Vorrat der Suche: {vorrat}")
+    pausen = {p["was"]: p["bis"] for p in spotify["pausen"]} if "pausen" in spotify else None
+    if version == "neu" and pausen is None:
+        fehler.append("Die neue Version kennt keine Pausen je Bereich")
+    sperre = lesen(ordner, "spotify-sperre.json")
+    # (ältere kennen nur das Ende der ganzen Pause)
+    ende = sperre["until"] if pausen is None else sperre["bereiche"]["suche"]
+    if spotify["blocked_until"] != ende or ende < time.time() + 3600:
+        fehler.append(f"Pause bis {spotify['blocked_until']} statt {ende}")
+    anfragen = spotify["anfragen"]
+    # (bis dev-0.0.18 stand nur die jüngste Pause da, die neue Datei nennt sie anders)
+    if "pause" not in anfragen:
+        nur = [p.get("nur") for p in anfragen["pausen"]]
+        if nur != (["suche", None, "kuenstler_alben"] if version == "neu" else [None] * 3):
+            fehler.append(f"Pausen: {anfragen['pausen']}")
+    if sum(a["n"] for a in anfragen["tag"]) != 40:
+        fehler.append(f"Anfragen heute: {anfragen['tag']}")
+    fehler += [f"{n}: als unlesbar beiseite gelegt" for n in sorted(os.listdir(ordner)) if n.endswith("-unlesbar.json")]
+    if fehler:
+        sys.exit("\n".join(fehler))
+    print("Vorrat, Pausen und Anfragen gelesen")
+
+
 # (ändert sich mit jeder Benutzung)
 EGAL = {"last_used", "volume", "sessions"}
 
@@ -70,17 +141,10 @@ if sys.argv[1] == "anlegen":
     for name, inhalt in alles.items():
         with open(os.path.join(sys.argv[2], name), "w", encoding="utf-8") as f:
             json.dump(inhalt, f, ensure_ascii=False)
-elif sys.argv[1] == "anfragen":
-    seit = int(time.time()) - 7200
-    davor = [{"was": "kuenstler_alben", "von": "wunsch", "n": 40}]
-    genau = {"grund": "kontingent", "was": "kuenstler_alben", "von": "wunsch", "seite": 40, "in_30_s": 38, "in_5_min": 40, "in_60_min": 40, "in_24_h": 40, "kuenstler_60_min": 1}
-    with open(sys.argv[2], "w", encoding="utf-8") as f:
-        json.dump({
-            "stunden": [],
-            "pausen": [{"seit": seit, "bis": seit + 3600, "davor": davor, "sekunden": 3600, "genau": genau, "abgewiesen": 3, "gemeldet": False}],
-            "einzeln": [[seit - i, "kuenstler_alben", "wunsch", 200, 40 - i, 1] for i in range(39, -1, -1)],
-            "starts": [{"um": seit - 60, "kuenstler": 5, "offen": 2}],
-        }, f)
+elif sys.argv[1] == "spotify":
+    spotify_schreiben(sys.argv[2], sys.argv[3])
+elif sys.argv[1] == "spotify-da":
+    spotify_da(*sys.argv[2:6])
 else:
     # (auch gegen das Erfundene selbst: Sonst fiele nicht auf, wenn es schon vorher weg war)
     namen, alles = daten(9100), []

@@ -352,6 +352,15 @@ neues_eintragen() {
 	drin systemctl restart zepobox.service
 	gesund || schlecht "Nach den Änderungen nicht gesund"
 }
+# Liest die laufende Version, was sich die neue von Spotify gemerkt hat?
+spotify_da() { # alt|neu wann
+	local da
+	sitzung
+	da=$(python3 "${HIER}/daten.py" spotify-da "$1" "${WURZEL}/var/lib/zepobox" "$(hol "${SEITE}/api/suche")" "$(hol "${SEITE}/api/spotify")" 2>&1) || schlecht "$2, Daten von Spotify: ${da}"
+	echo "$2: ${da}" | tee -a "${ARBEIT}/gemessen.txt"
+}
+# Angefangene Listen im Zwischenspeicher: eine lange Playlist und ein großer Künstler (ohne Schlüssel liest die Box sie hier nicht weiter)
+angefangen() { sha256sum "${WURZEL}"/var/cache/zepobox/{titel/teil-*,kuenstler/*.teil}.json || { schlecht "Die angefangenen Listen fehlen" >&2; }; }
 merken() { rm -rf "${ARBEIT}/vorher" && cp -r "${WURZEL}/var/lib/zepobox" "${ARBEIT}/vorher"; }
 
 # Programme des Systems
@@ -466,12 +475,13 @@ case "${1:-}" in
 		echo '127.0.0.2 api.github.com' >> "${WURZEL}/etc/hosts"
 		cp "${ARBEIT}/github.pem" "${WURZEL}/usr/local/share/ca-certificates/testbox.crt"
 		drin update-ca-certificates > /dev/null
-		# (ohne Spotify-Schlüssel fragt die Testbox dort nie an: eine erfundene Datei, wie die neue Version sie schreibt)
 		drin systemctl stop zepobox.service
-		python3 "${HIER}/daten.py" anfragen "${WURZEL}/var/lib/zepobox/spotify-anfragen.json"
-		drin chown zepobox:zepobox /var/lib/zepobox/spotify-anfragen.json
+		python3 "${HIER}/daten.py" spotify "${WURZEL}/var/lib/zepobox" "${WURZEL}/var/cache/zepobox"
+		drin chown -R zepobox:zepobox /var/lib/zepobox /var/cache/zepobox
 		drin systemctl start zepobox.service
 		gesund || schlecht "Vor dem Rückweg nicht gesund"
+		spotify_da neu "In der neuen Version"
+		teile=$(angefangen)
 		rm -f "${WURZEL}/opt/zepobox/update-ergebnis"
 		(cd "${HIER}/../e2e" && BASE="${SEITE}" ANMELDUNG=$(cat "${ARBEIT}/anmeldung") ZURUECK="$4" node ../testbox/rueckweg.mjs) || schlecht "Eltern kommen über die Update-Seite nicht zurück"
 		abwarten "$3" "$4"
@@ -479,6 +489,7 @@ case "${1:-}" in
 		[ "$(wort VERSION)" = "${alt}" ] || schlecht "Nach dem Rückweg läuft $(wort VERSION) statt ${alt}"
 		gesund || schlecht "Nach dem Rückweg nicht gesund"
 		behalten "Nach dem Rückweg zu $4" geaendert
+		spotify_da alt "Nach dem Rückweg zu $4"
 		radio
 		# Der Hörstand steht nicht nur in der Datei, die alte Version macht auch dort weiter
 		bis=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["resume"]["testpodcast"]["position_ms"])' "${ARBEIT}/vorher/state.json")
@@ -497,6 +508,8 @@ case "${1:-}" in
 		[ "$(wort update-ergebnis)" = ok ] || schlecht "Das Update nach dem Rückweg ist nicht gelungen: $(wort update-ergebnis)"
 		gesund || schlecht "Nach dem zweiten Update nicht gesund"
 		behalten "Nach Rückweg und neuem Update" geaendert
+		spotify_da neu "Nach Rückweg und neuem Update"
+		[ "${teile}" = "$(angefangen)" ] || schlecht "Die angefangenen Listen sind nicht mehr da oder verändert"
 		hinweis "Rückweg" < "${ARBEIT}/gemessen.txt"
 		;;
 	dauer)
