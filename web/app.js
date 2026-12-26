@@ -1963,7 +1963,7 @@ async function pageSpotify(main) {
   const draw = async (keepInput = false) => {
     if (currentId() !== 'spotify') return
     const r = await api('/api/spotify')
-    if (!r.ok) return
+    if (!r.ok || !main.isConnected) return
     const sp = r.body
     if (keepInput && document.activeElement?.id === 'key') return
     if (sp.state === 'ready') {
@@ -2595,8 +2595,8 @@ async function pageDisplay(main) {
   const drawStart = () => {
     const shown = CATS.filter(([id]) => !d.hidden.includes(id))
     const now = shown.some(([id]) => id === d.start_category) ? d.start_category : shown[0][0]
-    $('#start-cat-box').innerHTML = shown.length < 2 ? '' : `<div class="field"><label for="start-cat">Startet mit</label><select class="input" id="start-cat">${shown.map(([id, name]) => `<option value="${id}" ${id === now ? 'selected' : ''}>${name}</option>`).join('')}</select><small class="help">Diese Rubrik ist offen, wenn das Display startet.</small></div>`
-    const el = $('#start-cat')
+    $('#start-cat-box', main).innerHTML = shown.length < 2 ? '' : `<div class="field"><label for="start-cat">Startet mit</label><select class="input" id="start-cat">${shown.map(([id, name]) => `<option value="${id}" ${id === now ? 'selected' : ''}>${name}</option>`).join('')}</select><small class="help">Diese Rubrik ist offen, wenn das Display startet.</small></div>`
+    const el = $('#start-cat', main)
     if (el) el.onchange = () => save({ start_category: el.value })
   }
   drawStart()
@@ -2697,7 +2697,8 @@ function drawBt(main, bt, found, scanning = false) {
     const saved = await saveSettings({ bt_auto: e.target.checked })
     if (saved) btAuto = saved.bt_auto
   })
-  $('#bt-on').onchange = async (e) => {
+  // (überall nur im eigenen Feld suchen: Die Antwort der Box kann kommen, wenn längst eine andere Seite offen ist)
+  $('#bt-on', main).onchange = async (e) => {
     const r = await api('/api/bt', { method: 'POST', body: { action: e.target.checked ? 'on' : 'off' } })
     if (r.ok) drawBt(main, r.body, [])
     else toast(errText(r), 'info')
