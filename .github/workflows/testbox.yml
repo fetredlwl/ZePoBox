@@ -29,8 +29,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Vier Teile nebeneinander, jeder auf seiner eigenen Testbox. „wechsel“ braucht das frisch gebaute Paket
-        teil: ${{ fromJSON(inputs.paket && '["kern","betrieb","schutz","wechsel"]' || '["kern","betrieb","schutz"]') }}
+        # Teile nebeneinander, jeder auf seiner eigenen Testbox. „wechsel“ und „abspieler“ brauchen das frisch gebaute Paket
+        teil: ${{ fromJSON(inputs.paket && '["kern","betrieb","schutz","wechsel","abspieler"]' || '["kern","betrieb","schutz"]') }}
         lauf: ${{ fromJSON(inputs.laeufe || '[{"nr":1,"von":"dev-0.0.16"}, {"nr":2,"von":"dev-0.0.16"}, {"nr":3,"von":"dev-0.0.17"}, {"nr":4,"von":"dev-0.0.17"}, {"nr":5,"von":""}]') }}
     env:
       VON: ${{ matrix.lauf.von }}
@@ -56,11 +56,12 @@ jobs:
       - name: Testbox einrichten
         run: sudo bash tests/testbox/testbox.sh einrichten
       - name: Installieren, starten, Radio spielen
-        run: sudo bash tests/testbox/testbox.sh pruefen bisher.tar.gz
+        run: sudo bash tests/testbox/testbox.sh pruefen ${{ matrix.teil == 'abspieler' && 'zepobox-aarch64.tar.gz' || 'bisher.tar.gz' }}
       - name: Kaputtes erstes Update, ohne Neustart der Box
         if: matrix.teil == 'wechsel'
         run: sudo bash tests/testbox/testbox.sh erstes zepobox-aarch64.tar.gz "${BISHER}"
       - name: Update mit erfundenen Daten, danach ein kaputtes
+        if: matrix.teil != 'abspieler'
         run: sudo bash tests/testbox/testbox.sh update zepobox-aarch64.tar.gz
 
       - name: Absturz mitten im Spielen
@@ -91,6 +92,10 @@ jobs:
       - name: Lautstärke-Grenze, Tageslimit, Ruhezeit
         if: matrix.teil == 'schutz'
         run: sudo bash tests/testbox/testbox.sh schutz zepobox-aarch64.tar.gz
+
+      - name: mpv startet erst zum Abspielen und endet nach zehn Minuten Ruhe
+        if: matrix.teil == 'abspieler'
+        run: sudo bash tests/testbox/testbox.sh abspieler
 
       - name: Browser
         if: matrix.teil == 'wechsel'

@@ -9,6 +9,7 @@
 #   sudo bash tests/testbox/testbox.sh dauer
 #   sudo bash tests/testbox/testbox.sh sender
 #   sudo bash tests/testbox/testbox.sh kaltstart
+#   sudo bash tests/testbox/testbox.sh abspieler                 (mpv startet erst zum Abspielen und endet nach zehn Minuten Ruhe)
 #   sudo bash tests/testbox/testbox.sh absturz
 #   sudo bash tests/testbox/testbox.sh schutz PAKET.tar.gz       (Lautstärke-Grenze, Tageslimit, Ruhezeit)
 #   sudo bash tests/testbox/testbox.sh pakete PAKET.tar.gz       (ein Update erneuert keine Programme des Systems)
@@ -420,10 +421,30 @@ speicher_tabelle() { # Name der bisherigen, acht Zahlen in kB: bisherige, neue
 			a = z[i]; n = z[i + 4]
 			# (das Programm selbst läuft immer)
 			if (i % 2 && (a !~ /^[1-9]/ || n !~ /^[1-9]/)) exit 1
-			if (a == "-" || n == "-") { printf "%s | %s | %s |\n", was[i], a == "-" ? "läuft nicht" : sprintf("%.1f", a / 1024), n == "-" ? "läuft nicht" : sprintf("%.1f", n / 1024); continue }
-			printf "%s | %.1f | %.1f | %+.1f%s\n", was[i], a / 1024, n / 1024, (n - a) / 1024, n - a >= grenze ? " MEHR" : ""
+			# (aus „-“ wird beim Rechnen 0)
+			printf "%s | %s | %s | %+.1f%s\n", was[i], a == "-" ? "läuft nicht" : sprintf("%.1f", a / 1024), n == "-" ? "läuft nicht" : sprintf("%.1f", n / 1024), (n - a) / 1024, n - a >= grenze ? " MEHR" : ""
 		}
 	}'
+}
+
+# Läuft mpv? („weg“ nur, wenn die Testbox wirklich geantwortet hat)
+mpv_ist() { [ "$(drin /bin/sh -c 'if pgrep -x mpv > /dev/null; then echo da; else echo weg; fi')" = "$1" ]; }
+# Eingeschaltet, noch nichts gespielt
+frisch() {
+	neu_starten
+	warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Nach dem Einschalten antwortet die Eltern-App nicht"
+	sitzung
+	mpv_ist weg || schlecht "mpv läuft schon, obwohl noch nichts gespielt hat"
+}
+# Vom Antippen, bis die Box „spielt“ zeigt, und dann muss auch Ton da sein
+als_erstes() { # spielen|folge_spielen wann
+	local ab bis
+	ab=$(date +%s%N)
+	"$1"
+	bis=$(date +%s%N)
+	sleep 3
+	erwarte ton "$2, spielt nach $(((bis - ab) / 1000000)) ms"
+	mpv_ist da || schlecht "$2: Es spielt, aber mpv ist nicht zu finden"
 }
 
 # Programme des Systems
@@ -662,6 +683,7 @@ case "${1:-}" in
 		hol -d '{"action":"play","id":"testradio"}' "${SEITE}/api/control" > /dev/null || schlecht "Radio startet nicht"
 		frueh=ja
 		! steht_in protokoll_seit_start 'mpv bereit' || frueh=nein
+		# (seit mpv erst zum Abspielen startet, ist das jedes Mal so. Ältere Versionen starten es gleich)
 		warten_auf 90 zustand playing || schlecht "Zu früh angetippt: Das Radio spielt nie"
 		sleep 3
 		rm "${WURZEL}/etc/systemd/system/zepobox.service.d/langsam.conf"
@@ -674,6 +696,44 @@ case "${1:-}" in
 		diagnose "nach dem langsamen Start"
 		grep 'langsame[mn] Start' "${ARBEIT}/gemessen.txt" | hinweis "Langsamer Start"
 		;;
+	abspieler)
+		sage "Nach dem Einschalten läuft kein mpv, der erste Podcast startet es"
+		frisch
+		als_erstes folge_spielen "Podcast als Erstes nach dem Einschalten"
+		sleep 20
+		hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
+		sleep 3
+		sage "Weiterhören nach dem nächsten Einschalten"
+		frisch
+		bis=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["resume"]["testpodcast"]["position_ms"])' "${WURZEL}/var/lib/zepobox/state.json")
+		[ "${bis}" -ge 15000 ] || schlecht "Die Stelle der Folge ist nicht gemerkt (${bis} ms)"
+		als_erstes folge_spielen "Weiterhören als Erstes nach dem Einschalten"
+		ab=$(stelle)
+		[ "${ab}" -ge $((bis - 6000)) ] && [ "${ab}" -le $((bis + 60000)) ] || schlecht "Weiterhören beginnt bei ${ab} ms statt bei ${bis} ms"
+		echo "Weiterhören: gemerkt ${bis} ms, jetzt ${ab} ms" | tee -a "${ARBEIT}/gemessen.txt"
+		sage "Radio als Erstes nach dem Einschalten"
+		frisch
+		als_erstes spielen "Radio als Erstes nach dem Einschalten"
+		hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
+		sage "Zehn Minuten Ruhe: mpv endet, vorher nicht"
+		sleep 540
+		mpv_ist da || schlecht "mpv endet schon vor zehn Minuten Ruhe"
+		warten_auf 150 mpv_ist weg || schlecht "mpv läuft nach zehn Minuten Ruhe weiter"
+		steht_in protokoll_seit_start 'mpv beendet, bis wieder etwas zu spielen ist' || schlecht "mpv ist weg, aber nicht mit Absicht beendet"
+		erwarte still "Zehn Minuten Ruhe, mpv beendet"
+		als_erstes spielen "Radio nach zehn Minuten Ruhe"
+		als_erstes folge_spielen "Gleich danach der Podcast"
+		hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
+		sleep 2
+		erwarte still "Stopp danach"
+		drin systemctl restart zepobox.service
+		gesund || schlecht "Danach nicht gesund"
+		# (ein mpv, das mit Absicht endet, ist kein Absturz)
+		diagnose "mpv nach Bedarf"
+		unbekanntes > "${ARBEIT}/unbekannt.txt" || true
+		[ ! -s "${ARBEIT}/unbekannt.txt" ] || { hinweis "Unbekannte Meldungen" < "${ARBEIT}/unbekannt.txt"; schlecht "Unbekannte Meldungen im Protokoll der Box"; }
+		hinweis "mpv nach Bedarf" < "${ARBEIT}/gemessen.txt"
+		;;
 	speicher) # Paket der bisherigen Version, neues Paket, Name der bisherigen
 		# Nur ein Vergleich: Weder mehr Speicher noch eine Messung, die nicht klappt, halten ein Update auf
 		schlecht() { echo "::warning::Arbeitsspeicher: $*"; exit 1; }
@@ -683,6 +743,8 @@ case "${1:-}" in
 		mkdir -p "${ARBEIT}/speicher"
 		cp -a "${WURZEL}/var/lib/zepobox" "${ARBEIT}/speicher/lib"
 		cp -a "${WURZEL}/var/cache/zepobox" "${ARBEIT}/speicher/cache"
+		python3 "${HIER}/daten.py" gross "${ARBEIT}/speicher/lib" "${RADIO}"
+		chown -R --reference="${WURZEL}/var/lib/zepobox" "${ARBEIT}/speicher/lib"
 		speicher_von "$2" | tee "${ARBEIT}/speicher/alt.txt"
 		speicher_von "$3" | tee "${ARBEIT}/speicher/neu.txt"
 		# shellcheck disable=SC2046
@@ -690,7 +752,7 @@ case "${1:-}" in
 		! grep -q 'MEHR$' "${ARBEIT}/speicher/tabelle.txt" || echo "::warning::Arbeitsspeicher: Die neue Version braucht deutlich mehr als $4: $(grep 'MEHR$' "${ARBEIT}/speicher/tabelle.txt" | tr '\n' ';')"
 		{
 			cat "${ARBEIT}/speicher/tabelle.txt"
-			echo "Nur zum Vergleichen: Spotify-Player, Grafik am Display und das Betriebssystem der Box fehlen hier, die Bibliothek ist winzig. Was eine Box insgesamt braucht, zeigt das nicht."
+			echo "Nur zum Vergleichen: Spotify-Player, Grafik am Display und das Betriebssystem der Box fehlen hier, die Bibliothek ist erfunden (153 Einträge mit Bildern). Was eine Box insgesamt braucht, zeigt das nicht."
 		} | hinweis "Arbeitsspeicher"
 		;;
 	rueckkehr) # Ordner mit update.sh
@@ -908,5 +970,5 @@ case "${1:-}" in
 		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
 		drin systemctl --failed --no-pager || true
 		;;
-	*) sed -n '2,18p' "$0"; exit 2 ;;
+	*) sed -n '2,19p' "$0"; exit 2 ;;
 esac

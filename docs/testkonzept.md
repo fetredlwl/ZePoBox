@@ -116,6 +116,8 @@ in `tests/testbox/version-der-boxen.txt` und wird nach jedem Update der Boxen na
 - **Drei Minuten Betrieb:** kein Neustart, keine unbekannte Warnung im Protokoll.
 - **Radio reißt ab, Sender tot, Folge eines Podcasts:** verbindet neu, meldet den Fehler, die Folge behält ihre Stelle.
 - **Langsamer Start** (gebremster Prozessor): Radio, angetippt bevor mpv bereit ist, spielt trotzdem.
+- **mpv nach Bedarf** (`testbox.sh abspieler`): Nach dem Einschalten läuft keins. Podcast, Weiterhören und Radio, jeweils als Erstes
+  angetippt, haben Ton. Nach zehn Minuten Ruhe endet es, vorher nicht, die Diagnose meldet keinen Absturz, und danach spielt es wieder.
 - **Update über die Eltern-App,** danach Neustart: Alle Daten sind gleich. Kaputtes Update: Die vorige Version kommt zurück.
 - **Erstes Update nach der Installation:** startet die Box nicht neu und lässt die Boot-Einstellungen in Ruhe. Sonst prüfte niemand die
   neue Version, und eine kaputte bliebe drauf.
@@ -133,7 +135,7 @@ in `tests/testbox/version-der-boxen.txt` und wird nach jedem Update der Boxen na
   oder ist die Lautstärke am Ausgang nicht zu lesen, ist sie rot. Einen Stillstand im Treiber des Displays kann sie nicht zeigen.
 - **Arbeitsspeicher** (`testbox.sh speicher`): Pss von ZePoBox und mpv in Ruhe und nach einem festen Ablauf, bisherige und neue
   Version im selben Lauf, mit denselben Daten. Ab 5 MB mehr (vorläufig) eine Warnung, nie rot. Taugt nur zum Vergleichen: Spotify-Player,
-  Grafik am Display und das Betriebssystem der Box fehlen, die Bibliothek ist winzig.
+  Grafik am Display und das Betriebssystem der Box fehlen, die Bibliothek ist erfunden (153 Einträge mit Bildern).
 - **Gegenproben:** Ein kaputtes Paket und ein Dienst ohne `Restart=` müssen auffallen.
 
 Ungeprüft bleiben dort Soloist (kein Spotify-Schlüssel, auch nicht als Geheimnis), Display, WLAN und Bluetooth.
