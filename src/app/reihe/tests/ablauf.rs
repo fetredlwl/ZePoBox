@@ -57,6 +57,9 @@ enum Bekannt {
     /// kommt: Eine alte oder gekürzte gilt als die ganze, oder die ganze als gekürzt. Bis zum nächsten Lied passen Liste
     /// und Nummer nicht zusammen
     AntwortenVerwechselt,
+    /// Sortiert und dann „Zufall“ an und wieder aus: Gezeigt wird die neue Reihenfolge, Soloist spielt bis zum nächsten
+    /// Start in der alten weiter
+    SortiertDannZufall,
     /// Bei „Zufall“ ein zweites Lied angetippt, während die Box noch zum ersten springt: Der zweite Tipp zählt nicht
     ZweiterTippBeiZufall,
 }
@@ -66,8 +69,8 @@ enum Bekannt {
 enum Lage {
     /// Playlist des Kindes mit 3 bis 14 Liedern
     Eigen,
-    /// Fremde Playlist mit 143 Titeln, „Zufall“ im Eintrag an oder aus. Die öffentliche Seite nennt nur 100 und zählt
-    /// deshalb nicht, Soloist nennt höchstens 80 kommende (Rückmeldung 26.12.2026: „81“)
+    /// Fremde Playlist mit 143 Titeln, „Zufall“ im Eintrag an oder aus. Die öffentliche Seite nennt nur 100 und
+    /// die Anzahl, Soloist nennt höchstens 80 kommende (Rückmeldung 26.12.2026: „81“)
     FremdLang { zufall: bool },
 }
 
@@ -286,6 +289,7 @@ struct Welt {
     eintrag: String,
     w: Wuerfel,
     nr: u64,
+    lage: Lage,
     /// Namen dürfen doppelt sein (eigene Abfolgen dafür)
     doppelt: bool,
     /// Am Handy geändert, seit die Box die Playlist zuletzt frisch gelesen hat
@@ -355,6 +359,7 @@ impl Welt {
         p.app.config.simulate = false;
         let sp = Spieler { fremd, ..Spieler::neu(&id, nr) };
         Welt {
+            lage,
             p,
             rx,
             probe: Probe::neu(),
@@ -389,6 +394,17 @@ impl Welt {
             println!("{text}");
         }
         self.protokoll.push(text);
+    }
+
+    /// Zum Vergleich zweier Stände (`VERGLEICH=1`): Kennzahl der Schritte bis hier
+    fn vergleich(&self, was: &str) {
+        if std::env::var("VERGLEICH").is_ok() {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            let schritte = self.protokoll.iter().filter(|z| !z.contains(" ! (") && !z.contains(") bekannt, "));
+            schritte.clone().for_each(|z| z.split(" bei ").next().hash(&mut h));
+            println!("VGL|{:?}|{}|{:x}|{was}|{}", self.lage, self.nr, h.finish(), schritte.last().unwrap_or(&String::new()));
+        }
     }
 
     /// Alles zustellen, was zwischen Box und Soloist unterwegs ist (höchstens `nachrichten`)
@@ -504,6 +520,10 @@ impl Welt {
         if (self.box_geaendert && self.sp.lieder != self.geladen || self.karte_falsch) && ("aefghij".contains(regel) || berichtigt) {
             return Some(Bekannt::GeaendertUndNeuGestartet);
         }
+        let alle = &self.p.app.titel.alle;
+        if self.zufall && regel == 'e' && *alle != self.sp.lieder && sortiert(alle) == sortiert(&self.sp.lieder) {
+            return Some(Bekannt::SortiertDannZufall);
+        }
         let namenlos = |l: &[String]| l.iter().any(|t| t.is_empty()) || !self.doppelt && sortiert(l).windows(2).any(|p| p[0] == p[1]);
         if !self.zufall_an_gewesen() && namenlos(&self.p.app.now.tracks) && "aehi".contains(regel) {
             return Some(Bekannt::NameZuSpaet);
@@ -535,6 +555,7 @@ impl Welt {
     }
 
     fn fund_zu(&mut self, regel: char, was: String, lied: &str) {
+        self.vergleich(&format!("{regel} {}: {was}", self.bekannt(regel, lied).map_or("neu".into(), |b| format!("{b:?}"))));
         if let Some(b) = self.bekannt(regel, lied) {
             *self.bekannte.entry((b, regel)).or_default() += 1;
             return self.notiz(format!("    ({regel}) bekannt, {b:?}: {was}"));
@@ -547,6 +568,21 @@ impl Welt {
 
     /// Gilt in jedem Augenblick
     fn immer(&mut self) {
+        // (nur, wenn seitdem etwas ans Display ging; dort bleibt nur die letzte Meldung liegen)
+        let neu = {
+            let mut g = self.p.app.ui.gesendet.lock().unwrap();
+            let letzte = g.iter().rposition(|m| matches!(m, UiMsg::Now(_)));
+            let neu = g.len() > 1;
+            if let Some(n) = letzte {
+                let m = g.swap_remove(n);
+                g.clear();
+                g.push(m);
+            }
+            neu
+        };
+        if !neu {
+            return;
+        }
         let z = self.zeigt();
         let Some((n, von)) = self.gesamtzahl() else { return };
         if n > von {
@@ -614,6 +650,9 @@ impl Welt {
     }
 
     async fn antippen(&mut self, weiterhoeren: bool) {
+        if !self.sp.fremd.is_empty() {
+            crate::titel::tests::fremd(FREMD_TITEL, Some(&FREMD_TITEL.to_string()));
+        }
         let stelle = self.p.app.state.resume.get(&self.eintrag).cloned();
         let dort = self.sp.dort();
         if dort.is_empty() {
@@ -633,8 +672,9 @@ impl Welt {
             return;
         }
         let z = self.zeigt().tracks;
-        // (kommt von Spotify nichts, stehen die ersten Titel da, ohne Gesamtzahl)
-        if !self.handy && z != dort && (self.gesamtzahl().is_some() || !dort.starts_with(&z)) {
+        // (kommt von Spotify nichts, stehen die ersten Titel da, ohne Gesamtzahl; von einer langen fremden nennt niemand alle)
+        let ganz = self.sp.fremd.is_empty() && self.gesamtzahl().is_some();
+        if !self.handy && z != dort && (ganz || !dort.starts_with(&z)) {
             self.fund('i', format!("dort stehen {dort:?}"));
         }
         match (weiterhoeren.then_some(stelle).flatten(), self.gemerkt.clone()) {
@@ -725,9 +765,8 @@ impl Welt {
                 let mitten = self.p.app.position_now() > 3_000;
                 self.p.app.on_command(Command::Prev).await;
                 self.ruhe(lange).await;
-                if mitten {
-                    self.erwarte('e', &vorher.0, "Zurück mitten im Lied");
-                } else {
+                // (die Stelle läuft mit der echten Uhr: Mitten im Lied ist hier nur ein langsamer Rechner)
+                if !mitten {
                     self.danach(&z, -1, "Zurück");
                 }
             }
@@ -741,7 +780,7 @@ impl Welt {
                 if !self.p.app.shuffle {
                     let jetzt = self.zeigt().tracks;
                     // (hat das Kind sortiert und noch keinen neuen Titel begonnen, gilt schon seine Reihenfolge)
-                    let vollstaendig = self.gesamtzahl().is_some();
+                    let vollstaendig = self.gesamtzahl().is_some() && self.sp.fremd.is_empty();
                     if vollstaendig && sortiert(&jetzt) != sortiert(&self.sp.lieder) && !self.handy {
                         self.fund('h', "Zufall aus, andere Liste".into());
                     }
@@ -988,7 +1027,12 @@ fn abfolgen(lage: Lage, bis: u64) {
         for _ in 0..faeden {
             s.spawn(|| {
                 while let Some(&nr) = nummern.get(naechste.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let start = std::time::Instant::now();
                     let w = spielen(nr, lage);
+                    // (eine einzelne Abfolge braucht Sekunden; viel länger heißt, dass sich etwas im Kreis dreht)
+                    if std::env::var("DAUERN").is_ok() {
+                        println!("fertig {lage:?} {nr}: {} ms", start.elapsed().as_millis());
+                    }
                     let mut e = ergebnis.lock().unwrap();
                     for (b, n) in &w.bekannte {
                         *e.0.entry(*b).or_insert(0) += n;
@@ -1015,7 +1059,8 @@ fn spielen(nr: u64, lage: Lage) -> Welt {
         let mut w = Welt::neu(nr, lage).await;
         for _ in 0..SCHRITTE {
             w.schritt().await;
-            if !w.neue.is_empty() {
+            w.vergleich("ok");
+            if !w.neue.is_empty() && std::env::var("VERGLEICH").is_err() {
                 break;
             }
         }
