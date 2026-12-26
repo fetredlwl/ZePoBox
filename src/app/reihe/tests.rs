@@ -101,6 +101,74 @@ async fn lange_playlist_zeigt_keine_falsche_gesamtzahl() {
     assert!(p.app.titel.unklar && p.app.titel.alle.len() == 2);
 }
 
+/// Eine lange eigene Playlist läuft, der Hintergrund liest sie zu Ende: Die Zahl erscheint von selbst
+#[tokio::test]
+async fn gesamtzahl_erscheint_wenn_der_hintergrund_fertig_ist() {
+    crate::titel::tests::seiten(vec![]);
+    let (mut p, mut rx) = spielt("EigeneMit120").await;
+    bis(&mut p, |a| !a.titel.laedt).await;
+    assert_eq!(anzeige(&mut p.app), ("2".into(), false));
+    alles(&mut rx);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let suche = p.app.suche.clone();
+    crate::spotify_anfragen::fuer(crate::diagnose::ereignis::SpotifyVon::Vorrat, suche.playlist_schritt()).await;
+    assert!(!suche.playlist_unfertig("EigeneMit120"));
+    geladen(&mut p).await;
+    assert_eq!(anzeige(&mut p.app), ("2 / 120".into(), true));
+    assert!(alles(&mut rx).is_empty(), "die Musik läuft ungestört");
+
+    // (zweimal angetippt sind 200 gelesen)
+    // länger geworden, seit die Box sie zuletzt gelesen hat: erst keine Zahl, dann die neue
+    let alt = Playlist { lieder: crate::titel::lieder(&[serde_json::json!({"item":{"name":"Lied 1"}})]), eigen: true, stand: "alt".into(), ..Default::default() };
+    let (mut p, _rx) = spielt("EigeneMit210").await;
+    crate::titel::playlist_merken(&p.app.config.cache_dir, "EigeneMit210", &alt);
+    p.app.titel_holen("spotify:playlist:EigeneMit210", false);
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 2", 1, 4, Status::Playing)));
+    bis(&mut p, |a| a.titel.nachholen.is_some()).await;
+    assert_eq!((p.app.titel.alle.len(), anzeige(&mut p.app)), (1, ("2".into(), false)));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let suche = p.app.suche.clone();
+    crate::spotify_anfragen::fuer(crate::diagnose::ereignis::SpotifyVon::Vorrat, suche.playlist_schritt()).await;
+    bis(&mut p, |a| !a.titel.unklar).await;
+    assert_eq!(anzeige(&mut p.app), ("2 / 210".into(), true));
+
+    // aufgegeben: Die gemerkte alte Liste gilt nicht als neue
+    let (mut p, _rx) = spielt("EigeneMit130").await;
+    bis(&mut p, |a| !a.titel.laedt).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    crate::titel::playlist_merken(&p.app.config.cache_dir, "EigeneMit130", &alt);
+    p.app.suche.umsortieren("EigeneMit130", 0, 1, "").await.unwrap();
+    tokio::time::pause();
+    assert!(tokio::time::timeout(Duration::from_secs(60), p.inbox.internal.recv()).await.is_err());
+    tokio::time::resume();
+    assert!(p.app.titel.unklar);
+}
+
+/// Eine private eigene Playlist in der Spotify-Pause: Weder das Konto noch die öffentliche Seite hilft, Soloist schon
+#[tokio::test]
+async fn gesamtzahl_einer_privaten_playlist_in_der_pause() {
+    crate::titel::tests::seiten(vec![]);
+    let (mut p, _rx) = spielt("Privat81").await;
+    p.app.config.simulate = false;
+    bis(&mut p, |a| !a.titel.laedt).await;
+    let mut melden = |bekannt, ganz| {
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { tracks_ganz: ganz, ..stand("Lied 2", 1, bekannt, Status::Playing) }));
+        anzeige(&mut p.app)
+    };
+    assert_eq!(melden(81, false), ("2".into(), false));
+    assert_eq!(melden(81, true), ("2 / 81".into(), true));
+}
+
+/// Was sich Spotify gemerkt hat, ist veraltet, Soloist kennt alle: Es gilt seine Liste
+#[tokio::test]
+async fn gesamtzahl_von_soloist_statt_der_veralteten() {
+    let (mut p, _rx) = spielt("EigeneAlt").await;
+    geladen(&mut p).await;
+    p.app.titel.unklar = true;
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { tracks_ganz: true, ..stand("Lied 2", 1, 5, Status::Playing) }));
+    assert_eq!(anzeige(&mut p.app), ("2 / 5".into(), true));
+}
+
 /// Was am Display steht: „3 / 24“ oder nur „3“, und ob die Titelliste „von 24“ zeigt
 fn anzeige(app: &mut App) -> (String, bool) {
     app.push_now();

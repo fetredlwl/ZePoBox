@@ -1590,7 +1590,7 @@ impl Suche {
     }
 
     /// Alle Titel einer Playlist für die Titelliste, in ihrer Reihenfolge. `alt`: die gemerkte; hat sie sich nicht
-    /// geändert, kostet das Nachsehen eine einzige Anfrage, sonst höchstens drei. None auch, solange von einer langen
+    /// geändert, kostet das Nachsehen eine einzige Anfrage, sonst höchstens drei (dazu einmal das Konto). None auch, solange von einer langen
     /// noch Titel fehlen ([`Suche::playlist_unfertig`]). Fremde Playlists kommen von der öffentlichen Seite.
     pub async fn playlist_titel(&self, id: &str, alt: Option<crate::titel::Playlist>) -> Option<crate::titel::Playlist> {
         let neu = match self.eigene_playlist(id, alt.as_ref()).await {
@@ -1618,20 +1618,21 @@ impl Suche {
         if let Some(a) = alt.filter(|a| a.eigen && !stand.is_empty() && a.stand == stand) {
             return Ok(Some(crate::titel::Playlist { geprueft, ..a.clone() }));
         }
-        // Wer tippt, holt eine Seite; bei mehr als 50 Titeln liest der Hintergrund den Rest
+        // Wer tippt, holt höchstens zwei Seiten; bei mehr als 100 Titeln liest der Hintergrund den Rest
         if crate::titel::teil_gemerkt(&self.config.cache_dir, id).is_none_or(|t| t.stand != stand) {
             crate::titel::teil_merken(&self.config.cache_dir, id, Some(&crate::titel::Teil { stand, eintraege: Vec::new() }));
         }
-        match self.playlist_seite(id).await? {
-            Some(p) => Ok(Some(crate::titel::Playlist { geprueft, ..p })),
-            None => {
-                let mut d = self.data();
-                if !d.playlists_offen.iter().any(|i| i == id) {
-                    d.playlists_offen.push(id.into());
-                }
-                Err(Fehler::Spaeter)
+        // (vorher vormerken: Kommt eine Pause oder das Zeitlimit dazwischen, liest der Hintergrund weiter)
+        if !self.playlist_unfertig(id) {
+            self.data().playlists_offen.push(id.into());
+        }
+        for _ in 0..2 {
+            if let Some(p) = self.playlist_seite(id).await? {
+                self.data().playlists_offen.retain(|i| i != id);
+                return Ok(Some(crate::titel::Playlist { geprueft, ..p }));
             }
         }
+        Err(Fehler::Spaeter)
     }
 
     /// Die nächste Seite einer angefangenen Playlist, eine Anfrage. Some: Das war die letzte
@@ -1672,8 +1673,18 @@ impl Suche {
         self.data().playlists_offen.iter().any(|i| i == id)
     }
 
+    /// Warten, bis der Hintergrund eine angefangene Playlist zu Ende gelesen hat (fragt Spotify nicht). None: Es fehlte
+    /// nichts, oder er hat aufgegeben
+    pub async fn playlist_abwarten(&self, id: &str) -> Option<crate::titel::Playlist> {
+        let stand = crate::titel::teil_gemerkt(&self.config.cache_dir, id)?.stand;
+        while self.playlist_unfertig(id) {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        crate::titel::playlist_gemerkt(&self.config.cache_dir, id).filter(|p| p.eigen && p.stand == stand)
+    }
+
     /// Hintergrund: eine Seite der ersten angefangenen Playlist. false: Es gibt keine
-    async fn playlist_schritt(&self) -> bool {
+    pub(crate) async fn playlist_schritt(&self) -> bool {
         let Some(id) = self.data().playlists_offen.first().cloned() else { return false };
         if spotify_api::gesperrt(Bereich::Playlists).is_some() {
             return false;

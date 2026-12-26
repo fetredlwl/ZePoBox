@@ -285,17 +285,30 @@ async fn playlist_titel_und_umsortieren() {
     assert!(b.s.umsortieren("EigeneSuche", 0, 1, "").await.is_err());
 }
 
+/// Eigene Playlists bis 100 Titel stehen beim ersten Antippen ganz da
+#[tokio::test]
+async fn playlist_bis_hundert_titel_gleich_ganz() {
+    let b = box_with("bis-hundert", all_on());
+    for (n, seiten) in [(50, 1), (51, 2), (81, 2), (100, 2)] {
+        let id = format!("EigeneMit{n}");
+        let p = b.s.playlist_titel(&id, None).await.expect("ganz");
+        assert_eq!((p.lieder.len(), p.eigen, b.s.playlist_unfertig(&id)), (n, true, false));
+        assert_eq!(spotify_api::gefragt(&format!("/playlists/{id}/items")), seiten);
+    }
+    assert!(b.s.playlist_titel("EigeneMit101", None).await.is_none() && b.s.playlist_unfertig("EigeneMit101"));
+}
+
 /// Eine Playlist mit 400 Titeln: Antippen kostet höchstens drei Anfragen, den Rest liest der Hintergrund
 #[tokio::test]
 async fn lange_playlist_kostet_beim_antippen_wenig() {
     let b = box_with("lange-reihe", all_on());
     let gefragt = || spotify_api::gefragt("/playlists/EigeneLang1");
     assert!(b.s.playlist_titel("EigeneLang1", None).await.is_none() && b.s.playlist_unfertig("EigeneLang1"));
-    assert_eq!((gefragt(), spotify_api::gefragt("/playlists/EigeneLang1/items")), (2, 1), "dazu einmal das Konto");
+    assert_eq!((gefragt(), spotify_api::gefragt("/playlists/EigeneLang1/items")), (3, 2), "dazu einmal das Konto");
     assert!(b.s.playlist_titel("EigeneLang1", None).await.is_none());
-    assert_eq!(gefragt(), 4);
+    assert_eq!(gefragt(), 6);
     // (ein Schritt des Hintergrunds je Seite, dann ist sie ganz da)
-    for _ in 0..6 {
+    for _ in 0..4 {
         assert!(b.s.playlist_unfertig("EigeneLang1"));
         im_vorrat(b.s.vorrat_schritt(&mut HashSet::new())).await;
     }

@@ -292,7 +292,11 @@ impl App {
             return;
         }
         self.titel.laedt = false;
-        match p {
+        // (geändert und noch nicht ganz gelesen: Die gemerkten Titel zeigen, aber ihre Zahl stimmt nicht mehr)
+        let id = crate::titel::playlist_id(uri).unwrap_or_default();
+        let unfertig = self.suche.playlist_unfertig(id);
+        // (inzwischen kann der Hintergrund fertig geworden sein)
+        match p.or_else(|| if unfertig { None } else { crate::titel::playlist_gemerkt(&self.config.cache_dir, id) }) {
             Some(p) => {
                 self.titel.unklar = false;
                 self.titel.alle = p.namen();
@@ -300,10 +304,8 @@ impl App {
             }
             None => {
                 let leer = self.titel.alle.is_empty();
-                // (geändert und noch nicht ganz gelesen: Die gemerkten Titel zeigen, aber ihre Zahl stimmt nicht mehr)
-                let unfertig = crate::titel::playlist_id(uri).is_some_and(|id| self.suche.playlist_unfertig(id));
                 self.titel.unklar = unfertig || leer && !self.config.simulate;
-                if leer && self.titel.unklar && !self.config.simulate {
+                if unfertig || leer && self.titel.unklar {
                     self.titel_nachholen();
                 }
             }

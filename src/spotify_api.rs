@@ -322,10 +322,13 @@ mod erfunden {
 
     static LISTEN: Mutex<Vec<Liste>> = Mutex::new(Vec::new());
 
-    /// Playlists, deren Nummer mit „Eigene“ beginnt, gehören dem erfundenen Konto und haben sechs Lieder
+    /// Playlists, deren Nummer mit „Eigene“ beginnt, gehören dem erfundenen Konto und haben sechs Lieder („EigeneMit81“: 81)
     fn eigene(lists: &mut Vec<Liste>, id: &str) {
         if id.starts_with("Eigene") && !lists.iter().any(|l| l.id == id) {
-            lists.push(Liste { id: id.into(), name: "Eigene Lieder".into(), songs: (1..=if id.starts_with("EigeneLang") { 400 } else { 6 }).map(|n| format!("Artist2Album1Lied{n}")).collect() });
+            lists.push(Liste { id: id.into(), name: "Eigene Lieder".into(), songs: (1..=match id.strip_prefix("EigeneMit") {
+                Some(n) => n.parse().unwrap_or(6),
+                None => if id.starts_with("EigeneLang") { 400 } else { 6 },
+            }).map(|n| format!("Artist2Album1Lied{n}")).collect() });
         }
     }
 

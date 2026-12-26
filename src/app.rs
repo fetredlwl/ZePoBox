@@ -1376,6 +1376,8 @@ impl App {
             // „Zufall“ ist wieder aus: das Album in seiner Reihenfolge
             return (alle.clone(), alle.iter().position(|t| *t == self.now.title).unwrap_or(index));
         }
+        // (Spotify fehlt noch, und Soloist kennt alle: Das Gemerkte ist veraltet)
+        let alle = if self.titel.unklar && self.now.tracks_ganz { &[][..] } else { alle };
         (crate::titel::zeigen(&self.now.tracks, alle, self.titel.gemischt), index)
     }
 
@@ -1744,10 +1746,18 @@ impl App {
             return;
         }
         let (http, cache, tx, uri) = (self.http.clone(), self.config.cache_dir.clone(), self.internal.clone(), self.titel.uri.clone());
+        let (suche, leer) = (self.suche.clone(), self.titel.alle.is_empty() && !self.config.simulate);
         let aufgabe = tokio::spawn(async move {
             if let Some(id) = titel::playlist_id(&uri) {
-                if let Some(p) = titel::playlist_nachholen(&http, id).await {
-                    let _ = tx.send(Internal::PlaylistGeladen { uri, playlist: Some(p) });
+                // (was zuerst da ist: die öffentliche Seite, oder der Hintergrund hat die eigene zu Ende gelesen)
+                let seite = async { if leer { titel::playlist_nachholen(&http, id).await } else { None } };
+                let p = tokio::select! {
+                    Some(p) = seite => Some(p),
+                    Some(p) = suche.playlist_abwarten(id) => Some(p),
+                    else => None,
+                };
+                if p.is_some() {
+                    let _ = tx.send(Internal::PlaylistGeladen { uri, playlist: p });
                 }
             } else if let Some(id) = titel::album_id(&uri)
                 && let Some(alle) = titel::album_nachholen(&http, &cache, id).await
