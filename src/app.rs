@@ -812,8 +812,9 @@ impl App {
         if track.is_empty() && let Some(name) = tracks.get(index) {
             track.clone_from(name);
         }
+        let total = self.gesamtzahl(tracks.len(), index);
         let counter = if current.engine == EngineKind::Spotify && current.list {
-            if tracks.is_empty() || self.gesamtzahl_unklar() { format!("{}", index + 1) } else { format!("{} / {}", index + 1, tracks.len()) }
+            if total == 0 { format!("{}", index + 1) } else { format!("{} / {total}", index + 1) }
         } else {
             String::new()
         };
@@ -834,7 +835,7 @@ impl App {
             duration: if dur > 0 { fmt_time(dur) } else { String::new() },
             live: current.live,
             counter,
-            total_unknown: self.gesamtzahl_unklar(),
+            total,
             tracks,
             track_index: index,
             can_skip: current.engine == EngineKind::Spotify && current.list,
@@ -1367,6 +1368,15 @@ impl App {
         }
     }
 
+    /// Die Zahl unter dem Cover und über der Titelliste (0: keine). Nennt niemand alle Titel, hilft die Anzahl, die
+    /// Spotify öffentlich angibt; sie gilt nur, wenn sie zu dem passt, was die Box schon kennt
+    fn gesamtzahl(&self, bekannt: usize, index: usize) -> usize {
+        if bekannt > 0 && !self.gesamtzahl_unklar() {
+            return bekannt;
+        }
+        self.titel.gesamt.filter(|n| *n >= bekannt && *n > index).unwrap_or(0)
+    }
+
     /// Titelliste und der laufende Titel darin. Kennt noch niemand so viele Titel, stehen die fehlenden ohne Namen da
     fn titelliste(&self, liste: bool) -> (Vec<String>, usize) {
         let (mut l, mut bei) = self.titelliste_bekannt(liste);
@@ -1805,13 +1815,13 @@ impl App {
         let aufgabe = tokio::spawn(async move {
             if let Some(id) = titel::playlist_id(&uri) {
                 // (was zuerst da ist: die öffentliche Seite, oder der Hintergrund hat die eigene zu Ende gelesen)
-                let seite = async { if leer { titel::playlist_nachholen(&http, id).await } else { None } };
+                let seite = async { if leer { titel::playlist_nachholen(&http, &cache, id).await } else { None } };
                 let p = tokio::select! {
                     Some(p) = seite => Some(p),
                     Some(p) = suche.playlist_abwarten(id) => Some(p),
                     else => None,
                 };
-                if p.is_some() {
+                if p.is_some() || titel::playlist_anzahl(&cache, id).is_some() {
                     let _ = tx.send(Internal::PlaylistGeladen { uri, playlist: p });
                 }
             } else if let Some(id) = titel::album_id(&uri)

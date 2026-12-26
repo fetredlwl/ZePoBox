@@ -275,6 +275,7 @@ impl App {
     /// Die Titel einer Playlist: gemerkt sofort, und nebenbei nachsehen, ob sie noch stimmen
     pub(super) fn playlist_holen(&mut self, uri: &str, id: &str) {
         let alt = crate::titel::playlist_gemerkt(&self.config.cache_dir, id);
+        self.titel.gesamt = crate::titel::playlist_anzahl(&self.config.cache_dir, id);
         if let Some(p) = &alt {
             self.titel.alle = p.namen();
             self.titel.playlist = alt.clone();
@@ -307,7 +308,7 @@ impl App {
         // (inzwischen kann der Hintergrund fertig geworden sein)
         match p.or_else(|| if unfertig { None } else { crate::titel::playlist_gemerkt(&self.config.cache_dir, id).filter(|k| self.titel.playlist.as_ref() != Some(k)) }) {
             Some(p) => {
-                self.titel.unklar = false;
+                (self.titel.unklar, self.titel.gesamt) = (false, None);
                 // (was Soloist nachweislich spielt, gilt bis zum nächsten Antippen)
                 let bleibt = self.titel.soloist.is_some_and(|sicher| if sicher { p.lieder.len() != self.titel.alle.len() } else { p.lieder.len() < self.titel.alle.len() });
                 if !bleibt {
@@ -317,10 +318,11 @@ impl App {
                 self.titel.playlist = Some(p);
             }
             None => {
+                self.titel.gesamt = crate::titel::playlist_anzahl(&self.config.cache_dir, id);
                 let leer = self.titel.alle.is_empty();
                 let frisch = self.titel.playlist.as_ref().is_some_and(|p| p.frisch(crate::state::now_secs()));
                 self.titel.unklar = unfertig || if leer { !self.config.simulate } else { !frisch };
-                if unfertig || leer && self.titel.unklar {
+                if unfertig || leer && self.titel.unklar && self.titel.gesamt.is_none() {
                     self.titel_nachholen();
                 }
             }

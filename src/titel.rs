@@ -29,6 +29,10 @@ const VORRAT_PAUSE: Duration = Duration::from_secs(15 * 60);
 const MAX_SEITEN: usize = 20;
 /// Mehr Titel nennt die öffentliche Seite nicht: So viele heißt „vielleicht noch mehr“
 const SEITE_HOECHSTENS: usize = 100;
+/// Mehr Titel lässt Spotify in einer Playlist nicht zu
+const ANZAHL_HOECHSTENS: usize = 10_000;
+/// So viel vom Kopf der großen öffentlichen Seite höchstens lesen (die Anzahl stand am 26.12.2026 bei 19 KB)
+const KOPF_HOECHSTENS: usize = 128 * 1024;
 /// So viele Titel kennt Soloist gleich nach dem Start: Mehr sagt eine so kurze Liste nicht
 pub const ANFANGS_BEKANNT: usize = 4;
 
@@ -150,6 +154,46 @@ pub fn playlist_merken(cache_dir: &Path, id: &str, p: &Playlist) {
     schreiben(&datei(cache_dir, &format!("playlist-{id}")), p);
 }
 
+/// Wie viele Titel eine Playlist hat, deren Liste die öffentliche Seite nicht ganz nennt
+#[derive(Serialize, Deserialize)]
+struct Anzahl {
+    anzahl: usize,
+    geprueft: u64,
+}
+
+pub fn playlist_anzahl(cache_dir: &Path, id: &str) -> Option<usize> {
+    let a: Anzahl = serde_json::from_slice(&std::fs::read(datei(cache_dir, &format!("anzahl-{id}"))).ok()?).ok()?;
+    crate::state::now_secs().checked_sub(a.geprueft).is_some_and(|s| s < FRISCH_FREMDE).then_some(a.anzahl)
+}
+
+/// Die Anzahl steht im Kopf der großen öffentlichen Seite; nur bis dahin lesen (die ganze hat fast 600 KB)
+async fn anzahl_holen(http: &reqwest::Client, id: &str, warten: Duration) -> Seite<usize> {
+    #[cfg(test)]
+    if let Some(kopf) = tests::kopf() {
+        return anzahl_im_kopf(&kopf.ok_or(Fehlt::Nochmal)?);
+    }
+    let lesen = async {
+        let mut antwort = http.get(format!("https://open.spotify.com/playlist/{id}")).send().await.ok()?.error_for_status().ok()?;
+        let mut kopf = Vec::new();
+        while let Some(stueck) = antwort.chunk().await.ok()? {
+            let ab = kopf.len().saturating_sub(8);
+            kopf.extend_from_slice(&stueck);
+            if kopf.len() >= KOPF_HOECHSTENS || kopf[ab..].windows(7).any(|w| w == b"</head>") {
+                break;
+            }
+        }
+        Some(kopf)
+    };
+    let kopf = tokio::time::timeout(warten, lesen).await.ok().flatten().ok_or(Fehlt::Nochmal)?;
+    anzahl_im_kopf(&String::from_utf8_lossy(&kopf))
+}
+
+/// Unsinniges zählt nicht: Gefragt wird nur, wenn es mindestens so viele sind, wie die kleine Seite nennt
+fn anzahl_im_kopf(html: &str) -> Seite<usize> {
+    let zahl = || html.split_once("name=\"music:song_count\"")?.1.split_once('>')?.0.split_once("content=\"")?.1.split_once('"')?.0.parse().ok();
+    zahl().filter(|n| (SEITE_HOECHSTENS..=ANZAHL_HOECHSTENS).contains(n)).ok_or(Fehlt::ZuLang)
+}
+
 pub fn playlist_vergessen(cache_dir: &Path, id: &str) {
     let _ = std::fs::remove_file(datei(cache_dir, &format!("playlist-{id}")));
 }
@@ -185,16 +229,31 @@ pub fn teil_merken(cache_dir: &Path, id: &str, teil: Option<&Teil>) {
     }
 }
 
-/// Titel einer fremden Playlist: Die Schnittstelle verrät sie nur dem Besitzer, die öffentliche Seite jedem
-pub async fn fremde_playlist(http: &reqwest::Client, id: &str) -> Option<Playlist> {
-    if crate::spotify_api::simulated() || cfg!(test) {
+/// Titel einer fremden Playlist: Die Schnittstelle verrät sie nur dem Besitzer, die öffentliche Seite jedem. Nennt die
+/// Seite nicht alle, merkt sich die Box nur, wie viele es sind ([`playlist_anzahl`])
+pub async fn fremde_playlist(http: &reqwest::Client, cache_dir: &Path, id: &str) -> Option<Playlist> {
+    #[cfg(test)]
+    if !tests::fremde() {
         return None;
     }
-    playlist_seite(http, id, WARTEN_SEITE).await.ok()
+    #[cfg(not(test))]
+    if crate::spotify_api::simulated() {
+        return None;
+    }
+    playlist_seite(http, cache_dir, id, WARTEN_SEITE).await.ok()
 }
 
-async fn playlist_seite(http: &reqwest::Client, id: &str, warten: Duration) -> Seite<Playlist> {
-    let namen = oeffentlich(http, "playlist", id, warten).await?;
+async fn playlist_seite(http: &reqwest::Client, cache_dir: &Path, id: &str, warten: Duration) -> Seite<Playlist> {
+    let namen = match oeffentlich(http, "playlist", id, warten).await {
+        Err(Fehlt::ZuLang) => {
+            if playlist_anzahl(cache_dir, id).is_none() {
+                let anzahl = anzahl_holen(http, id, warten).await?;
+                schreiben(&datei(cache_dir, &format!("anzahl-{id}")), &Anzahl { anzahl, geprueft: crate::state::now_secs() });
+            }
+            return Err(Fehlt::ZuLang);
+        }
+        namen => namen?,
+    };
     let lieder = namen.into_iter().enumerate().map(|(n, name)| Lied { name, platz: n as u32 }).collect();
     Ok(Playlist { lieder, geprueft: crate::state::now_secs(), ..Playlist::default() })
 }
@@ -233,6 +292,8 @@ pub struct Titel {
     pub sortiert: Option<Sortiert>,
     /// Die ganze Liste war nicht zu bekommen: Titel zeigen, aber keine Gesamtzahl (es ständen die ersten 4 da)
     pub unklar: bool,
+    /// So viele Titel hat die Playlist, auch wenn niemand sie alle nennt
+    pub gesamt: Option<usize>,
     /// Weitere Versuche im Hintergrund; enden mit dem Abspielen
     pub nachholen: Option<Nachholen>,
     pub uri: String,
@@ -280,8 +341,8 @@ pub async fn album_nachholen(http: &reqwest::Client, cache_dir: &Path, id: &str)
 }
 
 /// Dasselbe für eine Playlist. Gemerkt wird sie nicht: Ob sie dem Konto der Box gehört, sagt die Seite nicht
-pub async fn playlist_nachholen(http: &reqwest::Client, id: &str) -> Option<Playlist> {
-    erneut(|| playlist_seite(http, id, WARTEN_NEBENBEI)).await
+pub async fn playlist_nachholen(http: &reqwest::Client, cache_dir: &Path, id: &str) -> Option<Playlist> {
+    erneut(|| playlist_seite(http, cache_dir, id, WARTEN_NEBENBEI)).await
 }
 
 /// Nummer des Albums, wenn die Adresse eins ist
@@ -458,6 +519,45 @@ pub mod tests {
 
     pub fn seiten(antworten: Vec<Antwort>) {
         SEITEN.set(Some((antworten, 0)));
+    }
+
+    thread_local! {
+        /// Erfundener Kopf der großen Seite (Some(None): keine Antwort), und ob es fremde Playlists geben soll
+        static KOPF: RefCell<Option<(Option<String>, usize)>> = const { RefCell::new(None) };
+    }
+
+    /// Eine fremde Playlist mit so vielen Titeln: kleine und große Seite
+    pub fn fremd(titel: usize, anzahl: Option<&str>) {
+        seiten((0..4).map(|_| Some((1..=titel.min(SEITE_HOECHSTENS)).map(|n| format!("Lied {n}")).collect())).collect());
+        KOPF.set(Some((anzahl.map(|n| format!(r#"<head><meta property="og:type"/><meta name="music:song_count" content="{n}"/></head>"#)), 0)));
+    }
+
+    pub(super) fn fremde() -> bool {
+        KOPF.with_borrow(Option::is_some)
+    }
+
+    /// So oft wurde die große Seite gelesen
+    pub fn kopf_gefragt() -> usize {
+        KOPF.with_borrow(|k| k.as_ref().map_or(0, |k| k.1))
+    }
+
+    pub(super) fn kopf() -> Option<Option<String>> {
+        KOPF.with_borrow_mut(|k| k.as_mut().map(|(html, n)| {
+            *n += 1;
+            html.clone()
+        }))
+    }
+
+    #[test]
+    fn anzahl_aus_dem_kopf_der_seite() {
+        let kopf = |c: &str| format!(r#"<html><head><meta name="music:song_count" content="{c}"/><meta name="music:song" content="x"/>"#);
+        assert_eq!(anzahl_im_kopf(&kopf("143")), Ok(143));
+        assert_eq!(anzahl_im_kopf(&kopf("100")), Ok(100));
+        for unsinn in ["99", "0", "-5", "", "viele", "99999999"] {
+            assert_eq!(anzahl_im_kopf(&kopf(unsinn)), Err(Fehlt::ZuLang), "{unsinn}");
+        }
+        assert_eq!(anzahl_im_kopf("<html><head></head>"), Err(Fehlt::ZuLang));
+        assert_eq!(anzahl_im_kopf(r#"<meta name="music:song_count" content="14"#), Err(Fehlt::ZuLang), "abgeschnitten");
     }
 
     pub fn gefragt() -> usize {

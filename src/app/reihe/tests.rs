@@ -162,17 +162,92 @@ async fn gesamtzahl_einer_privaten_playlist_in_der_pause() {
 /// Was sich Spotify gemerkt hat, ist veraltet, Soloist kennt alle: Es gilt seine Liste
 #[tokio::test]
 async fn gesamtzahl_von_soloist_statt_der_veralteten() {
-    let (mut p, _rx) = spielt("EigeneAlt").await;
+    let (mut p, _rx) = spielt("EigeneVeraltet").await;
     geladen(&mut p).await;
     p.app.titel.unklar = true;
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { tracks_ganz: true, ..stand("Lied 2", 1, 5, Status::Playing) }));
     assert_eq!(anzeige(&mut p.app), ("2 / 5".into(), true));
 }
 
+/// Eine fremde Playlist mit `n` Titeln läuft, die Antworten von Spotify sind da
+async fn fremde(name: &str, n: usize, anzahl: Option<&str>, zufall: bool) -> (Play, Rx) {
+    crate::titel::tests::fremd(n, anzahl);
+    let (mut p, rx) = spielt(name).await;
+    p.app.config.simulate = false;
+    p.app.titel.gemischt = zufall;
+    p.app.shuffle = zufall;
+    bis(&mut p, |a| !a.titel.laedt).await;
+    (p, rx)
+}
+
+/// Rückmeldung 26.12.2026: Eine fremde Playlist mit Zufall zeigte nie eine Gesamtzahl. Ab 100 Titeln nennt die kleine
+/// öffentliche Seite nicht alle, und Soloist kennt nur den laufenden und 80 kommende
+#[tokio::test]
+async fn gesamtzahl_einer_langen_fremden_playlist() {
+    for zufall in [false, true] {
+        let name = format!("Fremd143{zufall}");
+        let (mut p, mut rx) = fremde(&name, 143, Some("143"), zufall).await;
+        for (index, bekannt) in [(0, 81), (21, 102), (62, 143), (142, 143)] {
+            let titel = format!("Lied {}", index + 1);
+            p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand(&titel, index, bekannt, Status::Playing)));
+            assert_eq!(anzeige(&mut p.app), (format!("{} / 143", index + 1), true), "{zufall}");
+            let (liste, bei) = p.app.titelliste(true);
+            assert_eq!((liste.len(), &liste[bei]), (bekannt, &titel), "nur, was die Box kennt");
+        }
+        // Tippen spielt genau den angetippten
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 2", 1, 82, Status::Playing)));
+        let _ = alles(&mut rx);
+        p.app.on_command(Command::Track(57)).await;
+        assert_eq!(alles(&mut rx), ["Track(57)"], "{zufall}");
+        // beim nächsten Mal steht sie gleich da, ohne die große Seite noch einmal zu lesen
+        assert_eq!(crate::titel::tests::kopf_gefragt(), 1);
+        p.app.stop_playing();
+        p.app.play_item("p1", false, Screen::Home);
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 1", 0, 4, Status::Playing)));
+        assert_eq!(anzeige(&mut p.app), ("1 / 143".into(), true));
+        bis(&mut p, |a| !a.titel.laedt).await;
+        assert_eq!((anzeige(&mut p.app).0, crate::titel::tests::kopf_gefragt()), ("1 / 143".into(), 1));
+    }
+}
+
+/// Um die Grenze herum: 99 nennt die kleine Seite ganz, ab 100 hilft die große
+#[tokio::test]
+async fn gesamtzahl_fremder_playlists_um_hundert() {
+    for (n, gelesen) in [(99, 0), (100, 1), (101, 1)] {
+        for zufall in [false, true] {
+            let (mut p, _rx) = fremde(&format!("Fremd{n}{zufall}"), n, Some(&n.to_string()), zufall).await;
+            p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 1", 0, 81, Status::Playing)));
+            assert_eq!(anzeige(&mut p.app), (format!("1 / {n}"), true), "{zufall}");
+            assert_eq!(crate::titel::tests::kopf_gefragt(), gelesen);
+        }
+    }
+}
+
+/// Fehlt die Zahl, ist sie unsinnig oder kleiner als das, was schon zu sehen ist: keine
+#[tokio::test]
+async fn unsinnige_gesamtzahl_zeigt_die_box_nicht() {
+    for (n, anzahl) in [("fehlt", None), ("klein", Some("12")), ("wort", Some("viele")), ("weniger", Some("110"))] {
+        let (mut p, _rx) = fremde(&format!("Unsinn{n}"), 143, anzahl, true).await;
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 41", 40, 121, Status::Playing)));
+        assert_eq!(anzeige(&mut p.app), ("41".into(), false), "{n}");
+        p.app.stop_playing();
+    }
+    // antwortet die große Seite erst später, kommt die Zahl von selbst
+    let (mut p, _rx) = fremde("SpaeterZahl", 143, None, true).await;
+    assert_eq!(anzeige(&mut p.app), ("2".into(), false));
+    crate::titel::tests::fremd(143, Some("143"));
+    tokio::time::pause();
+    while p.app.titel.gesamt.is_none() {
+        let m = tokio::time::timeout(Duration::from_secs(600), p.inbox.internal.recv()).await.expect("die Zahl kommt nie").unwrap();
+        p.app.on_internal(m);
+    }
+    assert_eq!(anzeige(&mut p.app), ("2 / 143".into(), true));
+}
+
 /// Was am Display steht: „3 / 24“ oder nur „3“, und ob die Titelliste „von 24“ zeigt
 fn anzeige(app: &mut App) -> (String, bool) {
     app.push_now();
-    app.ui.gesendet.lock().unwrap().iter().rev().find_map(|m| if let UiMsg::Now(n) = m { Some((n.counter.clone(), !n.total_unknown)) } else { None }).expect("Player")
+    app.ui.gesendet.lock().unwrap().iter().rev().find_map(|m| if let UiMsg::Now(n) = m { Some((n.counter.clone(), n.total > 0 && n.counter.ends_with(&format!(" / {}", n.total)))) } else { None }).expect("Player")
 }
 
 /// Ein Album läuft, Spotify hat nicht geantwortet, Soloist kennt vier Titel

@@ -1598,11 +1598,11 @@ impl Suche {
         let aenderungen = self.data().aenderungen;
         let neu = match self.eigene_playlist(id, alt.as_ref()).await {
             Ok(Some(p)) => Some(p),
-            Ok(None) => crate::titel::fremde_playlist(&self.http, id).await,
+            Ok(None) => crate::titel::fremde_playlist(&self.http, &self.config.cache_dir, id).await,
             Err(e) => {
                 log::info!("Titel einer Playlist: {}", e.text());
                 // (eine gemerkte eigene nicht durch die öffentliche ersetzen: die lässt sich nicht sortieren)
-                if alt.as_ref().is_some_and(|a| a.eigen) { None } else { crate::titel::fremde_playlist(&self.http, id).await }
+                if alt.as_ref().is_some_and(|a| a.eigen) { None } else { crate::titel::fremde_playlist(&self.http, &self.config.cache_dir, id).await }
             }
         }?;
         // (inzwischen hat die Box selbst etwas geändert: Die Antwort kann von davor sein)

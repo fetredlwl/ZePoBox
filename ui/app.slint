@@ -2303,7 +2303,7 @@ export component AppWindow inherits Window {
     in property <[TrackRow]> tracks;
     in property <int> track-index;
     in-out property <bool> track-list-open;
-    in property <bool> tracks-total-unknown;
+    in property <int> tracks-total;
     // Titel einer eigenen Playlist umsortieren: erlaubt, gerade dabei
     in property <bool> track-sortable;
     in-out property <bool> track-sorting;
@@ -3438,7 +3438,7 @@ export component AppWindow inherits Window {
                 Text {
                     x: 200px;
                     y: 14px;
-                    text: root.track-sorting ? "Zieh die Lieder an ihren Platz" : "Titel " + (root.track-index + 1) + (root.tracks.length > 0 && !root.tracks-total-unknown ? " von " + root.tracks.length : "");
+                    text: root.track-sorting ? "Zieh die Lieder an ihren Platz" : "Titel " + (root.track-index + 1) + (root.tracks-total > 0 ? " von " + root.tracks-total : "");
                     font-size: 15px;
                     font-weight: 600;
                     color: T.legacy ? T.on-bg : T.on-band-2;
