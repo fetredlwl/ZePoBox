@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use super::ereignis::{Befund, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Massnahme, Quelle, Sicher, SpotifyZ, UpdateErgebnis, Ursache, WlanErgebnis, Zustand};
+use super::ereignis::{AbsageGrund, Befund, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Massnahme, Quelle, Sicher, SpotifyZ, UpdateErgebnis, Ursache, WlanErgebnis, Zustand};
 
 /// Ein Stopp innerhalb dieser Zeit nach einer Bedienung oder einem bekannten Grund ist erwartet
 const ERWARTET_MS: u64 = 5_000;
@@ -23,6 +23,11 @@ const MERKEN: usize = 200;
 /// So oft muss ein Dienst in dieser Zeit versagen, damit es ein Befund ist (einmal kann immer etwas haken)
 const DIENST_ANZAHL: usize = 3;
 const DIENST_ZEIT_MS: u64 = 30 * 60_000;
+/// So oft muss ein Kind in dieser Zeit aus demselben Grund nicht weiterkommen, damit es ein Befund ist. Schnelles
+/// Tippen hintereinander ist ein Versuch
+pub const ABSAGE_ANZAHL: usize = 3;
+pub const ABSAGE_ZEIT_MS: u64 = 60 * 60_000;
+pub const ABSAGE_VERSUCH_MS: u64 = 10_000;
 /// So lange nach dem Vermerk „beendet“ gehört das Ende von mpv und Soloist zum Ausschalten
 const AUSSCHALTEN_MS: u64 = 60_000;
 /// Damit beendet das System Programme beim Ausschalten (ein Absturz hat ein anderes Signal)
@@ -76,6 +81,7 @@ pub struct Beobachter {
     /// Selbstheilung, deren Erfolg noch offen ist
     heilung: Option<(u64, Befund, Massnahme)>,
     dienste: Vec<(u64, Dienst)>,
+    absagen: Vec<(u64, AbsageGrund)>,
     anzeige_gemeldet: bool,
     /// Der Stillstand der Oberfläche ist schon gemeldet, während er andauerte
     ui_steht: bool,
@@ -218,6 +224,22 @@ impl Beobachter {
                 if self.dienste.iter().filter(|(_, d)| d == dienst).count() >= DIENST_ANZAHL {
                     self.dienste.retain(|(_, d)| d != dienst);
                     self.melde_als(&mut r, Befund::DienstGestoert, Ursache::Gegenstelle, t);
+                }
+            }
+            Ereignis::Absage { grund, .. } if !grund.gewollt() => {
+                self.absagen.retain(|(t0, _)| t.saturating_sub(*t0) < ABSAGE_ZEIT_MS);
+                if self.absagen.iter().any(|(t0, g)| g == grund && t.saturating_sub(*t0) < ABSAGE_VERSUCH_MS) {
+                    return r;
+                }
+                self.absagen.push((t, *grund));
+                if self.absagen.iter().filter(|(_, g)| g == grund).count() >= ABSAGE_ANZAHL {
+                    self.absagen.retain(|(_, g)| g != grund);
+                    match grund {
+                        AbsageGrund::SpotifyPause => self.melde_als(&mut r, Befund::KindKommtNichtWeiter, Ursache::SpotifyPause, t),
+                        AbsageGrund::KeinKonto => self.melde_als(&mut r, Befund::KindKommtNichtWeiter, Ursache::NichtGekoppelt, t),
+                        AbsageGrund::NochNichtDa | AbsageGrund::NichtEingerichtet | AbsageGrund::Leer => self.melde_als(&mut r, Befund::KindKommtNichtWeiter, Ursache::Unklar, t),
+                        _ => self.melde(&mut r, Befund::KindKommtNichtWeiter, None, t, z),
+                    }
                 }
             }
             Ereignis::AnsageStumm => self.melde_als(&mut r, Befund::AnsageStumm, Ursache::TonAusgang, t),
@@ -478,6 +500,29 @@ mod tests {
         assert_eq!(r.ereignisse, vec![Ereignis::Heilung { fuer: Befund::SpotifyHaengt, massnahme: Massnahme::SoloistNeustart }]);
         let r = b.ereignis(58_000, &Ereignis::SoloistAnmeldung { angemeldet: true }, &z);
         assert!(matches!(r.ereignisse[..], [Ereignis::HeilungErgebnis { geholfen: true, .. }]));
+    }
+
+    #[test]
+    fn kind_kommt_dreimal_nicht_weiter() {
+        use crate::diagnose::ereignis::AbsageWo;
+        let (mut b, z) = (Beobachter::default(), z());
+        let mut absage = |t: u64, grund| {
+            let r = b.ereignis(t * 1000, &Ereignis::Absage { wo: AbsageWo::Suche, grund }, &z);
+            r.befunde.first().map(|b| (b.b, b.ursache))
+        };
+        use AbsageGrund::*;
+        // schnell hintereinander getippt: ein Versuch
+        for t in [0, 2, 4, 9] {
+            assert_eq!(absage(t, SpotifyPause), None);
+        }
+        assert_eq!((absage(60, SpotifyPause), absage(70, GingNicht)), (None, None));
+        assert_eq!(absage(120, SpotifyPause), Some((Befund::KindKommtNichtWeiter, Ursache::SpotifyPause)));
+        // danach zählt es neu, und über eine Stunde verteilt ist es keiner
+        assert_eq!((absage(200, SpotifyPause), absage(1800, SpotifyPause), absage(3900, SpotifyPause)), (None, None, None));
+        // die Regeln der Eltern sind kein Fehler
+        for t in 0..6 {
+            assert_eq!(absage(5000 + t * 60, Spielzeit), None);
+        }
     }
 
     #[test]

@@ -353,6 +353,27 @@ mod tests {
         assert!(p.app.media.item("k1~Artist1Album14").unwrap().options.shuffle);
     }
 
+    /// Jede Absage beim Abspielen steht mit ihrem Grund in der Diagnose
+    #[tokio::test]
+    async fn absage_beim_abspielen_nennt_den_grund() {
+        use crate::diagnose::ereignis::{AbsageGrund, AbsageWo};
+        let mut p = play("absage-abspielen", SearchConfig::default());
+        let album = TILE.replace("spotify:artist:Artist1", "spotify:album:Artist1Album1");
+        std::fs::write(p.app.config.media_file(), format!(r#"{{"items":[{album}]}}"#)).unwrap();
+        p.app.reload().await;
+        for (zustand, grund) in [(SpotifyState::Starting, AbsageGrund::SpotifyStartet), (SpotifyState::NotPaired, AbsageGrund::KeinKonto), (SpotifyState::Off, AbsageGrund::NichtEingerichtet), (SpotifyState::Broken("x".into()), AbsageGrund::SpotifyGehtNicht)] {
+            crate::diagnose::ABSAGEN.with(|a| a.borrow_mut().clear());
+            p.app.spotify_state = zustand;
+            p.app.on_command(Command::OpenHome(0)).await;
+            assert_eq!(crate::diagnose::ABSAGEN.with(|a| a.borrow().clone()), [(AbsageWo::Abspielen, grund)]);
+            assert!(p.app.current.is_none());
+        }
+        p.app.spotify_state = SpotifyState::Ready;
+        p.app.playtime.block_for(chrono::Local::now().timestamp(), 10);
+        p.app.on_command(Command::OpenHome(0)).await;
+        assert_eq!(crate::diagnose::ABSAGEN.with(|a| a.borrow().last().copied()), Some((AbsageWo::Abspielen, AbsageGrund::Spielzeit)));
+    }
+
     /// Das Kind blättert, während der Hintergrund fertig wird: Was es sieht, bleibt an seinem Platz
     #[tokio::test]
     async fn offene_liste_waechst_hinten() {
@@ -504,6 +525,8 @@ mod tests {
         p.app.on_command(Command::OpenHome(0)).await;
         settle(&mut p).await;
         assert!(p.app.list.as_ref().is_none_or(|l| l.entries.is_empty()) && p.app.current.is_none(), "keine falschen");
+        use crate::diagnose::ereignis::{AbsageGrund, AbsageWo};
+        assert_eq!(crate::diagnose::ABSAGEN.with(|a| a.borrow().clone()), [(AbsageWo::Alben, AbsageGrund::NochNichtDa)]);
         let gemeldet = |p: &Play| {
             assert_eq!((p.app.screen, p.app.popups.lock().unwrap().pop().as_deref()), (Screen::Home, Some(NOCH_NICHT_ALLE)), "keine leere Seite");
         };

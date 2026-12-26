@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 10;
+pub const FORMAT: u32 = 11;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -621,6 +621,8 @@ pub enum Ereignis {
     WiedergabeAngefordert { quelle: Quelle },
     /// Die gleiche Kachel dreimal in kurzer Zeit: Hinweis auf „es passiert nichts“
     MehrfachGetippt { quelle: Quelle },
+    /// Am Display ging etwas nicht, und die Box hat es gesagt: wo und warum, nie was (seit Format 11)
+    Absage { wo: AbsageWo, grund: AbsageGrund },
     WiedergabeLaeuft { quelle: Quelle, ms: u64 },
     WiedergabeEnde { quelle: Quelle, grund: Grund },
     WiedergabeFehler { quelle: Quelle, muster: Muster },
@@ -880,6 +882,52 @@ pub enum TestErgebnis {
     Abgebrochen,
 }
 
+/// Was das Kind am Display gerade wollte
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbsageWo {
+    Suche,
+    /// Künstler in der Suche öffnen
+    SucheKuenstler,
+    /// Titel eines Treffers ansehen oder einen auswählen
+    SucheTitel,
+    /// Wünschen, hinzufügen, in eine Playlist legen
+    Wunsch,
+    /// Künstler-Kachel öffnen
+    Alben,
+    /// Podcast oder Sendung öffnen
+    Folgen,
+    Abspielen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbsageGrund {
+    SpotifyPause,
+    SpotifyStartet,
+    SpotifyGehtNicht,
+    /// Mit keinem Konto verbunden
+    KeinKonto,
+    NichtEingerichtet,
+    /// Die Box liest die Alben noch
+    NochNichtDa,
+    /// Keine oder eine falsche Antwort, Datei nicht gespeichert, Abspielen misslungen
+    GingNicht,
+    /// Geladen, aber es gibt nichts
+    Leer,
+    // was die Eltern so wollen
+    Spielzeit,
+    Grenze,
+    NichtFuerKinder,
+}
+
+impl AbsageGrund {
+    /// Eine Regel der Eltern: kein Fehler
+    pub fn gewollt(self) -> bool {
+        matches!(self, AbsageGrund::Spielzeit | AbsageGrund::Grenze | AbsageGrund::NichtFuerKinder)
+    }
+}
+
 /// Erkannte Fehlerbilder
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -909,6 +957,8 @@ pub enum Befund {
     AnsageStumm,
     SeiteFehler,
     UpdateFehler,
+    /// Ein Kind kam am Display mehrmals aus demselben Grund nicht weiter
+    KindKommtNichtWeiter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -937,6 +987,8 @@ pub enum Ursache {
     AnzeigeTreiber,
     /// Ausgegangen, ohne herunterzufahren (Stecker, Akku)
     StromWeg,
+    /// Spotify verlangt eine Pause
+    SpotifyPause,
     Unklar,
 }
 

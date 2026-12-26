@@ -29,7 +29,7 @@ use crate::bt::Bt;
 use crate::config::{Config, PowerKind};
 use crate::net::Net;
 use crate::ha::Ha;
-use crate::diagnose::ereignis::SpotifyWas;
+use crate::diagnose::ereignis::{AbsageGrund, AbsageWo, SpotifyWas};
 use crate::playtime::{self, Playtime};
 use crate::remote::{Control, PlaytimeCmd, Remote, Shared, Snapshot};
 use settings::{SettingsMsg, SettingsState};
@@ -1756,6 +1756,28 @@ impl App {
         }
     }
 
+    /// Der Satz für ein Kind, das gerade etwas von Spotify abspielen wollte
+    fn spotify_absage(&self) -> Option<String> {
+        let text = self.spotify_problem()?;
+        let grund = match &self.spotify_state {
+            SpotifyState::Starting => AbsageGrund::SpotifyStartet,
+            SpotifyState::NotPaired => AbsageGrund::KeinKonto,
+            SpotifyState::Off | SpotifyState::NoKey => AbsageGrund::NichtEingerichtet,
+            SpotifyState::Ready | SpotifyState::Broken(_) => AbsageGrund::SpotifyGehtNicht,
+        };
+        diagnose::absage(AbsageWo::Abspielen, grund);
+        Some(text)
+    }
+
+    /// Ein Kind wollte etwas abspielen, und die Spielzeit ist um
+    fn spielzeit_absage(&self) -> bool {
+        let um = self.playtime_refuses();
+        if um {
+            diagnose::absage(AbsageWo::Abspielen, AbsageGrund::Spielzeit);
+        }
+        um
+    }
+
     fn spotify_problem(&self) -> Option<String> {
         match &self.spotify_state {
             SpotifyState::Ready => None,
@@ -1837,16 +1859,17 @@ impl App {
     fn play_item(&mut self, id: &str, resume: bool, from: Screen) {
         let Some(item) = self.media.item(id).cloned() else { return };
         self.diag_tippen(&item.id);
-        if self.laeuft_schon(|c| c.item == item.id && c.episode.is_none(), from) || self.playtime_refuses() {
+        if self.laeuft_schon(|c| c.item == item.id && c.episode.is_none(), from) || self.spielzeit_absage() {
             return;
         }
         match &item.source {
             Source::Spotify { uri } => {
-                if let Some(text) = self.spotify_problem() {
+                if let Some(text) = self.spotify_absage() {
                     self.popup(&text);
                     return;
                 }
                 if item.source.search_term().is_some() {
+                    diagnose::absage(AbsageWo::Abspielen, AbsageGrund::NichtEingerichtet);
                     self.popup("Die Spotify-Suche ist nicht eingerichtet.\nDas machen die Eltern.");
                     return;
                 }
@@ -1874,11 +1897,11 @@ impl App {
 
     fn play_episode(&mut self, item_id: &str, episode: Episode, show_title: String, from: Screen) {
         self.diag_tippen(item_id);
-        if self.laeuft_schon(|c| c.item == item_id && c.episode.as_ref().is_some_and(|e| e.id == episode.id), from) || self.playtime_refuses() {
+        if self.laeuft_schon(|c| c.item == item_id && c.episode.as_ref().is_some_and(|e| e.id == episode.id), from) || self.spielzeit_absage() {
             return;
         }
         let spotify = episode.url.starts_with("spotify:");
-        if spotify && let Some(text) = self.spotify_problem() {
+        if spotify && let Some(text) = self.spotify_absage() {
             self.popup(&text);
             return;
         }
@@ -1986,7 +2009,7 @@ impl App {
         let Some(current) = self.current.clone() else { return };
         let playing = matches!(self.now.status, Status::Playing | Status::Loading);
         self.beginnt = None;
-        if !playing && self.playtime_refuses() {
+        if !playing && self.spielzeit_absage() {
             return;
         }
         self.von_hand = playing;
@@ -2098,6 +2121,7 @@ impl App {
                 diagnose::wiedergabe_fehler(kind, quelle, &text);
                 if self.current.as_ref().is_some_and(|c| c.engine == kind) && matches!(self.now.status, Status::Loading | Status::Idle) {
                     let what = if kind == EngineKind::Spotify { "Spotify" } else { "Das" };
+                    diagnose::absage(AbsageWo::Abspielen, AbsageGrund::GingNicht);
                     self.popup(&format!("{what} lässt sich gerade nicht abspielen."));
                     self.now.status = Status::Idle;
                     self.push_now();
@@ -2192,16 +2216,24 @@ impl App {
             } else {
                 SpotifyWas::Sonstiges
             };
-            if self.alben_unfertig.contains(item) {
-                self.popup(alben::NOCH_NICHT_ALLE);
+            let grund = if self.alben_unfertig.contains(item) {
+                AbsageGrund::NochNichtDa
             } else if geladen {
-                self.popup(&format!("Hier gibt es gerade keine {what}."));
+                AbsageGrund::Leer
             } else if spotify && crate::spotify_api::gesperrt(crate::spotify_api::bereich(was)).is_some() {
                 crate::spotify_anfragen::abgewiesen();
-                self.popup("Spotify macht gerade Pause.\nVersuch es später noch einmal.");
+                AbsageGrund::SpotifyPause
             } else {
-                self.popup(&format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"));
-            }
+                AbsageGrund::GingNicht
+            };
+            diagnose::absage(if what == "Alben" { AbsageWo::Alben } else { AbsageWo::Folgen }, grund);
+            let text = match grund {
+                AbsageGrund::NochNichtDa => alben::NOCH_NICHT_ALLE.to_string(),
+                AbsageGrund::Leer => format!("Hier gibt es gerade keine {what}."),
+                AbsageGrund::SpotifyPause => "Spotify macht gerade Pause.\nVersuch es später noch einmal.".to_string(),
+                _ => format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"),
+            };
+            self.popup(&text);
         }
     }
 

@@ -32,6 +32,7 @@ use crate::player::{EngineKind, SpotifyState};
 use crate::remote::Shared;
 use datei::Ablage;
 use ereignis::{
+    AbsageGrund, AbsageWo,
     Ausgang, Befund, BefundZeile, DateiArt, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Herkunft, Inhalt, Kopf, Muster, Quelle, SpotifyZ, Stillstand, UiArbeit, UiFaden, UiStelle, Vorher, Zaehler, Zeile, Zustand,
 };
 use regeln::{Beobachter, Ergebnis, Signal};
@@ -629,6 +630,16 @@ pub fn ereignis(e: Ereignis) {
         d.mit(|i, t| d.aufnehmen(i, t, e));
     }
 }
+
+/// Am Display ging etwas nicht: wo und warum
+pub fn absage(wo: AbsageWo, grund: AbsageGrund) {
+    #[cfg(test)]
+    ABSAGEN.with(|a| a.borrow_mut().push((wo, grund)));
+    ereignis(Ereignis::Absage { wo, grund });
+}
+
+#[cfg(test)]
+thread_local!(pub static ABSAGEN: std::cell::RefCell<Vec<(AbsageWo, AbsageGrund)>> = const { std::cell::RefCell::new(Vec::new()) });
 
 /// Eine Beobachtung für die Regeln (kommt nicht in die Datei)
 pub fn signal(s: Signal) {
