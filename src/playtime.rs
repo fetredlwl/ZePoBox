@@ -221,6 +221,8 @@ pub struct Playtime {
     forced: bool,
     last_checkpoint: i64,
     checkpoint_used: u64,
+    /// Das erreichte Limit steht auf der Karte
+    limit_gesichert: bool,
     /// Die Uhr kommt aus dem Netz (sonst stimmt der Tag vielleicht nicht)
     pub clock_synced: bool,
 }
@@ -307,6 +309,7 @@ impl Playtime {
             forced: false,
             last_checkpoint: 0,
             checkpoint_used: used,
+            limit_gesichert: false,
             clock_synced: true,
         }
     }
@@ -536,9 +539,13 @@ impl Playtime {
         self.rules = rules;
     }
 
-    /// Zählerstand sichern (höchstens jede Minute, außer `force`). Gibt die Daten zurück, wenn zu schreiben ist.
+    /// Zählerstand sichern (höchstens jede Minute, außer `force`; sofort, wenn das Limit erreicht ist: Nach einem Absturz
+    /// oder Stromausfall gäbe es sonst einen zweiten Nachlauf). Gibt die Daten zurück, wenn zu schreiben ist.
     pub fn checkpoint(&mut self, now: i64, force: bool) -> Option<Vec<u8>> {
-        if !force && (now - self.last_checkpoint < CHECKPOINT_SECONDS || self.saved.used_seconds == self.checkpoint_used) {
+        let erreicht = self.limit.phase != Phase::Normal;
+        let gleich = force || erreicht && !self.limit_gesichert;
+        self.limit_gesichert = erreicht;
+        if !gleich && (now - self.last_checkpoint < CHECKPOINT_SECONDS || self.saved.used_seconds == self.checkpoint_used) {
             return None;
         }
         self.last_checkpoint = now;
@@ -722,6 +729,24 @@ mod tests {
         run(&mut p, at(2026, 12, 21, 10, 0), 61, Playing { album: true, ..SONG });
         assert_eq!(p.track_ended(false), None);
         assert_eq!(p.track_ended(true), Some(Action::Stop { now: true }));
+    }
+
+    /// Limit erreicht, Absturz, Neustart: gesperrt, kein zweiter Nachlauf
+    #[test]
+    fn neustart_im_nachlauf_gibt_keinen_zweiten() {
+        let mut p = limited(2, GraceMode::Track);
+        let (mut t, mut karte) = (at(2026, 12, 21, 10, 0), None);
+        for sekunde in 1..=121 {
+            t += CDuration::seconds(1);
+            p.tick(&t, SONG);
+            // (versetzt: Sonst fiele das minütliche Speichern zufällig genau auf das Ende des Limits)
+            karte = p.checkpoint(t.timestamp(), sekunde == 30).or(karte);
+        }
+        assert_eq!(p.status(&t).state, "grace");
+        let mut neu = Playtime::new(p.rules.clone(), serde_json::from_slice(&karte.unwrap()).unwrap());
+        neu.tick(&t, NOTHING);
+        assert_eq!(neu.status(&t).state, "blocked");
+        assert!(neu.blocks_new(t.timestamp()));
     }
 
     #[test]

@@ -69,6 +69,8 @@ if ($Einrichten) {
 function Start-Auswertung([string]$Ordner, [string]$Bericht) {
   if (-not (Test-Path $Schluessel)) { throw "Privater Schlüssel nicht gefunden: $Schluessel" }
   $argumente = @('run', '--profile', 'werkzeug', '--quiet', '--', '--diagnose-auswerten', $Ordner, '--schluessel', $Schluessel, '--ausgabe', $Bericht)
+  # (für „Kommen noch Berichte?“: die schon ausgewerteten dazu)
+  if ($Ordner -ne $archiv) { $argumente += @('--archiv', $archiv) }
   Push-Location $projekt
   try {
     if (Test-Path $passwortDatei) {
@@ -124,6 +126,17 @@ if (-not $NurAuswerten) {
       Invoke-Ftp @('--quote', "DELE $unter$datei", "ftp://$Server/") | Out-Null
     }
   }
+}
+
+# Kommt gar nichts mehr, soll es auffallen (nur das Datum aus dem Dateinamen, sonst nichts)
+$tage = @(Get-ChildItem $ablage, $archiv -Filter *.age | Where-Object { $_.Name -match '^[0-9]{8}-' } | ForEach-Object { $_.Name.Substring(0, 8) } | Sort-Object)
+if ($tage.Count) {
+  $letzter = [datetime]::ParseExact($tage[-1], 'yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture)
+  $seit = [Math]::Max(0, ((Get-Date).Date - $letzter).Days)
+  Write-Host "Letzter Bericht: $($letzter.ToString('yyyy-MM-dd')), seit $seit Tagen kein neuer"
+  if ($seit -ge 2) { Write-Host 'ACHTUNG: Keine Box meldet sich. In der Eltern-App jeder Box nachsehen, wann zuletzt gesendet wurde.' }
+} else {
+  Write-Host 'ACHTUNG: Es ist noch nie ein Bericht angekommen (oder das Archiv ist leer).'
 }
 
 $ordner = if ($NurAuswerten) { $archiv } else { $ablage }

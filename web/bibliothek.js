@@ -93,7 +93,10 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     const r = await api('/api/suche/vorrat', { method: 'POST', body: id ? { action: 'remove', id } : { action: 'add', title: h.title, artist: h.artist || '', cover: h.cover || '', source: h.source } })
     if (!r.ok) {
       toast(errText(r), 'info')
-      return false
+      if (r.status < 500) return false
+      // (es gilt vielleicht, ließ sich aber nicht speichern: nachsehen, wie es jetzt ist)
+      await loadKnown().catch(() => {})
+      return know.pool.has(key) === !id
     }
     await loadKnown().catch(() => {})
     toast(id ? `Aus der Suche genommen: ${h.title}` : key.startsWith('artist:') ? `In der Suche: ${h.title} – die Alben lädt die Box im Hintergrund nach` : `In der Suche: ${h.title}`)
@@ -356,19 +359,19 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     Object.assign(a, { total: res.body?.total ?? 0, complete: !res.ok || res.body.complete, failed: res.ok ? '' : errText(res) })
     if (search.artist === a) drawSearch()
   }
-  async function moreAlbums(all) {
+  async function moreAlbums() {
     const a = search.artist
     if (!a || a.complete || a.loading) return
     a.loading = true
     drawSearch()
-    const res = await api('/api/spotify/artist', { method: 'POST', body: all ? { id: a.id, tile: true } : { id: a.id, from: a.albums.length } })
+    const res = await api('/api/spotify/artist', { method: 'POST', body: { id: a.id, from: a.albums.length } })
     a.loading = false
     if (!res.ok) toast(errText(res), 'info')
     else {
       const got = res.body.albums.map((x) => album({ ...x, artist: a.title }))
       const known = new Set(a.albums.map((x) => x.id))
-      a.albums = all ? got : [...a.albums, ...got.filter((x) => !known.has(x.id))]
-      a.complete = all || res.body.complete
+      a.albums = res.body.complete && got.length >= a.total ? got : [...a.albums, ...got.filter((x) => !known.has(x.id))]
+      a.complete = res.body.complete
       if (a.complete) a.total = a.albums.length
     }
     if (search.artist === a) drawSearch()
@@ -398,11 +401,10 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       wireRows(el, { albums: rows })
       $('#s-amore', box).innerHTML = a.complete
         ? ''
-        : `<p class="help tight">${a.albums.length} von ${a.total} Alben geladen. Jede weitere Seite ist eine Anfrage an Spotify – bei vielen Künstlern auf einmal sperrt Spotify die Box für Stunden.</p>
-          <div class="btns"><button class="btn" id="s-more" ${a.loading ? 'disabled' : ''}>Weitere 10 laden</button><button class="btn" id="s-all" ${a.loading ? 'disabled' : ''}>Alle ${a.total} laden</button></div>`
+        : `<p class="help tight">${a.albums.length} von ${a.total} Alben geladen. Jede weitere Seite ist eine Anfrage an Spotify. Willst du alle auf der Box, abonniere den Künstler: Die Box holt sie dann nach und nach, ohne dass Spotify sie sperrt.</p>
+          <div class="btns"><button class="btn" id="s-more" ${a.loading ? 'disabled' : ''}>Weitere 10 laden</button></div>`
       if (a.complete) return
-      $('#s-more', box).onclick = () => moreAlbums(false)
-      $('#s-all', box).onclick = () => moreAlbums(true)
+      $('#s-more', box).onclick = moreAlbums
     }
     wireImages(box)
     list()
@@ -922,6 +924,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       const r = await api('/api/spotify/artist', { method: 'POST', body: { id: a.id, singles: singles() } })
       if (!box.isConnected) return
       if (!r.ok) return (box.innerHTML = note(esc(errText(r)), true))
+      if (!r.body.complete) return (box.innerHTML = note(`Die Box holt die Alben noch (${r.body.loaded} von ${r.body.total}). Ein- und ausschließen kannst du sie, sobald alle da sind.`))
       const inRange = (n) => n >= (a.from || 1) && (!a.to || n <= a.to)
       box.innerHTML = `<div class="rows">${r.body.albums
         .map(([n, title, id]) => `<div class="entry${inRange(n) ? '' : ' out'}"><span class="pos">${n}</span><span class="lbl"><b>${esc(title)}</b>${inRange(n) ? '' : '<small>außerhalb des Bereichs</small>'}</span>

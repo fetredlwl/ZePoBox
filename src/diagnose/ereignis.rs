@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 7;
+pub const FORMAT: u32 = 10;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -159,6 +159,15 @@ pub enum UiStelle {
     Ausgabe,
     /// Dazwischen (Berührung, Zeitgeber, Warten auf Neues)
     Sonstiges,
+}
+
+/// Was stand, als die Box ausging
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stillstand {
+    Display,
+    Kern,
+    Beide,
 }
 
 /// Was der Faden der Oberfläche dabei meistens tat
@@ -417,6 +426,27 @@ pub enum SpotifyWas {
     Sonstiges,
 }
 
+/// Was gemeinsam ruht, wenn Spotify ein Kontingent für aufgebraucht erklärt
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotifyBereich {
+    Suche,
+    KuenstlerAlben,
+    Playlists,
+    Rest,
+}
+
+impl SpotifyBereich {
+    pub fn name(self) -> &'static str {
+        match self {
+            SpotifyBereich::Suche => "suche",
+            SpotifyBereich::KuenstlerAlben => "kuenstler_alben",
+            SpotifyBereich::Playlists => "playlists",
+            SpotifyBereich::Rest => "rest",
+        }
+    }
+}
+
 /// Warum die Box fragte: täglicher Abgleich, Vorrat für die Suche am Display, oder jemand hat etwas angetippt
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -431,6 +461,32 @@ pub struct SpotifyAnfragen {
     pub was: SpotifyWas,
     pub von: SpotifyVon,
     pub n: u32,
+}
+
+/// Welchen Grund Spotify für eine Pause nennt (nie den Text der Antwort)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpotifyGrund {
+    /// „QUOTA_EXCEEDED“
+    Kontingent,
+    Anderer,
+    Keiner,
+}
+
+/// Welche Anfrage eine Pause auslöste, und wie viele es bis dahin waren (sie selbst zählt mit)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpotifyDavor {
+    pub grund: SpotifyGrund,
+    pub was: SpotifyWas,
+    pub von: SpotifyVon,
+    /// Seite der Liste; 0: keine Liste
+    pub seite: u32,
+    pub in_30_s: u32,
+    pub in_5_min: u32,
+    pub in_60_min: u32,
+    pub in_24_h: u32,
+    /// So viele verschiedene Künstler in der letzten Stunde
+    pub kuenstler_60_min: u32,
 }
 
 /// Was nicht klappte: keine Verbindung, zu langsam, Fehler-Status, unverständliche Antwort
@@ -546,6 +602,19 @@ pub enum Ereignis {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system_ms: Option<u64>,
     },
+    /// Die Oberfläche steht seit 10 s und steht noch (seit Format 8). Lebt sie wieder, folgt `UiHaengt` mit der Dauer
+    UiSteht {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stelle: Option<UiStelle>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faden: Option<UiFaden>,
+    },
+    /// Der Kern (Bedienung, Wiedergabe, Taster) gibt seit 15 s kein Lebenszeichen (seit Format 8)
+    KernSteht,
+    /// Der Kern lebt wieder, nach so langer Zeit (seit Format 8)
+    KernHaengt { ms: u64 },
+    /// Der Lauf davor endete, während etwas stand (seit Format 8)
+    ImStillstandAus { was: Stillstand },
     SdFehler { datei: DateiArt },
 
     // ----- Bedienung und Wiedergabe -----
@@ -619,6 +688,9 @@ pub enum Ereignis {
     SpeicherKnapp { frei_mb: u32 },
     OomKill { anzahl: u32 },
     Ausgang { ausgang: Ausgang },
+    /// Die Lautstärke am Ausgang war mehrmals hintereinander nicht zu lesen, während Ton lief: Der Hörschutz konnte
+    /// nicht nachsehen (seit Format 8)
+    LautstaerkeUnlesbar,
     WlanVerbinden { ergebnis: WlanErgebnis, ms: u64 },
     Wps { ergebnis: WpsErgebnis },
     /// Der WLAN-Wächter hat neu verbunden (der Router antwortete nicht mehr)
@@ -633,7 +705,18 @@ pub enum Ereignis {
         status: Option<u16>,
     },
     /// Spotify nimmt so lange keine Anfragen an. `davor`: die Anfragen der 24 Stunden vorher (seit Format 7)
-    SpotifyBremst { minuten: u64, davor: Vec<SpotifyAnfragen> },
+    /// `genau`: Auslöser, Grund und Tempo (seit Format 9)
+    SpotifyBremst {
+        minuten: u64,
+        davor: Vec<SpotifyAnfragen>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        genau: Option<SpotifyDavor>,
+    },
+    /// Die erste Anfrage nach einer Pause. `abgewiesen`: So oft kam ein Kind am Display deswegen nicht weiter (seit Format 9)
+    SpotifyPauseEnde { abgewiesen: u32 },
+    /// Während ein Bereich ruht, hat Spotify eine Anfrage aus einem anderen beantwortet: Die Kontingente sind getrennt
+    /// (einmal je Pause; seit Format 10)
+    SpotifyTrotzPause { ruht: SpotifyBereich, geht: SpotifyBereich },
     /// Der Ton einer Ansage ließ sich nicht abspielen
     AnsageStumm,
     /// Programmfehler in der Eltern-App (Datei und Zeile)
@@ -818,6 +901,7 @@ pub enum Befund {
     Panik,
     UnsauberBeendet,
     UiHaengt,
+    KernHaengt,
     SdFehler,
     AnzeigeFehler,
     WlanVerbindenFehler,

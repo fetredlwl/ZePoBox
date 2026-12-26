@@ -107,7 +107,8 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
     const act = async (b, body, text) => {
       b.disabled = true
       const r = await post('wuensche', body, text)
-      if (r.ok) (again(), refreshChrome())
+      // (ab 500: Es gilt, ließ sich aber vielleicht nicht speichern. Die Liste zeigt, wie es jetzt ist)
+      if (r.ok || r.status >= 500) (again(), refreshChrome())
       else b.disabled = false
     }
     const draw = () => {

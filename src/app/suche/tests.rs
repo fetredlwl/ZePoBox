@@ -206,7 +206,19 @@ async fn whole_artist_from_the_pool() {
     p.cmd(Command::Search).await;
     p.write("ERF").await;
     p.tap("Erfundene Bande").await;
-    assert!(p.names().is_empty(), "die Alben liest die Box erst im Hintergrund");
+    assert_eq!(p.names().len(), 10, "die Box kannte noch keine Alben: Beim Öffnen holt sie die ersten");
+    // schon zu viel geblättert: still, und später geht es weiter
+    crate::spotify_anfragen::geblaettert_bis(true);
+    p.app.search_near_end(9);
+    p.app.load_albums(true);
+    p.cmd(Command::Wake).await;
+    let Some((Page::Artist(seite), _)) = p.app.search.pages.last() else { panic!("Künstler offen") };
+    assert!(seite.more && !seite.loading && seite.failed.is_none());
+    assert_eq!(p.names().len(), 10);
+    crate::spotify_anfragen::geblaettert_bis(false);
+    p.app.search_near_end(9);
+    p.cmd(Command::Wake).await;
+    assert_eq!(p.names().len(), 14, "am Ende der Reihe die nächsten");
     p.cmd(Command::SearchButton).await;
     p.tap("Hörspiele").await;
     assert_eq!(p.app.suche.own().len(), 1);
@@ -376,4 +388,38 @@ async fn single_bleibt_ein_song() {
     assert_eq!(p.names(), ["Meine Lieder"], "gleich die Playlist aussuchen, nicht erst den Titel");
     p.tap("Meine Lieder").await;
     assert!(p.app.suche.containing("SoloAlbum1Lied1").await.contains("EigeneSingles"));
+}
+
+/// Spotify macht Pause: „Bei Spotify suchen“ zeigt trotzdem, was auf der Box, freigegeben oder gemerkt ist
+#[tokio::test]
+async fn spotify_pause_zeigt_was_trotzdem_geht() {
+    use crate::diagnose::ereignis::SpotifyWas;
+    let mut p = play("spotifypause", all_on());
+    p.app.suche.pool_add(Ding::new(Art::Artist, "Solo", "Lumi und die Bande", "", "")).unwrap();
+    p.cmd(Command::Search).await;
+    p.tap("Spotify").await;
+    p.write("bande").await;
+    p.app.ask(Mode::Spotify, 0);
+    p.until("Folge 1: Der Test").await;
+    // (nur von Folge 1 weiß die Box, dass sie für Kinder ist)
+    p.app.suche.album_explicit("Artist1Album1").await.unwrap();
+    crate::spotify_api::ablehnen(600, false, SpotifyWas::Suche);
+    p.app.push_search(None);
+    let namen = p.names();
+    for da in ["Lumi und die Bande", "Erfundene Bande", "Folge 1: Der Test"] {
+        assert!(namen.iter().any(|n| n == da), "{da} fehlt: {namen:?}");
+    }
+    assert!(!namen.iter().any(|n| n == "Folge 2: Der Test" || n.starts_with("Lied")), "scheitert in der Pause: {namen:?}");
+    // etwas, wonach noch niemand gesucht hat: was auf der Box ist
+    p.cmd(Command::Back).await;
+    p.cmd(Command::Search).await;
+    p.tap("Spotify").await;
+    p.write("lumi").await;
+    p.app.ask(Mode::Spotify, 0);
+    p.cmd(Command::Wake).await;
+    assert_eq!(p.names(), ["Lumi", "Lumi und die Bande"]);
+    // … und ganz ohne Treffer nur der Satz
+    p.app.search.text = "gibtsnirgends".into();
+    p.app.push_search(None);
+    assert!(p.names().is_empty() && p.app.search_rows().1 == PAUSE);
 }

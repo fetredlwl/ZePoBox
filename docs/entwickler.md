@@ -166,7 +166,8 @@ Die wichtigsten Teile von `src/`:
 
 | Bereich | Dateien |
 |---|---|
-| Start und Kern | `main.rs` setzt alles zusammen, `app.rs` und `app/` halten den Zustand und reagieren |
+| Start und Kern | `main.rs` setzt alles zusammen, `app.rs` und `app/` halten den Zustand und reagieren; `absturz.rs` startet nach einem Absturz neu |
+| Schäden an der Karte | `schaden.rs` prüft die Dateien beim Start, `kopien.rs` hält Kopien von gestern und letzter Woche |
 | Display | `ui.rs` (Brücke zu Slint), `themes.rs`, `covers.rs`, `shots.rs` (Bilder zum Prüfen) |
 | Abspielen | `player.rs` (gemeinsame Sprache der Abspieler), `soloist.rs`, `mpv.rs`, `sim.rs`, `sprache.rs` |
 | Inhalte | `media.rs` (Bibliothek), `episodes.rs` (Folgen), `offline.rs`, `search.rs`, `spotify_*.rs` |

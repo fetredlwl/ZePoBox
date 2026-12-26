@@ -78,6 +78,7 @@ async function api(path, opts = {}) {
     app.csrf = ''
     renderLogin()
   }
+  if (res.status === 403 && body?.anmelden) ersteAnmelden(body.error)
   return { ok: res.ok, status: res.status, body }
 }
 /* Nach einem Update der Box ist diese Seite veraltet: neu laden. Nie mitten in einer Eingabe, dann beim nächsten
@@ -117,7 +118,7 @@ const errText = (r) => r.body?.error || ([400, 404, 405, 415, 422].includes(r.st
 const suche = suchePages({ connectSpotify: (...a) => connectSpotify(...a), $, $$, esc, api, errText, toast, card: (...a) => card(...a), note: (...a) => note(...a), confirmSheet, go, refreshChrome: async () => (await loadSnap(), renderChrome(currentId())) })
 
 const mehr = mehrPages({
-  $, $$, esc, api, errText, toast, confirmSheet, stehen, openSheet, go, every, loadSettings, saveSettings, app,
+  $, $$, esc, api, errText, toast, confirmSheet, stehen, openSheet, go, every, loadSettings, saveSettings, app, anmelden: () => renderLogin(),
   card: (...a) => card(...a),
   note: (...a) => note(...a),
   currentId: () => currentId(),
@@ -315,12 +316,25 @@ function wireSlider(main, key, fmt, onChange) {
   })
   el.addEventListener('change', () => onChange(Number(el.value)))
 }
+// „ok“ gelungen, „info“ Fehler, „stand“ Zwischenstand (Foto wird übertragen …)
 function toast(text, kind = 'ok') {
+  // (steht schon im Fenster „Bitte erst anmelden“)
+  if (kind !== 'ok' && $('#anmelden') && $('#sheet').textContent.includes(text)) return
+  // (mehrmals getippt: dieselbe Meldung steht nur einmal da)
+  for (const alt of $$('.toast')) if (alt.textContent === text) alt.remove()
+  const fehler = kind === 'info'
   const el = document.createElement('div')
-  el.className = `toast ${kind}`
+  el.className = `toast ${kind === 'ok' ? 'ok' : 'info'}`
   el.innerHTML = `${icon(kind === 'ok' ? 'check' : 'info', 18)}<span>${esc(text)}</span>`
+  // (Fehler bleiben, bis man sie gelesen hat: neun Sekunden, ein Tipp darauf oder eine Taste)
+  if (fehler) {
+    el.setAttribute('role', 'alert')
+    el.tabIndex = 0
+    el.onkeydown = (e) => ['Enter', ' ', 'Escape'].includes(e.key) && (e.preventDefault(), el.remove())
+  }
+  el.onclick = () => el.remove()
   $('#toasts').append(el)
-  setTimeout(() => el.remove(), 3500)
+  setTimeout(() => el.remove(), fehler ? 9000 : 3500)
 }
 const mins = (s) => (s >= 60 ? `${Math.ceil(s / 60)} min` : `${s} s`)
 const fmtTime = (ms) => {
@@ -416,6 +430,13 @@ function openPowerSheet() {
 
 /* ---------- Anmeldung ---------- */
 
+// Ohne Anmeldung geht nur Alltägliches: erklären, und von hier aus anmelden
+function ersteAnmelden(text) {
+  openSheet(`<h2>Bitte erst anmelden</h2><p class="help">${esc(text)}</p><div class="btns"><button class="btn primary" id="anmelden">Anmelden</button></div>`, (sheet) => {
+    $('#anmelden', sheet).onclick = () => renderLogin()
+  })
+}
+
 function renderLogin(message = '') {
   stopTimers()
   closeSheet()
@@ -424,6 +445,14 @@ function renderLogin(message = '') {
   $('#sidebar').innerHTML = ''
   $('#topbar').innerHTML = `<div class="login-bar"><button class="icon-btn" id="manual-btn" aria-label="Handbuch">${icon('book')}</button><button class="icon-btn" id="theme-btn" aria-label="Hell oder dunkel">${icon(document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun')}</button></div>`
   $('#theme-btn').onclick = toggleTheme
+  // (ein Gast kann auch ohne Anmeldung zurück)
+  if (app.guest) {
+    $('.login-bar').insertAdjacentHTML('afterbegin', `<button class="icon-btn" id="gast-back" aria-label="Zurück">${icon('back')}</button>`)
+    $('#gast-back').onclick = () => {
+      $('#shell').classList.remove('no-nav')
+      route()
+    }
+  }
   // (das Handbuch geht wie bei der MuPiBox auch ohne Anmeldung)
   $('#manual-btn').onclick = () => {
     $('#topbar').innerHTML = `<button class="icon-btn" id="back" aria-label="Zurück">${icon('back')}</button><div class="title">Handbuch</div>`
@@ -466,6 +495,7 @@ async function loggedIn(body) {
   $('#shell').classList.remove('no-nav')
   app.csrf = body.csrf
   app.hasPassword = !!body.hasPassword
+  app.guest = !!body.guest
   if (!PAGES[currentId()] || location.hash.startsWith('#login')) history.replaceState(null, '', '#/start')
   // Neue Box: gleich in den Assistenten
   if (currentId() === 'start') {
@@ -503,7 +533,7 @@ async function boot() {
   }
   app.hasPassword = !!s.body.hasPassword
   if (s.body.loggedIn) loggedIn(s.body)
-  else renderLogin()
+  else renderLogin(s.body.beschaedigt ? 'Bitte melde dich neu an. Die Datei mit den Anmeldungen war beschädigt. Hol dir dafür den Code am Display.' : '')
 }
 
 /* ---------- Start ---------- */
@@ -629,7 +659,10 @@ const whenText = (secs) => {
   return `${tag}, ${d.toLocaleTimeString('de-DE', { hour: 'numeric', minute: '2-digit' })} Uhr`
 }
 // Spotify nimmt eine Weile keine Anfragen an (wie „Spotify-Sperre“ im Fork)
-const blockText = (until) => `Spotify nimmt bis ${whenText(until)} keine Anfragen an, weil es zu viele waren. Diese Zeit gibt Spotify vor, danach geht es von selbst weiter. Was auf der Box ist, spielt weiter.`
+// Ruht bei Spotify nur ein Teil: welcher und bis wann (leer: alles oder nichts)
+const SP_RUHT = { suche: 'die Suche', kuenstler_alben: 'die Alben von Künstlern', playlists: 'die Playlists', rest: 'einzelne Alben und Podcasts' }
+const spRuht = (pausen) => pausen.map((p) => `${SP_RUHT[p.was] || SP_RUHT.rest} bis ${whenText(p.bis)}`).join(', ')
+const blockText = (until, pausen = []) => pausen.length ? `Bei Spotify ruht gerade nur ein Teil: ${spRuht(pausen)}. Diese Zeit gibt Spotify vor, danach geht es von selbst weiter. Alles andere geht.` : `Spotify nimmt bis ${whenText(until)} keine Anfragen an, weil es zu viele waren. Diese Zeit gibt Spotify vor, danach geht es von selbst weiter. Was auf der Box ist, spielt weiter.`
 
 // (im privaten Modus mancher Browser geht das Merken nicht)
 const remember = (key, value) => {
@@ -652,7 +685,7 @@ async function checkVersion() {
   versionAt = Date.now()
   const r = await api('/api/update')
   if (!r.ok || !r.body.reachable) versionAt = Date.now() - 5.5 * 3600 * 1000
-  else newVersion = r.body.available && !r.body.broken && !r.body.testmodus ? r.body : null
+  else newVersion = r.body.available && !r.body.broken && !r.body.left && !r.body.testmodus ? r.body : null
 }
 function updateNotice() {
   const v = newVersion
@@ -695,7 +728,7 @@ async function refreshStart() {
   for (const el of $$('[data-go]', main)) el.onclick = () => go(el.dataset.go)
   for (const el of $$('[data-schaden]', main))
     el.onclick = () => {
-      api('/api/schaden', { method: 'POST', body: { was: el.dataset.schaden } })
+      for (const was of el.dataset.schaden.split(' ')) api('/api/schaden', { method: 'POST', body: { was } })
       go(el.dataset.go)
     }
   $('#up-close', main)?.addEventListener('click', () => {
@@ -724,7 +757,7 @@ function lockStart(main) {
 const noticeCard = (page, ic, title, text) =>
   `<button class="notice-body notice" id="blocker" data-go="${page}">${icon(ic, 20)}<span class="lbl"><b>${esc(title)}</b><small>${esc(text)}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`
 function blocker(s) {
-  if (s.schaden?.includes('spielzeit')) return noticeCard('spielzeit', 'time', 'Spielzeit-Regeln verloren', 'Die Datei war beschädigt. Zurzeit gilt keine Begrenzung. Bitte stelle die Spielzeit neu ein.')
+  if (s.schaden?.includes('spielzeit')) return noticeCard('spielzeit', 'time', 'Spielzeit einstellen', 'Die Regeln für die Spielzeit sind beschädigt. Gerade gilt keine Begrenzung. Bitte stelle sie neu ein.')
   if (limitReached(s.playtime)) return unlockCard(s)
   if (s.setup) return noticeCard('einrichten', 'check', 'Einrichtung fortsetzen', 'Noch ein paar Schritte, dann ist die Box bereit.')
   if (!['ready', 'off', 'starting'].includes(s.spotify)) return noticeCard('spotify', 'music', `Spotify: ${SPOTIFY_TEXT[s.spotify] || s.spotify}`, 'Ansehen und einrichten.')
@@ -737,16 +770,39 @@ const youRow = (page, ic, title, text) =>
   `<button class="navrow" data-go="${page}"><span class="tile">${icon(ic, 18)}</span><span class="lbl"><b>${esc(title)}</b><small>${esc(text)}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`
 // Beschädigte Dateien (SD-Karte): einmal sagen, angetippt ist es weg. Verlorene Spielzeit-Regeln stehen ganz oben
 // (blocker), bis neue gespeichert sind oder jemand auf ihrer Seite „So lassen“ wählt
+const kopieText = (was) => `Eine Datei war beschädigt. Die Box nutzt jetzt einen früheren Stand. Bitte prüfe kurz, ob ${was}. Passiert das öfter, ist vielleicht die Speicherkarte defekt.`
 const SCHADEN = {
+  'bibliothek-kopie': ['inhalte', 'shield', 'Bibliothek aus der Sicherungskopie', kopieText('die Bibliothek noch stimmt')],
+  bibliothek: ['backup', 'shield', 'Bibliothek verloren', 'Die Datei war beschädigt, und es gab keine Kopie. Hast du ein Backup, kannst du es einspielen.'],
+  // (beide zugleich: ein Hinweis für beide)
+  'bibliothek-kopie abos-kopie': ['inhalte', 'shield', 'Bibliothek und Abos aus der Sicherungskopie', kopieText('die Bibliothek und die Abos noch stimmen')],
+  'abos-kopie': ['spotify', 'shield', 'Spotify-Abos aus der Sicherungskopie', kopieText('die Abos noch stimmen')],
+  abos: ['spotify', 'shield', 'Spotify-Abos verloren', 'Neues von Spotify kommt gerade nicht. Die Liste deiner Abos ist beschädigt. Deine Einträge bleiben auf der Box.'],
+  'spielzeit-kopie': ['spielzeit', 'time', 'Spielzeit aus der Sicherungskopie', kopieText('die Spielzeit noch stimmt')],
+  zaehler: ['spielzeit', 'time', 'Spielzeit zählt heute neu', 'Die Box weiß nicht mehr, wie viel heute schon gehört wurde. Die Spielzeit zählt ab jetzt neu.'],
+  'einstellungen-kopie': ['zustand', 'shield', 'Einstellungen aus der Sicherungskopie', kopieText('die Einstellungen noch stimmen')],
+  anmeldung: ['passwort', 'shield', 'Anmeldung zurückgesetzt', 'Die Datei mit den Anmeldungen war beschädigt. Bitte lege dein Passwort neu fest.'],
   einstellungen: ['backup', 'shield', 'Einstellungen verloren', 'Die Datei war beschädigt. Es gelten die Werte ab Werk, auch bei der Lautstärke. Hast du ein Backup, kannst du es einspielen. Es ersetzt auch die Einträge.'],
   hoerstaende: ['zustand', 'shield', 'Hörstände verloren', 'Die Datei war beschädigt. Hörspiele und Podcasts beginnen einmal von vorn, danach merkt sich die Box die Stellen wieder. Passiert das öfter, ist vielleicht die Speicherkarte defekt.'],
 }
 const schadenRow = (was) => (SCHADEN[was] ? youRow(...SCHADEN[was]).replace('<button ', `<button data-schaden="${was}" `) : '')
+function schadenRows(alle) {
+  const beide = ['bibliothek-kopie', 'abos-kopie']
+  if (!beide.every((x) => alle.includes(x))) return alle.map(schadenRow)
+  return [schadenRow(beide.join(' ')), ...alle.filter((x) => !beide.includes(x)).map(schadenRow)]
+}
+// Gilt, steht aber nicht auf der Karte: bis es klappt oder jemand den Hinweis antippt
+const UNGESPEICHERT = { wunsch: ['wuensche', 'Wunsch nicht gespeichert'], entscheidung: ['wuensche', 'Entscheidung nicht gespeichert'], zurueck: ['wuensche', 'Nicht gespeichert'], aufraeumen: ['wuensche', 'Nicht gespeichert'], reihenfolge: ['zustand', 'Reihenfolge nicht gespeichert'] }
+const ungespeichertRow = ({ was, text }) => {
+  const [page, title] = UNGESPEICHERT[was] || ['zustand', 'Nicht gespeichert']
+  return youRow(page, 'shield', title, text).replace('<button ', `<button data-schaden="${esc(was)}" `)
+}
 function forYou(s) {
   return [
-    ...(s.schaden || []).map(schadenRow),
+    ...schadenRows(s.schaden || []),
+    ...(s.nicht_gespeichert || []).map(ungespeichertRow),
     s.wishes_open ? youRow('wuensche', 'bulb', s.wishes_open === 1 ? 'Ein Wunsch wartet' : `${s.wishes_open} Wünsche warten`, 'Ansehen und freigeben') : '',
-    s.spotify_blocked_until ? youRow('spotify', 'time', `Spotify macht Pause bis ${whenText(s.spotify_blocked_until)}`, 'So lange keine Suche und nichts Neues. Was auf der Box ist, spielt weiter.') : '',
+    s.spotify_pausen?.length ? youRow('spotify', 'time', 'Spotify macht zum Teil Pause', `Es ruht: ${spRuht(s.spotify_pausen)}. Alles andere geht.`) : s.spotify_blocked_until ? youRow('spotify', 'time', `Spotify macht Pause bis ${whenText(s.spotify_blocked_until)}`, 'So lange keine Suche und nichts Neues. Was auf der Box ist, spielt weiter.') : '',
     s.spotify_login ? youRow('spotify', 'music', LOGIN_TITLE[s.spotify_login.state] || '', loginText(s.spotify_login)) : '',
     updateNotice(),
     !s.setup && !s.diagnose_gefragt ? youRow('zustand', 'pulse', 'Anonyme Fehlerberichte', 'Ansehen und ja oder nein sagen') : '',
@@ -1213,7 +1269,7 @@ function drawPlaytime(main) {
   const graceText = (m) => GRACE.find(([v]) => v === m)?.[1] || ''
   const verloren = s.schaden?.includes('spielzeit')
   main.innerHTML = `
-    ${verloren ? `<section class="card" id="pt-schaden">${note('Die Spielzeit-Regeln sind verloren gegangen. Die Datei dazu war beschädigt. Zurzeit gilt keine Begrenzung. Bitte stelle die Spielzeit neu ein.', true)}<div class="btns"><button class="btn" id="pt-schaden-weg">So lassen</button></div></section>` : ''}
+    ${verloren ? `<section class="card" id="pt-schaden">${note('Die Regeln für die Spielzeit sind beschädigt. Gerade gilt keine Begrenzung. Bitte stelle sie neu ein.', true)}<div class="btns"><button class="btn" id="pt-schaden-weg">So lassen</button></div></section>` : ''}
     <section class="card hero pt-hero" id="pt-hero"></section>
     ${capCard(l)}
     ${toggleCard(
@@ -1628,11 +1684,13 @@ async function loadArtistAlbums(id, box) {
   if (!box.isConnected) return
   if (!r.ok) return (box.innerHTML = note(esc(errText(r)), true))
   const albums = r.body.albums || []
+  const rest = r.body.complete === false ? ` Davon kennt die Box ${albums.length}, den Rest holt sie nach und nach.` : ''
+  const total = rest ? r.body.total : albums.length
   const draw = (n) => {
-    box.innerHTML = `<p class="help">${albums.length === 1 ? 'Ein Album' : `${albums.length} Alben`} bei Spotify.</p>${albums
+    box.innerHTML = `<p class="help">${total === 1 ? 'Ein Album' : `${total} Alben`} bei Spotify.${rest}</p>${albums
       .slice(0, n)
       .map((a) => `<div class="hit"><span class="hit-cover">${icon('music', 20)}${a.cover ? `<img src="${esc(a.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span><span class="lbl"><b>${esc(a.name)}</b><small>${esc((a.release || '').slice(0, 4))}</small></span></div>`)
-      .join('')}${albums.length > n ? `<div class="btns"><button type="button" class="btn" data-all>Alle ${albums.length} Alben zeigen</button></div>` : ''}`
+      .join('')}${albums.length > n ? `<div class="btns"><button type="button" class="btn" data-all>${rest ? `Diese ${albums.length}` : `Alle ${albums.length}`} Alben zeigen</button></div>` : ''}`
     const all = $('[data-all]', box)
     if (all) all.onclick = () => draw(albums.length)
   }
@@ -1808,25 +1866,58 @@ function spotifySearchSetup(el, redirect, done) {
 
 // Wie oft die Box bei Spotify fragt und was einer Pause vorausging (statt im Protokoll zu suchen)
 const SP_WAS = { kuenstler_alben: 'Alben von Künstlern', suche: 'Suche', playlists: 'Playlists', album: 'Einzelne Alben', konto: 'Konto', sonstiges: 'Sonstiges' }
-const SP_VON = { abgleich: 'automatisch geholt', vorrat: 'Künstler der Suche am Display', wunsch: 'am Display oder Handy angetippt' }
+const SP_VON = { abgleich: 'von selbst geholt, für Playlists und Abos', vorrat: 'von selbst geholt, für freigegebene Künstler', wunsch: 'am Display oder Handy angetippt' }
+const SP_GRUND = { kontingent: 'Kontingent aufgebraucht', anderer: 'ein anderer Grund', keiner: 'keiner genannt' }
 const spSumme = (liste) => liste.reduce((s, a) => s + a.n, 0)
-const spListe = (liste) => (liste.length ? kv(liste.map((a) => [`${SP_WAS[a.was] || SP_WAS.sonstiges} (${SP_VON[a.von] || SP_VON.wunsch})`, String(a.n)])) : '')
+const spArt = (a) => `${SP_WAS[a.was] || SP_WAS.sonstiges} (${SP_VON[a.von] || SP_VON.wunsch})`
+const spListe = (liste) => (liste.length ? kv(liste.map((a) => [spArt(a), String(a.n)])) : '')
+const spDauer = (s) => (s < 90 ? `${s} Sekunden` : s < 7200 ? `${Math.round(s / 60)} Minuten` : `${(s / 3600).toFixed(1).replace('.', ',')} Stunden`)
+// (für den Anfang nicht aufrunden wie beim Ende)
+const spZeit = (secs) => whenText(Math.floor(secs / 60) * 60)
+const spGenau = (secs) => new Date(secs * 1000).toLocaleTimeString('de-DE', { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+
+// Eine Pause so, dass ein Bild davon zum Nachsehen reicht
+function spPause(p, jetzt) {
+  const g = p.genau
+  const zeilen = [
+    ['Beginn', p.seit ? spZeit(p.seit) : 'nicht aufgezeichnet'],
+    ['Ende', whenText(p.bis)],
+  ]
+  if (p.sekunden) zeilen.push(['Dauer laut Spotify', spDauer(p.sekunden)])
+  if (p.nur) zeilen.push(['Es ruht nur', SP_RUHT[p.nur] || SP_RUHT.rest])
+  if (g) {
+    zeilen.push(['Grund laut Spotify', SP_GRUND[g.grund] || SP_GRUND.anderer], ['Ausgelöst von', spArt(g) + (g.seite ? `, Seite ${g.seite}` : '')])
+    for (const [text, n] of [['30 Sekunden', g.in_30_s], ['5 Minuten', g.in_5_min], ['60 Minuten', g.in_60_min]]) zeilen.push([`Anfragen in den ${text} davor`, n >= 500 ? '500 oder mehr' : String(n)])
+    zeilen.push(['Anfragen in den 24 Stunden davor', String(g.in_24_h)], ['Verschiedene Künstler in den 60 Minuten davor', String(g.kuenstler_60_min)])
+  }
+  zeilen.push(['Am Display abgewiesen', g ? `${p.abgewiesen}-mal` : 'nicht gezählt'])
+  return `<p class="help"><b>${p.bis > jetzt ? 'Laufende Pause' : 'Pause'}</b></p>${kv(zeilen)}`
+}
+
+function spVerlauf(verlauf) {
+  const zeilen = verlauf.map((v) => {
+    const zeit = v.n > 1 ? `${spZeit(v.von_um).split(',')[0]}, ${spGenau(v.von_um)} bis ${spGenau(v.bis_um)}` : `${spZeit(v.von_um).split(',')[0]}, ${spGenau(v.von_um)}`
+    const seiten = v.seite ? (v.n > 1 && v.bis_seite !== v.seite ? `, Seite ${v.seite} bis ${v.bis_seite}` : `, Seite ${v.seite}`) : ''
+    const antwort = v.status === 429 ? ' · Spotify verlangt eine Pause' : v.status === 0 ? ' · keine Antwort' : v.status >= 400 ? ` · Fehler ${v.status}` : ''
+    return [zeit, `${v.n}-mal ${spArt(v)}${v.kuenstler ? `, Künstler ${v.kuenstler}` : ''}${seiten}${antwort}`]
+  })
+  return zeilen.length ? kv(zeilen) : '<p class="help">Noch keine.</p>'
+}
+
 function spotifyAnfragenHtml(sp) {
-  const tag = sp.anfragen?.tag || []
-  const p = sp.anfragen?.pause
+  const { tag = [], pausen = [], start, verlauf = [] } = sp.anfragen || {}
   const jetzt = Date.now() / 1000
-  const laeuft = (sp.blocked_until || 0) > jetzt
-  // (eine Pause von vor diesem Update: Da hat die Box noch nicht mitgezählt)
-  const unbekannt = laeuft && !(p && p.bis > jetzt)
-  const pause = unbekannt
-    ? '<p class="help">Was die laufende Pause ausgelöst hat, ist nicht aufgezeichnet. Ab jetzt zählt die Box mit.</p>'
-    : p
-      ? `<p class="help"><b>${laeuft ? 'Laufende' : 'Letzte'} Pause:</b> seit ${esc(whenText(p.seit))}, bis ${esc(whenText(p.bis))}. In den 24 Stunden davor hat die Box ${spSumme(p.davor)}-mal gefragt:</p>${spListe(p.davor)}`
-      : '<p class="help">Seit die Box mitzählt, hat Spotify noch keine Pause verlangt.</p>'
+  // (Aufgeklapptes bleibt offen, wenn sich die Zahlen erneuern)
+  const offen = (id) => ($(`#${id}`)?.open ? ' open' : '')
+  const seit = start ? `<p class="help"><b>Zuletzt eingeschaltet:</b> ${esc(spZeit(start.um))}. Freigegebene Künstler: ${start.kuenstler}, davon noch nicht ganz gelesen: ${start.offen}.</p>` : ''
+  const rest = sp.anfragen?.listen ? `<p class="help">${sp.anfragen.listen === 1 ? 'Von einem Künstler' : `Von ${sp.anfragen.listen} Künstlern`} auf der Box holt sie noch die übrigen Alben, nach und nach. Das kann bei großen Reihen ein paar Tage dauern.</p>` : ''
+  const mehr = pausen.length > 1 ? `<details class="fold" id="sp-pausen"${offen('sp-pausen')}><summary>Frühere Pausen (${pausen.length - 1})</summary>${pausen.slice(1).map((p) => spPause(p, jetzt)).join('')}</details>` : ''
   return card(
     'Anfragen an Spotify',
-    `<p class="help">Fragt die Box zu oft, verlangt Spotify eine Pause. Hier siehst du, wofür sie gefragt hat. Gezählt wird nur, nie wonach.</p>
-    <p class="help"><b>Letzte 24 Stunden:</b> ${tag.length ? `${spSumme(tag)} Anfragen` : 'keine Anfragen'}</p>${spListe(tag)}${pause}`,
+    `<p class="help">Fragt die Box zu oft, verlangt Spotify eine Pause. Von selbst fragt sie darum höchstens 60-mal am Tag. Hier siehst du, wofür sie gefragt hat, nie wonach. „Künstler 1, 2, 3“ sind nur Nummern; nach dem Einschalten bekommt jeder eine neue.</p>
+    <p class="help"><b>Letzte 24 Stunden:</b> ${tag.length ? `${spSumme(tag)} Anfragen` : 'keine Anfragen'}</p>${spListe(tag)}${seit}${rest}
+    ${pausen.length ? spPause(pausen[0], jetzt) + mehr : '<p class="help">Seit die Box mitzählt, hat Spotify noch keine Pause verlangt.</p>'}
+    <details class="fold" id="sp-verlauf"${offen('sp-verlauf')}><summary>Die letzten Anfragen einzeln</summary>${spVerlauf(verlauf)}</details>`,
   )
 }
 
@@ -1951,7 +2042,7 @@ function syncStatusHtml(sp) {
   const st = sp.status || {}
   const blocked = sp.blocked_until || 0
   const next = Math.max(st.next || 0, blocked)
-  return `${blocked ? note(esc(blockText(blocked)), true) : ''}${kv([
+  return `${blocked ? note(esc(blockText(blocked, sp.pausen)), true) : ''}${kv([
     ['Zuletzt geholt', st.running ? 'läuft gerade …' : st.last ? whenText(st.last) : 'noch nie'],
     ...(st.text && !blocked ? [['Ergebnis', st.text]] : sp.sync.items ? [['Auf der Box', `${sp.sync.items} Einträge von Spotify`]] : []),
     ...(st.running || !next ? [] : [['Das nächste Mal', next * 1000 < Date.now() ? 'gleich' : whenText(next)]]),
@@ -2737,7 +2828,7 @@ async function pageWifi(main) {
   }
 }
 async function wifiConnect(main, body) {
-  toast(`Verbinde mit „${body.ssid}“ …`, 'info')
+  toast(`Verbinde mit „${body.ssid}“ …`, 'stand')
   const r = await api('/api/wifi/connect', { method: 'POST', body })
   if (r.ok) toast('Verbunden')
   else toast(errText(r), 'info')
@@ -2854,7 +2945,7 @@ function testmodusCard(main, u) {
 async function updateStarten(main, body, u = {}) {
   const r = await api('/api/update', { method: 'POST', body })
   if (!r.ok) return toast(errText(r), 'info')
-  main.innerHTML = card('', '<div class="loading"><p>Update läuft. Die Seite lädt sich gleich von selbst neu …</p></div>')
+  main.innerHTML = card('', '<div class="loading"><p>Update läuft. Das dauert 5 bis 15 Minuten. Bitte die Box nicht ausschalten. Diese Seite lädt sich danach von selbst neu.</p></div>')
   // Erst neu laden, wenn eine andere Version läuft oder das Update ein Ergebnis hat (die alte Version antwortet
   // noch eine Weile, ein frühes Neuladen zeigte wieder die alte Version)
   // (Entwickler-Modus: Er kommt mit derselben Version zurück, dann wie bisher nach einer Weile neu laden)
@@ -2888,16 +2979,34 @@ async function zepoboxUpdateCard(main) {
     if (!v) return `<div class="entry kanal"><span class="lbl"><span>${chip}</span><small>${info} Gibt es noch nicht.${own}</small></span></div>`
     const same = v.version === u.installed && from.kanal === id && (from.name || '') === v.name
     const older = !same && Date.parse(v.datum) < Date.parse(u.installed_date)
-    const news = u.available && id === u.channel && !older
+    const news = u.available && !u.left && id === u.channel && !older
     const broken = u.broken_version === v.version
     return `<div class="entry kanal"><span class="lbl"><span>${chip} <b>${esc(v.name || v.version)}</b></span>
         <small>${esc(versionText(v.name ? v.version : '', v.datum).replace(/^ · /, ''))}<br>${info}${own}${broken ? ' <b>Lief auf dieser Box nicht.</b>' : ''}</small></span>
       <button class="btn sm${news && !broken ? ' primary' : ''}" data-kanal="${id}">${same ? 'Neu installieren' : older ? 'Installieren (älter)' : news ? 'Aktualisieren' : 'Installieren'}</button></div>`
   }
+  // Hat das letzte Update nicht geklappt, steht es einen Tag lang hier (lief die Version nicht: siehe `broken`)
+  const nichts = 'An deiner Box hat sich nichts geändert. Ist die Box online? Dann einfach noch einmal versuchen.'
+  const gescheitert = {
+    laden: `Das letzte Update ließ sich nicht laden. ${nichts}`,
+    einspielen: `Das letzte Update hat nicht geklappt. ${nichts}`,
+    zurueck: u.broken ? '' : 'Die gewählte Version lief auf deiner Box nicht. Es läuft wieder die, die du davor hattest.',
+  }[u.result]
+  const failed = gescheitert && Date.now() / 1000 - u.result_time < 86400 ? note(gescheitert, true) : ''
+  // Der Rückweg: die Version, die davor lief (eigene Zeile: Wer Ärger hat, sucht nicht unter „Andere Versionen“)
+  const back = u.previous
+  const backFold = back
+    ? `<details class="fold" data-fold="zurueck" ${moreOpen.has('zurueck') ? 'open' : ''}><summary>Seit dem Update stimmt etwas nicht?</summary>
+    <div class="rows"><div class="entry kanal"><span class="lbl"><span><b>Vorige Version</b> ${esc(back.name)}</span>
+        <small>${esc(versionText(back.version, back.datum))}</small></span>
+      <button class="btn sm" data-kanal-zurueck>Vorige Version holen</button></div></div></details>`
+    : ''
+  // (bis dev-0.0.18 weiß die Box nichts vom Rückweg: Sie bietet die neue Version gleich wieder an)
+  const danach = back && /^dev-(0\.0\.(\d|1[0-8])|\d{4}-.*)$/.test(back.name) ? 'Bietet dir die Box danach gleich wieder ein Update an, warte damit, bis es eine neuere Version gibt.' : 'Die nächste neue Version wird dir wieder angeboten.'
   // Oben ein Satz und höchstens ein Knopf, alles andere zugeklappt
   const own = u.channels.find((x) => x.kanal === u.channel)
   const older = own && Date.parse(own.datum) < Date.parse(u.installed_date)
-  const fresh = u.reachable && u.latest && u.available && !u.broken && own && !older
+  const fresh = u.reachable && u.latest && u.available && !u.broken && !u.left && own && !older
   const name = [KANAL[from.kanal][0], from.name && from.name !== KANAL[from.kanal][0] ? from.name : ''].filter(Boolean).join(' ')
   const answer = !u.reachable
     ? note(u.blocked_until ? `GitHub nimmt gerade keine weiteren Anfragen aus deinem Heimnetz an (höchstens 60 in der Stunde). Ab ${new Date(u.blocked_until * 1000).toLocaleTimeString('de-DE', { timeStyle: 'short' })} Uhr geht es wieder.` : 'GitHub ist gerade nicht erreichbar. Ist die Box online?', true)
@@ -2905,11 +3014,14 @@ async function zepoboxUpdateCard(main) {
       ? note(`Unter „${ownName}“ gibt es noch keine Version.`)
       : u.broken
         ? note('Die neueste Version lief auf deiner Box nicht. Sie ist von selbst zur vorigen zurückgekehrt. Am besten auf die nächste Version warten.', true)
-        : fresh
+        : u.left
+          ? note('Du bist zur vorigen Version zurückgegangen. Sobald es eine neuere gibt, steht sie hier.')
+          : fresh
           ? `<div class="btns"><button class="btn primary" data-kanal-go="${u.channel}">${icon('download', 18)}Aktualisieren</button></div><p class="help">Dauert 5 bis 15 Minuten. Bitte nicht ausschalten.</p>`
           : ''
-  const title = fresh ? `Neue Version${tagOf(own.datum) ? ` vom ${tagOf(own.datum)}` : ''}` : u.reachable && u.latest && !u.broken ? 'Deine Box ist aktuell.' : 'ZePoBox'
-  main.innerHTML = card(title, `${answer}
+  const title = fresh ? `Neue Version${tagOf(own.datum) ? ` vom ${tagOf(own.datum)}` : ''}` : u.reachable && u.latest && !u.broken && !u.left ? 'Deine Box ist aktuell.' : 'ZePoBox'
+  main.innerHTML = card(title, `${failed}${answer}
+    ${u.reachable ? backFold : ''}
     <details class="fold" data-fold="versionen" ${moreOpen.has('versionen') ? 'open' : ''}><summary>Andere Versionen</summary>
     ${kv([['Installiert', `${name} · ${versionText(u.installed, u.installed_date)}`]])}
     ${u.reachable ? `<div class="rows">${(u.only_stable ? ['stabil'] : ['stabil', 'dev', 'tag']).map(row).join('')}</div>` : ''}
@@ -2917,6 +3029,10 @@ async function zepoboxUpdateCard(main) {
     <div class="btns"><button class="btn" id="chk">Nochmal prüfen</button></div></details>`)
   wireFolds(main)
   $('#chk').onclick = () => zepoboxUpdateCard(main)
+  const zurueck = $('[data-kanal-zurueck]', main)
+  if (zurueck)
+    zurueck.onclick = () =>
+      confirmSheet('Zurück zur vorigen Version', `Die Box lädt ${back.name}${tagOf(back.datum) ? ` vom ${tagOf(back.datum)}` : ''} und startet neu. Das dauert 5 bis 15 Minuten, bitte nicht ausschalten. Bibliothek, Hörstände und Einstellungen bleiben. ${danach}`, 'Vorige Version holen', () => updateStarten(main, { channel: back.kanal, name: back.name }, u), false)
   for (const b of $$('[data-kanal], [data-kanal-go]', main))
     b.onclick = () => {
       const id = b.dataset.kanal || b.dataset.kanalGo

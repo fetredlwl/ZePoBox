@@ -46,7 +46,7 @@ pub(super) enum TlsBody {
 }
 
 pub(super) async fn set_tls(State(web): Ctx, headers: HeaderMap, Json(b): Json<TlsBody>) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     let h = &web.https;

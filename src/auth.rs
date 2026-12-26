@@ -26,7 +26,7 @@ const FREE_TRIES: u32 = 5;
 pub const MIN_PASSWORD: usize = 6;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct Stored {
+pub struct Stored {
     /// Argon2-Hash im PHC-Format (leer: kein Passwort gesetzt)
     #[serde(default)]
     password: String,
@@ -96,6 +96,8 @@ pub struct Auth {
     /// Wer etwas ändert, das in der Datei steht, hält diese Sperre bis nach dem Schreiben (wer nur nachsieht, wartet
     /// so nie auf die Karte)
     schreibt: Arc<Mutex<()>>,
+    /// Nur eine Passwortprüfung zur Zeit: Jede braucht 19 MB, und die Bremse zählt erst danach
+    prueft: Arc<tokio::sync::Mutex<()>>,
     file: Option<PathBuf>,
 }
 
@@ -169,7 +171,7 @@ impl Auth {
             .and_then(|f| std::fs::read_to_string(f).ok())
             .and_then(|t| serde_json::from_str::<Stored>(&t).ok())
             .unwrap_or_default();
-        Auth { inner: Arc::new(Mutex::new(Inner { stored, ..Inner::default() })), schreibt: Arc::default(), file }
+        Auth { inner: Arc::new(Mutex::new(Inner { stored, ..Inner::default() })), schreibt: Arc::default(), prueft: Arc::default(), file }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -279,7 +281,13 @@ impl Auth {
         self.new_session()
     }
 
-    /// Anmelden mit Passwort (langsam: Argon2; im Hintergrund-Thread aufrufen)
+    /// Wer ein Passwort prüfen oder setzen will, wartet hier, bis er dran ist (kostet dabei weder Speicher noch einen
+    /// Thread)
+    pub async fn dran(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.prueft.clone().lock_owned().await
+    }
+
+    /// Anmelden mit Passwort (langsam: Argon2; im Hintergrund-Thread aufrufen, vorher `dran`)
     pub fn login(&self, password: &str) -> Result<String, LoginError> {
         let phc = {
             let inner = self.lock();
@@ -416,6 +424,12 @@ impl Auth {
         }
         self.aendern_trotzdem(|stored| stored.sessions.retain(|s| !gemeint(s)))?;
         Ok(true)
+    }
+
+    /// Wirklich angemeldet (kein Gast)? Nach `check` fragen
+    pub fn angemeldet(&self, token: &str) -> bool {
+        let hash = sha256_hex(token);
+        self.lock().stored.sessions.iter().any(|s| same(&s.hash, &hash))
     }
 
     /// Ohne Anmeldung offen („Anmeldung verlangen“ aus)?

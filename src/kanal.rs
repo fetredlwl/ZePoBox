@@ -151,9 +151,84 @@ fn version(r: &Value) -> Option<Version> {
     Some(Version { kanal, name: if kanal == Kanal::Dev { String::new() } else { name.into() }, version, datum })
 }
 
+/// Alle Versionen für die Box, wie GitHub sie nennt
+fn versionen(alle: &Value) -> Vec<Version> {
+    alle.as_array().into_iter().flatten().filter_map(version).collect()
+}
+
+/// Was auf dieser Box läuft und lief: Daraus ergibt sich, wohin „Zurück“ führt
+struct Lauf<'a> {
+    eigener: Kanal,
+    nur_stabil: bool,
+    installiert: &'a Wahl,
+    /// Kennung der installierten, und von wann sie ist
+    kennung: &'a str,
+    stand: &'a str,
+    /// Kennung vor dem letzten Update (VERSION.vorher aus update.sh; „unbekannt“, wenn sie fehlte)
+    vorher: &'a str,
+    /// Lief hier nicht (VERSION.fehlerhaft)
+    fehlerhaft: &'a str,
+}
+
+/// Der Rückweg, falls die installierte nichts taugt: zu der Version, die auf dieser Box davor lief.
+///
+/// Lief davor eine neuere (die Eltern sind schon zurückgegangen) oder dieselbe (die Box kehrte selbst zurück), gibt es keinen:
+/// Dann läuft schon, was ging. Nur wenn nicht bekannt ist, was davor lief, oder es die Version nicht mehr gibt, gilt die
+/// nächstältere: auf stabil eine stabile, sonst ein fester Entwicklungsstand. „dev“ gibt es immer nur in der neuesten Fassung,
+/// dafür gilt die Marke mit derselben Kennung.
+fn vorige(alle: &[Version], lauf: &Lauf) -> Option<Version> {
+    let zeit = |d: &str| chrono::DateTime::parse_from_rfc3339(d).ok();
+    let stand = zeit(lauf.stand)?;
+    // (die Kennungen gleich lang: GitHub, VERSION und VERSION.fehlerhaft können verschieden viele Stellen haben)
+    let (installiert, fehlerhaft, vorher) = (kurz(lauf.kennung), kurz(lauf.fehlerhaft), kurz(lauf.vorher));
+    let frueher = |v: &Version| zeit(&v.datum).is_some_and(|z| z < stand);
+    let nummer = nummern(&lauf.installiert.name).filter(|_| lauf.installiert.kanal == Kanal::Stabil);
+    let geht = |v: &Version| Some(&v.version) != installiert.as_ref() && Some(&v.version) != fehlerhaft.as_ref();
+    if vorher.is_some() && vorher == installiert {
+        return None;
+    }
+    let davor = |v: &&Version| Some(&v.version) == vorher.as_ref() && (!lauf.nur_stabil || v.kanal == Kanal::Stabil);
+    if alle.iter().any(|v| davor(&v)) {
+        // (zwischen zwei stabilen zählt die Nummer: v1.0.5 kann später gebaut sein als v1.1)
+        let aelter = |v: &&Version| match (&nummer, v.kanal) {
+            (Some(n), Kanal::Stabil) => nummern(&v.name).is_some_and(|da| da < *n),
+            _ => frueher(v),
+        };
+        return alle.iter().filter(davor).filter(|v| v.kanal != Kanal::Dev && geht(v)).find(aelter).cloned();
+    }
+    let kanal = if lauf.eigener == Kanal::Stabil { Kanal::Stabil } else { Kanal::Tag };
+    alle.iter()
+        .filter(|v| v.kanal == kanal && geht(v) && frueher(v))
+        .filter(|v| kanal != Kanal::Stabil || nummer.is_none() || nummern(&v.name) < nummer)
+        .max_by_key(|v| (nummern(&v.name).filter(|_| kanal == Kanal::Stabil), zeit(&v.datum)))
+        .cloned()
+}
+
+/// Ist `v` die neuere Version, von der die Eltern gerade zurückgegangen sind? Dann bietet die Box sie nicht gleich wieder an
+fn zurueckgelassen(v: &Version, vorher: &str, stand: &str) -> bool {
+    let zeit = |d: &str| chrono::DateTime::parse_from_rfc3339(d).ok();
+    let neuer = matches!((zeit(&v.datum), zeit(stand)), (Some(da), Some(hier)) if da > hier);
+    neuer && kurz(vorher).as_ref() == Some(&v.version)
+}
+
+pub fn verlassen(v: &Version) -> bool {
+    zurueckgelassen(v, &davor(), crate::web::installed_date())
+}
+
+/// Kennung vor dem letzten Update (schreibt update.sh); leer: noch keins
+fn davor() -> String {
+    std::fs::read_to_string("/opt/zepobox/VERSION.vorher").map(|t| t.trim().to_string()).unwrap_or_default()
+}
+
+/// Was die Update-Seite zeigt
+#[derive(Debug, Clone, Default)]
+pub struct Angebot {
+    pub neueste: Vec<Version>,
+    pub vorige: Option<Version>,
+}
+
 /// Je Kanal die neueste, in der Reihenfolge der Seite: stabil, Entwicklung, letzter Tag
-fn neueste(alle: &Value, nur_stabil: bool) -> Vec<Version> {
-    let alle: Vec<Version> = alle.as_array().into_iter().flatten().filter_map(version).collect();
+fn neueste(alle: &[Version], nur_stabil: bool) -> Vec<Version> {
     let suche = |k: Kanal| alle.iter().filter(move |v| v.kanal == k);
     // (nach der Nummer: v1.10 ist neuer als v1.9)
     let stabil = suche(Kanal::Stabil).max_by_key(|v| nummern(&v.name));
@@ -176,7 +251,7 @@ pub const FRISCH: Duration = Duration::from_secs(60);
 pub const STUNDE: Duration = Duration::from_secs(3600);
 
 struct Gemerkt {
-    liste: Option<(Instant, Vec<Version>)>,
+    liste: Option<(Instant, Angebot)>,
     gebremst_bis: u64,
 }
 
@@ -199,7 +274,7 @@ fn gebremst(status: StatusCode, kopf: &HeaderMap, jetzt: u64) -> Option<u64> {
 }
 
 /// Was es auf GitHub gibt, höchstens `alter` alt. Bremst GitHub, gilt die letzte Liste weiter.
-pub async fn auf_github(http: &reqwest::Client, alter: Duration) -> Result<Vec<Version>, Fehler> {
+pub async fn auf_github(http: &reqwest::Client, alter: Duration) -> Result<Angebot, Fehler> {
     let mut g = GEMERKT.lock().await;
     let jetzt = crate::state::now_secs();
     if let Some((seit, liste)) = &g.liste
@@ -214,9 +289,20 @@ pub async fn auf_github(http: &reqwest::Client, alter: Duration) -> Result<Vec<V
     let res = http.get(&url).header("Accept", "application/vnd.github+json").send().await.map_err(|_| Fehler::Offline)?;
     let status = res.status();
     let liste = if status == StatusCode::NOT_FOUND {
-        Vec::new()
+        Angebot::default()
     } else if status.is_success() {
-        neueste(&res.json().await.map_err(|_| Fehler::Offline)?, nur_stabil())
+        let alle = versionen(&res.json().await.map_err(|_| Fehler::Offline)?);
+        let lauf = Lauf {
+            eigener: eigener(),
+            nur_stabil: nur_stabil(),
+            installiert: &installiert(),
+            kennung: &crate::web::installed_version(),
+            stand: crate::web::installed_date(),
+            vorher: &davor(),
+            fehlerhaft: &crate::web::broken_version(),
+        };
+        let vorige = vorige(&alle, &lauf);
+        Angebot { neueste: neueste(&alle, nur_stabil()), vorige }
     } else {
         crate::diagnose::dienst_fehler(crate::diagnose::ereignis::Dienst::Github, crate::diagnose::ereignis::DienstFehlerArt::Status, Some(status.as_u16()));
         let Some(bis) = gebremst(status, res.headers(), jetzt) else { return Err(Fehler::Offline) };
@@ -238,7 +324,7 @@ pub fn eigener() -> Kanal {
 pub async fn neuer(http: &reqwest::Client) -> Option<Option<Version>> {
     let eigener = eigener();
     let alle = auf_github(http, FRISCH).await.ok()?;
-    Some(alle.into_iter().find(|v| v.kanal == eigener && v.version != crate::web::installed_version()))
+    Some(alle.neueste.into_iter().find(|v| v.kanal == eigener && v.version != crate::web::installed_version()))
 }
 
 /// Update starten: Die Wahl kommt in eine Datei, den Rest macht der Dienst mit root-Rechten (polkit erlaubt nur den Start)
@@ -299,23 +385,111 @@ mod tests {
             halb,
             entwurf,
         ]);
-        let v: Vec<_> = neueste(&alle, false).into_iter().map(|v| (v.kanal, v.name, v.version)).collect();
+        let v: Vec<_> = neueste(&versionen(&alle), false).into_iter().map(|v| (v.kanal, v.name, v.version)).collect();
         let soll = [(Kanal::Stabil, "v1.10", "2222222"), (Kanal::Dev, "", "ddddddd"), (Kanal::Tag, "dev-2026-12-22-a", "ccccccc")];
         assert_eq!(v, soll.map(|(k, n, s)| (k, n.to_string(), s.to_string())));
         // Karte „nur stabil“: alles andere gibt es für sie nicht
-        let v = neueste(&alle, true);
+        let v = neueste(&versionen(&alle), true);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].kanal, Kanal::Stabil);
-        assert!(neueste(&json!([r("dev", true, &text("ddddddd", "23"))]), true).is_empty());
-        assert!(neueste(&json!({ "message": "?" }), false).is_empty());
+        assert!(neueste(&versionen(&json!([r("dev", true, &text("ddddddd", "23"))])), true).is_empty());
+        assert!(neueste(&versionen(&json!({ "message": "?" })), false).is_empty());
     }
 
     /// GitHub sortiert nach dem Namen: dev-0.0.10 steht dort hinter dev-0.0.9. Es gilt trotzdem als das neueste
     #[test]
     fn zweistellige_nummer_ist_neuer() {
         let alle = json!([r("dev-0.0.9", true, &text("9999999", "20")), r("dev-0.0.2", true, &text("2222222", "10")), r("dev-0.0.10", true, &text("aaaaaaa", "21"))]);
-        let v = neueste(&alle, false);
+        let v = neueste(&versionen(&alle), false);
         assert_eq!((v.len(), v[0].name.as_str()), (1, "dev-0.0.10"));
+    }
+
+    /// Der Rückweg ohne Wissen, was davor lief: die nächstältere, nie eine neuere und nie aus einem fremden Kanal
+    #[test]
+    fn vorige_version() {
+        let alle = versionen(&json!([
+            r("dev", true, &text("aaaaaaa", "20")),
+            r("dev-0.0.9", true, &text("9999999", "18")),
+            r("dev-0.0.10", true, &text("1010101", "19")),
+            r("dev-0.0.11", true, &text("aaaaaaa", "20")),
+            r("v1.0", false, &text("1000000", "10")),
+            r("v1.1", false, &text("1100000", "14")),
+            r("v1.0.5", false, &text("1050000", "16")),
+        ]));
+        let stand = |tag: &str| r("dev", true, &text("0000000", tag))["body"].as_str().and_then(super::stand).unwrap().to_string();
+        let zurueck = |kanal: &str, name: &str, kennung: &str, tag: &str| {
+            let w = Wahl::lesen(kanal, name).unwrap();
+            vorige(&alle, &Lauf { eigener: w.kanal, nur_stabil: false, installiert: &w, kennung, stand: &stand(tag), vorher: "", fehlerhaft: "" }).map(|v| v.name)
+        };
+        // („dev“ und die Marke darauf sind derselbe Stand: Zurück heißt zur Marke davor)
+        assert_eq!(zurueck("dev", "", "aaaaaaa", "20").as_deref(), Some("dev-0.0.10"));
+        assert_eq!(zurueck("tag", "dev-0.0.11", "aaaaaaa", "20").as_deref(), Some("dev-0.0.10"));
+        assert_eq!(zurueck("tag", "dev-0.0.10", "1010101", "19").as_deref(), Some("dev-0.0.9"));
+        assert_eq!(zurueck("tag", "dev-0.0.9", "9999999", "18"), None);
+        // stabil: nur stabile, und v1.0.5 von später ist trotzdem älter als v1.1
+        assert_eq!(zurueck("stabil", "v1.1", "1100000", "14").as_deref(), Some("v1.0"));
+        assert_eq!(zurueck("stabil", "v1.0.5", "1050000", "16").as_deref(), Some("v1.0"));
+        assert_eq!(zurueck("stabil", "v1.0", "1000000", "10"), None);
+        // Ohne bekannten Stand lieber nichts anbieten
+        let w = Wahl { kanal: Kanal::Dev, name: String::new() };
+        assert_eq!(vorige(&alle, &Lauf { eigener: Kanal::Dev, nur_stabil: false, installiert: &w, kennung: "aaaaaaa", stand: "", vorher: "9999999", fehlerhaft: "" }), None);
+    }
+
+    /// Wer zurückwill, will das, was gestern auf dieser Box noch ging, nicht eine Version, die hier nie lief
+    #[test]
+    fn zurueck_zu_dem_was_hier_lief() {
+        let alle = versionen(&json!([
+            r("dev", true, &text("1919191", "20")),
+            r("dev-0.0.15", true, &text("1515151", "14")),
+            r("dev-0.0.16", true, &text("1616161", "15")),
+            r("dev-0.0.17", true, &text("1717171", "16")),
+            r("dev-0.0.18", true, &text("1818181", "18")),
+            r("dev-0.0.19", true, &text("1919191", "20")),
+            r("v1.0", false, &text("1000000", "10")),
+            r("v1.1", false, &text("1100000", "17")),
+            r("v1.0.5", false, &text("1050000", "19")),
+        ]));
+        let stand = |tag: &str| format!("2026-12-{tag}T10:00:00Z");
+        let zurueck = |kanal: &str, name: &str, kennung: &str, tag: &str, nur_stabil: bool, vorher: &str, fehlerhaft: &str| {
+            let w = Wahl::lesen(kanal, name).unwrap();
+            vorige(&alle, &Lauf { eigener: w.kanal, nur_stabil, installiert: &w, kennung, stand: &stand(tag), vorher, fehlerhaft }).map(|v| v.name).unwrap_or_default()
+        };
+        // 0.0.16 → 0.0.19: zurück zu 0.0.16, obwohl 0.0.17 und 0.0.18 veröffentlicht sind (auch wenn die Box „dev“ folgt)
+        assert_eq!(zurueck("tag", "dev-0.0.19", "1919191", "20", false, "1616161", ""), "dev-0.0.16");
+        assert_eq!(zurueck("dev", "", "1919191", "20", false, "1616161", ""), "dev-0.0.16");
+        // (Kennungen verschieden lang)
+        assert_eq!(zurueck("dev", "", "1919191abcdef", "20", false, "1616161abcdef0123", ""), "dev-0.0.16");
+        // Nicht bekannt oder nicht mehr zu haben: die nächstältere
+        for vorher in ["", "unbekannt", "abcdef0"] {
+            assert_eq!(zurueck("dev", "", "1919191", "20", false, vorher, ""), "dev-0.0.18", "„{vorher}“");
+        }
+        // Von selbst zurückgekehrt: Es läuft schon, was davor ging. Nichts anbieten, was hier nie lief
+        assert_eq!(zurueck("dev", "", "1818181", "18", false, "1818181abcdef", "1919191"), "");
+        // Schon zurückgegangen: nie die neuere als „vorige“, und auch keine noch ältere
+        assert_eq!(zurueck("tag", "dev-0.0.16", "1616161", "15", false, "1919191", ""), "");
+        // Was hier nicht lief, ist kein Ziel: weder als die davor noch als die nächstältere
+        assert_eq!(zurueck("dev", "", "1919191", "20", false, "1818181", "1818181abc"), "");
+        assert_eq!(zurueck("dev", "", "1919191", "20", false, "", "1818181"), "dev-0.0.17");
+        // Von Entwicklung auf stabil: zurück geht auch das. Auf einer Karte „nur stabil“ nie
+        assert_eq!(zurueck("stabil", "v1.1", "1100000", "17", false, "1616161", ""), "dev-0.0.16");
+        assert_eq!(zurueck("stabil", "v1.1", "1100000", "17", true, "1616161", ""), "v1.0");
+        assert_eq!(zurueck("tag", "dev-0.0.18", "1818181", "18", false, "1100000", ""), "v1.1");
+        // (die Korrektur v1.0.5 erschien nach v1.1 und ist trotzdem die ältere)
+        assert_eq!(zurueck("stabil", "v1.1", "1100000", "17", true, "1050000", ""), "v1.0.5");
+        assert_eq!(zurueck("stabil", "v1.0.5", "1050000", "19", true, "1100000", ""), "");
+    }
+
+    /// Nach dem Rückweg steht die verlassene Version nicht gleich wieder als „Neue Version“ da, die nächste schon
+    #[test]
+    fn verlassene_version_wird_nicht_gleich_wieder_angeboten() {
+        let alle = versionen(&json!([r("dev-0.0.18", true, &text("1818181", "18")), r("dev-0.0.19", true, &text("1919191", "20")), r("dev-0.0.20", true, &text("2020202", "22"))]));
+        let verlassen = |nr: usize, vorher: &str, tag: &str| zurueckgelassen(&alle[nr], vorher, &format!("2026-12-{tag}T10:00:00Z"));
+        assert!(verlassen(1, "1919191abc", "18"), "von 0.0.19 zurück auf 0.0.18");
+        assert!(!verlassen(2, "1919191", "18"), "die nächste wird wieder angeboten");
+        assert!(!verlassen(0, "1818181", "20"), "ein gewöhnliches Update: davor lief eine ältere");
+        assert!(!verlassen(1, "1818181", "18"), "von selbst zurückgekehrt: Das meldet VERSION.fehlerhaft");
+        assert!(!verlassen(1, "", "18") && !verlassen(1, "unbekannt", "18"));
+        assert!(!zurueckgelassen(&alle[1], "1919191", ""), "ohne bekannten Stand wie bisher");
     }
 
     #[test]

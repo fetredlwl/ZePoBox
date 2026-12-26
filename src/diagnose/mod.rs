@@ -32,7 +32,7 @@ use crate::player::{EngineKind, SpotifyState};
 use crate::remote::Shared;
 use datei::Ablage;
 use ereignis::{
-    Ausgang, Befund, BefundZeile, DateiArt, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Herkunft, Inhalt, Kopf, Muster, Quelle, SpotifyZ, UiArbeit, UiFaden, UiStelle, Vorher, Zaehler, Zeile, Zustand,
+    Ausgang, Befund, BefundZeile, DateiArt, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Herkunft, Inhalt, Kopf, Muster, Quelle, SpotifyZ, Stillstand, UiArbeit, UiFaden, UiStelle, Vorher, Zaehler, Zeile, Zustand,
 };
 use regeln::{Beobachter, Ergebnis, Signal};
 
@@ -84,6 +84,7 @@ pub fn init(config: &Config) {
     } else {
         Vorher::Sauber
     };
+    let stillstand = ablage.stillstand_holen(stand.lauf);
     stand.lauf += 1;
     ablage.stand_speichern(&stand);
     // (die Kennung des Hochfahrens bleibt in der Marke auf der Box; gesendet wird nur gleich oder nicht)
@@ -126,6 +127,9 @@ pub fn init(config: &Config) {
     waechter();
     // (vor dem ersten Schreiben: es merkt den Bericht des letzten Tages vor)
     senden::erlaubnis_lesen(config);
+    if let Some(was) = stillstand {
+        ereignis(Ereignis::ImStillstandAus { was });
+    }
     ereignis(Ereignis::AppStart { vorher, hochgefahren });
     // (der Tag von heute: beim ersten Schreiben)
     schreiben();
@@ -148,6 +152,77 @@ fn neu_hochgefahren(marke: &str, jetzt: &str) -> Option<bool> {
 static HERZ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// So lange ohne Herzschlag gilt die Oberfläche als hängend
 const UI_HAENGT_MS: u64 = 3_000;
+/// Ab dann steht es sofort auf der Karte, nicht erst, wenn sie wieder lebt (vorher zieht oft jemand den Stecker)
+const UI_STEHT_MS: u64 = 10_000;
+/// Letztes Lebenszeichen des Kerns (ms seit Start; 0 = noch keines)
+static KERN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const KERN_STEHT_MS: u64 = 15_000;
+/// Die Box schaltet aus: Ab jetzt darf alles stehen bleiben
+static ENDET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Aus der Schleife des Kerns, mindestens jede Sekunde: Er lebt
+pub fn kern_lebt() {
+    if let Some(d) = D.get() {
+        KERN.store(d.t().max(1), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Meldet einmal, wenn ein Lebenszeichen zu lange ausbleibt, und einmal, wenn es wieder da ist
+#[derive(Default)]
+struct Wache {
+    steht_seit: Option<u64>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Neues {
+    Steht,
+    Lebt { ms: u64 },
+}
+
+impl Wache {
+    /// `letzt`: letztes Lebenszeichen (0 = noch keines). `puenktlich`: Der Wächter selbst kam rechtzeitig dran. Sonst
+    /// stand das ganze System, und die anderen Fäden hatten noch keine Gelegenheit, sich zu melden
+    fn blick(&mut self, jetzt: u64, letzt: u64, grenze: u64, puenktlich: bool) -> Option<Neues> {
+        match self.steht_seit {
+            None if letzt > 0 && puenktlich && jetzt.saturating_sub(letzt) >= grenze => {
+                self.steht_seit = Some(letzt);
+                Some(Neues::Steht)
+            }
+            Some(seit) if letzt > seit => {
+                self.steht_seit = None;
+                Some(Neues::Lebt { ms: letzt - seit })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Steht gerade etwas (oder lebt es wieder)? Dann sofort auf die Karte, sonst wird nichts geschrieben
+fn stillstand_pruefen(d: &Diagnose, (display, herz): (&mut Wache, u64), (kern, kern_letzt): (&mut Wache, u64), jetzt: u64, puenktlich: bool, spur: &Spur) {
+    let kern_neu = kern.blick(jetzt, kern_letzt, KERN_STEHT_MS, puenktlich);
+    let display_neu = display.blick(jetzt, herz, UI_STEHT_MS, puenktlich);
+    match kern_neu {
+        Some(Neues::Steht) => ereignis(Ereignis::KernSteht),
+        Some(Neues::Lebt { ms }) => ereignis(Ereignis::KernHaengt { ms }),
+        None => {}
+    }
+    if display_neu == Some(Neues::Steht) {
+        ereignis(Ereignis::UiSteht { stelle: spur.stelle, faden: spur.faden() });
+    }
+    if kern_neu.is_some() || display_neu.is_some() {
+        d.ablage.stillstand_merken(d.lauf, was_steht(display, kern));
+        schreiben();
+    }
+}
+
+fn was_steht(display: &Wache, kern: &Wache) -> Option<Stillstand> {
+    match (display.steht_seit.is_some(), kern.steht_seit.is_some()) {
+        (true, true) => Some(Stillstand::Beide),
+        (true, false) => Some(Stillstand::Display),
+        (false, true) => Some(Stillstand::Kern),
+        (false, false) => None,
+    }
+}
 
 /// Längste Arbeit der Oberfläche seit dem letzten Herzschlag, und die aus dem letzten Hänger
 static ARBEIT: Mutex<Option<(UiArbeit, u64)>> = Mutex::new(None);
@@ -269,21 +344,27 @@ const WACHE: Duration = Duration::from_millis(500);
 /// Erst ab dieser Verspätung des Wächters stand das System (kürzere sind normal)
 const SYSTEM_STAND_MS: u64 = 1_000;
 
-/// Eigener Faden (nicht tokio, nicht Slint): misst, wie lange die Oberfläche hing, und meldet es danach
+/// Eigener Faden (nicht tokio, nicht Slint): misst, wie lange die Oberfläche hing, und meldet es danach.
+/// Dauert es länger, meldet er es sofort und schreibt selbst: Steht der Kern, täte es sonst vielleicht niemand
 fn waechter() {
     let _ = std::thread::Builder::new().name("diagnose-ui".into()).spawn(|| {
         let mut haengt_seit: Option<u64> = None;
         let (mut spur, mut spur_ab) = (Spur::default(), 0);
+        let (mut display, mut kern) = (Wache::default(), Wache::default());
         loop {
             let vor = Instant::now();
             std::thread::sleep(WACHE);
             let spaet = vor.elapsed().saturating_sub(WACHE).as_millis() as u64;
             let Some(d) = D.get() else { continue };
+            // (erst die Lebenszeichen lesen, dann die Uhr)
+            let kern_letzt = KERN.load(std::sync::atomic::Ordering::Relaxed);
             let letzt = HERZ.load(std::sync::atomic::Ordering::Acquire);
+            let jetzt = d.t();
+            let puenktlich = spaet < SYSTEM_STAND_MS && !ENDET.load(std::sync::atomic::Ordering::Relaxed);
+            stillstand_pruefen(d, (&mut display, letzt), (&mut kern, kern_letzt), jetzt, puenktlich, &spur);
             if letzt == 0 {
                 continue;
             }
-            let jetzt = d.t();
             spur.system_ms = spur.system_ms.max(spaet);
             if haengt_seit.is_none() && letzt != spur_ab {
                 (spur, spur_ab) = (Spur::neu(ui_faden()), letzt);
@@ -673,6 +754,7 @@ pub fn sd_fehler(path: &Path) {
 /// Sauber beenden (Ausschalten, Neustart, neuer Name, Update): kein „unsauber“ beim nächsten Start
 pub fn beenden(grund: Grund) {
     let Some(d) = D.get() else { return };
+    ENDET.store(true, std::sync::atomic::Ordering::Relaxed);
     ereignis(Ereignis::AppEnde { grund });
     {
         let mut i = d.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -830,6 +912,21 @@ mod tests {
     }
 
     #[test]
+    fn wache_meldet_sofort_und_nur_einmal() {
+        let mut w = Wache::default();
+        assert_eq!(w.blick(60_000, 0, 10_000, true), None, "noch nie gemeldet: startet noch");
+        assert_eq!(w.blick(69_500, 60_000, 10_000, true), None);
+        assert_eq!(w.blick(75_000, 60_000, 10_000, false), None, "das ganze System stand: erst den anderen Zeit geben");
+        assert_eq!(w.blick(75_500, 60_000, 10_000, true), Some(Neues::Steht), "sofort, nicht erst danach");
+        assert_eq!(was_steht(&w, &Wache::default()), Some(Stillstand::Display));
+        assert_eq!(was_steht(&Wache::default(), &w), Some(Stillstand::Kern));
+        assert_eq!(w.blick(90_000, 60_000, 10_000, true), None, "nur einmal");
+        assert_eq!(w.blick(91_000, 90_700, 10_000, true), Some(Neues::Lebt { ms: 30_700 }));
+        assert_eq!(was_steht(&w, &w), None);
+        assert_eq!(w.blick(200_000, 199_600, 10_000, true), None, "im Normalbetrieb nichts");
+    }
+
+    #[test]
     fn stelle_der_oberflaeche() {
         for s in [UiStelle::Meldung, UiStelle::Zeichnen, UiStelle::Ausgabe, UiStelle::Sonstiges] {
             // (ohne `STELLE`: Die Display-Tests laufen gleichzeitig und schreiben dort hinein)
@@ -849,7 +946,10 @@ mod tests {
         let ablage = Ablage::new(dir.join("diagnose"));
         ablage.stand_speichern(&datei::Stand { lauf: 1, datum: "2020-01-01".into(), update: 0 });
         std::fs::write(ablage.tag(0), "{\"lauf\":1,\"t\":5,\"art\":\"ereignis\",\"e\":\"SOLOIST_START\"}\n").unwrap();
+        // (und sie ging aus, während das Display stand)
+        ablage.stillstand_merken(1, Some(Stillstand::Display));
         init(&config);
+        assert!(ablage.lesen(0).contains(r#""e":"IM_STILLSTAND_AUS","was":"display""#), "{}", ablage.lesen(0));
         let vorgemerkt: Vec<String> = std::fs::read_dir(dir.join("diagnose/ausgang")).into_iter().flatten().flatten().filter_map(|d| std::fs::read_to_string(d.path()).ok()).collect();
         assert_eq!(vorgemerkt.len(), 1, "der Bericht des letzten Tages wird beim Einschalten vorgemerkt");
         assert!(vorgemerkt[0].contains("SOLOIST_START"));
@@ -878,6 +978,23 @@ mod tests {
         ereignis(Ereignis::WiedergabeAngefordert { quelle: Quelle::Podcast });
         wiedergabe_status(true, Some(Quelle::Podcast));
         wiedergabe_status(false, Some(Quelle::Podcast));
+        // Stillstand: sofort auf der Karte, nicht erst mit dem nächsten Schreiben; vorher wird nichts geschrieben
+        let d = D.get().unwrap();
+        let (mut display, mut kern, spur) = (Wache::default(), Wache::default(), Spur::default());
+        let mut blick = |jetzt, herz, kern_letzt| stillstand_pruefen(d, (&mut display, herz), (&mut kern, kern_letzt), jetzt, true, &spur);
+        schreiben();
+        ereignis(Ereignis::SoloistStart);
+        let vorher = d.ablage.lesen(0);
+        blick(9_000, 1, 8_000);
+        assert_eq!(d.ablage.lesen(0), vorher, "im Normalbetrieb kein Schreibzugriff");
+        blick(10_001, 1, 9_500);
+        assert!(d.ablage.lesen(0).contains("UI_STEHT") && !d.ablage.lesen(0).contains("KERN_STEHT"));
+        blick(24_500, 1, 9_500);
+        assert!(d.ablage.lesen(0).contains("KERN_STEHT") && d.ablage.lesen(0).contains("KERN_HAENGT"), "Ereignis und Befund");
+        assert_eq!(d.ablage.stillstand_holen(d.lauf), Some(Stillstand::Beide), "das sieht der nächste Start");
+        blick(30_000, 29_800, 29_900);
+        assert!(d.ablage.lesen(0).contains(r#""e":"KERN_HAENGT","ms":20400"#));
+        assert_eq!(d.ablage.stillstand_holen(d.lauf), None, "lebt wieder");
         beenden(Grund::System);
 
         let text = datei_text();

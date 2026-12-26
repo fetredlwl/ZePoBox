@@ -89,7 +89,7 @@ export const KAPITEL = [
       p('Fragt die Box zu oft, macht Spotify eine Pause und nennt selbst, wie lange. Die Seite zeigt dann Tag und Uhrzeit. Was auf der Box ist, spielt weiter.') +
       li('<b>Doppelt vorhanden</b>: Einträge, die du von Hand angelegt hast und die auch in einer Playlist stehen. Das automatische Holen lässt sie in Ruhe, bis du „Automatisch verwalten“ antippst.', 'Löschst du einen automatisch geholten Eintrag, kommt er nicht wieder. „Zurückholen“ macht das rückgängig.') +
       h('Künstler-Abo') +
-      p('Neue Alben einer Hörspielreihe kommen von selbst dazu: Künstler suchen, öffnen, „Ganzen Künstler abonnieren“. Ändern und beenden: Bibliothek › Abos &amp; Alben. Bei Musik kommen auch Singles und EPs mit; umstellen lässt sich das im Abo unter „Auch Singles und EPs“.') +
+      p('Neue Alben einer Hörspielreihe kommen von selbst dazu: Künstler suchen, öffnen, „Ganzen Künstler abonnieren“. Die ersten Alben sind gleich da, bei großen Reihen holt die Box die übrigen nach und nach. Ändern und beenden: Bibliothek › Abos &amp; Alben. Bei Musik kommen auch Singles und EPs mit; umstellen lässt sich das im Abo unter „Auch Singles und EPs“.') +
       h('Anmeldung nach einem halben Jahr erneuern') +
       p('Spotify lässt die Verbindung für das automatische Holen 180 Tage gelten. Verlängern kann das nur ein Mensch, nicht die Box. Sie erinnert dich 14 Tage vorher auf der Startseite; dann einmal „Neu mit Spotify verbinden“ antippen.'),
   ],
@@ -221,7 +221,7 @@ export const KAPITEL = [
       ol('Hier: Einstellungen › Backup &amp; Zurücksetzen › „Backup für eine MuPiBox“, dann <b>Backup für die MuPiBox</b> herunterladen.', 'An der MuPiBox unter Einstellungen › Backup wiederherstellen.', 'Dort kurz Passwort und Ton-Ausgabe ansehen.') +
       p('In dieser Datei stehen wie bei der MuPiBox auch die Spotify-Zugangsdaten. Bitte sicher aufheben.') +
       h('Updates') +
-      p('Gibt es eine neue Version, steht das auf der Startseite. Einstellungen › Updates › „Aktualisieren“: Das dauert 5 bis 15 Minuten, dabei nicht ausschalten. Startet die neue Version nicht, kommt die vorige von selbst zurück.') +
+      p('Gibt es eine neue Version, steht das auf der Startseite. Einstellungen › Updates › „Aktualisieren“: Das dauert 5 bis 15 Minuten, dabei nicht ausschalten. Startet die neue Version nicht, kommt die vorige von selbst zurück. Läuft sie, macht aber Ärger: siehe „Wenn etwas nicht geht“.') +
       p('Unter „Andere Versionen“ wählst du, woher die Box ihre Versionen holt:') +
       li('<b>Stabil</b>: die geprüfte Version für den Alltag. Sie heißt v1.0, v1.1 …', '<b>Entwicklung</b>: der allerneueste Stand, kann Fehler haben.', '<b>Fester Entwicklungsstand</b>: ein festgehaltener Entwicklungsstand mit Datum im Namen.') +
       p('Die nächsten Updates kommen aus dem Kanal, den du zuletzt installiert hast. Manche Boxen bieten nur „Stabil“ an: Das wurde beim Bau ihrer SD-Karte so festgelegt.'),
@@ -233,6 +233,10 @@ export const KAPITEL = [
     'Kein Ton, kein WLAN, Spotify spielt nicht',
     h('Die Eltern-App öffnet sich nicht') +
       ol('Ist die Box an und das Handy im selben WLAN (nicht im Gast-WLAN)?', 'Am Display unter „Eltern-App“ steht die richtige Adresse. Sie kann sich ändern.', 'Router und Box einmal neu starten.') +
+      h('Nach einem Update stimmt etwas nicht') +
+      ol('Die Box einmal neu starten. Manchmal reicht das schon.', 'Einstellungen › Updates › „Seit dem Update stimmt etwas nicht?“ › <b>Vorige Version holen</b>. So kommt die Version wieder, die vorher auf der Box lief. Die Box braucht dafür Internet.', '5 bis 15 Minuten warten, dabei nicht ausschalten.') +
+      p('Bibliothek, Hörstände und Einstellungen bleiben. Die Box meldet sich, sobald es eine neuere Version gibt als die mit dem Fehler. Nur wenn du zu dev-0.0.18 oder älter zurückgehst, bietet sie die mit dem Fehler gleich wieder an: Dann nicht „Aktualisieren“ antippen, sondern auf eine Version mit späterem Datum warten.') +
+      p('Fehlt die Zeile „Seit dem Update stimmt etwas nicht?“, ist die Box gerade nicht im Internet, es läuft schon die Version von vorher, oder es gibt keine ältere.') +
       h('Kein Ton') +
       li('Lautstärke und Maximum ansehen.', 'Im Player prüfen, ob „Hören mit“ auf einem Kopfhörer steht.', 'Die Box neu starten.') +
       h('Spotify spielt nicht') +
@@ -241,6 +245,8 @@ export const KAPITEL = [
       li('Der Anbieter kann kurz nicht erreichbar sein. Später noch einmal versuchen.', 'Gespeicherte Folgen spielen auch ohne WLAN.') +
       h('Neue Playlist taucht nicht auf') +
       li('Beginnt ihr Name mit den Wörtern, die du unter „Automatisch von Spotify holen“ eingestellt hast?', 'Bibliothek › Spotify › „Jetzt holen“.') +
+      h('„Beschädigt“ oder „nicht gespeichert“') +
+      li('Die Box hält Kopien der wichtigen Dateien und nimmt sie von selbst. Sieh kurz nach, ob etwas fehlt.', 'Passiert das öfter, ist vielleicht die Speicherkarte voll oder defekt.') +
       h('Nichts davon hilft') +
       p('Einstellungen › <b>Problem melden</b> zeigt, wo es hakt, und „Problem jetzt melden“ schickt einen anonymen Bericht. Unter „Protokolle“ steht, was die Box zuletzt gemeldet hat. Bleibt der Ton weg, obwohl etwas läuft: noch nicht neu starten, sondern dort zuerst „Ton“ herunterladen.'),
   ],

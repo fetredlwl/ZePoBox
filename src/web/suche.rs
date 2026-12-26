@@ -1,7 +1,7 @@
 //! Eltern-App: „Suche am Display“ (Schalter), „Für die Suche freigegeben“ (Vorrat), „Wünsche“.
 
 use super::*;
-use crate::suche::{Ding, Fehler, Put};
+use crate::suche::{Ding, Fehler, Grund, Put};
 
 fn problem(e: &Fehler) -> Response {
     bad(&e.text())
@@ -89,10 +89,23 @@ pub enum VorratBody {
     },
 }
 
+/// Gelungen heißt auch: gespeichert
+fn auch_gespeichert(web: &Web, r: Response, grund: Grund) -> Response {
+    if !r.status().is_success() || !web.suche.ungespeichert().contains(&grund) {
+        return r;
+    }
+    nicht_gespeichert("Wünsche oder Vorrat nicht geschrieben", &grund.text())
+}
+
 pub async fn vorrat(State(web): Ctx, headers: HeaderMap, Json(b): Json<VorratBody>) -> Response {
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
+    let r = vorrat_aendern(&web, b).await;
+    auch_gespeichert(&web, r, Grund::Freigabe)
+}
+
+async fn vorrat_aendern(web: &Web, b: VorratBody) -> Response {
     match b {
         VorratBody::Add { title, artist, cover, source } => {
             let cover = if cover.starts_with("https://") { cover } else { String::new() };
@@ -138,6 +151,16 @@ pub async fn wuensche(State(web): Ctx, headers: HeaderMap, Json(b): Json<WunschB
     if let Err(r) = guard(&web, &headers, true) {
         return r;
     }
+    let grund = match b {
+        WunschBody::Approve { .. } | WunschBody::Reject { .. } | WunschBody::All => Grund::Entscheidung,
+        WunschBody::Revoke { .. } => Grund::Zurueck,
+        WunschBody::Forget { .. } => Grund::Aufraeumen,
+    };
+    let r = wunsch_aendern(&web, b).await;
+    auch_gespeichert(&web, r, grund)
+}
+
+async fn wunsch_aendern(web: &Web, b: WunschBody) -> Response {
     let done = match b {
         WunschBody::Approve { id } => web.suche.decide(&id, true).await,
         WunschBody::Reject { id } => web.suche.decide(&id, false).await,

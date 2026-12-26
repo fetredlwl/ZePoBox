@@ -77,6 +77,10 @@ pub struct Beobachter {
     heilung: Option<(u64, Befund, Massnahme)>,
     dienste: Vec<(u64, Dienst)>,
     anzeige_gemeldet: bool,
+    /// Der Stillstand der Oberfläche ist schon gemeldet, während er andauerte
+    ui_steht: bool,
+    /// Der Lauf davor endete im Stillstand
+    stand_beim_ende: bool,
     /// Der Zustand wurde schon einmal gemessen (vorher sagt „kein WLAN“ nichts)
     pub gemessen: bool,
 }
@@ -184,10 +188,18 @@ impl Beobachter {
                 self.melde(&mut r, Befund::UnsauberBeendet, None, t, z);
                 // (lief das System durch, war nur das Programm weg: Absturz oder vom System beendet)
                 if let (Some(neu), Some(b)) = (hochgefahren, r.befunde.last_mut()) {
-                    (b.ursache, b.sicher) = (if *neu { Ursache::StromWeg } else { Ursache::Programmfehler }, Sicher::Mittel);
+                    (b.ursache, b.sicher) = (if *neu && !self.stand_beim_ende { Ursache::StromWeg } else { Ursache::Programmfehler }, Sicher::Mittel);
                 }
             }
+            Ereignis::ImStillstandAus { .. } => self.stand_beim_ende = true,
+            Ereignis::UiSteht { .. } => {
+                self.ui_steht = true;
+                self.melde(&mut r, Befund::UiHaengt, None, t, z);
+            }
+            // (derselbe Stillstand, jetzt mit seiner Dauer: kein zweiter Befund)
+            Ereignis::UiHaengt { .. } if std::mem::take(&mut self.ui_steht) => {}
             Ereignis::UiHaengt { .. } => self.melde(&mut r, Befund::UiHaengt, None, t, z),
+            Ereignis::KernSteht => self.melde(&mut r, Befund::KernHaengt, None, t, z),
             Ereignis::SdFehler { .. } => self.melde(&mut r, Befund::SdFehler, None, t, z),
             Ereignis::WlanVerbinden { ergebnis, .. } => {
                 let u = match ergebnis {
@@ -536,6 +548,23 @@ mod tests {
         assert_eq!(start(None), Ursache::Unklar);
         let r = Beobachter::default().ereignis(0, &Ereignis::AppStart { vorher: Vorher::Sauber, hochgefahren: None }, &z());
         assert!(r.befunde.is_empty());
+    }
+
+    #[test]
+    fn stillstand_ist_ein_befund_und_kein_strom_weg() {
+        let (mut b, z) = (Beobachter::default(), z());
+        let ende = Ereignis::UiHaengt { ms: 70_000, bei: None, bei_ms: None, stelle: None, faden: None, nachgeladen: None, system_ms: None };
+        assert_eq!(befunde(&b.ereignis(10_000, &Ereignis::UiSteht { stelle: None, faden: None }, &z)), [Befund::UiHaengt]);
+        assert!(befunde(&b.ereignis(70_000, &ende, &z)).is_empty(), "derselbe Stillstand zählt nur einmal");
+        assert_eq!(befunde(&b.ereignis(200_000, &ende, &z)), [Befund::UiHaengt], "der nächste zählt wieder");
+        assert_eq!(befunde(&b.ereignis(300_000, &Ereignis::KernSteht, &z)), [Befund::KernHaengt]);
+        assert!(befunde(&b.ereignis(320_000, &Ereignis::KernHaengt { ms: 20_000 }, &z)).is_empty());
+
+        let start = Ereignis::AppStart { vorher: super::super::ereignis::Vorher::Unsauber, hochgefahren: Some(true) };
+        let mut b = Beobachter::default();
+        b.ereignis(0, &Ereignis::ImStillstandAus { was: super::super::ereignis::Stillstand::Display }, &z);
+        let r = b.ereignis(0, &start, &z);
+        assert_eq!((r.befunde[0].b, r.befunde[0].ursache), (Befund::UnsauberBeendet, Ursache::Programmfehler));
     }
 
     #[test]

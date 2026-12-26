@@ -51,6 +51,9 @@ impl Vorher {
     /// Nicht eingespielt: alles zurück und sagen, was nun gilt
     pub fn abbrechen(&self, web: &Web, e: impl std::fmt::Display) -> Response {
         let alles = self.zurueck();
+        if alles {
+            web.suche.steht_auf_der_karte();
+        }
         crate::spotify_search::forget_token();
         crate::spotify_konto::forget_token();
         if !alles {
@@ -132,7 +135,7 @@ pub async fn einspielen(
         }
     }
     if neu_abgleichen {
-        crate::spotify_sync::trigger();
+        crate::spotify_sync::trigger_leise();
     }
     web.suche.offline.abgleichen();
     // (wieder da: Hinweise auf beschädigte Dateien haben sich erledigt)
@@ -223,7 +226,7 @@ pub async fn fuer_mupibox(State(web): Ctx, headers: HeaderMap) -> Response {
 
 /// Backup einer MuPiBox (ZIP) einspielen: ersetzt Bibliothek und Einstellungen dieser Box
 pub async fn von_mupibox(State(web): Ctx, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(r) = guard(&web, &headers, true) {
+    if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
     let dir = web.config.own_cover_dir();

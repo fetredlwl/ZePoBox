@@ -4,7 +4,7 @@
 //! Die Seiten sind die der MuPiBox: Startseite (Künstler je Kategorie auf der Bühne), Albumliste (die Einträge
 //! eines Künstlers, bei Podcasts die Folgen), „Weiterhören“ und der Player.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ mod folgen;
 mod reihe;
 mod settings;
 mod suche;
+mod taster;
 mod wizard;
 #[cfg(test)]
 mod befund;
@@ -28,6 +29,7 @@ use crate::bt::Bt;
 use crate::config::{Config, PowerKind};
 use crate::net::Net;
 use crate::ha::Ha;
+use crate::diagnose::ereignis::SpotifyWas;
 use crate::playtime::{self, Playtime};
 use crate::remote::{Control, PlaytimeCmd, Remote, Shared, Snapshot};
 use settings::{SettingsMsg, SettingsState};
@@ -83,7 +85,7 @@ enum Internal {
     /// Suche am Display
     Search(SearchMsg),
     ShowLoaded { item: String, result: Result<Show, String> },
-    AlbumsLoaded { item: String, result: Result<Vec<crate::suche::Album>, String> },
+    AlbumsLoaded { item: String, result: Result<crate::kuenstler::Liste, String> },
     /// Alle Titel des laufenden Albums (leer: ging nicht)
     TitelGeladen { uri: String, alle: Vec<String> },
     /// Alle Titel der laufenden Playlist (None: ging nicht)
@@ -100,7 +102,8 @@ enum Internal {
     /// Ein Hinweis ist aufgegangen, wo das Kind ihn sieht: den Satz dazu sagen
     HintShown { startet: bool },
     /// Hörschutz: So steht der Ausgang gerade
-    Ausgang(system::Ausgang),
+    /// None: nicht zu lesen
+    Ausgang(Option<system::Ausgang>),
 }
 
 struct Sleep {
@@ -150,6 +153,12 @@ pub struct App {
     shows: HashMap<String, Option<Show>>,
     /// Alben je Künstler-Kachel, neueste zuerst (None: ging nicht)
     artist_albums: HashMap<String, Option<Vec<crate::suche::Album>>>,
+    /// Kacheln, von deren Alben Spotify noch mehr hat
+    alben_unfertig: HashSet<String>,
+    /// … und die gerade eine weitere Seite holen
+    alben_laden: HashSet<String>,
+    /// Die offene Liste bekommt noch Alben dazu
+    liste_waechst: bool,
     titel: crate::titel::Titel,
     umzug: reihe::Umzug,
     category: usize,
@@ -210,6 +219,8 @@ pub struct App {
     stumm_gestellt: Option<bool>,
     /// So oft hintereinander wich der Ausgang schon von der Box ab
     abweichungen: u32,
+    /// So oft hintereinander war der Ausgang nicht zu lesen, während Ton lief
+    unlesbar: u32,
     /// Nach dem Ausblenden: erst dann wieder laut (über Bluetooth klingt noch etwas nach)
     laut_wieder: Option<Instant>,
     ha: Arc<Ha>,
@@ -310,6 +321,9 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         item_covers: HashMap::new(),
         shows: HashMap::new(),
         artist_albums: HashMap::new(),
+        alben_unfertig: HashSet::new(),
+        alben_laden: HashSet::new(),
+        liste_waechst: false,
         titel: Default::default(),
         umzug: Default::default(),
         category: 0,
@@ -349,6 +363,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         lautsprecher_war: None,
         stumm_gestellt: None,
         abweichungen: 0,
+        unlesbar: 0,
         laut_wieder: None,
         ha,
         https,
@@ -370,9 +385,10 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
 
 pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command>, command_tx: UnboundedSender<Command>, links: Links) {
     // Ein-/Aus-Taster
-    let power = config.power.clone();
-    tokio::spawn(system::watch_power_button(power, move || {
-        let _ = command_tx.send(Command::PowerButton);
+    let c = Arc::new(config.clone());
+    tokio::spawn(system::watch_power_button(config.power.clone(), move || {
+        let (c, tx) = (c.clone(), command_tx.clone());
+        tokio::spawn(async move { taster::gehalten(&c, &tx, || system::power_off(&c.power)).await });
     }));
     let (mut app, Inbox { mut events, mut internal, remote: mut remote_rx }) = build(config, ui, links);
     app.covers.start();
@@ -381,6 +397,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
 
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
+        diagnose::kern_lebt();
         tokio::select! {
             cmd = commands.recv() => match cmd {
                 Some(cmd) => app.on_command(cmd).await,
@@ -393,7 +410,10 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
                 Internal::Update(newer) => app.setup_update_result(newer),
                 Internal::UpdateEnded(failed) => app.update_ended(failed),
                 Internal::Ausgang(a) => {
-                    app.on_ausgang(a).await;
+                    app.ausgang_lesbar(a.is_some());
+                    if let Some(a) = a {
+                        app.on_ausgang(a).await;
+                    }
                 }
                 other => app.on_internal(other),
             },
@@ -404,6 +424,25 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
     app.save_progress(true);
     app.save_playtime(true);
     app.save_history();
+}
+
+const UPDATE_TEXT: &str = "Die Box bekommt gerade ein Update.\nDanach geht sie von selbst aus.";
+
+/// Spielt ein Dienst gerade ein Update ein (ZePoBox oder Betriebssystem)?
+async fn update_laeuft(config: &Config) -> Option<&'static str> {
+    // (nach dem Neustart in die neue Version prüft update.sh noch eine Weile, ob sie läuft: nicht abschneiden)
+    if wizard::update_dienst_laeuft(config).await {
+        Some(UPDATE_TEXT)
+    } else if crate::system_update::laeuft(config.simulate).await {
+        Some("Die Box aktualisiert gerade ihr Betriebssystem.\nDanach geht sie von selbst aus.")
+    } else {
+        None
+    }
+}
+
+/// Hier merkt sich die Box, dass sie nach dem Update ausgehen soll
+fn aus_nach_update_datei(config: &Config) -> std::path::PathBuf {
+    config.data_dir.join("aus-nach-update")
 }
 
 /// Heute (Ortszeit) als "JJJJ-MM-TT"
@@ -433,6 +472,20 @@ const AUSGEHOERT_MS: u64 = 1_500;
 fn abweichung(am_ausgang: u8, grenze: u8, box_lautstaerke: u8) -> Option<u8> {
     let soll = box_lautstaerke.min(grenze);
     (am_ausgang.abs_diff(soll) > 1).then_some(soll)
+}
+
+/// So oft hintereinander, dann ist es kein Wechsel des Ausgangs mehr
+const UNLESBAR_MAX: u32 = 5;
+
+/// Zählt, wie oft der Ausgang hintereinander nicht zu lesen war. true: jetzt vermerken (einmal, bis er wieder zu lesen ist)
+fn unlesbar(zaehler: &mut u32, lesbar: bool, hoerbar: bool) -> bool {
+    if lesbar {
+        *zaehler = 0;
+    } else if hoerbar {
+        *zaehler = zaehler.saturating_add(1);
+        return *zaehler == UNLESBAR_MAX;
+    }
+    false
 }
 
 /// Reiter-Bild der Kategorie: 0 Buch, 1 Noten, 2 Funk (wie die MuPiBox)
@@ -620,6 +673,7 @@ impl App {
             }
         }
         let entries = self.build_entries(&artist);
+        self.liste_waechst = artist.items.iter().any(|id| self.alben_unfertig.contains(id));
         self.list = Some(OpenList { artist, entries });
         self.push_list(true);
         self.go(Screen::List);
@@ -824,7 +878,7 @@ impl App {
             self.set_display(true);
             return;
         }
-        if !matches!(cmd, Command::SortStart | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_)) {
+        if !matches!(cmd, Command::SortStart | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
             let sorting = self.search.sorting;
             self.sort_end();
             // („Zurück“ beim Sortieren: nur fertig)
@@ -840,6 +894,7 @@ impl App {
             Command::SearchTap(i) => self.search_tap(i),
             Command::SearchButton => self.search_button(),
             Command::SearchNearEnd(i) => self.search_near_end(i),
+            Command::ListNearEnd(i) => self.list_near_end(i),
             Command::SortStart => self.sort_start(),
             Command::SortMove(from, to) => self.sort_move(from, to),
             Command::SortDone => self.sort_end(),
@@ -1066,12 +1121,23 @@ impl App {
     /// Den Ausgang ansehen (Auswertung in `on_ausgang`)
     fn ausgang_pruefen(&mut self) {
         self.last_volume_guard = Instant::now();
-        let (tx, sim) = (self.internal.clone(), self.config.simulate);
+        // (am PC gibt es keinen Ausgang)
+        if self.config.simulate {
+            return;
+        }
+        let tx = self.internal.clone();
         tokio::spawn(async move {
-            if let Some(a) = system::ausgang(sim).await {
-                let _ = tx.send(Internal::Ausgang(a));
-            }
+            let _ = tx.send(Internal::Ausgang(system::ausgang(false).await));
         });
+    }
+
+    /// Ist die Lautstärke nicht zu lesen, kann der Hörschutz nicht nachsehen: vermerken, den Ton aber nicht sperren
+    fn ausgang_lesbar(&mut self, lesbar: bool) {
+        let hoerbar = self.now.status == Status::Playing || crate::sprache::speaking();
+        if unlesbar(&mut self.unlesbar, lesbar, hoerbar) {
+            log::warn!("Lautstärke am Ausgang ist nicht zu lesen: Die Box kann die Höchstlautstärke gerade nicht nachprüfen");
+            diagnose::ereignis(diagnose::ereignis::Ereignis::LautstaerkeUnlesbar);
+        }
     }
 
     /// Alle zwei Sekunden (solange etwas zu hören ist): Der Ausgang ist so laut, wie die Box es anzeigt, nie lauter als die Grenze der Eltern.
@@ -1524,7 +1590,7 @@ impl App {
         };
         match artist {
             Some(artist) => {
-                let entries = self.build_entries(&artist);
+                let entries = self.anhaengen(self.build_entries(&artist));
                 self.list = Some(OpenList { artist, entries });
                 self.push_list(false);
             }
@@ -2028,7 +2094,8 @@ impl App {
     /// Folgen oder Alben eines Eintrags sind da (oder nicht zu haben): die offene Liste auffrischen
     fn list_arrived(&mut self, item: &str) {
         let Some(artist) = self.list.as_ref().map(|l| l.artist.clone()).filter(|a| a.items.iter().any(|i| i == item)) else { return };
-        let entries = self.build_entries(&artist);
+        self.liste_waechst |= artist.items.iter().any(|id| self.alben_unfertig.contains(id));
+        let entries = self.anhaengen(self.build_entries(&artist));
         let empty = entries.is_empty();
         let was_empty = self.list.as_mut().is_some_and(|l| std::mem::replace(&mut l.entries, entries).is_empty());
         self.push_list(was_empty);
@@ -2038,8 +2105,21 @@ impl App {
             let what = if self.media.item(item).is_some_and(|i| crate::kuenstler::Woher::von(&i.source).is_some()) { "Alben" } else { "Folgen" };
             // geladen, aber leer (keine Folgen oder alle ausgeblendet) ist kein WLAN-Problem
             let geladen = artist.items.iter().any(|id| matches!(self.shows.get(id), Some(Some(_))));
-            if geladen && what == "Folgen" {
+            let spotify = self.media.item(item).is_some_and(|i| matches!(i.source, Source::Spotify { .. }));
+            let was = if self.media.item(item).is_some_and(|i| i.source.search_term().is_some()) {
+                SpotifyWas::Suche
+            } else if what == "Alben" {
+                SpotifyWas::KuenstlerAlben
+            } else {
+                SpotifyWas::Sonstiges
+            };
+            if self.alben_unfertig.contains(item) {
+                self.popup("Die Box holt die Alben noch.\nDas dauert ein bisschen.");
+            } else if geladen && what == "Folgen" {
                 self.popup("Hier gibt es gerade keine Folgen.");
+            } else if spotify && crate::spotify_api::gesperrt(crate::spotify_api::bereich(was)).is_some() {
+                crate::spotify_anfragen::abgewiesen();
+                self.popup("Spotify macht gerade Pause.\nVersuch es später noch einmal.");
             } else {
                 self.popup(&format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"));
             }
@@ -2074,7 +2154,13 @@ impl App {
             tokio::time::sleep(Duration::from_secs(120)).await;
             for id in playlists {
                 if crate::titel::playlist_gemerkt(&cache, &id).is_none() {
-                    suche.playlist_titel(&id, None).await;
+                    // (nebenbei: nur solange das Budget reicht, sonst holt sie das erste Antippen)
+                    let holen = async {
+                        if crate::spotify_anfragen::frei() {
+                            suche.playlist_titel(&id, None).await;
+                        }
+                    };
+                    crate::spotify_anfragen::fuer(crate::diagnose::ereignis::SpotifyVon::Vorrat, holen).await;
                     tokio::time::sleep(Duration::from_secs(5)).await;
                 }
             }
@@ -2092,10 +2178,15 @@ impl App {
         let keys = crate::spotify_search::load(&self.config.spotify.search_file);
         tokio::spawn(async move {
             for item in todo {
-                if let (Some(id), Some(keys)) = (item.source.show_id(), &keys) {
-                    let result = episodes::load_spotify(&http, keys, id, &cache).await;
-                    let _ = tx.send(Internal::ShowLoaded { item: item.id.clone(), result: result.map_err(|e| format!("{e:#}")) });
-                    continue;
+                // Podcast bei Spotify: Das Bild kommt wie bei Alben ohne die Schnittstelle. Nach neuen Folgen (Punkt an der
+                // Kachel) sieht die Box nur im Budget nach, und nur, wenn sie die Sendung kennt: Das ist meist eine Anfrage
+                if let (Some(id), Some(keys)) = (item.source.show_id(), &keys)
+                    && episodes::spotify_bekannt(id, &cache)
+                {
+                    let holen = async { if crate::spotify_anfragen::frei() { Some(episodes::load_spotify(&http, keys, id, &cache).await) } else { None } };
+                    if let Some(result) = crate::spotify_anfragen::fuer(crate::diagnose::ereignis::SpotifyVon::Vorrat, holen).await {
+                        let _ = tx.send(Internal::ShowLoaded { item: item.id.clone(), result: result.map_err(|e| format!("{e:#}")) });
+                    }
                 }
                 match &item.source {
                     _ if item.source.search_term().is_some() => {}
@@ -2481,19 +2572,16 @@ impl App {
 
     /// Läuft gerade ein Update (ZePoBox oder Betriebssystem)? Dann der Hinweis fürs Display.
     async fn update_laeuft(&self) -> Option<&'static str> {
-        // (nach dem Neustart in die neue Version prüft update.sh noch eine Weile, ob sie läuft: nicht abschneiden)
-        if self.wizard.updating || wizard::update_dienst_laeuft(&self.config).await {
-            Some("Die Box bekommt gerade ein Update.\nDanach geht sie von selbst aus.")
-        } else if crate::system_update::laeuft(self.config.simulate).await {
-            Some("Die Box aktualisiert gerade ihr Betriebssystem.\nDanach geht sie von selbst aus.")
+        if self.wizard.updating {
+            Some(UPDATE_TEXT)
         } else {
-            None
+            update_laeuft(&self.config).await
         }
     }
 
     /// Hier merkt sich die Box, dass sie nach dem Update ausgehen soll
     fn aus_nach_update_datei(&self) -> std::path::PathBuf {
-        self.config.data_dir.join("aus-nach-update")
+        aus_nach_update_datei(&self.config)
     }
 
     /// Nach dem Start: wurde während des Updates ausgeschaltet? Dann jetzt (höchstens 30 Minuten alt).
@@ -2585,6 +2673,20 @@ mod tests {
         assert_eq!(abweichung(10, 40, 30), Some(30), "heimlich leiser: der nächste Tipp auf „lauter“ spränge sonst");
         assert_eq!(abweichung(30, 40, 30), None);
         assert_eq!(abweichung(31, 40, 30), None, "gerundet");
+    }
+
+    #[test]
+    fn unlesbarer_ausgang_wird_einmal_vermerkt() {
+        let mut n = 0;
+        let mut mal = |lesbar, hoerbar, wie_oft: usize| (0..wie_oft).filter(|_| unlesbar(&mut n, lesbar, hoerbar)).count();
+        assert_eq!(mal(false, false, 50), 0, "ohne Ton ist es egal");
+        assert_eq!(mal(false, true, 4), 0, "beim Wechsel zum Kopfhörer kurz normal");
+        assert_eq!(mal(true, true, 1), 0);
+        assert_eq!(mal(false, true, 4), 0, "beginnt von vorn");
+        assert_eq!(mal(false, true, 1), 1);
+        assert_eq!(mal(false, true, 100), 0, "nicht alle zwei Sekunden");
+        assert_eq!(mal(true, true, 1), 0);
+        assert_eq!(mal(false, true, 5), 1, "danach wieder");
     }
 
     #[test]

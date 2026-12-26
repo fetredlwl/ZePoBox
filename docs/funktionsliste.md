@@ -60,7 +60,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Seite (Fork) | ZePoBox | Bemerkung | Geprüft durch |
 |---|---|---|---|
 | Einstellungen › Farben (Theme wählen) | ✅ | Kacheln mit Vorschau; ein Tipp stellt das Display sofort um | Seite: aussehen · Test: table_is_sound |
-| Anmeldung mit Passwort | ✅ | einfacher: QR-Code vom Display meldet an (kein Standard-Passwort); Passwort freiwillig für den PC | Browser: ohne Anmeldung: Anmeldeseite · Test: password_and_brake, login_then_change_with_csrf_only |
+| Anmeldung mit Passwort | ✅ | einfacher: QR-Code vom Display meldet an (kein Standard-Passwort); Passwort freiwillig für den PC; Heikles geht nur angemeldet, auch wenn „Anmeldung verlangen“ aus ist | Browser: ohne Anmeldung: Anmeldeseite · Test: password_and_brake, login_then_change_with_csrf_only, gast_darf_nur_alltaegliches |
 | Start (Läuft gerade, Sofort-Aktionen) | ✅ | Pause, Stopp, Titel, Lautstärke, Schlaftimer, Status-Kacheln | Browser: Startseite mit Sofort-Aktionen · Selbsttest: pause_weiter, stopp, lautstaerke |
 | Hören › Hör-Verlauf | ✅ | wie im Fork: Heute, letzte 7 Tage, meistgehört, Top-Titel; zählt nur echte Wiedergabe, 30 Tage, bleibt auf der Box | Seite: verlauf · Test: counts_and_reports, keeps_thirty_days |
 | Bibliothek: Inhalte verwalten (Liste, ändern, löschen, abspielen) | ✅ | wie im Fork: eine Zeile je Künstler, Suche, Filter nach Kategorie und Quelle, Abo-Bereich direkt beim Künstler, „Alle entfernen“ | Browser: Bibliothek: Eintrag umbenannt und gespeichert · Selbsttest: bibliothek_aendern, bibliothek_konflikt |
@@ -91,7 +91,7 @@ Geprüft am PC: Display-Bilder (`zepobox --screenshots`) neben den Bildern aus d
 | Einstellungen › Backup & Zurücksetzen (herunterladen, einspielen, zurücksetzen) | ✅ | Medienliste, eigene Cover, Einstellungen, Weiterhören, Spielzeit, Smart-Sync und Künstler-Abos (ohne Passwort, Schlüssel und Spotify-Zugang) | Selbsttest: backup · Test: backup_ganz_oder_gar_nicht, backup_ohne_spielzeit_bleibt_ganz_weg, covers_in_backup, speech_covers_devices_and_reset |
 | Umzug von der MuPiBox und zurück | ✅ | neu: das Backup der einen Box lässt sich in der anderen einspielen (`src/mupibox.rs`); Unbekanntes bleibt für den Rückweg erhalten. Mit erfundenen Daten geprüft, mit einer echten MuPiBox noch nicht | Browser: Backup der MuPiBox: Einträge wieder da · Test: there_and_back_again, takes_over_a_mupibox · von Hand: mit einer echten MuPiBox |
 | Folge vor dem Hinzufügen anhören | ✅ | Podcasts und ARD, spielt am Handy; Verlauf und Spielzeit der Box merken davon nichts | Browser: Reinhören: die Folge spielt am Handy |
-| Einstellungen › Updates | ✅ | drei Kanäle (Stabil, Entwicklung, Fester Entwicklungsstand) unter „Andere Versionen“, abschaltbar beim Bau der SD-Karte ([Updates](updates.md)); neben jeder Version ihr Datum; eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten; läuft die neue Version nicht, kommt die vorige von selbst zurück | Browser: Updates: gewählter Kanal geht an die Box, Box aktualisiert: die offene Seite lädt sich einmal neu · Test: neueste_je_kanal, update_channels · Datei: tests/kanal.sh |
+| Einstellungen › Updates | ✅ | drei Kanäle (Stabil, Entwicklung, Fester Entwicklungsstand) unter „Andere Versionen“, abschaltbar beim Bau der SD-Karte ([Updates](updates.md)); „Zurück“ zu der Version, die davor auf dieser Box lief; neben jeder Version ihr Datum; eigener Dienst `zepobox-update` (root); die Box darf nur ihn starten; läuft die neue Version nicht, kommt die vorige von selbst zurück | Browser: Updates: gewählter Kanal geht an die Box, Updates: Zurück holt die vorige Version, Box aktualisiert: die offene Seite lädt sich einmal neu · Test: neueste_je_kanal, vorige_version, zurueck_zu_dem_was_hier_lief, update_channels · Datei: tests/kanal.sh |
 | Adresse der Box im Heimnetz ändern (unabhängig vom Namen) | ✅ | Einstellungen › Name & Speicher; prüft, ob es die Adresse im Netz schon gibt; danach startet das Programm neu, das Zertifikat gilt für die neue Adresse | Test: adresse_der_box_aendern, adressen_sind_streng · Datei: tests/adresse.sh · von Hand: Umstellen auf der echten Box |
 | Einstellungen › Neu starten, Über die Box, Rechtliches | ✅ | Über die Box zeigt auch den Speicherplatz der SD-Karte | Browser: Über die Box: Speicherplatz · Seite: neustart, rechtliches |
 | Einstellungen › Protokolle | ✅ | je Dienst, Suche, Mitlaufen, Herunterladen, ausführlich; „Ton“ zeigt die Meldungen von PipeWire und den Zustand des Ausgangs; Geräte- und IP-Adressen sind geschwärzt | Browser: Protokolle: Ton mit Zustand des Ausgangs · Test: log_lines, protokoll_ohne_adressen |
@@ -157,5 +157,6 @@ alle Antworten mit den Prüffunktionen der Integration (`classic_contract`, `med
 
 Alles, was noch fehlt, steht in [fehlt-gegenueber-mupibox.md](fehlt-gegenueber-mupibox.md).
 
-Nicht nötig: „Kontingente trennen“ (Spotify). Die Wiedergabe läuft über Soloist und bleibt bei einer Sperre der Suche
-ohnehin unberührt.
+„Kontingente trennen“ (Spotify) gibt es hier ohne Schalter: Die Wiedergabe läuft über Soloist und bleibt bei einer Sperre
+unberührt. Ist nur ein Kontingent aufgebraucht, ruht nur dieser Bereich (Suche, Alben von Künstlern, Playlists oder der
+Rest). Dazu hat alles, was niemand angetippt hat, ein festes Budget (60 Anfragen am Tag, 10 je Stunde).

@@ -6,8 +6,6 @@ name: Testbox
 # frisch gebaute Paket, bevor es eine Box bekommen kann.
 
 on:
-  push:
-    branches: [testbox]
   workflow_call:
     inputs:
       paket:

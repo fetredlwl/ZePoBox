@@ -517,11 +517,11 @@ try {
   await page.waitForFunction(() => document.querySelector('#sheet').hidden, null, { timeout: 8000 })
   neu = (await inhalte()).find((i) => i.source.uri === 'spotify:playlist:Autofahrt')
   pruefe(neu?.artist === 'Unterwegs' && neu.category === 'music', 'Playlist im Ordner hinzugefügt')
-  // Künstler: erste Seite, alle, filtern, zurück, abonnieren
+  // Künstler: erste Seite, die nächste, filtern, zurück, abonnieren
   await treffer('Künstler', 'Erfundene Bande').click()
   await page.waitForSelector('#s-alist .lib-row', { timeout: 8000 })
   pruefe((await page.locator('#s-alist .lib-row').count()) === 10 && (await text('#s-amore')).includes('10 von 14'), 'Künstler: die ersten zehn Alben')
-  await page.click('#s-all')
+  await page.click('#s-more')
   await page.waitForFunction(() => document.querySelectorAll('#s-alist .lib-row').length === 14, null, { timeout: 8000 })
   await page.click('#s-ak [data-v="EPs & Singles"]')
   pruefe((await page.locator('#s-alist .lib-row').count()) === 1, 'Künstler: nur EPs und Singles')
@@ -745,7 +745,19 @@ try {
   morgen.setHours(1, 15, 0, 0)
   const sperre = Math.floor(morgen / 1000)
 
-  const anfragen = { tag: [{ was: 'suche', von: 'wunsch', n: 7 }], pause: { seit: sperre - 86400, bis: sperre, davor: [{ was: 'kuenstler_alben', von: 'vorrat', n: 240 }, { was: 'suche', von: 'wunsch', n: 12 }] } }
+  const vorhin = sperre - 86400
+  const anfragen = {
+    tag: [{ was: 'suche', von: 'wunsch', n: 7 }],
+    start: { um: vorhin - 3000, kuenstler: 5, offen: 2 },
+    pausen: [
+      { seit: vorhin, bis: sperre, sekunden: 86400, abgewiesen: 3, davor: [{ was: 'kuenstler_alben', von: 'vorrat', n: 240 }], genau: { grund: 'kontingent', was: 'kuenstler_alben', von: 'vorrat', seite: 12, in_30_s: 38, in_5_min: 120, in_60_min: 251, in_24_h: 252, kuenstler_60_min: 4 } },
+      { seit: 0, bis: vorhin - 9000, sekunden: null, abgewiesen: 0, davor: [], genau: null },
+    ],
+    verlauf: [
+      { von_um: vorhin, bis_um: vorhin, n: 1, was: 'kuenstler_alben', von: 'vorrat', status: 429, seite: 12, bis_seite: 12, kuenstler: 4 },
+      { von_um: vorhin - 20, bis_um: vorhin - 1, n: 11, was: 'kuenstler_alben', von: 'vorrat', status: 200, seite: 1, bis_seite: 11, kuenstler: 4 },
+    ],
+  }
   let gesichert = null
   // Beschädigte Spielzeit-Regeln: Der Hinweis steht auf „Start“, führt zur Spielzeit und gilt dann als gesehen
   let gesehen = null
@@ -766,6 +778,17 @@ try {
   await page.locator('#pt-schaden-weg').click({ timeout: 3000 }).catch(() => {})
   await warte(400)
   pruefe(verloren.includes('Gerade gilt keine Begrenzung') && bleibt && gesehen?.was === 'spielzeit' && !(await page.locator('#pt-schaden').count()), 'Beschädigte Spielzeit-Regeln: Hinweis führt zur Spielzeit')
+
+  // Bei Spotify ruht nur ein Teil: „Start“ sagt, was, und dass alles andere geht
+  await page.unroute('**/api/state')
+  await page.route('**/api/state', async (r) => {
+    const antwort = await r.fetch()
+    return r.fulfill({ response: antwort, json: { ...(await antwort.json()), spotify_pausen: [{ was: 'kuenstler_alben', bis: Math.floor(Date.now() / 1000) + 7200 }] } })
+  })
+  await page.evaluate(() => (location.hash = '#/start'))
+  await page.waitForFunction(() => document.body.innerText.includes('Spotify macht zum Teil Pause'), null, { timeout: 8000 }).catch(() => {})
+  pruefe(/Spotify macht zum Teil Pause\s+Es ruht: .+ Alles andere geht\./.test(await text()), 'Spotify zum Teil in Pause: steht auf „Start“')
+  await page.unroute('**/api/state')
 
   // Karte voll oder defekt: Die Meldung bleibt stehen, und die Eingaben auch
   absicht = '/api/password'
@@ -805,7 +828,13 @@ try {
   pruefe(/bis morgen, 1:15 Uhr/.test(stand1) && stand1.includes('Zeit gibt Spotify vor') && !/Minuten/.test(stand1), 'Spotify bremst: Ende mit Tag und Uhrzeit')
   // … und was der Pause vorausging
   const wofuer = await text('#sp-anfragen')
-  pruefe(/Laufende Pause:\s*seit heute, 1:15 Uhr, bis morgen, 1:15 Uhr/.test(wofuer) && wofuer.includes('252-mal') && /Alben von Künstlern \(Künstler der Suche am Display\)\s+240/.test(wofuer) && wofuer.includes('7 Anfragen'), 'Spotify bremst: wofür die Box gefragt hat')
+  const drin = (...teile) => teile.every((t) => wofuer.replace(/\s+/g, ' ').includes(t))
+  pruefe(drin('Laufende Pause Beginn heute, 1:15 Uhr Ende morgen, 1:15 Uhr', 'Grund laut Spotify Kontingent aufgebraucht', 'Alben von Künstlern (von selbst geholt, für freigegebene Künstler), Seite 12', 'in den 30 Sekunden davor 38', 'Am Display abgewiesen 3-mal', '7 Anfragen'), 'Spotify bremst: wofür die Box gefragt hat')
+  pruefe(drin('Freigegebene Künstler: 5, davon noch nicht ganz gelesen: 2'), 'Spotify bremst: seit wann die Box an ist')
+  await page.locator('#sp-pausen summary').click({ timeout: 3000 }).catch(() => {})
+  await page.locator('#sp-verlauf summary').click({ timeout: 3000 }).catch(() => {})
+  const einzeln = (await text('#sp-anfragen')).replace(/\s+/g, ' ')
+  pruefe(einzeln.includes('Beginn nicht aufgezeichnet') && einzeln.includes('Künstler 4, Seite 1 bis 11') && einzeln.includes('Seite 12 · Spotify verlangt eine Pause'), 'Spotify bremst: frühere Pausen und die Anfragen einzeln')
   pruefe(/Zuletzt geholt\s+heute, 1:1[45] Uhr/.test(stand1) && /Das nächste Mal\s+morgen, 1:1[56] Uhr/.test(stand1), 'Abgleich: letzter und nächster mit Uhrzeit')
   pruefe((await page.inputValue('#sync-prefix')) === 'Wolkenschloss' && (await text()).includes('Playlists mit „MuPiBox“ am Anfang gehen weiter'), 'Abgleich: Wörter am Anfang sind der Name der Box')
   pruefe((await page.inputValue('#sync-int')) === '1440' && (await page.locator('#sync-int option').first().getAttribute('value')) === '360', 'Abgleich: einmal am Tag, höchstens alle sechs Stunden')

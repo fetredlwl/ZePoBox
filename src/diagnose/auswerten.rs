@@ -2,14 +2,14 @@
 //!
 //! ```text
 //! zepobox --diagnose-schluessel diagnose-schluessel.age
-//! zepobox --diagnose-auswerten ORDNER [--schluessel diagnose-schluessel.age] [--ausgabe bericht.md]
+//! zepobox --diagnose-auswerten ORDNER [--schluessel diagnose-schluessel.age] [--ausgabe bericht.md] [--archiv ORDNER]
 //! ```
 //!
 //! Der private Schlüssel wird mit einem Passwort verschlüsselt gespeichert (age/scrypt) und bleibt auf dem PC.
 //! Jede Zeile einer Diagnose-Datei wird gegen das feste Format geprüft; was nicht passt, wird verworfen.
 
 use anyhow::Context;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -81,6 +81,7 @@ pub fn auswerten(args: &[String]) -> anyhow::Result<()> {
     let mut schluessel = None;
     let mut ausgabe = None;
     let mut passwort = None;
+    let mut archiv: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -91,17 +92,14 @@ pub fn auswerten(args: &[String]) -> anyhow::Result<()> {
                 std::io::stdin().read_line(&mut zeile)?;
                 passwort = Some(zeile.trim_start_matches('\u{feff}').trim_end_matches(['\r', '\n']).to_string());
             }
+            // (schon ausgewertete Berichte: nur für die Lücken in den Laufnummern)
+            "--archiv" => archiv = it.next().map(PathBuf::from),
             "--ausgabe" => ausgabe = it.next().map(PathBuf::from),
             _ => ordner = Some(PathBuf::from(a)),
         }
     }
     let ordner = ordner.ok_or_else(|| anyhow::anyhow!("Aufruf: zepobox --diagnose-auswerten ORDNER [--schluessel DATEI] [--ausgabe bericht.md]"))?;
-    let mut dateien: Vec<PathBuf> = if ordner.is_dir() {
-        std::fs::read_dir(&ordner)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "age" || e == "jsonl")).collect()
-    } else {
-        vec![ordner.clone()]
-    };
-    dateien.sort();
+    let dateien = if ordner.is_dir() { berichte_in(&ordner)? } else { vec![ordner.clone()] };
     anyhow::ensure!(!dateien.is_empty(), "Keine Berichte (*.age, *.jsonl) in {}", ordner.display());
     let privat = if dateien.iter().any(|p| p.extension().is_some_and(|e| e == "age")) {
         let s = schluessel.ok_or_else(|| anyhow::anyhow!("Verschlüsselte Berichte: bitte --schluessel DATEI angeben"))?;
@@ -109,31 +107,13 @@ pub fn auswerten(args: &[String]) -> anyhow::Result<()> {
     } else {
         None
     };
-    let mut berichte = Vec::new();
-    let mut unlesbar = 0;
-    for p in &dateien {
-        let roh = std::fs::read(p)?;
-        let text = match (&privat, p.extension().is_some_and(|e| e == "age")) {
-            (Some(id), true) => match age::decrypt(id, &roh) {
-                Ok(k) => String::from_utf8_lossy(&k).into_owned(),
-                Err(_) => {
-                    unlesbar += 1;
-                    continue;
-                }
-            },
-            _ => String::from_utf8_lossy(&roh).into_owned(),
-        };
-        let mut zeilen = Vec::new();
-        let mut verworfen = 0;
-        for l in text.lines().filter(|l| !l.trim().is_empty()) {
-            match pruefen(l) {
-                Some(z) => zeilen.push(z),
-                None => verworfen += 1,
-            }
-        }
-        berichte.push(Bericht { name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), zeilen, verworfen });
-    }
-    let text = bericht(&berichte, unlesbar, &alter_aus_git(&berichte));
+    let (berichte, unlesbar) = berichte_lesen(&dateien, privat.as_ref())?;
+    let mut text = bericht(&berichte, unlesbar, &alter_aus_git(&berichte));
+    let frueher = match archiv.filter(|a| a.is_dir()) {
+        Some(a) => berichte_lesen(&berichte_in(&a)?, privat.as_ref())?.0,
+        None => Vec::new(),
+    };
+    text.push_str(&meldungen_der_boxen(frueher.iter().chain(&berichte), chrono::Local::now().date_naive()));
     let ziel = ausgabe.unwrap_or_else(|| if ordner.is_dir() { ordner.join("bericht.md") } else { PathBuf::from("bericht.md") });
     std::fs::write(&ziel, &text)?;
     let befunde: usize = berichte.iter().map(|b| b.zeilen.iter().filter(|z| matches!(z.inhalt, Inhalt::Befund(_))).count()).sum();
@@ -195,6 +175,89 @@ fn merkmale(z: &Zustand) -> Vec<&'static str> {
         m.push("warm (≥ 70 °C)");
     }
     m
+}
+
+fn berichte_in(ordner: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut dateien: Vec<PathBuf> = std::fs::read_dir(ordner)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "age" || e == "jsonl")).collect();
+    dateien.sort();
+    Ok(dateien)
+}
+
+/// Berichte entschlüsseln und jede Zeile prüfen. Dazu: wie viele Dateien nicht zu entschlüsseln waren
+fn berichte_lesen(dateien: &[PathBuf], privat: Option<&age::pq::Identity>) -> anyhow::Result<(Vec<Bericht>, usize)> {
+    let mut berichte = Vec::new();
+    let mut unlesbar = 0;
+    for p in dateien {
+        let roh = std::fs::read(p)?;
+        let text = if p.extension().is_some_and(|e| e == "age") {
+            let Some(klar) = privat.and_then(|id| age::decrypt(id, &roh).ok()) else {
+                unlesbar += 1;
+                continue;
+            };
+            String::from_utf8_lossy(&klar).into_owned()
+        } else {
+            String::from_utf8_lossy(&roh).into_owned()
+        };
+        let mut zeilen = Vec::new();
+        let mut verworfen = 0;
+        for l in text.lines().filter(|l| !l.trim().is_empty()) {
+            match pruefen(l) {
+                Some(z) => zeilen.push(z),
+                None => verworfen += 1,
+            }
+        }
+        berichte.push(Bericht { name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), zeilen, verworfen });
+    }
+    Ok((berichte, unlesbar))
+}
+
+/// Mehr fehlende Laufnummern am Stück: Dann ist es eher eine andere Box als eine Lücke
+const LUECKE_MAX: u32 = 10;
+
+/// Empfangstag aus dem Dateinamen („20260102-….age“)
+fn empfangen(name: &str) -> Option<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(name.get(..8)?, "%Y%m%d").ok()
+}
+
+/// Wann kam zuletzt etwas, und fehlt dazwischen ein Programmstart? Die Berichte tragen absichtlich keine Kennung der Box:
+/// Zusammen gehört nur, was mit den Laufnummern aneinander anschließt. Das ist eine Schätzung, keine Zuordnung
+fn meldungen_der_boxen<'a>(berichte: impl Iterator<Item = &'a Bericht>, heute: chrono::NaiveDate) -> String {
+    let mut liste: Vec<(chrono::NaiveDate, BTreeSet<u32>)> =
+        berichte.filter_map(|b| Some((empfangen(&b.name)?, b.zeilen.iter().map(|z| z.lauf).collect::<BTreeSet<_>>()))).filter(|(_, l)| !l.is_empty()).collect();
+    liste.sort_by_key(|(tag, l)| (*tag, l.first().copied()));
+    let mut reihen: Vec<(chrono::NaiveDate, BTreeSet<u32>)> = Vec::new();
+    for (tag, laeufe) in liste {
+        let (von, bis) = (laeufe.first().copied().unwrap_or(0), laeufe.last().copied().unwrap_or(0));
+        // (Abstand 0: schließt an oder überschneidet sich; ein Bericht kann auch später kommen als der nächste)
+        let abstand = |r: &BTreeSet<u32>| {
+            let (erster, letzter) = (r.first().copied().unwrap_or(0), r.last().copied().unwrap_or(0));
+            von.saturating_sub(letzter.saturating_add(1)).max(erster.saturating_sub(bis.saturating_add(1)))
+        };
+        let passt = reihen.iter_mut().filter(|(_, r)| abstand(r) <= LUECKE_MAX).min_by_key(|(_, r)| (abstand(r), r.last().copied().unwrap_or(0).abs_diff(von)));
+        match passt {
+            Some((zuletzt, r)) => {
+                *zuletzt = tag.max(*zuletzt);
+                r.extend(laeufe);
+            }
+            None => reihen.push((tag, laeufe)),
+        }
+    }
+    let mut o = String::from("\n## Kommen noch Berichte?\n\n");
+    let tage = |tag: chrono::NaiveDate| (heute - tag).num_days().max(0);
+    match reihen.iter().map(|r| r.0).max() {
+        None => o.push_str("Kein Bericht mit Datum im Namen: nicht zu sagen.\n"),
+        Some(tag) => {
+            let _ = writeln!(o, "- Letzter Bericht: {tag}, **seit {} Tagen kein neuer**", tage(tag));
+            let _ = writeln!(o, "- Die Berichte haben keine Kennung. Jede Reihe ist eine Folge von Laufnummern, die zusammenpassen: vermutlich eine Box, sicher ist das nicht.\n");
+            let _ = writeln!(o, "| Reihe | Laufnummern | es fehlen | zuletzt | seit Tagen |\n|---:|---|---|---|---:|");
+            for (n, (zuletzt, laeufe)) in reihen.iter().enumerate() {
+                let (von, bis) = (laeufe.first().copied().unwrap_or(0), laeufe.last().copied().unwrap_or(0));
+                let fehlen: Vec<String> = (von..=bis).filter(|l| !laeufe.contains(l)).map(|l| l.to_string()).collect();
+                let _ = writeln!(o, "| {} | {von}–{bis} | {} | {zuletzt} | {} |", n + 1, if fehlen.is_empty() { "–".into() } else { fehlen.join(", ") }, tage(*zuletzt));
+            }
+        }
+    }
+    o
 }
 
 /// Von Eltern gemeldet: Bericht, Lauf, Zeit, Bereich, Ereignisse der 5 Minuten davor
@@ -473,7 +536,9 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     let mut meldungen: BTreeMap<String, usize> = BTreeMap::new();
     let mut geraete: BTreeMap<String, usize> = BTreeMap::new();
     let mut stoerungen: BTreeMap<String, usize> = BTreeMap::new();
-    let mut bremsen: Vec<(String, u64, Vec<super::ereignis::SpotifyAnfragen>)> = Vec::new();
+    let mut bremsen: Vec<(String, u64, Vec<super::ereignis::SpotifyAnfragen>, Option<super::ereignis::SpotifyDavor>)> = Vec::new();
+    let mut nach_pausen: Vec<u32> = Vec::new();
+    let mut trotz_pause: BTreeMap<String, usize> = BTreeMap::new();
     let mut befunde_je_version: BTreeMap<String, usize> = BTreeMap::new();
     // Von Eltern gemeldet: (Bericht, Lauf, Zeit, Bereich, Ereignisse der 5 Minuten davor)
     let mut gemeldet: Vec<Gemeldet> = Vec::new();
@@ -506,10 +571,12 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
                         Ereignis::Meldung { von, muster, abdruck } => {
                             *meldungen.entry(format!("{} · {} · {}", name(von), name(muster), abdruck.clone().unwrap_or_default())).or_default() += 1;
                         }
-                        Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::WlanWaechter { .. } | Ereignis::SystemUpdate { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } => {
+                        Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::WlanWaechter { .. } | Ereignis::SystemUpdate { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } | Ereignis::LautstaerkeUnlesbar | Ereignis::KernHaengt { .. } | Ereignis::ImStillstandAus { .. } => {
                             *stoerungen.entry(kurz(e)).or_default() += 1;
                         }
-                        Ereignis::SpotifyBremst { minuten, davor } => bremsen.push((version.clone(), *minuten, davor.clone())),
+                        Ereignis::SpotifyBremst { minuten, davor, genau } => bremsen.push((version.clone(), *minuten, davor.clone(), genau.clone())),
+                        Ereignis::SpotifyPauseEnde { abgewiesen } => nach_pausen.push(*abgewiesen),
+                        Ereignis::SpotifyTrotzPause { ruht, geht } => *trotz_pause.entry(format!("{} ruht, {} geht", name(ruht), name(geht))).or_default() += 1,
                         Ereignis::WlanVerbinden { ergebnis, .. } => *stoerungen.entry(format!("WLAN_VERBINDEN {}", name(ergebnis))).or_default() += 1,
                         _ => {}
                     }
@@ -617,12 +684,29 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
         }
     }
 
-    if !bremsen.is_empty() {
+    if !bremsen.is_empty() || !nach_pausen.is_empty() {
         let _ = writeln!(o, "\n## Spotify bremst die Box\n\nAnfragen der 24 Stunden davor, je Art und Anlass:\n");
-        for (version, minuten, davor) in &bremsen {
+        for (version, minuten, davor, genau) in &bremsen {
             let summe: u32 = davor.iter().map(|a| a.n).sum();
             let teile: Vec<String> = davor.iter().map(|a| format!("{} × {} ({})", a.n, name(&a.was), name(&a.von))).collect();
             let _ = writeln!(o, "- {version}: Pause {minuten} min nach {summe} Anfragen: {}", if teile.is_empty() { "keine gezählt".into() } else { teile.join(", ") });
+            if let Some(g) = genau {
+                let _ = writeln!(
+                    o,
+                    "  - Auslöser: {} ({}), Seite {} · Grund laut Spotify: {} · davor: {} in 30 s, {} in 5 min, {} in 60 min, {} in 24 h · Künstler in 60 min: {}",
+                    name(&g.was), name(&g.von), g.seite, name(&g.grund), g.in_30_s, g.in_5_min, g.in_60_min, g.in_24_h, g.kuenstler_60_min
+                );
+            }
+        }
+        if !nach_pausen.is_empty() {
+            let _ = writeln!(o, "- Am Display abgewiesen, je beendeter Pause: {}", nach_pausen.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
+        }
+    }
+
+    if !trotz_pause.is_empty() {
+        let _ = writeln!(o, "\nGetrennte Kontingente, Anzahl der Pausen:\n");
+        for (was, n) in &trotz_pause {
+            let _ = writeln!(o, "- {n} × {was}");
         }
     }
 
@@ -749,6 +833,42 @@ mod tests {
     }
 
     #[test]
+    fn fehlende_berichte_fallen_auf() {
+        let b = |name: &str, laeufe: &[u32]| {
+            let zeilen = laeufe.iter().map(|l| pruefen(&format!(r#"{{"lauf":{l},"t":5,"art":"ereignis","e":"SOLOIST_START"}}"#)).unwrap()).collect();
+            Bericht { name: name.into(), zeilen, verworfen: 0 }
+        };
+        let heute = chrono::NaiveDate::from_ymd_opt(2026, 1, 9).unwrap();
+        // Zwei Boxen (Läufe um 40 und um 200). Von der ersten fehlen die Läufe 43 und 44, die zweite schweigt seit dem 3.
+        let alle = [b("20260102-a.age", &[40, 41]), b("20260102-b.age", &[200]), b("20260103-c.age", &[200, 201]), b("20260107-d.age", &[45, 46]), b("20260107-e.age", &[41, 42])];
+        let o = meldungen_der_boxen(alle.iter(), heute);
+        assert!(o.contains("seit 2 Tagen kein neuer"), "{o}");
+        assert!(o.contains("| 1 | 40–46 | 43, 44 | 2026-01-07 | 2 |"), "{o}");
+        assert!(o.contains("| 2 | 200–201 | – | 2026-01-03 | 6 |"), "{o}");
+        assert!(meldungen_der_boxen([b("ohne-datum.jsonl", &[1])].iter(), heute).contains("nicht zu sagen"));
+    }
+
+    #[test]
+    fn neue_stillstand_zeilen_und_alte_berichte() {
+        for l in [
+            r#"{"lauf":1,"t":1,"art":"ereignis","e":"UI_STEHT","stelle":"ausgabe","faden":"wartet"}"#,
+            r#"{"lauf":1,"t":1,"art":"ereignis","e":"KERN_STEHT"}"#,
+            r#"{"lauf":1,"t":1,"art":"ereignis","e":"KERN_HAENGT","ms":21000}"#,
+            r#"{"lauf":2,"t":0,"art":"ereignis","e":"IM_STILLSTAND_AUS","was":"beide"}"#,
+            r#"{"lauf":2,"t":0,"art":"ereignis","e":"LAUTSTAERKE_UNLESBAR"}"#,
+            // Format 7 bleibt lesbar
+            r#"{"lauf":1,"t":0,"art":"ereignis","e":"APP_START","vorher":"unsauber","hochgefahren":true}"#,
+            r#"{"lauf":1,"t":1,"art":"ereignis","e":"UI_HAENGT","ms":9100,"stelle":"ausgabe"}"#,
+        ] {
+            assert!(pruefen(l).is_some(), "{l}");
+        }
+        assert!(pruefen(r#"{"lauf":2,"t":0,"art":"ereignis","e":"IM_STILLSTAND_AUS","was":"Lea"}"#).is_none());
+        let zeilen = vec![pruefen(r#"{"lauf":2,"t":0,"art":"ereignis","e":"IM_STILLSTAND_AUS","was":"kern"}"#).unwrap()];
+        let o = bericht(&[Bericht { name: "s.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new());
+        assert!(o.contains("- 1 × IM_STILLSTAND_AUS was=kern"), "{o}");
+    }
+
+    #[test]
     fn bericht_mit_ablauf() {
         let text = [
             r#"{"lauf":1,"t":0,"art":"kopf","v":1,"version":"c392d72","board":"pi3","display":"ws-43","mupihat":true}"#,
@@ -863,6 +983,10 @@ mod tests {
             r#"{"lauf":1,"t":41000,"art":"ereignis","e":"WLAN_VERBINDEN","ergebnis":"passwort","ms":9000}"#,
             r#"{"lauf":1,"t":42000,"art":"ereignis","e":"SEITE_FEHLER","stelle":"app","zeile":120}"#,
             r#"{"lauf":1,"t":43000,"art":"ereignis","e":"SPOTIFY_BREMST","minuten":60,"davor":[{"was":"kuenstler_alben","von":"vorrat","n":240},{"was":"suche","von":"wunsch","n":12}]}"#,
+            // (seit Format 9 mit Auslöser; die Zeile darüber muss trotzdem lesbar bleiben)
+            r#"{"lauf":1,"t":44000,"art":"ereignis","e":"SPOTIFY_BREMST","minuten":530,"davor":[],"genau":{"grund":"kontingent","was":"kuenstler_alben","von":"wunsch","seite":40,"in_30_s":38,"in_5_min":40,"in_60_min":41,"in_24_h":44,"kuenstler_60_min":1}}"#,
+            r#"{"lauf":1,"t":45000,"art":"ereignis","e":"SPOTIFY_PAUSE_ENDE","abgewiesen":3}"#,
+            r#"{"lauf":1,"t":46000,"art":"ereignis","e":"SPOTIFY_TROTZ_PAUSE","ruht":"kuenstler_alben","geht":"suche"}"#,
         ];
         // (nur Wörter aus der festen Liste)
         assert!(pruefen(r#"{"lauf":1,"t":5,"art":"ereignis","e":"SPOTIFY_BREMST","minuten":60,"davor":[{"was":"Lea","von":"vorrat","n":1}]}"#).is_none());
@@ -871,6 +995,9 @@ mod tests {
         assert!(o.contains("- 1 × `{\"breite\":800,\"hoehe\":480,\"hz\":60"));
         assert!(o.contains("DIENST_FEHLER") && o.contains("dienst=google_stimme") && o.contains("status=403"));
         assert!(o.contains("Pause 60 min nach 252 Anfragen: 240 × kuenstler_alben (vorrat), 12 × suche (wunsch)"), "{o}");
+        assert!(o.contains("Auslöser: kuenstler_alben (wunsch), Seite 40 · Grund laut Spotify: kontingent · davor: 38 in 30 s, 40 in 5 min, 41 in 60 min, 44 in 24 h · Künstler in 60 min: 1"), "{o}");
+        assert!(o.contains("Am Display abgewiesen, je beendeter Pause: 3"), "{o}");
+        assert!(o.contains("- 1 × kuenstler_alben ruht, suche geht"), "{o}");
         assert!(o.contains("- 1 × WLAN_VERBINDEN passwort"));
         // Texte, wo keine sein dürfen
         assert!(pruefen(r#"{"lauf":1,"t":1,"art":"geraet","overlay":"Leas Display"}"#).is_none());

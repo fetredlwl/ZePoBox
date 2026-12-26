@@ -150,6 +150,9 @@ jobs:
       - name: "Poweruser-Modus: an, zurück, Stromausfall an jeder Stelle (Box in einem Ordner)"
         run: bash tests/poweruser.sh && bash tests/adresse.sh
 
+      - name: "Boot-Einstellungen: Ein Update startet die Box nicht ohne Grund neu"
+        run: bash tests/boot.sh
+
       - name: "Wache: Nichts erscheint ohne die digitale Testbox"
         run: python3 tests/veroeffentlichen.py
 
@@ -175,26 +178,7 @@ jobs:
           echo "stand=${ZEPOBOX_STAND}" >> "$GITHUB_OUTPUT"
           cargo build --locked --release
 
-      - name: Display-Prüfung (Bilder aller Seiten)
-        run: ./target/release/zepobox --screenshots screenshots
-
-      - name: Eltern-App im Browser prüfen (Box ohne Display, erfundene Daten)
-        # (Testkonzept Ebene 4: jede Seite, die wichtigsten Abläufe, Schutz der Schnittstellen)
-        run: |
-          set -euo pipefail
-          (cd tests/e2e && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
-          bash tests/e2e/lauf.sh ./target/release/zepobox
-
-      # (Artefakte sind nur Zwischenablage: Bilder zum Nachsehen, wenn etwas schiefging, und das Paket für das
-      # Abbild. Die Boxen laden nie von hier, sondern aus der Vorabversion.)
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
-        with:
-          name: display-bilder
-          path: screenshots/
-          if-no-files-found: ignore
-          retention-days: 2
-
+      # (gleich nach dem Bauen, bevor npm oder ein Browser läuft: Was die Prüfungen laden, kann das Paket nicht mehr ändern)
       - name: Paket
         env:
           ART: ${{ steps.art.outputs.art }}
@@ -218,11 +202,58 @@ jobs:
           ls -l zepobox-aarch64.tar.gz
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.art.outputs.art != 'nichts'
         with:
           name: zepobox-aarch64
           path: zepobox-aarch64.tar.gz
           retention-days: 1
+
+      - name: Display-Prüfung (Bilder aller Seiten)
+        run: ./target/release/zepobox --screenshots screenshots
+
+      # (Artefakte sind nur Zwischenablage: Bilder zum Nachsehen, wenn etwas schiefging, und das Paket für das
+      # Abbild. Die Boxen laden nie von hier, sondern aus der Vorabversion.)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: display-bilder
+          path: screenshots/
+          if-no-files-found: ignore
+          retention-days: 2
+
+  browser:
+    name: Eltern-App im Browser
+    # Testkonzept Ebene 4: jede Seite, die wichtigsten Abläufe, Schutz der Schnittstellen. Prüft das fertige Paket (Box
+    # ohne Display, erfundene Daten) in einem eigenen Job; ohne ihn wird nichts veröffentlicht.
+    needs: [box]
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zepobox-aarch64
+
+      - name: Bibliotheken des Programms
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libinput-dev libudev-dev libxkbcommon-dev libgbm-dev libssl-dev libfontconfig-dev fonts-dejavu-core
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Prüfen
+        run: |
+          set -euo pipefail
+          mkdir paket && tar -xzf zepobox-aarch64.tar.gz -C paket
+          (cd tests/e2e && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
+          bash tests/e2e/lauf.sh ./paket/zepobox
 
   testbox:
     name: Digitale Testbox
@@ -237,8 +268,8 @@ jobs:
   veroeffentlichen:
     name: Veröffentlichen
     # Eigener kleiner Job mit Schreibrecht: nur das fertige, geprüfte Paket, keine fremden Build-Schritte.
-    # Erst wenn auch Selbsttest und digitale Testbox bestanden sind (Jobs „poweruser“ und „testbox“): Vorher bekommt keine Box das Update.
-    needs: [box, poweruser, testbox]
+    # Erst wenn auch Selbsttest, Browser-Prüfung und digitale Testbox bestanden sind (Jobs „poweruser“, „browser“, „testbox“): Vorher bekommt keine Box das Update.
+    needs: [box, poweruser, browser, testbox]
     if: needs.box.outputs.art != 'nichts'
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -418,7 +449,7 @@ jobs:
 
   poweruser-veroeffentlichen:
     name: Testpaket veröffentlichen
-    needs: [box, poweruser, testbox]
+    needs: [box, poweruser, browser, testbox]
     if: needs.poweruser.outputs.schluessel == 'ja' && needs.box.outputs.art == 'dev' && github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
     permissions:

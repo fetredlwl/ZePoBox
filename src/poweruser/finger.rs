@@ -57,7 +57,7 @@ pub fn gesperrt(c: &Command) -> bool {
 
 /// Befehle, die die Oberfläche auch ohne Berührung schickt
 fn von_selbst(c: &Command) -> bool {
-    matches!(c, Command::SearchNearEnd(_) | Command::ParentsClose | Command::WifiScan | Command::BtScan | Command::Say(_))
+    matches!(c, Command::SearchNearEnd(_) | Command::ListNearEnd(_) | Command::ParentsClose | Command::WifiScan | Command::BtScan | Command::Say(_))
 }
 
 /// Für Tests: Ein Mensch tippt

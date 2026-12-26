@@ -3,7 +3,7 @@
 // app.js gibt seine Bausteine hinein.
 import { icon } from './icons.js'
 
-export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirmSheet, stehen, openSheet, go, every, loadSettings, saveSettings, currentId, pages, app }) {
+export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirmSheet, stehen, openSheet, go, every, loadSettings, saveSettings, currentId, pages, app, anmelden }) {
   // Zeile mit Schalter
   const sw = (id, label, help, on, off = false) =>
     `<div class="row"><span class="lbl"><b>${esc(label)}</b>${help ? `<small>${esc(help)}</small>` : ''}</span><label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} ${off ? 'disabled' : ''} aria-label="${esc(label)}"><span></span></label></div>`
@@ -252,18 +252,20 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       if (res.status >= 500) stehen(main, errText(res))
     }
     main.innerHTML =
-      card(
+      (app.guest
+        ? card('Passwort', `<p class="help">Dafür musst du dich anmelden. So kann niemand sonst im Heimnetz das Passwort ändern.</p><div class="btns"><button class="btn primary" id="gast-an">Anmelden</button></div>`)
+        : card(
         'Passwort',
         `<p class="help">Ohne Passwort meldest du dich mit dem QR-Code am Display an (lange auf das WLAN-Zeichen drücken › „Eltern-App“). Mit Passwort geht es auch am PC ohne Kamera.</p>
         <div class="field"><label for="pw1">${d.hasPassword ? 'Neues Passwort (mindestens 6 Zeichen)' : 'Passwort (mindestens 6 Zeichen)'}</label><input class="input" id="pw1" type="password" autocomplete="new-password" maxlength="200"></div>
         <div class="field"><label for="pw2">Noch einmal</label><input class="input" id="pw2" type="password" autocomplete="new-password" maxlength="200"></div>
         <div class="btns"><button class="btn primary" id="pw-save">${d.hasPassword ? 'Passwort ändern' : 'Passwort festlegen'}</button>${d.hasPassword ? '<button class="btn danger" id="pw-del">Passwort entfernen</button>' : ''}</div>
         <p class="help">Ein geändertes Passwort meldet alle anderen Geräte ab. Vergessen? Mit dem QR-Code am Display hereinkommen und hier ein neues festlegen.</p>`,
-      ) +
+      )) +
       card(
         'Anmeldung',
         `${sw('sec-login', 'Anmeldung verlangen', 'Der QR-Code am Display geht immer.', d.loginRequired)}
-        ${d.loginRequired ? '' : note('Jeder im Heimnetz kann die Eltern-App ohne Anmeldung bedienen.', true)}`,
+        ${d.loginRequired ? '' : note('Jeder im Heimnetz kann die Eltern-App ohne Anmeldung bedienen. Nur Wichtiges wie Updates und Zurücksetzen braucht trotzdem eine Anmeldung.', true)}`,
       ) +
       card(
         'Angemeldete Geräte',
@@ -277,7 +279,8 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
           .join('')}</div>
         <div class="btns"><button class="btn danger" id="others">Alle anderen abmelden</button></div>`,
       )
-    $('#pw-save', main).onclick = async () => {
+    if (app.guest) $('#gast-an', main).onclick = () => anmelden()
+    else $('#pw-save', main).onclick = async () => {
       const a = $('#pw1', main).value
       if (a.length < 6) return toast('Mindestens 6 Zeichen', 'info')
       if (a !== $('#pw2', main).value) return toast('Die beiden Passwörter sind verschieden.', 'info')
@@ -492,7 +495,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
       $('#boot-file', main).onchange = async (e) => {
         const file = e.target.files?.[0]
         if (!file) return
-        toast('Foto wird übertragen …', 'info')
+        toast('Foto wird übertragen …', 'stand')
         const res = await fetch('/api/bilder-foto', { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF': app.csrf }, body: await shrinkPhoto(file) }).catch(() => null)
         if (!res?.ok) return toast((await res?.json().catch(() => null))?.error || 'Das hat nicht geklappt.', 'info')
         photo = true

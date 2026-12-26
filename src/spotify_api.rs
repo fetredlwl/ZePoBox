@@ -1,8 +1,9 @@
 //! Alle Anfragen der Box an die Web-Schnittstelle von Spotify (Suche, Smart-Sync, Wünsche, Playlists).
 //!
-//! Bremst Spotify (Antwort 429), fragt die Box bis zum genannten Zeitpunkt gar nichts mehr; die Sperre übersteht
-//! einen Neustart (`spotify-sperre.json`), sonst verlängerte jeder Start sie. Das Abspielen läuft über Soloist und
-//! hängt nicht daran – was der Fork „Kontingente trennen“ nennt, ist hier von Haus aus so.
+//! Bremst Spotify (Antwort 429), fragt die Box bis zum genannten Zeitpunkt nichts mehr; die Sperre übersteht einen
+//! Neustart (`spotify-sperre.json`), sonst verlängerte jeder Start sie. Nennt Spotify als Grund ein aufgebrauchtes
+//! Kontingent (`QUOTA_EXCEEDED`), ruht nur der betroffene Bereich, sonst alles. Das Abspielen läuft über Soloist und
+//! hängt nicht daran. Was niemand angetippt hat, hat ein festes Tagesbudget (`spotify_anfragen.rs`).
 //!
 //! Am PC (`simulate`) antwortet eine erfundene Gegenstelle (`erfunden`), damit sich alles ohne Konto testen lässt.
 
@@ -13,6 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::diagnose::ereignis::{SpotifyBereich as Bereich, SpotifyGrund, SpotifyWas};
 use crate::state::now_secs;
 
 pub const API: &str = "https://api.spotify.com/v1";
@@ -23,6 +25,8 @@ pub const PAGE: usize = 10;
 pub enum ApiError {
     /// Spotify bremst: so viele Sekunden noch
     Blocked(u64),
+    /// Nur im Hintergrund: Das Budget ist für jetzt aufgebraucht, später geht es weiter (kein Fehler)
+    Spaeter,
     Unauthorized,
     /// Fehlt ein Recht? (Konto mit mehr Rechten neu verbinden)
     Forbidden,
@@ -35,6 +39,7 @@ impl ApiError {
     pub fn text(&self) -> String {
         match self {
             ApiError::Blocked(s) => gesperrt_text(now_secs() + s),
+            ApiError::Spaeter => "Die Box fragt Spotify später weiter.".into(),
             ApiError::Unauthorized => "Spotify hat den Zugang abgelehnt. Bitte das Konto neu verbinden.".into(),
             ApiError::Forbidden => "Spotify erlaubt das mit diesem Zugang nicht. Bitte das Konto neu verbinden.".into(),
             ApiError::NotFound => "Das gibt es bei Spotify nicht mehr.".into(),
@@ -68,49 +73,119 @@ pub fn gesperrt_text(bis: u64) -> String {
 /// Länger sperrt uns Spotify nicht (Schutz vor einer falschen Uhr oder Antwort)
 const SPERRE_MAX: u64 = 7 * 86_400;
 
+const BEREICHE: [Bereich; 4] = [Bereich::Suche, Bereich::KuenstlerAlben, Bereich::Playlists, Bereich::Rest];
+
+/// Zu welchem Bereich eine Anfrage zählt. Welche Kontingente Spotify wirklich trennt, verrät es nicht: Das ist unsere
+/// Einteilung
+pub fn bereich(was: SpotifyWas) -> Bereich {
+    match was {
+        SpotifyWas::Suche => Bereich::Suche,
+        SpotifyWas::KuenstlerAlben => Bereich::KuenstlerAlben,
+        SpotifyWas::Playlists => Bereich::Playlists,
+        SpotifyWas::Album | SpotifyWas::Konto | SpotifyWas::Sonstiges => Bereich::Rest,
+    }
+}
+
 #[derive(Default)]
 struct Block {
+    /// Bis wann gar nichts geht
     until: u64,
+    /// … und bis wann nur dieser Bereich ruht (Reihenfolge wie `BEREICHE`)
+    bereiche: [u64; 4],
     file: Option<PathBuf>,
 }
 
-static BLOCK: Mutex<Block> = Mutex::new(Block { until: 0, file: None });
+impl Block {
+    fn bis(&self, b: Bereich) -> u64 {
+        self.until.max(self.bereiche[b as usize])
+    }
+
+    /// Auch eine Datei älterer Versionen (nur `until`). Nie länger als eine Woche im Voraus, falls die Uhr beim
+    /// Speichern falsch ging
+    fn lesen(file: PathBuf, jetzt: u64) -> Block {
+        let v = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+        let zeit = |v: &Value| v.as_u64().unwrap_or(0).min(jetzt + SPERRE_MAX);
+        Block { until: zeit(&v["until"]), bereiche: BEREICHE.map(|b| zeit(&v["bereiche"][b.name()])), file: Some(file) }
+    }
+
+    fn schreiben(&self) {
+        if let Some(file) = &self.file {
+            let bereiche: serde_json::Map<String, Value> = BEREICHE.iter().map(|b| (b.name().to_string(), json!(self.bereiche[*b as usize]))).collect();
+            let _ = crate::state::write_atomic(file, json!({ "until": self.until, "bereiche": bereiche }).to_string().as_bytes());
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn mit_sperre<T>(f: impl FnOnce(&mut Block) -> T) -> T {
+    static BLOCK: Mutex<Block> = Mutex::new(Block { until: 0, bereiche: [0; 4], file: None });
+    f(&mut BLOCK.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// (jeder Test hat seine eigene Sperre)
+#[cfg(test)]
+fn mit_sperre<T>(f: impl FnOnce(&mut Block) -> T) -> T {
+    thread_local!(static BLOCK: std::cell::RefCell<Block> = std::cell::RefCell::default());
+    BLOCK.with(|b| f(&mut b.borrow_mut()))
+}
+
 static SIMULATE: AtomicBool = AtomicBool::new(false);
 
 /// Beim Start: wo die Sperre steht, und ob am PC nur so getan wird
 pub fn init(file: PathBuf, simulate: bool) {
     SIMULATE.store(simulate, Ordering::Relaxed);
-    let until = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["until"].as_u64()).unwrap_or(0);
-    // (nie länger als eine Woche im Voraus, falls die Uhr beim Speichern falsch ging)
-    let until = until.min(now_secs() + SPERRE_MAX);
-    crate::spotify_anfragen::init(&file.with_file_name("spotify-anfragen.json"));
-    *BLOCK.lock().expect("sperre") = Block { until, file: Some(file) };
+    // (hier das ungekürzte Ende: Auch von einer Pause vor dem Update soll es dastehen)
+    let sperre = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["until"].as_u64()).unwrap_or(0);
+    crate::spotify_anfragen::init(&file.with_file_name("spotify-anfragen.json"), sperre);
+    mit_sperre(|b| *b = Block::lesen(file, now_secs()));
 }
 
 pub fn simulated() -> bool {
     SIMULATE.load(Ordering::Relaxed)
 }
 
-/// Bis wann Spotify die Box bremst (Sekunden seit 1970; None: alles frei)
+/// Bis wann Spotify die Box bremst, und sei es nur in einem Bereich (Sekunden seit 1970; None: alles frei)
 pub fn gesperrt_bis() -> Option<u64> {
-    let bis = BLOCK.lock().expect("sperre").until;
+    let bis = mit_sperre(|b| BEREICHE.iter().map(|x| b.bis(*x)).max()).unwrap_or(0);
     (bis > now_secs()).then_some(bis)
 }
 
-/// Sekunden, die Spotify die Box noch bremst (None: alles frei)
-pub fn blocked() -> Option<u64> {
-    let left = BLOCK.lock().expect("sperre").until.saturating_sub(now_secs());
+/// Sekunden, die Spotify diesen Bereich noch bremst (None: frei)
+pub fn gesperrt(bereich: Bereich) -> Option<u64> {
+    let left = mit_sperre(|b| b.bis(bereich)).saturating_sub(now_secs());
     (left > 0).then_some(left)
 }
 
-fn block(seconds: u64) {
-    let mut b = BLOCK.lock().expect("sperre");
-    // (eine kürzere Sperre hebt eine längere nicht auf)
-    b.until = b.until.max(now_secs() + seconds);
-    if let Some(file) = &b.file {
-        let _ = crate::state::write_atomic(file, json!({ "until": b.until }).to_string().as_bytes());
-    }
-    log::warn!("Spotify bremst die Box für {seconds} s. Anfragen seit dem Start: {}", gezaehlt());
+/// Welche Bereiche gerade einzeln ruhen, mit dem Ende (Sekunden seit 1970). Leer: keiner, oder es ruht alles
+pub fn pausen() -> Vec<(Bereich, u64)> {
+    let jetzt = now_secs();
+    mit_sperre(|b| if b.until > jetzt { Vec::new() } else { BEREICHE.iter().map(|x| (*x, b.bis(*x))).filter(|(_, bis)| *bis > jetzt).collect() })
+}
+
+/// `nur`: Es ruht nur dieser Bereich
+fn block(seconds: u64, bereich: Bereich, nur: bool) {
+    let jetzt = now_secs();
+    mit_sperre(|b| {
+        // (eine kürzere Sperre hebt eine längere nicht auf)
+        let bis = if nur { &mut b.bereiche[bereich as usize] } else { &mut b.until };
+        *bis = (*bis).max(jetzt + seconds);
+        b.schreiben();
+    });
+    log::warn!("Spotify bremst die Box für {seconds} s ({}). Anfragen seit dem Start: {}", if nur { bereich.name() } else { "alles" }, gezaehlt());
+}
+
+/// Spotify hat abgelehnt: Kontingent aufgebraucht (dann ruht nur dieser Bereich) oder zu viele Anfragen auf einmal
+fn abgelehnt(nr: u64, sekunden: u64, laut: Option<u64>, antwort: &[u8], was: SpotifyWas) {
+    let grund = crate::spotify_anfragen::grund(antwort);
+    let nur = grund == SpotifyGrund::Kontingent;
+    block(sekunden, bereich(was), nur);
+    crate::spotify_anfragen::gebremst(nr, sekunden, laut, grund, nur.then(|| bereich(was)));
+}
+
+#[cfg(test)]
+pub fn ablehnen(sekunden: u64, kontingent: bool, was: SpotifyWas) {
+    let antwort = if kontingent { r#"{"error":{"status":429,"message":"Too many requests","reason":"QUOTA_EXCEEDED"}}"# } else { r#"{"error":{"status":429,"message":"Too many requests"}}"# };
+    abgelehnt(0, sekunden, Some(sekunden), antwort.as_bytes(), was);
 }
 
 /// Abstand zwischen zwei Anfragen, egal wer in der Box fragt (wie im Fork)
@@ -159,25 +234,30 @@ pub fn gefragt(teil: &str) -> usize {
 
 /// Eine Anfrage. `path`: hinter `/v1` (oder eine ganze Adresse der Schnittstelle, z. B. `next`)
 pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, ApiError> {
-    if let Some(left) = blocked() {
-        return Err(ApiError::Blocked(left));
-    }
     let url = if path.starts_with('/') { format!("{API}{path}") } else { path.to_string() };
     if !url.starts_with("https://api.spotify.com/") {
         return Err(ApiError::Other("Unbekannte Adresse".into()));
     }
+    let was = crate::spotify_anfragen::was(&art(&url));
+    let frei = || gesperrt(bereich(was)).map_or(Ok(()), |left| Err(ApiError::Blocked(left)));
+    frei()?;
     if simulated() {
+        // (am PC zählt nur, wofür ein Budget gilt)
+        if crate::spotify_anfragen::mit_budget() && crate::spotify_anfragen::nehmen(was, &url).is_none() {
+            return Err(ApiError::Spaeter);
+        }
         #[cfg(test)]
         GEFRAGT.lock().unwrap().push(url.clone());
         return erfunden::answer(method.as_str(), &url, body);
     }
+    if !crate::spotify_anfragen::frei() {
+        return Err(ApiError::Spaeter);
+    }
     an_der_reihe().await;
     // (während des Wartens kann Spotify gebremst haben)
-    if let Some(left) = blocked() {
-        return Err(ApiError::Blocked(left));
-    }
+    frei()?;
+    let Some(nr) = crate::spotify_anfragen::nehmen(was, &url) else { return Err(ApiError::Spaeter) };
     zaehlen(&url);
-    crate::spotify_anfragen::zaehlen(&art(&url));
     let mut req = http.request(method, &url).bearer_auth(token).timeout(Duration::from_secs(15));
     if let Some(b) = body {
         req = req.json(&b);
@@ -187,12 +267,14 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
         crate::diagnose::dienst_netz(Dienst::SpotifyApi, &e);
         ApiError::Offline
     })?;
+    crate::spotify_anfragen::antwort(nr, res.status().as_u16());
     // (401: der Zugang ist abgelaufen, die Box holt gleich einen neuen; 404: gibt es nicht mehr – beides normal)
     if let status @ (400 | 403 | 405..=599) = res.status().as_u16() {
         crate::diagnose::dienst_fehler(Dienst::SpotifyApi, DienstFehlerArt::Status, Some(status));
     }
     match res.status().as_u16() {
         200..=299 => {
+            crate::spotify_anfragen::geklappt(bereich(was));
             let bytes = crate::episodes::read_limited(res, 16 * 1024 * 1024).await.map_err(|_| ApiError::Offline)?;
             if bytes.is_empty() {
                 return Ok(Value::Null);
@@ -203,9 +285,11 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
             })
         }
         429 => {
-            let secs = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(60).clamp(1, SPERRE_MAX);
-            block(secs);
-            crate::spotify_anfragen::gebremst(secs);
+            let laut = res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+            let secs = laut.unwrap_or(60).clamp(1, SPERRE_MAX);
+            // (kommt der Grund nicht gleich, ruht alles)
+            let antwort = tokio::time::timeout(Duration::from_secs(2), crate::episodes::read_limited(res, 16 * 1024)).await;
+            abgelehnt(nr, secs, laut, &antwort.ok().and_then(Result::ok).unwrap_or_default(), was);
             Err(ApiError::Blocked(secs))
         }
         401 => Err(ApiError::Unauthorized),
@@ -241,7 +325,7 @@ mod erfunden {
     /// Playlists, deren Nummer mit „Eigene“ beginnt, gehören dem erfundenen Konto und haben sechs Lieder
     fn eigene(lists: &mut Vec<Liste>, id: &str) {
         if id.starts_with("Eigene") && !lists.iter().any(|l| l.id == id) {
-            lists.push(Liste { id: id.into(), name: "Eigene Lieder".into(), songs: (1..=6).map(|n| format!("Artist2Album1Lied{n}")).collect() });
+            lists.push(Liste { id: id.into(), name: "Eigene Lieder".into(), songs: (1..=if id.starts_with("EigeneLang") { 400 } else { 6 }).map(|n| format!("Artist2Album1Lied{n}")).collect() });
         }
     }
 
@@ -332,6 +416,8 @@ mod erfunden {
                 limit.min(10),
             ),
             ("GET", ["artists", id]) => artist(id),
+            // (ein sehr großer Künstler)
+            ("GET", ["artists", id, "albums"]) if id.starts_with("Riese") => page((1..=400).rev().map(|n| album(id, n)).collect(), offset, limit),
             ("GET", ["artists", id, "albums"]) => {
                 let gruppen = q.get("include_groups").map_or("album,single", String::as_str);
                 // (eingebauter Fehler für die Gegenprobe des Selbsttests: als hätte die Box nur nach Alben gefragt)
@@ -435,6 +521,44 @@ mod tests {
         assert_eq!(second["items"], v["items"]);
         assert_eq!(erfunden::answer("GET", &format!("{API}/gibtsnicht"), None), Err(ApiError::NotFound));
         assert_eq!(query(&[("q", "a b&c")]), "q=a+b%26c");
+    }
+
+    #[test]
+    fn sperre_je_bereich_uebersteht_das_ausschalten() {
+        let dir = std::env::temp_dir().join(format!("zepobox-sperre-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let datei = dir.join("spotify-sperre.json");
+        let stand = || BEREICHE.map(|b| gesperrt(b).is_some());
+        init(datei.clone(), true);
+        assert!(stand() == [false; 4] && gesperrt_bis().is_none() && pausen().is_empty());
+        // Kontingent aufgebraucht: nur dieser Bereich ruht, auch nach dem Ausschalten
+        ablehnen(600, true, SpotifyWas::KuenstlerAlben);
+        for _ in 0..2 {
+            assert_eq!(stand(), [false, true, false, false]);
+            assert_eq!(pausen().iter().map(|p| p.0).collect::<Vec<_>>(), [Bereich::KuenstlerAlben]);
+            init(datei.clone(), true);
+        }
+        // ohne Grund: alles ruht, eine kürzere Absage verkürzt nichts
+        ablehnen(300, false, SpotifyWas::Suche);
+        ablehnen(5, false, SpotifyWas::Suche);
+        init(datei.clone(), true);
+        assert_eq!(stand(), [true; 4]);
+        assert!(pausen().is_empty() && gesperrt(Bereich::Suche).unwrap() > 290 && gesperrt(Bereich::KuenstlerAlben).unwrap() > 590);
+        // Datei einer älteren Version, eine kaputte, eine mit falscher Uhr
+        std::fs::write(&datei, json!({ "until": now_secs() + 60 }).to_string()).unwrap();
+        init(datei.clone(), true);
+        assert_eq!(stand(), [true; 4]);
+        std::fs::write(&datei, "{").unwrap();
+        init(datei.clone(), true);
+        assert_eq!(stand(), [false; 4]);
+        std::fs::write(&datei, json!({ "until": 0, "bereiche": { "suche": now_secs() * 2 } }).to_string()).unwrap();
+        init(datei, true);
+        assert!(gesperrt(Bereich::Suche).unwrap() <= SPERRE_MAX && gesperrt(Bereich::Rest).is_none());
+        // unverständliche Absage: wie ohne Grund
+        abgelehnt(0, 60, None, b"<html>", SpotifyWas::Playlists);
+        assert_eq!(stand(), [true; 4]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Niemand soll Minuten umrechnen: Die Meldung nennt Tag und Uhrzeit

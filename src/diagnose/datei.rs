@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::ereignis::{Ereignis, Inhalt, Zeile};
+use super::ereignis::{Ereignis, Inhalt, Stillstand, Zeile};
 
 pub const TAGE: usize = 7;
 /// Größte Datei je Tag; darüber werden nur noch Befunde gespeichert
@@ -40,6 +40,35 @@ impl Ablage {
 
     pub fn marke(&self) -> PathBuf {
         self.dir.join("laeuft")
+    }
+
+    /// Gibt es nur, während die Oberfläche oder der Kern steht
+    fn stillstand_datei(&self) -> PathBuf {
+        self.dir.join("steht")
+    }
+
+    /// Merken, was gerade steht (None: alles lebt wieder). Bis auf die Karte: Gleich zieht vielleicht jemand den Stecker
+    pub fn stillstand_merken(&self, lauf: u32, was: Option<Stillstand>) {
+        let Some(was) = was else {
+            let _ = std::fs::remove_file(self.stillstand_datei());
+            return;
+        };
+        let schreiben = || -> std::io::Result<()> {
+            let mut f = std::fs::File::create(self.stillstand_datei())?;
+            f.write_all(&serde_json::to_vec(&(lauf, was))?)?;
+            f.sync_all()
+        };
+        if let Err(e) = schreiben() {
+            log::debug!("Stillstand merken: {e}");
+        }
+    }
+
+    /// Ging die Box im Lauf `lauf` aus, während etwas stand? (danach vergessen)
+    pub fn stillstand_holen(&self, lauf: u32) -> Option<Stillstand> {
+        let text = std::fs::read(self.stillstand_datei()).ok()?;
+        let _ = std::fs::remove_file(self.stillstand_datei());
+        // (ein anderer Lauf: Dazwischen lief eine Version, die das nicht kennt)
+        serde_json::from_slice::<(u32, Stillstand)>(&text).ok().filter(|(n, _)| *n == lauf).map(|(_, was)| was)
     }
 
     pub fn stand(&self) -> Stand {
@@ -83,7 +112,7 @@ impl Ablage {
         let mut text = String::new();
         let mut verworfen = 0;
         for z in zeilen {
-            let wichtig = matches!(z.inhalt, Inhalt::Kopf(_) | Inhalt::Befund(_) | Inhalt::Zaehler(_) | Inhalt::Leistung(_) | Inhalt::Ereignis(Ereignis::Test { .. } | Ereignis::TestTon { .. } | Ereignis::TestRunde { .. }));
+            let wichtig = matches!(z.inhalt, Inhalt::Kopf(_) | Inhalt::Befund(_) | Inhalt::Zaehler(_) | Inhalt::Leistung(_) | Inhalt::Ereignis(Ereignis::Test { .. } | Ereignis::TestTon { .. } | Ereignis::TestRunde { .. } | Ereignis::UiSteht { .. } | Ereignis::KernSteht | Ereignis::ImStillstandAus { .. }));
             let Ok(zeile) = serde_json::to_string(z) else { continue };
             if !wichtig && groesse + text.len() as u64 + zeile.len() as u64 > MAX_TAG {
                 verworfen += 1;
@@ -131,6 +160,23 @@ pub fn ist_bericht(p: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::diagnose::ereignis::Zaehler;
+
+    #[test]
+    fn stillstand_ueberlebt_den_neustart_und_gilt_einmal() {
+        let dir = std::env::temp_dir().join(format!("zepobox-steht-{}", crate::auth::random_token()));
+        let a = Ablage::new(dir.clone());
+        assert_eq!(a.stillstand_holen(7), None);
+        a.stillstand_merken(7, Some(Stillstand::Display));
+        let nach_dem_start = Ablage::new(dir.clone());
+        assert_eq!(nach_dem_start.stillstand_holen(7), Some(Stillstand::Display));
+        assert_eq!(nach_dem_start.stillstand_holen(7), None, "nur einmal");
+        a.stillstand_merken(7, Some(Stillstand::Kern));
+        a.stillstand_merken(7, None);
+        assert_eq!(a.stillstand_holen(7), None, "lebte wieder, bevor die Box ausging");
+        a.stillstand_merken(7, Some(Stillstand::Kern));
+        assert_eq!(a.stillstand_holen(9), None, "stammt aus einem früheren Lauf");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tage_weiterschalten_und_grenze() {

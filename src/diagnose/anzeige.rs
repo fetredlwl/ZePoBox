@@ -28,6 +28,7 @@ pub fn befund_text(b: Befund) -> (&'static str, &'static str) {
         Befund::Panik => ("Programmfehler", "Ein Teil der ZePoBox ist auf einen Fehler gelaufen. Die Stelle ist im Bericht vermerkt."),
         Befund::UnsauberBeendet => ("Box wurde nicht sauber beendet", "Absturz, zu wenig Speicher oder Strom weg (z. B. Stecker gezogen)."),
         Befund::UiHaengt => ("Display reagierte kurz nicht", "Die Oberfläche hing länger als eine Sekunde."),
+        Befund::KernHaengt => ("Die Box reagierte nicht", "Der Kern der ZePoBox stand länger als 15 Sekunden: Tippen und Taster wirkten nicht."),
         Befund::SdFehler => ("Speicherkarte: Schreiben ging nicht", "Bitte die SD-Karte prüfen oder ersetzen."),
         Befund::AnzeigeFehler => ("Fehler am Display", "Das System meldet Fehler mit dem Display. Flackert oder verwischt das Bild? Dann bitte melden."),
         Befund::WlanVerbindenFehler => ("WLAN: Verbinden ging nicht", "Am Display noch einmal versuchen (lange auf das WLAN-Zeichen drücken)."),
@@ -151,7 +152,7 @@ pub fn uebersicht(z: Option<&Zustand>, tage: &[String], config: &Config, zuletzt
             Some(m) => ampel("Arbeitsspeicher", "gruen", &format!("{m} MB frei")),
         });
         // Programm
-        let n = zaehle(&|b| matches!(b, Befund::Panik | Befund::UnsauberBeendet | Befund::UiHaengt | Befund::SdFehler | Befund::SeiteFehler | Befund::UpdateFehler));
+        let n = zaehle(&|b| matches!(b, Befund::Panik | Befund::UnsauberBeendet | Befund::UiHaengt | Befund::KernHaengt | Befund::SdFehler | Befund::SeiteFehler | Befund::UpdateFehler));
         liste.push(ampel("Programm & Speicherkarte", stufe(n, 2), &if n == 0 { "Keine Probleme heute.".into() } else { format!("Heute {} ein Problem.", mal(n)) }));
     }
 
