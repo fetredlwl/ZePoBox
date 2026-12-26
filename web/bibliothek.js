@@ -20,7 +20,7 @@ const COLORS = ['#F2B45A', '#7FC7F0', '#9ED8A6', '#F4A3B4', '#C9B6F2', '#8FD6C8'
 const POOL_HELP = '„Nur in der Suche“: nicht auf der Startseite. Das Kind findet es mit der Suche am Display, kann es abspielen und selbst in eine Rubrik holen.'
 const POOL_IN = 'In der Suche am Display. „Aus der Suche nehmen“: das Kind findet es nicht mehr – was es schon auf die Startseite geholt hat, bleibt dort.'
 
-export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, openSheet, confirmSheet, go, every, app, currentId, loadMedia, newId, coverSrc, spotifyText, catSeg, itemForm, readForm, wireSeg, openItemSheet, spotifySearchSetup }) {
+export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, nochNichtAlle, openSheet, confirmSheet, go, every, app, currentId, loadMedia, newId, coverSrc, spotifyText, catSeg, itemForm, readForm, wireSeg, openItemSheet, spotifySearchSetup }) {
   const norm = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   const byName = (a, b) => a.localeCompare(b, 'de', { numeric: true })
   const initials = (name) => {
@@ -79,7 +79,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
     if (!r.ok) toast(errText(r), 'info')
     else if (action === 'abo') know.abos.set(abo.id, abo)
     else know.abos.delete(abo.id)
-    return r.ok
+    return r.ok && (r.body || {})
   }
 
   /* ---------- „Nur in der Suche“ (Freigaben) ---------- */
@@ -445,7 +445,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       {
         have: know.abos.has(a.id) ? 'Schon abonniert – den Bereich änderst du in der Bibliothek beim Künstler.' : '',
         cat: search.cat,
-        text: know.abos.has(a.id) ? '' : 'Alle Folgen kommen auf die Box, neue später von selbst. Den Bereich kannst du danach in der Bibliothek beim Künstler eingrenzen.',
+        text: know.abos.has(a.id) ? '' : 'Die ersten Folgen kommen gleich auf die Box, bei großen Reihen der Rest in den nächsten Tagen, neue später von selbst. Den Bereich kannst du danach in der Bibliothek beim Künstler eingrenzen.',
         ok: 'Abonnieren',
         abo: true,
         pool: false,
@@ -454,7 +454,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       async ({ category }) => {
         if (!(await saveAbo({ id: a.id, name: a.title, category, from: 1, to: 0, out: [], singles: category === 'music' }))) return false
         search.cat = category
-        toast(`Abonniert: ${a.title}. Die Folgen kommen gleich auf die Box.`)
+        toast(`Abonniert: ${a.title}. Die ersten Folgen kommen gleich, bei großen Reihen dauert der Rest ein paar Tage.`)
         return true
       },
     )
@@ -913,9 +913,10 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       const num = (id) => Math.floor(Number($(id, s).value)) || 0
       const next = { ...a, from: Math.max(1, num('#abo-from')), to: num('#abo-to'), category: $('#abo-cat', s).value, singles: singles() }
       if (next.to && next.to < next.from) return toast('Bitte einen gültigen Bereich eintragen', 'info')
-      if (!(await saveAbo(next))) return
+      const r = await saveAbo(next)
+      if (!r) return
       close()
-      toast('Übernommen – die Box holt gleich, was fehlt')
+      toast(r.complete === false && (next.from > 1 || next.to) ? 'Gespeichert. Der Bereich gilt, sobald die Box alle Alben kennt. Das kann ein paar Tage dauern.' : 'Übernommen – die Box holt gleich, was fehlt')
       reload()
     }
     $('[data-albums]', s).onclick = async () => {
@@ -924,7 +925,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, o
       const r = await api('/api/spotify/artist', { method: 'POST', body: { id: a.id, singles: singles() } })
       if (!box.isConnected) return
       if (!r.ok) return (box.innerHTML = note(esc(errText(r)), true))
-      if (!r.body.complete) return (box.innerHTML = note(`Die Box holt die Alben noch (${r.body.loaded} von ${r.body.total}). Ein- und ausschließen kannst du sie, sobald alle da sind.`))
+      if (!r.body.complete) return (box.innerHTML = note(nochNichtAlle(r.body.loaded, r.body.total)))
       const inRange = (n) => n >= (a.from || 1) && (!a.to || n <= a.to)
       box.innerHTML = `<div class="rows">${r.body.albums
         .map(([n, title, id]) => `<div class="entry${inRange(n) ? '' : ' out'}"><span class="pos">${n}</span><span class="lbl"><b>${esc(title)}</b>${inRange(n) ? '' : '<small>außerhalb des Bereichs</small>'}</span>

@@ -684,7 +684,7 @@ impl App {
         let title = list.artist.name.clone();
         let entries = list.entries.clone();
         let loading = entries.is_empty()
-            && list.artist.items.iter().any(|id| self.media.item(id).is_some_and(|i| self.opens(i) && !self.list_loaded(i)));
+            && list.artist.items.iter().any(|id| self.media.item(id).is_some_and(|i| self.opens(i) && (!self.list_loaded(i) || self.alben_unfertig.contains(id))));
         let mut items = Vec::new();
         for entry in &entries {
             match entry {
@@ -1531,6 +1531,9 @@ impl App {
         }
         if self.is_album_tile(&item) {
             if !self.play_artist(&item) {
+                if self.alben_unfertig.contains(id) && item.options.pick_neueste().is_none() {
+                    return Err(alben::NOCH_NICHT_ALLE.replace('\n', " "));
+                }
                 self.pending_play = Some(id.to_string());
                 self.load_show(&item);
             }
@@ -2104,7 +2107,7 @@ impl App {
             self.go(self.list_back);
             let what = if self.media.item(item).is_some_and(|i| crate::kuenstler::Woher::von(&i.source).is_some()) { "Alben" } else { "Folgen" };
             // geladen, aber leer (keine Folgen oder alle ausgeblendet) ist kein WLAN-Problem
-            let geladen = artist.items.iter().any(|id| matches!(self.shows.get(id), Some(Some(_))));
+            let geladen = artist.items.iter().any(|id| matches!(self.shows.get(id), Some(Some(_))) || matches!(self.artist_albums.get(id), Some(Some(_))));
             let spotify = self.media.item(item).is_some_and(|i| matches!(i.source, Source::Spotify { .. }));
             let was = if self.media.item(item).is_some_and(|i| i.source.search_term().is_some()) {
                 SpotifyWas::Suche
@@ -2114,9 +2117,9 @@ impl App {
                 SpotifyWas::Sonstiges
             };
             if self.alben_unfertig.contains(item) {
-                self.popup("Die Box holt die Alben noch.\nDas dauert ein bisschen.");
-            } else if geladen && what == "Folgen" {
-                self.popup("Hier gibt es gerade keine Folgen.");
+                self.popup(alben::NOCH_NICHT_ALLE);
+            } else if geladen {
+                self.popup(&format!("Hier gibt es gerade keine {what}."));
             } else if spotify && crate::spotify_api::gesperrt(crate::spotify_api::bereich(was)).is_some() {
                 crate::spotify_anfragen::abgewiesen();
                 self.popup("Spotify macht gerade Pause.\nVersuch es später noch einmal.");

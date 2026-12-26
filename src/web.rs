@@ -1123,6 +1123,7 @@ async fn spotify_sync_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<
         Ok(s) => s,
         Err(e) => return nicht_gespeichert(e, ABOS_UNLESBAR),
     };
+    let mut abo_id = String::new();
     match (b.action.as_str(), b.abo) {
         ("now", _) => {}
         ("unhide", _) => s.hidden.clear(),
@@ -1140,6 +1141,7 @@ async fn spotify_sync_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<
             let _ = web.remote.send(Remote::Reload);
         }
         ("abo", Some(abo)) => {
+            abo_id = abo.id.clone();
             if !crate::spotify_sync::valid_spotify_id(&abo.id) {
                 return bad("Unbekannter Künstler");
             }
@@ -1170,7 +1172,12 @@ async fn spotify_sync_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<
         return internal(e);
     }
     crate::spotify_sync::trigger();
-    ok()
+    if abo_id.is_empty() {
+        return ok();
+    }
+    // (kennt die Box noch nicht alle Alben, wartet „Folge von–bis“; ohne Spotify zu fragen)
+    let alle = crate::kuenstler::bekannt(&web.config.cache_dir, &crate::kuenstler::Woher::Kuenstler(abo_id)).is_some_and(|l| l.alle && l.arten);
+    Json(json!({ "ok": true, "complete": alle })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -3281,7 +3288,8 @@ mod tests {
         let abo = |id: &str, from: u32, to: u32| format!(r#"{{"action":"abo","abo":{{"id":"{id}","name":"Reihe","category":"audiobook","from":{from},"to":{to}}}}}"#);
         assert_eq!(send(&b, post("/api/spotify/sync/action", abo("../x", 1, 0))).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(send(&b, post("/api/spotify/sync/action", abo("art1", 5, 2))).await.0, StatusCode::BAD_REQUEST);
-        assert_eq!(send(&b, post("/api/spotify/sync/action", abo("art1", 2, 9))).await.0, StatusCode::OK);
+        let (status, _, antwort) = send(&b, post("/api/spotify/sync/action", abo("art1", 2, 9))).await;
+        assert!(status == StatusCode::OK && antwort.contains(r#""complete":false"#), "die Box kennt noch nicht alle Alben");
         assert_eq!(send(&b, post("/api/spotify/sync/action", abo("art1", 3, 0))).await.0, StatusCode::OK);
         let s = crate::spotify_sync::SyncSettings::load(&b.dir.join("spotify-sync.json"));
         assert_eq!(s.abos.len(), 1);

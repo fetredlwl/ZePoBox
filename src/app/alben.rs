@@ -11,6 +11,9 @@ fn album_id(parent: &str, album: &str) -> String {
     format!("{parent}~{album}")
 }
 
+/// Eine Auswahl, die vom ältesten Album zählt, geht erst, wenn alle da sind
+pub(super) const NOCH_NICHT_ALLE: &str = "Die Box holt die Alben noch.\nVersuch es morgen noch einmal.";
+
 impl App {
     /// Kachel, deren Alben die Box holen kann (ohne die Spotify-Suche spielt die eines Künstlers wie ein Album)
     pub(super) fn is_album_tile(&self, item: &MediaItem) -> bool {
@@ -157,10 +160,13 @@ impl App {
                 let gleich = matches!(self.artist_albums.get(item), Some(Some(old)) if *old == liste.alben) && self.alben_unfertig.contains(item) != liste.alle;
                 if !gleich {
                     self.set_albums(&tile, liste);
+                }
+                // (nichts zu zeigen: Dann braucht das Kind auch beim zweiten Antippen einen Satz und keine leere Seite)
+                if !gleich || self.list.as_ref().is_some_and(|l| l.entries.is_empty()) {
                     self.list_arrived(item);
                 }
-                if wanted {
-                    let _ = self.play_artist(&tile);
+                if wanted && !self.play_artist(&tile) && self.alben_unfertig.contains(item) {
+                    self.popup(NOCH_NICHT_ALLE);
                 }
             }
             Err(e) => {
@@ -451,6 +457,28 @@ mod tests {
         p.app.on_command(Command::OpenHome(0)).await;
         settle(&mut p).await;
         assert!(p.app.list.as_ref().is_none_or(|l| l.entries.is_empty()) && p.app.current.is_none(), "keine falschen");
+        let gemeldet = |p: &Play| {
+            assert_eq!((p.app.screen, p.app.popups.lock().unwrap().pop().as_deref()), (Screen::Home, Some(NOCH_NICHT_ALLE)), "keine leere Seite");
+        };
+        gemeldet(&p);
+        // noch einmal, und nach dem Neuladen: jedes Mal der Satz, und bis dahin Punkte statt einer leeren Seite
+        for neu in [false, true, false] {
+            if neu {
+                p.app.artist_albums.clear();
+                p.app.alben_unfertig.clear();
+                p.app.reload().await;
+            }
+            p.app.on_command(Command::OpenHome(0)).await;
+            let laedt = p.app.ui.gesendet.lock().unwrap().iter().rev().find_map(|m| if let UiMsg::List { loading, .. } = m { Some(*loading) } else { None });
+            assert_eq!(laedt, Some(true));
+            settle(&mut p).await;
+            gemeldet(&p);
+        }
+        // „Abspielen“ am Handy: derselbe Satz
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        p.app.on_remote(Remote::PlayAnswer("k1".into(), tx)).await;
+        assert_eq!(rx.await.unwrap(), Err("Die Box holt die Alben noch. Versuch es morgen noch einmal.".into()));
+        assert!(p.app.current.is_none() && p.app.pending_play.is_none());
         nachlesen(&mut p).await;
         p.app.go(Screen::Home);
         p.app.on_command(Command::OpenHome(0)).await;
