@@ -59,13 +59,16 @@ jobs:
         run: sudo bash tests/testbox/testbox.sh pruefen bisher.tar.gz
       - name: Kaputtes erstes Update, ohne Neustart der Box
         if: matrix.teil == 'wechsel'
-        run: sudo bash tests/testbox/testbox.sh erstes zepobox-aarch64.tar.gz
+        run: sudo bash tests/testbox/testbox.sh erstes zepobox-aarch64.tar.gz "${BISHER}"
       - name: Update mit erfundenen Daten, danach ein kaputtes
         run: sudo bash tests/testbox/testbox.sh update zepobox-aarch64.tar.gz
 
       - name: Absturz mitten im Spielen
         if: matrix.teil == 'kern'
         run: sudo bash tests/testbox/testbox.sh absturz
+      - name: Rückkehr von einem kaputten Update, während systemd neu startet
+        if: matrix.teil == 'kern'
+        run: sudo bash tests/testbox/testbox.sh rueckkehr packaging
       - name: Gegenprobe – ein kaputtes Paket fällt auf
         if: matrix.teil == 'kern'
         run: sudo bash tests/testbox/testbox.sh gegenprobe zepobox-aarch64.tar.gz

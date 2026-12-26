@@ -1,6 +1,7 @@
 """Erfundene Daten einer Familie für die digitale Testbox.
 
 daten.py anlegen ORDNER RADIO_PORT ANMELDUNG    in den Datenordner der Box schreiben
+daten.py anfragen DATEI                             Anfragen an Spotify mit einer vergangenen Pause
 daten.py vergleichen VORHER NACHHER [geaendert]   Ist alles noch da? (Neues darf dazukommen, nichts darf fehlen oder anders sein)
                                       geaendert: mit dem, was die Eltern und das Kind in der neuen Version getan haben
 """
@@ -69,6 +70,17 @@ if sys.argv[1] == "anlegen":
     for name, inhalt in alles.items():
         with open(os.path.join(sys.argv[2], name), "w", encoding="utf-8") as f:
             json.dump(inhalt, f, ensure_ascii=False)
+elif sys.argv[1] == "anfragen":
+    seit = int(time.time()) - 7200
+    davor = [{"was": "kuenstler_alben", "von": "wunsch", "n": 40}]
+    genau = {"grund": "kontingent", "was": "kuenstler_alben", "von": "wunsch", "seite": 40, "in_30_s": 38, "in_5_min": 40, "in_60_min": 40, "in_24_h": 40, "kuenstler_60_min": 1}
+    with open(sys.argv[2], "w", encoding="utf-8") as f:
+        json.dump({
+            "stunden": [],
+            "pausen": [{"seit": seit, "bis": seit + 3600, "davor": davor, "sekunden": 3600, "genau": genau, "abgewiesen": 3, "gemeldet": False}],
+            "einzeln": [[seit - i, "kuenstler_alben", "wunsch", 200, 40 - i, 1] for i in range(39, -1, -1)],
+            "starts": [{"um": seit - 60, "kuenstler": 5, "offen": 2}],
+        }, f)
 else:
     # (auch gegen das Erfundene selbst: Sonst fiele nicht auf, wenn es schon vorher weg war)
     namen, alles = daten(9100), []

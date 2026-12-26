@@ -37,11 +37,17 @@ jobs:
           name: zepobox-aarch64
           run-id: ${{ env.BAU }}
           github-token: ${{ github.token }}
+      - name: Das korrigierte update.sh ins Paket
+        run: |
+          mkdir inhalt && tar -xzf zepobox-aarch64.tar.gz -C inhalt
+          n=$(find inhalt -name update.sh | wc -l); [ "$n" = 1 ]
+          cp packaging/update.sh "$(find inhalt -name update.sh)"
+          tar -czf zepobox-aarch64.tar.gz -C inhalt .
       - name: Einrichten, installieren, aktualisieren
         run: |
           sudo bash tests/testbox/testbox.sh einrichten
           sudo bash tests/testbox/testbox.sh pruefen bisher.tar.gz
-          sudo bash tests/testbox/testbox.sh erstes zepobox-aarch64.tar.gz
+          sudo bash tests/testbox/testbox.sh erstes zepobox-aarch64.tar.gz "${BISHER}"
           sudo bash tests/testbox/testbox.sh update zepobox-aarch64.tar.gz
       - name: Browser
         run: cd tests/e2e && npm ci --no-audit --no-fund && sudo npx playwright install --with-deps chromium
@@ -62,26 +68,45 @@ jobs:
         if: failure()
         run: sudo bash tests/testbox/testbox.sh protokoll
 
-  rueckkehr:
-    name: Rückkehr mit update.sh ${{ matrix.stand }}
+  kern:
+    name: kern (${{ matrix.lauf.nr }}, von ${{ matrix.lauf.von }})
     runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
-        stand: [alt, packaging]
-    timeout-minutes: 30
+        lauf: [{nr: 1, von: dev-0.0.16}, {nr: 2, von: dev-0.0.16}, {nr: 3, von: dev-0.0.17}, {nr: 4, von: dev-0.0.18}, {nr: 5, von: dev-0.0.16}]
+    env:
+      BISHER: ${{ matrix.lauf.von }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Bisheriges Paket
+        run: curl -fL --retry 3 -o bisher.tar.gz "https://github.com/${GITHUB_REPOSITORY}/releases/download/${BISHER}/zepobox-aarch64.tar.gz"
+      - name: Neues Paket aus dem Bau
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: zepobox-aarch64
           run-id: ${{ env.BAU }}
           github-token: ${{ github.token }}
-      - run: |
+      - name: Das korrigierte update.sh ins Paket
+        run: |
+          mkdir inhalt && tar -xzf zepobox-aarch64.tar.gz -C inhalt
+          n=$(find inhalt -name update.sh | wc -l); [ "$n" = 1 ]
+          cp packaging/update.sh "$(find inhalt -name update.sh)"
+          tar -czf zepobox-aarch64.tar.gz -C inhalt .
+      - name: Einrichten, installieren, aktualisieren
+        run: |
           sudo bash tests/testbox/testbox.sh einrichten
-          sudo bash tests/testbox/testbox.sh pruefen zepobox-aarch64.tar.gz
-          sudo bash tests/testbox/testbox.sh rueckkehr ${{ matrix.stand }}
-      - if: failure()
+          sudo bash tests/testbox/testbox.sh pruefen bisher.tar.gz
+          sudo bash tests/testbox/testbox.sh update zepobox-aarch64.tar.gz
+      - name: Absturz, Rückkehr, Gegenprobe
+        run: |
+          sudo bash tests/testbox/testbox.sh absturz
+          sudo bash tests/testbox/testbox.sh rueckkehr packaging
+          sudo bash tests/testbox/testbox.sh gegenprobe zepobox-aarch64.tar.gz
+      - name: Protokoll der Testbox
+        if: failure()
         run: sudo bash tests/testbox/testbox.sh protokoll
+
