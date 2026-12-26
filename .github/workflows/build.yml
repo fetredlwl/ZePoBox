@@ -264,8 +264,6 @@ jobs:
     uses: ./.github/workflows/testbox.yml
     with:
       paket: zepobox-aarch64
-      # Für dieses eine Update fünf Durchgänge, von allen Versionen aus, die auf einer Box sein können. Danach genügt einer (Zeile löschen)
-      laeufe: '[{"nr": 1, "von": "dev-0.0.16"}, {"nr": 2, "von": "dev-0.0.16"}, {"nr": 3, "von": "dev-0.0.17"}, {"nr": 4, "von": "dev-0.0.18"}, {"nr": 5, "von": "dev-0.0.17"}]'
 
   veroeffentlichen:
     name: Veröffentlichen
