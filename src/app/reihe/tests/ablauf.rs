@@ -1,0 +1,1024 @@
+//! Viele Abfolgen hintereinander: tippen, blättern, sortieren, Zufall, Lieder dazu und weg, am Handy geändert, Pause bei
+//! Spotify … Nach jedem Schritt muss stimmen, was das Kind sieht und hört.
+//!
+//! Die Abfolgen sind zufällig, hängen aber nur an ihrer Nummer: `ABLAUF=17 cargo test abfolgen -- --nocapture` spielt
+//! genau eine noch einmal und zeigt jeden Schritt.
+//!
+//! Die Box ist die echte (`App` und die Verbindung zu Soloist), nachgebaut ist nur das andere Ende: Spotify und Soloist.
+//!
+//! Regeln:
+//! a) Markiert ist das laufende Lied.
+//! b) Die Nummer ist nie größer als die Gesamtzahl.
+//! c) Die Gesamtzahl ist die Länge der Titelliste, oder größer, wenn die Liste gekürzt ist. Nie kleiner.
+//! d) Während eine Playlist läuft, wird die Gesamtzahl nicht kleiner.
+//! e) Ein Tipp spielt genau das angetippte Lied, „Weiter“ und „Zurück“ das danach und davor.
+//! f) Eine Gesamtzahl steht nur da, wenn sie zu dem passt, was läuft.
+//! g) „Weiterhören“ bringt dasselbe Lied.
+//! h) „Zufall“ aus: wieder dieselben Lieder in ihrer Reihenfolge.
+//! i) Was die Box selbst ändert, steht beim nächsten Abspielen da.
+//! j) Sortieren verliert kein Lied, und Spotify hat danach dieselbe Reihenfolge.
+//! m) Die Musik läuft ungestört weiter und bleibt nie stumm, solange niemand etwas anderes gewählt hat.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::soloist::probe::Probe;
+
+const ABFOLGEN: u64 = 300;
+const SCHRITTE: usize = 25;
+const DAUER_MS: u64 = 180_000;
+
+/// Bekannt, wird nach dev-0.0.20 behoben. Jeder Eintrag gilt nur unter seiner Bedingung in [`Welt::bekannt`]; wer etwas
+/// davon behebt, streicht dort die Zeile
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Bekannt {
+    /// Am Handy geändert, die Box kann es noch nicht wissen
+    AmHandyGeaendert,
+    /// „Weiterhören“ merkt sich nur die Nummer, und die Playlist hat sich seitdem geändert
+    WeiterhoerenNachAenderung,
+    /// Am Handy geändert, während sie läuft, danach an der Box sortiert
+    SortiertNachAenderungAmHandy,
+    /// Zufall und Springen: Ein Lied steht doppelt in der Liste
+    ZufallUndSpringen,
+    /// Zwei Lieder heißen gleich
+    GleicherName,
+    /// Während sie läuft, an der Box geändert; danach startet die Box sie selbst neu (nach dem Sortieren oder nach
+    /// „Zufall aus“) und zählt noch in der alten Liste
+    GeaendertUndNeuGestartet,
+    /// Der Name des laufenden Lieds kam nach der Warteschlange, und von Spotify gibt es keine Liste: Eine Zeile ist leer
+    /// oder heißt wie das Lied davor
+    NameZuSpaet,
+    /// Die Box hat sie gerade ab einem späteren Titel gestartet, und die Antwort auf „bei welchem Titel bist du“ ist noch
+    /// unterwegs: Ein Tipp in diesem Augenblick zählt vom ersten Titel aus und landet daneben
+    TippGleichNachDemStart,
+    /// Mehrere Antworten auf „was kommt als Nächstes“ sind gleichzeitig unterwegs, die Box merkt sich aber nur, dass eine
+    /// kommt: Eine alte oder gekürzte gilt als die ganze, oder die ganze als gekürzt. Bis zum nächsten Lied passen Liste
+    /// und Nummer nicht zusammen
+    AntwortenVerwechselt,
+    /// Bei „Zufall“ ein zweites Lied angetippt, während die Box noch zum ersten springt: Der zweite Tipp zählt nicht
+    ZweiterTippBeiZufall,
+}
+
+/// Womit eine Abfolge beginnt
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lage {
+    /// Playlist des Kindes mit 3 bis 14 Liedern
+    Eigen,
+    /// Fremde Playlist mit 143 Titeln, „Zufall“ im Eintrag an oder aus. Die öffentliche Seite nennt nur 100 und zählt
+    /// deshalb nicht, Soloist nennt höchstens 80 kommende (Rückmeldung 26.12.2026: „81“)
+    FremdLang { zufall: bool },
+}
+
+const FREMD_TITEL: usize = 143;
+
+/// Immer dieselbe Folge zu derselben Nummer (splitmix64)
+struct Wuerfel(u64);
+
+impl Wuerfel {
+    fn wurf(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) % n.max(1) as u64) as usize
+    }
+
+    fn prozent(&mut self, p: usize) -> bool {
+        self.wurf(100) < p
+    }
+}
+
+/// Soloist, so weit die Box ihn sieht. Er spielt die Playlist so, wie sie beim Start war
+struct Spieler {
+    id: String,
+    /// Titel einer fremden Playlist (sonst leer): Die verrät Spotify der Box nicht
+    fremd: Vec<String>,
+    wuerfel: Wuerfel,
+    lieder: Vec<String>,
+    davor: Vec<String>,
+    jetzt: String,
+    danach: VecDeque<String>,
+    zufall: bool,
+    spielt: bool,
+    pos: u64,
+    laut: u64,
+    /// So viele kommende nennt er gerade (wächst mit jeder Nachfrage)
+    kennt: usize,
+    antworten: VecDeque<String>,
+    /// Was die Box verlangt hat, außer Nachfragen
+    verlangt: Vec<String>,
+}
+
+impl Spieler {
+    fn neu(id: &str, n: u64) -> Spieler {
+        Spieler {
+            id: id.into(),
+            fremd: vec![],
+            wuerfel: Wuerfel(n ^ 0xABCD),
+            lieder: vec![],
+            davor: vec![],
+            jetzt: String::new(),
+            danach: VecDeque::new(),
+            zufall: false,
+            spielt: false,
+            pos: 0,
+            laut: 100,
+            kennt: 0,
+            antworten: VecDeque::new(),
+            verlangt: vec![],
+        }
+    }
+
+    /// Wie die Playlist bei Spotify jetzt wirklich aussieht
+    fn dort(&self) -> Vec<String> {
+        if self.fremd.is_empty() { am_handy_lesen(&self.id) } else { self.fremd.clone() }
+    }
+
+    fn mischen(&mut self, mut l: Vec<String>) -> VecDeque<String> {
+        for n in (1..l.len()).rev() {
+            l.swap(n, self.wuerfel.wurf(n + 1));
+        }
+        l.into()
+    }
+
+    fn status(&mut self) {
+        let s = if self.spielt { "playing" } else { "paused" };
+        self.antworten.push_back(json!({ "type": "playback_changed", "status": s }).to_string());
+    }
+
+    fn stelle(&mut self) {
+        let speed = if self.spielt { 1.0 } else { 0.0 };
+        self.antworten.push_back(json!({ "type": "position_sync", "position": { "position_ms": self.pos, "timestamp_ms": 0, "speed": speed } }).to_string());
+    }
+
+    fn titel(&mut self) {
+        // (manchmal kommt die Warteschlange ungefragt und noch vor dem neuen Namen)
+        if self.wuerfel.prozent(15) {
+            self.warteschlange(10);
+        }
+        let item = json!({ "decorations": { "identity": { "name": self.jetzt }, "playback": { "duration_ms": DAUER_MS } } });
+        self.antworten.push_back(json!({ "type": "track_changed", "item": item }).to_string());
+        self.pos = 0;
+    }
+
+    fn warteschlange(&mut self, hoechstens: usize) {
+        let e = |n: &String| json!({ "source": "context", "item": { "decorations": { "identity": { "name": n } } } });
+        let davor: Vec<Value> = self.davor.iter().rev().take(hoechstens).map(e).collect();
+        let danach: Vec<Value> = self.danach.iter().take(hoechstens.min(self.kennt).min(80)).map(e).collect();
+        self.antworten.push_back(json!({ "type": "queue_changed", "previous": davor, "upcoming": danach }).to_string());
+    }
+
+    fn weiter(&mut self) -> bool {
+        let Some(n) = self.danach.pop_front() else { return false };
+        self.davor.push(std::mem::replace(&mut self.jetzt, n));
+        true
+    }
+
+    fn befehl(&mut self, v: &Value) {
+        let name = v["command"].as_str().unwrap_or_default().to_string();
+        if !name.starts_with("get_") {
+            self.verlangt.push(name.clone());
+        }
+        match name.as_str() {
+            "set_shuffle" => {
+                let an = v["enabled"].as_bool().unwrap();
+                if an == self.zufall || self.lieder.is_empty() {
+                    self.zufall = an;
+                    return;
+                }
+                self.zufall = an;
+                if an {
+                    // (das laufende Lied zuerst, alle anderen dahinter)
+                    let rest = self.lieder.iter().filter(|l| **l != self.jetzt).cloned().collect();
+                    self.danach = self.mischen(rest);
+                    if self.wuerfel.prozent(70) {
+                        self.davor.clear();
+                    }
+                } else {
+                    let n = self.lieder.iter().position(|l| *l == self.jetzt).unwrap();
+                    self.davor = self.lieder[..n].to_vec();
+                    self.danach = self.lieder[n + 1..].iter().cloned().collect();
+                }
+            }
+            "play" if v["uri"].is_string() => {
+                self.lieder = self.dort();
+                let alle = self.lieder.clone();
+                self.danach = if self.zufall { self.mischen(alle) } else { alle.into() };
+                self.davor.clear();
+                self.jetzt = self.danach.pop_front().unwrap_or_default();
+                self.kennt = if self.wuerfel.prozent(80) { 3 } else { 1000 };
+                self.spielt = true;
+                self.titel();
+                self.status();
+            }
+            "play" => {
+                self.spielt = true;
+                self.status();
+            }
+            "pause" => {
+                self.spielt = false;
+                self.status();
+            }
+            "skip_next" => {
+                if self.weiter() {
+                    self.titel();
+                }
+            }
+            "skip_prev" => {
+                if self.pos <= 3_000
+                    && let Some(l) = self.davor.pop()
+                {
+                    self.danach.push_front(std::mem::replace(&mut self.jetzt, l));
+                    self.titel();
+                } else {
+                    self.pos = 0;
+                    self.stelle();
+                }
+            }
+            "seek" => {
+                self.pos = v["position_ms"].as_u64().unwrap();
+                self.stelle();
+            }
+            "set_volume" => {
+                self.laut = v["volume"].as_u64().unwrap();
+                self.antworten.push_back(json!({ "type": "volume_changed", "volume": self.laut }).to_string());
+            }
+            "get_queue" => {
+                self.warteschlange(1000);
+                self.kennt = self.kennt.saturating_mul(4);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn am_handy_lesen(id: &str) -> Vec<String> {
+    let mut alle = Vec::new();
+    loop {
+        let v = crate::spotify_api::am_handy("GET", &format!("/playlists/{id}/items?limit=50&offset={}", alle.len()), None);
+        let seite: Vec<String> = v["items"].as_array().unwrap().iter().map(|e| e["item"]["name"].as_str().unwrap().to_string()).collect();
+        alle.extend(seite);
+        if !v["next"].is_string() {
+            return alle;
+        }
+    }
+}
+
+fn nummern_dort(id: &str) -> Vec<String> {
+    let v = crate::spotify_api::am_handy("GET", &format!("/playlists/{id}/items?limit=50"), None);
+    v["items"].as_array().unwrap().iter().map(|e| e["item"]["id"].as_str().unwrap().to_string()).collect()
+}
+
+fn sortiert(l: &[String]) -> Vec<String> {
+    let mut l = l.to_vec();
+    l.sort();
+    l
+}
+
+struct Welt {
+    p: Play,
+    rx: Rx,
+    probe: Probe,
+    sp: Spieler,
+    id: String,
+    eintrag: String,
+    w: Wuerfel,
+    nr: u64,
+    /// Namen dürfen doppelt sein (eigene Abfolgen dafür)
+    doppelt: bool,
+    /// Am Handy geändert, seit die Box die Playlist zuletzt frisch gelesen hat
+    handy: bool,
+    /// … und danach an der Box sortiert
+    handy_sortiert: bool,
+    /// In diesem Abspielen war „Zufall“ an oder wurde umgeschaltet
+    zufall: bool,
+    /// Wie Soloist die Playlist beim letzten Antippen der Kachel geladen hat
+    geladen: Vec<String>,
+    /// Seitdem hat die Box selbst ein Lied herausgenommen oder hinzugefügt
+    box_geaendert: bool,
+    /// Beim letzten Tipp kannte die Box die ganze Liste sicher
+    sicher: bool,
+    /// Zweimal schnell getippt, und „Zufall“ war an
+    zweimal: bool,
+    /// Mehrere schnelle Tipps, und dabei hat die Box die Playlist neu gestartet
+    neu_gestartet: bool,
+    /// Vor diesem Schritt passten Liste und Nummer von Soloist nicht zusammen
+    verwechselt: bool,
+    /// Danach hat die Box sie neu gestartet, oder das Kind hat sortiert: Das Gemerkte kann bis zu zehn Minuten falsch sein
+    karte_falsch: bool,
+    /// „Weiterhören“ ist hinter dem letzten Lied gelandet
+    dahinter: bool,
+    /// Höchste Gesamtzahl in diesem Abspielen
+    gesamt: usize,
+    /// Beim Anhalten: Lied und Playlist
+    gemerkt: Option<(String, Vec<String>)>,
+    protokoll: Vec<String>,
+    bekannte: BTreeMap<(Bekannt, char), usize>,
+    neue: Vec<String>,
+    gezaehlt: BTreeMap<&'static str, usize>,
+}
+
+impl Welt {
+    async fn neu(nr: u64, lage: Lage) -> Welt {
+        let mut w = Wuerfel(nr.wrapping_mul(7919));
+        let name = format!("Ablauf{nr}{}", match lage { Lage::Eigen => "", Lage::FremdLang { zufall: true } => "FZ", Lage::FremdLang { .. } => "F" });
+        let mut p = play(&name, SearchConfig { display: true, pool: true, wishes: true, playlists: true, playlist_create: true, tracks: true, playlist_sort: true, ..SearchConfig::default() });
+        crate::spotify_api::pause_vorbei();
+        crate::titel::tests::seiten(vec![]);
+        p.app.config.speech.hint = false;
+        let (tx, rx) = unbounded_channel();
+        p.app.spotify = SpotifyHandle::from_sender(tx);
+        p.app.suche.create(&name, "music").await.unwrap();
+        let id = p.app.suche.info().await.targets[0].id.clone();
+        p.app.suche.pool_add(crate::suche::Ding::new(crate::suche::Art::Album, "Artist2Album1", "Folge 1", "", "")).unwrap();
+        p.app.suche.search("band", 0).await.unwrap();
+        p.app.suche.offered_alle("Artist2Album1", 40);
+        for lied in 1..=3 + w.wurf(12) {
+            hinzu(&p, &id, lied).await;
+        }
+        p.app.reload().await;
+        let eintrag = p.app.media.items.iter().find(|i| matches!(&i.source, Source::Spotify { uri } if uri.ends_with(&id))).unwrap().id.clone();
+        let mut eintrag = eintrag;
+        let (mut id, mut fremd) = (id, vec![]);
+        if let Lage::FremdLang { zufall } = lage {
+            id = format!("FremdLang{nr}");
+            fremd = (1..=FREMD_TITEL).map(|n| format!("Lied {n}")).collect();
+            eintrag = "f1".into();
+            let liste = format!(r#"{{"items":[{{"id":"f1","artist":"","title":"Von jemand anderem","category":"music","cover":"","source":{{"kind":"spotify","uri":"spotify:playlist:{id}"}},"options":{{"shuffle":{zufall}}}}}]}}"#);
+            std::fs::write(p.app.config.media_file(), liste).unwrap();
+            p.app.reload().await;
+            assert_eq!(p.app.media.item("f1").unwrap().options.shuffle, zufall);
+        }
+        // (sonst gilt am PC auch eine Liste als ganz, die niemand bestätigt hat)
+        p.app.config.simulate = false;
+        let sp = Spieler { fremd, ..Spieler::neu(&id, nr) };
+        Welt {
+            p,
+            rx,
+            probe: Probe::neu(),
+            sp,
+            id,
+            eintrag,
+            w,
+            nr,
+            doppelt: lage == Lage::Eigen && nr % 10 == 9,
+            handy: false,
+            handy_sortiert: false,
+            zufall: false,
+            geladen: vec![],
+            box_geaendert: false,
+            sicher: false,
+            zweimal: false,
+            neu_gestartet: false,
+            verwechselt: false,
+            karte_falsch: false,
+            dahinter: false,
+            gesamt: 0,
+            gemerkt: None,
+            protokoll: vec![],
+            bekannte: BTreeMap::new(),
+            neue: vec![],
+            gezaehlt: BTreeMap::new(),
+        }
+    }
+
+    fn notiz(&mut self, text: String) {
+        if std::env::var("ABLAUF").is_ok() {
+            println!("{text}");
+        }
+        self.protokoll.push(text);
+    }
+
+    /// Alles zustellen, was zwischen Box und Soloist unterwegs ist (höchstens `nachrichten`)
+    fn zustellen(&mut self, mut nachrichten: usize) {
+        loop {
+            while let Ok(c) = self.rx.try_recv() {
+                if std::env::var("NACHRICHTEN").is_ok() {
+                    println!("      Box: {c:?}");
+                }
+                for v in self.probe.befehl(c) {
+                    self.sp.befehl(&v);
+                }
+            }
+            if let Some(e) = self.probe.ereignis() {
+                self.p.app.on_event(e);
+                self.immer();
+                continue;
+            }
+            if nachrichten == 0 {
+                return;
+            }
+            let Some(m) = self.sp.antworten.pop_front() else { return };
+            nachrichten -= 1;
+            let out = self.probe.meldung(&m);
+            if std::env::var("NACHRICHTEN").is_ok() {
+                let v: Value = serde_json::from_str(&m).unwrap();
+                let namen = |k: &str| v[k].as_array().map(|a| a.iter().map(|e| e["item"]["decorations"]["identity"]["name"].as_str().unwrap()).collect::<Vec<_>>().join(","));
+                println!(
+                    "      <- {} {} {} | {:?}",
+                    v["type"],
+                    v["item"]["decorations"]["identity"]["name"],
+                    namen("previous").map_or(String::new(), |p| format!("davor {p}")),
+                    out.iter().map(|c| c["command"].as_str().unwrap()).collect::<Vec<_>>()
+                );
+            }
+            for v in out {
+                self.sp.befehl(&v);
+            }
+        }
+    }
+
+    /// Hintergrund der Box: Antworten von Spotify
+    async fn hintergrund(&mut self) {
+        let mut ruhig = 0;
+        while ruhig < 40 {
+            tokio::task::yield_now().await;
+            ruhig += 1;
+            while let Ok(m) = self.p.inbox.internal.try_recv() {
+                self.p.app.on_internal(m);
+                ruhig = 0;
+            }
+            while let Ok(r) = self.p.inbox.remote.try_recv() {
+                self.p.app.on_remote(r).await;
+                ruhig = 0;
+            }
+            self.immer();
+        }
+    }
+
+    /// Bis nichts mehr unterwegs ist. `lange`: auch alle Nachfragen nach der ganzen Liste
+    async fn ruhe(&mut self, lange: bool) {
+        for _ in 0..80 {
+            self.zustellen(usize::MAX);
+            self.hintergrund().await;
+            self.zustellen(usize::MAX);
+            let offen = self.probe.unterwegs() || !self.p.app.umzug.offen.is_empty();
+            if !offen && !(lange && self.probe.fragt_noch()) {
+                return;
+            }
+            let out = self.probe.warten(1_600);
+            if std::env::var("NACHRICHTEN").is_ok() {
+                println!("      1,6 s später: {:?}", out.iter().map(|c| c["command"].as_str().unwrap()).collect::<Vec<_>>());
+            }
+            for v in out {
+                self.sp.befehl(&v);
+            }
+        }
+        self.fund('m', "kommt nicht zur Ruhe".into());
+    }
+
+    /// Was zuletzt am Display ankam
+    fn zeigt(&self) -> crate::ui::NowData {
+        let g = self.p.app.ui.gesendet.lock().unwrap();
+        g.iter().rev().find_map(|m| if let UiMsg::Now(n) = m { Some(n.clone()) } else { None }).unwrap_or_default()
+    }
+
+    fn gesamtzahl(&self) -> Option<(usize, usize)> {
+        let (n, von) = self.zeigt().counter.split_once(" / ").map(|(a, b)| (a.to_string(), b.to_string()))?;
+        Some((n.parse().unwrap(), von.parse().unwrap()))
+    }
+
+    fn bekannt(&self, regel: char, lied: &str) -> Option<Bekannt> {
+        let liste = self.zeigt().tracks;
+        let bestaetigt = self.p.app.now.tracks_ganz && (regel != 'e' || self.sicher);
+        let mehrfach = |l: &[String]| l.iter().filter(|t| **t == lied || **t == self.sp.jetzt).count() > 1 + usize::from(lied != self.sp.jetzt);
+        // (hat Soloist die ganze Liste genannt, weiß es die Box und muss richtig liegen; sind es gleich viele Lieder, kann
+        // auch Soloist die alte haben)
+        let gleich_viele = self.p.app.titel.playlist.as_ref().is_some_and(|k| k.lieder.len() == self.sp.lieder.len());
+        let berichtigt = regel == 'd' && self.gesamtzahl().is_some_and(|(_, von)| von == self.sp.lieder.len());
+        let neu_geladen = self.sp.lieder != self.geladen;
+        if self.handy && (!bestaetigt || gleich_viele || berichtigt || neu_geladen || self.zufall) && "adefgij".contains(regel) {
+            return Some(Bekannt::AmHandyGeaendert);
+        }
+        if self.handy_sortiert && "aefgij".contains(regel) {
+            return Some(Bekannt::SortiertNachAenderungAmHandy);
+        }
+        if self.doppelt && (mehrfach(&self.sp.lieder) || mehrfach(&liste)) && "aefghm".contains(regel) {
+            return Some(Bekannt::GleicherName);
+        }
+        if self.zufall && (liste.len() > self.sp.lieder.len() && "aef".contains(regel) || regel == 'd' && self.gesamt > self.sp.lieder.len()) {
+            return Some(Bekannt::ZufallUndSpringen);
+        }
+        if (self.box_geaendert && self.sp.lieder != self.geladen || self.karte_falsch) && ("aefghij".contains(regel) || berichtigt) {
+            return Some(Bekannt::GeaendertUndNeuGestartet);
+        }
+        let namenlos = |l: &[String]| l.iter().any(|t| t.is_empty()) || !self.doppelt && sortiert(l).windows(2).any(|p| p[0] == p[1]);
+        if !self.zufall_an_gewesen() && namenlos(&self.p.app.now.tracks) && "aehi".contains(regel) {
+            return Some(Bekannt::NameZuSpaet);
+        }
+        // (Soloist nennt der Box die richtige Nummer, aber an dieser Stelle steht bei ihr ein anderes Lied)
+        let n = &self.p.app.now;
+        let verwechselt = n.track_index.and_then(|i| n.tracks.get(i as usize)).is_some_and(|t| *t != self.sp.jetzt);
+        if (verwechselt || self.verwechselt) && "ae".contains(regel) {
+            return Some(Bekannt::AntwortenVerwechselt);
+        }
+        if self.neu_gestartet && regel == 'e' {
+            return Some(Bekannt::TippGleichNachDemStart);
+        }
+        if self.zweimal && regel == 'e' {
+            return Some(Bekannt::ZweiterTippBeiZufall);
+        }
+        if self.dahinter && "aei".contains(regel) {
+            return Some(Bekannt::WeiterhoerenNachAenderung);
+        }
+        None
+    }
+
+    fn zufall_an_gewesen(&self) -> bool {
+        self.p.app.shuffle
+    }
+
+    fn fund(&mut self, regel: char, was: String) {
+        self.fund_zu(regel, was, "");
+    }
+
+    fn fund_zu(&mut self, regel: char, was: String, lied: &str) {
+        if let Some(b) = self.bekannt(regel, lied) {
+            *self.bekannte.entry((b, regel)).or_default() += 1;
+            return self.notiz(format!("    ({regel}) bekannt, {b:?}: {was}"));
+        }
+        let z = self.zeigt();
+        let text = format!("({regel}) {was} | Display {:?} markiert {} in {:?} | Soloist spielt {:?} aus {:?}", z.counter, z.track_index + 1, z.tracks, self.sp.jetzt, self.sp.lieder);
+        self.notiz(format!("  ! {text}"));
+        self.neue.push(text);
+    }
+
+    /// Gilt in jedem Augenblick
+    fn immer(&mut self) {
+        let z = self.zeigt();
+        let Some((n, von)) = self.gesamtzahl() else { return };
+        if n > von {
+            self.fund('b', format!("{n} / {von}"));
+        }
+        if von < z.tracks.len() || von > z.tracks.len() && von != self.sp.lieder.len() {
+            self.fund('c', format!("Zahl {von}, Liste {}", z.tracks.len()));
+        }
+        if von < self.gesamt {
+            self.fund('d', format!("erst {}, dann {von}", self.gesamt));
+        }
+        self.gesamt = von;
+    }
+
+    /// Gilt, sobald nichts mehr unterwegs ist
+    fn stimmt_alles(&mut self) {
+        self.immer();
+        if self.p.app.current.is_none() {
+            return;
+        }
+        let z = self.zeigt();
+        let laeuft = self.sp.jetzt.clone();
+        if z.track != laeuft {
+            self.fund('a', format!("oben steht {:?}", z.track));
+        }
+        if !z.tracks.is_empty() && z.tracks.get(z.track_index) != Some(&laeuft) {
+            self.fund('a', "falsches Lied markiert".into());
+        }
+        if self.gesamtzahl().is_some_and(|(_, von)| von != self.sp.lieder.len()) {
+            self.fund('f', format!("es sind {}", self.sp.lieder.len()));
+        }
+        if self.gesamtzahl().is_some() {
+            *self.gezaehlt.entry("mit Gesamtzahl").or_default() += 1;
+        }
+        if self.sp.spielt && self.sp.laut == 0 {
+            self.fund('m', "stumm".into());
+        }
+    }
+
+    fn erwarte(&mut self, regel: char, lied: &str, was: &str) {
+        if self.sp.jetzt != lied {
+            self.fund_zu(regel, format!("{was}: erwartet {lied:?}"), lied);
+        }
+    }
+
+    fn laeuft(&self) -> bool {
+        self.p.app.current.is_some()
+    }
+
+    fn neues_abspielen(&mut self) {
+        self.gesamt = 0;
+        self.zufall = self.p.app.shuffle;
+        // (liest die Box beim Antippen frisch, weiß sie danach alles; sonst gilt das Gemerkte bis zu zehn Minuten)
+        self.handy_sortiert = false;
+        (self.box_geaendert, self.dahinter) = (false, false);
+    }
+
+    async fn anhalten(&mut self) {
+        if !self.laeuft() {
+            return;
+        }
+        self.gemerkt = (!self.p.app.shuffle).then(|| (self.sp.jetzt.clone(), self.sp.lieder.clone()));
+        self.p.app.stop_playing();
+        self.ruhe(false).await;
+    }
+
+    async fn antippen(&mut self, weiterhoeren: bool) {
+        let stelle = self.p.app.state.resume.get(&self.eintrag).cloned();
+        let dort = self.sp.dort();
+        if dort.is_empty() {
+            return;
+        }
+        self.p.app.play_item(&self.eintrag, weiterhoeren, Screen::Home);
+        self.neues_abspielen();
+        self.dahinter = weiterhoeren && stelle.as_ref().is_some_and(|r| r.track as usize >= dort.len());
+        self.ruhe(false).await;
+        self.geladen.clone_from(&self.sp.lieder);
+        // (jetzt hat die Box nachgesehen, wenn sie wollte)
+        let karte = crate::titel::playlist_gemerkt(&self.p.app.config.cache_dir, &self.id).map(|k| k.namen());
+        if karte.as_ref() == Some(&dort) {
+            (self.handy, self.karte_falsch) = (false, false);
+        }
+        if self.p.app.shuffle {
+            return;
+        }
+        let z = self.zeigt().tracks;
+        // (kommt von Spotify nichts, stehen die ersten Titel da, ohne Gesamtzahl)
+        if !self.handy && z != dort && (self.gesamtzahl().is_some() || !dort.starts_with(&z)) {
+            self.fund('i', format!("dort stehen {dort:?}"));
+        }
+        match (weiterhoeren.then_some(stelle).flatten(), self.gemerkt.clone()) {
+            (Some(_), Some((lied, damals))) => {
+                if self.sp.jetzt != lied {
+                    if damals != dort {
+                        *self.bekannte.entry((Bekannt::WeiterhoerenNachAenderung, 'g')).or_default() += 1;
+                        self.notiz(format!("    (g) bekannt: statt {lied:?} kommt {:?}", self.sp.jetzt));
+                    } else {
+                        self.erwarte('g', &lied, "Weiterhören");
+                    }
+                }
+            }
+            (None, _) => self.erwarte('g', &dort[0], "von vorn"),
+            _ => {}
+        }
+    }
+
+    /// Etwas geschieht nebenbei: Die Musik darf davon nichts merken
+    fn ungestoert(&mut self, vorher: &(String, bool), was: &str) {
+        let verlangt = std::mem::take(&mut self.sp.verlangt);
+        if !verlangt.is_empty() || *vorher != (self.sp.jetzt.clone(), self.sp.spielt) {
+            self.fund('m', format!("{was} stört die Musik: {verlangt:?}"));
+        }
+    }
+
+    async fn schritt(&mut self) {
+        let lange = self.w.prozent(35);
+        let z = self.zeigt();
+        let vorher = (self.sp.jetzt.clone(), self.sp.spielt);
+        self.sp.verlangt.clear();
+        let n = &self.p.app.now;
+        self.verwechselt = self.laeuft() && n.track_index.and_then(|i| n.tracks.get(i as usize)).is_some_and(|t| *t != self.sp.jetzt);
+        (self.sicher, self.zweimal, self.neu_gestartet) = (self.p.app.now.tracks_ganz, false, false);
+        if !self.laeuft() {
+            // Nichts läuft: etwas ändern oder antippen
+            match self.w.wurf(8) {
+                0 | 1 => self.box_hinzu().await,
+                2 => self.box_weg().await,
+                3 => self.handy().await,
+                4 => self.zeit(),
+                _ => {
+                    let weiter = self.w.prozent(50);
+                    self.notiz(format!("{} (Playlist: {:?})", if weiter { "Weiterhören" } else { "Kachel" }, self.sp.dort()));
+                    self.antippen(weiter).await;
+                }
+            }
+            self.ruhe(lange).await;
+            return self.stimmt_alles();
+        }
+        match self.w.wurf(20) {
+            0..=3 if !z.tracks.is_empty() => {
+                let mut n = self.w.wurf(z.tracks.len());
+                let mut liste = z.tracks.clone();
+                self.notiz(format!("Tipp auf {} {:?}", n + 1, liste[n]));
+                self.p.app.on_command(Command::Track(n)).await;
+                // Ungeduldig: gleich noch ein anderes, während die Box noch unterwegs ist
+                while self.w.prozent(25) {
+                    let k = self.w.wurf(6);
+                    self.zustellen(k);
+                    self.neu_gestartet |= self.sp.verlangt.iter().any(|v| v == "play");
+                    liste = self.zeigt().tracks;
+                    if liste.is_empty() {
+                        break;
+                    }
+                    n = self.w.wurf(liste.len());
+                    self.sicher &= self.p.app.now.tracks_ganz;
+                    self.zweimal |= self.p.app.shuffle;
+                    self.notiz(format!("  gleich danach Tipp auf {} {:?}", n + 1, liste[n]));
+                    self.p.app.on_command(Command::Track(n)).await;
+                }
+                self.ruhe(lange).await;
+                if let Some(lied) = liste.get(n).filter(|l| !l.starts_with("Titel ")).cloned() {
+                    self.erwarte('e', &lied, "angetippt");
+                }
+                if !self.sp.spielt {
+                    self.fund('e', "angetippt, aber es spielt nicht".into());
+                }
+            }
+            4 | 5 => {
+                self.notiz("Weiter".into());
+                self.p.app.on_command(Command::Next).await;
+                self.ruhe(lange).await;
+                self.danach(&z, 1, "Weiter");
+            }
+            6 => {
+                self.notiz(format!("Zurück bei {} ms", self.p.app.position_now()));
+                let mitten = self.p.app.position_now() > 3_000;
+                self.p.app.on_command(Command::Prev).await;
+                self.ruhe(lange).await;
+                if mitten {
+                    self.erwarte('e', &vorher.0, "Zurück mitten im Lied");
+                } else {
+                    self.danach(&z, -1, "Zurück");
+                }
+            }
+            7 | 8 => self.lied_zu_ende(&z, lange).await,
+            9 | 10 => {
+                self.notiz(format!("Zufall {}", if self.p.app.shuffle { "aus" } else { "an" }));
+                self.zufall = true;
+                self.p.app.on_command(Command::Shuffle).await;
+                self.ruhe(lange).await;
+                self.erwarte('m', &vorher.0, "Zufall umgeschaltet");
+                if !self.p.app.shuffle {
+                    let jetzt = self.zeigt().tracks;
+                    // (hat das Kind sortiert und noch keinen neuen Titel begonnen, gilt schon seine Reihenfolge)
+                    let vollstaendig = self.gesamtzahl().is_some();
+                    if vollstaendig && sortiert(&jetzt) != sortiert(&self.sp.lieder) && !self.handy {
+                        self.fund('h', "Zufall aus, andere Liste".into());
+                    }
+                }
+            }
+            11 | 12 => self.sortieren(&vorher).await,
+            13 => {
+                self.box_hinzu().await;
+                self.ungestoert(&vorher, "Hinzufügen");
+            }
+            14 => {
+                self.box_weg().await;
+                self.ungestoert(&vorher, "Herausnehmen");
+            }
+            15 => {
+                self.handy().await;
+                self.ungestoert(&vorher, "Handy");
+            }
+            16 => {
+                self.zeit();
+                self.ungestoert(&vorher, "Zeit");
+            }
+            17 => {
+                self.notiz("Pause und weiter".into());
+                self.p.app.on_command(Command::TogglePlay).await;
+                self.ruhe(false).await;
+                self.p.app.on_command(Command::TogglePlay).await;
+                self.ruhe(lange).await;
+                self.erwarte('m', &vorher.0, "Pause und weiter");
+            }
+            _ => {
+                self.notiz("Anhalten".into());
+                self.anhalten().await;
+            }
+        }
+        self.ruhe(lange).await;
+        self.stimmt_alles();
+    }
+
+    /// Nach „Weiter“, „Zurück“ oder dem Ende eines Lieds läuft das nächste der gezeigten Liste
+    fn danach(&mut self, z: &crate::ui::NowData, um: i32, was: &str) {
+        // (bei Zufall steht nur fest, was Soloist schon genannt hat)
+        if z.shuffle == Some(true) || z.tracks.is_empty() {
+            return;
+        }
+        let Ok(n) = usize::try_from(z.track_index as i32 + um) else { return };
+        if let Some(lied) = z.tracks.get(n).filter(|l| !l.starts_with("Titel ")) {
+            self.erwarte('e', lied, was);
+        }
+    }
+
+    async fn lied_zu_ende(&mut self, z: &crate::ui::NowData, lange: bool) {
+        self.notiz("Das Lied ist zu Ende".into());
+        self.sp.pos = DAUER_MS - 500;
+        self.sp.stelle();
+        self.zustellen(usize::MAX);
+        let letztes = self.sp.danach.is_empty();
+        if self.sp.weiter() {
+            self.sp.titel();
+            self.sp.stelle();
+        } else {
+            self.sp.spielt = false;
+            self.sp.status();
+        }
+        self.ruhe(lange).await;
+        self.danach(z, 1, "Lied zu Ende");
+        if letztes && !self.sp.spielt && z.shuffle != Some(true) {
+            *self.gezaehlt.entry("zu Ende gehört").or_default() += 1;
+            // Beim nächsten Mal von vorn
+            self.anhalten().await;
+            if self.p.app.state.resume.contains_key(&self.eintrag) {
+                *self.gezaehlt.entry("zu Ende, merkt sich trotzdem die Stelle").or_default() += 1;
+                if !self.handy && z.tracks.len() == self.sp.lieder.len() {
+                    self.fund('g', "zu Ende gehört, aber Weiterhören bleibt am Ende".into());
+                }
+            }
+        }
+    }
+
+    async fn sortieren(&mut self, vorher: &(String, bool)) {
+        let vorher_dort = self.sp.dort();
+        let n = self.zeigt().tracks.len();
+        if n < 2 {
+            return;
+        }
+        let mal = 1 + self.w.wurf(3);
+        let mut bewegt = false;
+        for _ in 0..mal {
+            let (von, nach) = (self.w.wurf(n), self.w.wurf(n));
+            let davor = self.zeigt().tracks;
+            self.p.app.on_command(Command::TrackMove(von, nach)).await;
+            let mut soll = davor.clone();
+            if von < soll.len() && nach < soll.len() {
+                let l = soll.remove(von);
+                soll.insert(nach, l);
+            }
+            let ist = self.zeigt().tracks;
+            bewegt |= ist != davor;
+            self.notiz(format!("Lied {} an Stelle {}{}", von + 1, nach + 1, if ist == davor { " (geht nicht)" } else { "" }));
+            if ist != davor && ist != soll {
+                self.fund('j', format!("nach dem Ziehen steht {ist:?} statt {soll:?}"));
+            }
+        }
+        self.handy_sortiert |= bewegt && self.handy;
+        self.ruhe(false).await;
+        if self.p.app.popups.lock().unwrap().last().is_some_and(|t| t == MISSLUNGEN) {
+            // (für den vorgelesenen Hinweis hält sie kurz an)
+            self.notiz("    Hinweis: Das hat leider nicht geklappt".into());
+            if self.box_geaendert || self.handy {
+                *self.gezaehlt.entry("Sortieren nach einer Änderung abgelehnt").or_default() += 1;
+            } else if crate::spotify_api::gesperrt_bis().is_none() {
+                self.fund('j', "Sortieren abgelehnt".into());
+            }
+            for _ in 0..5 {
+                self.p.app.spoken();
+            }
+            self.ruhe(false).await;
+            self.sp.verlangt.clear();
+        }
+        self.p.app.on_command(Command::PopupOk).await;
+        self.ungestoert(vorher, "Sortieren");
+        let dort = self.sp.dort();
+        if sortiert(&dort) != sortiert(&vorher_dort) {
+            self.fund('j', format!("bei Spotify fehlt etwas: {vorher_dort:?} -> {dort:?}"));
+        }
+        if bewegt {
+            *self.gezaehlt.entry("sortiert").or_default() += 1;
+            let karte = crate::titel::playlist_gemerkt(&self.p.app.config.cache_dir, &self.id).map(|k| k.namen());
+            // (keine ist gut: Dann liest die Box sie beim nächsten Mal neu)
+            let falsch = karte.as_ref().is_some_and(|k| *k != dort);
+            self.karte_falsch |= falsch && self.box_geaendert;
+            if falsch {
+                self.fund('j', format!("gemerkt {karte:?}, bei Spotify {dort:?}"));
+            }
+        }
+    }
+
+    async fn box_hinzu(&mut self) {
+        if !self.sp.fremd.is_empty() {
+            return;
+        }
+        let nummern = nummern_dort(&self.id);
+        let Some(n) = (1..=40).find(|n| !nummern.contains(&format!("Artist2Album1Lied{n}"))) else { return };
+        let r = self.p.app.suche.put_track(&format!("track:Artist2Album1Lied{n}"), &self.id).await;
+        self.notiz(format!("Am Display Lied {n} dazu: {}", r.is_ok()));
+        self.box_geaendert |= r.is_ok();
+        *self.gezaehlt.entry("Box ändert").or_default() += 1;
+    }
+
+    async fn box_weg(&mut self) {
+        if !self.sp.fremd.is_empty() {
+            return;
+        }
+        let nummern = nummern_dort(&self.id);
+        if nummern.len() < 3 {
+            return;
+        }
+        let weg = nummern[self.w.wurf(nummern.len())].clone();
+        let r = self.p.app.suche.take_out(&self.id, &weg).await;
+        self.notiz(format!("Am Display {} heraus: {}", weg.rsplit("Album1").next().unwrap(), r.is_ok()));
+        self.box_geaendert |= r.is_ok();
+        *self.gezaehlt.entry("Box ändert").or_default() += 1;
+    }
+
+    async fn handy(&mut self) {
+        if !self.sp.fremd.is_empty() {
+            return;
+        }
+        let nummern = nummern_dort(&self.id);
+        let pfad = format!("/playlists/{}/items", self.id);
+        let was = self.w.wurf(3);
+        match was {
+            0 => {
+                // (ein anderes Album: Der Name kann schon vorkommen)
+                let n = 1 + self.w.wurf(if self.doppelt { nummern.len() } else { 40 });
+                let schon = self.sp.dort().contains(&format!("Lied {n}"));
+                if schon && !self.doppelt {
+                    return;
+                }
+                let album = if schon { "Artist2Album2" } else { "Artist2Album1" };
+                crate::spotify_api::am_handy("POST", &pfad, Some(json!({ "uris": [format!("spotify:track:{album}Lied{n}")] })));
+            }
+            1 if nummern.len() > 2 => {
+                let weg = &nummern[self.w.wurf(nummern.len())];
+                crate::spotify_api::am_handy("DELETE", &pfad, Some(json!({ "items": [{ "uri": format!("spotify:track:{weg}") }] })));
+            }
+            _ => {
+                let (von, vor) = (self.w.wurf(nummern.len()), self.w.wurf(nummern.len() + 1));
+                crate::spotify_api::am_handy("PUT", &pfad, Some(json!({ "range_start": von, "insert_before": vor })));
+            }
+        }
+        if nummern_dort(&self.id) == nummern {
+            return;
+        }
+        self.handy = true;
+        *self.gezaehlt.entry("Handy ändert").or_default() += 1;
+        self.notiz(format!("Am Handy {}: {:?}", ["dazu", "heraus", "verschoben"][was], self.sp.dort()));
+    }
+
+    /// Mehr als zehn Minuten vergehen, und manchmal bremst Spotify die Box oder hört damit auf
+    fn zeit(&mut self) {
+        let cache = self.p.app.config.cache_dir.clone();
+        if let Some(k) = crate::titel::playlist_gemerkt(&cache, &self.id) {
+            crate::titel::playlist_merken(&cache, &self.id, &Playlist { geprueft: 1, ..k });
+        }
+        crate::spotify_api::pause_vorbei();
+        let pause = self.w.prozent(40);
+        if pause {
+            crate::spotify_api::ablehnen(3600, true, crate::diagnose::ereignis::SpotifyWas::Playlists);
+        }
+        self.notiz(format!("Zeit vergeht{}", if pause { ", Spotify bremst die Box" } else { "" }));
+        // (und das Lied ist ein Stück weiter)
+        if self.laeuft() && self.sp.spielt {
+            self.sp.pos = 60_000;
+            self.sp.stelle();
+        }
+    }
+}
+
+#[test]
+fn abfolgen_der_titelliste() {
+    abfolgen(Lage::Eigen, ABFOLGEN);
+}
+
+#[test]
+fn abfolgen_lange_fremde_playlist_mit_zufall() {
+    abfolgen(Lage::FremdLang { zufall: true }, ABFOLGEN / 4);
+}
+
+#[test]
+fn abfolgen_lange_fremde_playlist() {
+    abfolgen(Lage::FremdLang { zufall: false }, ABFOLGEN / 4);
+}
+
+fn abfolgen(lage: Lage, bis: u64) {
+    let einzeln: Option<u64> = std::env::var("ABLAUF").ok().and_then(|n| n.parse().ok());
+    let bis = std::env::var("ABLAEUFE").ok().and_then(|n| n.parse().ok()).unwrap_or(bis);
+    let nummern: Vec<u64> = einzeln.map_or((0..bis).collect(), |n| vec![n]);
+    // (mehrere nebeneinander; jede hat ihren eigenen Faden und damit ihre eigene Spotify-Pause)
+    let faeden = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    let naechste = std::sync::atomic::AtomicUsize::new(0);
+    let ergebnis = std::sync::Mutex::new((BTreeMap::new(), BTreeMap::new(), BTreeMap::new()));
+    std::thread::scope(|s| {
+        for _ in 0..faeden {
+            s.spawn(|| {
+                while let Some(&nr) = nummern.get(naechste.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let w = spielen(nr, lage);
+                    let mut e = ergebnis.lock().unwrap();
+                    for (b, n) in &w.bekannte {
+                        *e.0.entry(*b).or_insert(0) += n;
+                    }
+                    for (b, n) in &w.gezaehlt {
+                        *e.1.entry(*b).or_insert(0) += n;
+                    }
+                    if let Some(f) = w.neue.first() {
+                        let zuletzt = w.protokoll[w.protokoll.len().saturating_sub(12)..].join("\n    ");
+                        e.2.insert(nr, format!("ABLAUF={nr}: {f}\n    {zuletzt}"));
+                    }
+                }
+            });
+        }
+    });
+    let (bekannte, gezaehlt, neue) = ergebnis.into_inner().unwrap();
+    println!("{lage:?}\nbekannt: {bekannte:?}\ngezählt: {gezaehlt:?}");
+    assert!(neue.is_empty(), "{} Abfolgen mit Fehlern:\n{}", neue.len(), neue.into_values().collect::<Vec<_>>().join("\n"));
+}
+
+fn spielen(nr: u64, lage: Lage) -> Welt {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+    rt.block_on(async {
+        let mut w = Welt::neu(nr, lage).await;
+        for _ in 0..SCHRITTE {
+            w.schritt().await;
+            if !w.neue.is_empty() {
+                break;
+            }
+        }
+        w
+    })
+}

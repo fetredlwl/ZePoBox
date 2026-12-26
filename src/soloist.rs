@@ -1464,6 +1464,9 @@ fn best_cover(covers: &Value) -> Option<String> {
 }
 
 #[cfg(test)]
+pub(crate) mod probe;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
