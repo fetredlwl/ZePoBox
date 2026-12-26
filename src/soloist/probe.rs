@@ -1,0 +1,54 @@
+//! Nur für Tests: die Verbindung zu Soloist von außen antreiben, ohne echte Wartezeiten
+
+use super::*;
+
+pub(crate) struct Probe {
+    s: Session,
+    rx: UnboundedReceiver<EngineEvent>,
+}
+
+impl Probe {
+    pub(crate) fn neu() -> Probe {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut s = Session::new(tx);
+        s.on_message(r#"{"type":"auth_state","logged_in":true,"is_active":false,"device_name":"Test"}"#);
+        Probe { s, rx }
+    }
+
+    pub(crate) fn befehl(&mut self, c: SpotifyCmd) -> Vec<Value> {
+        self.s.on_command(c)
+    }
+
+    pub(crate) fn meldung(&mut self, text: &str) -> Vec<Value> {
+        self.s.on_message(text)
+    }
+
+    /// Als wären so viele Millisekunden vergangen
+    pub(crate) fn warten(&mut self, ms: u64) -> Vec<Value> {
+        let s = &mut self.s;
+        if let Some(f) = &mut s.liste_fragen {
+            f.0 = f.0.saturating_sub(ms);
+        }
+        if let Some(r) = &mut s.resume {
+            r.started_ms = r.started_ms.saturating_sub(ms);
+        }
+        if let Some(j) = &mut s.sprung {
+            j.seit = j.seit.saturating_sub(ms);
+        }
+        s.on_tick()
+    }
+
+    pub(crate) fn ereignis(&mut self) -> Option<EngineEvent> {
+        self.rx.try_recv().ok()
+    }
+
+    /// Unterwegs zu einem Titel, noch stumm
+    pub(crate) fn unterwegs(&self) -> bool {
+        self.s.stumm()
+    }
+
+    /// Es stehen noch Nachfragen nach der ganzen Titelliste aus
+    pub(crate) fn fragt_noch(&self) -> bool {
+        self.s.liste_fragen.is_some()
+    }
+}

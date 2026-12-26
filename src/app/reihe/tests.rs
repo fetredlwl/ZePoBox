@@ -697,3 +697,5 @@ async fn veraltete_liste_ohne_spotify_nennt_keine_zahl() {
     p.app.on_command(Command::Track(n)).await;
     assert_eq!(alles(&mut rx), ["Track(4)"], "das angetippte Lied");
 }
+
+mod ablauf;

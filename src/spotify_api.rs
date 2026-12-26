@@ -188,6 +188,18 @@ fn abgelehnt(nr: u64, sekunden: u64, laut: Option<u64>, antwort: &[u8], was: Spo
     crate::spotify_anfragen::gebremst(nr, sekunden, laut, grund, nur.then(|| bereich(was)));
 }
 
+/// Jemand ändert oder liest etwas am Handy: an der Box, ihren Pausen und Zählern vorbei (Tests)
+#[cfg(test)]
+pub fn am_handy(method: &str, path: &str, body: Option<Value>) -> Value {
+    erfunden::answer(method, &format!("{API}{path}"), body).unwrap_or(Value::Null)
+}
+
+/// Die Pause ist vorbei (Tests)
+#[cfg(test)]
+pub fn pause_vorbei() {
+    mit_sperre(|b| *b = Block::default());
+}
+
 #[cfg(test)]
 pub fn ablehnen(sekunden: u64, kontingent: bool, was: SpotifyWas) {
     let antwort = if kontingent { r#"{"error":{"status":429,"message":"Too many requests","reason":"QUOTA_EXCEEDED"}}"# } else { r#"{"error":{"status":429,"message":"Too many requests"}}"# };
