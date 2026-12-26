@@ -353,7 +353,7 @@ neues_eintragen() {
 	gesund || schlecht "Nach den Änderungen nicht gesund"
 }
 # Liest die laufende Version, was sich die neue von Spotify gemerkt hat?
-spotify_da() { # alt|neu wann
+spotify_da() { # neu|alt|wieder wann
 	local da
 	sitzung
 	da=$(python3 "${HIER}/daten.py" spotify-da "$1" "${WURZEL}/var/lib/zepobox" "$(hol "${SEITE}/api/suche")" "$(hol "${SEITE}/api/spotify")" 2>&1) || schlecht "$2, Daten von Spotify: ${da}"
@@ -508,7 +508,7 @@ case "${1:-}" in
 		[ "$(wort update-ergebnis)" = ok ] || schlecht "Das Update nach dem Rückweg ist nicht gelungen: $(wort update-ergebnis)"
 		gesund || schlecht "Nach dem zweiten Update nicht gesund"
 		behalten "Nach Rückweg und neuem Update" geaendert
-		spotify_da neu "Nach Rückweg und neuem Update"
+		spotify_da wieder "Nach Rückweg und neuem Update"
 		[ "${teile}" = "$(angefangen)" ] || schlecht "Die angefangenen Listen sind nicht mehr da oder verändert"
 		hinweis "Rückweg" < "${ARBEIT}/gemessen.txt"
 		;;

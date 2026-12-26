@@ -2,7 +2,7 @@
 
 daten.py anlegen ORDNER RADIO_PORT ANMELDUNG    in den Datenordner der Box schreiben
 daten.py spotify ORDNER ZWISCHENSPEICHER            was sich die neue Version von Spotify merkt, erfunden
-daten.py spotify-da alt|neu ORDNER SUCHE SPOTIFY    Hat die laufende Version es gelesen? (Antworten von /api/suche und /api/spotify)
+daten.py spotify-da neu|alt|wieder ORDNER SUCHE SPOTIFY    Hat die laufende Version es gelesen? (Antworten von /api/suche und /api/spotify)
 daten.py vergleichen VORHER NACHHER [geaendert]   Ist alles noch da? (Neues darf dazukommen, nichts darf fehlen oder anders sein)
                                       geaendert: mit dem, was die Eltern und das Kind in der neuen Version getan haben
 """
@@ -94,7 +94,7 @@ def spotify_da(version, ordner, suche, spotify):
     if vorrat != [("Die Erfundenen", 2), ("Die Ungelesenen", None)]:
         fehler.append(f"Vorrat der Suche: {vorrat}")
     pausen = {p["was"]: p["bis"] for p in spotify["pausen"]} if "pausen" in spotify else None
-    if version == "neu" and pausen is None:
+    if version != "alt" and pausen is None:
         fehler.append("Die neue Version kennt keine Pausen je Bereich")
     sperre = lesen(ordner, "spotify-sperre.json")
     # (ältere kennen nur das Ende der ganzen Pause)
@@ -105,7 +105,9 @@ def spotify_da(version, ordner, suche, spotify):
     # (bis dev-0.0.18 stand nur die jüngste Pause da, die neue Datei nennt sie anders)
     if "pause" not in anfragen:
         nur = [p.get("nur") for p in anfragen["pausen"]]
-        if nur != (["suche", None, "kuenstler_alben"] if version == "neu" else [None] * 3):
+        voll, ohne = ["suche", None, "kuenstler_alben"], [None] * 3
+        # (wieder: Dazwischen schrieb die alte Version die Datei, was sie nicht kennt, fehlt dann. Die Pausen selbst bleiben)
+        if nur not in {"neu": [voll], "alt": [ohne], "wieder": [voll, ohne]}[version]:
             fehler.append(f"Pausen: {anfragen['pausen']}")
     if sum(a["n"] for a in anfragen["tag"]) != 40:
         fehler.append(f"Anfragen heute: {anfragen['tag']}")
