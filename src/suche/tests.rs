@@ -310,6 +310,11 @@ async fn lange_playlist_kostet_beim_antippen_wenig() {
     // Budget aufgebraucht: Sie bleibt vorgemerkt
     while im_vorrat(b.s.account(reqwest::Method::GET, "/me", None)).await.is_ok() {}
     assert!(im_vorrat(b.s.playlist_schritt()).await && b.s.playlist_unfertig("EigeneLang4"));
+    // aus und wieder an: Was auf der Box ist, liest der Hintergrund weiter; bis dahin gilt die alte Gesamtzahl nicht
+    b.s.pool_add(Ding::new(Art::Playlist, "EigeneLang4", "Lang", "", "")).unwrap();
+    assert!(b.s.playlist_titel("EigeneLang5", None).await.is_none());
+    let neu = Suche::new(b.s.config.clone(), b.s.http.clone(), b.s.remote.clone(), b.s.media_lock.clone());
+    assert!(neu.playlist_unfertig("EigeneLang4") && !neu.playlist_unfertig("EigeneLang5"), "die andere gibt es hier nicht mehr");
     // umsortiert, während der Hintergrund liest: Das Angefangene gilt nicht mehr
     assert!(b.s.playlist_titel("EigeneLang3", None).await.is_none());
     b.s.umsortieren("EigeneLang3", 0, 3, "").await.unwrap();

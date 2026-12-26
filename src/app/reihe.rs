@@ -34,6 +34,7 @@ const FREMD: &str = "Diese Playlist gehört jemand anderem.\nSortieren kannst du
 const KACHELN: &str = "Hier bleibt alles, wie es ist.\nSortieren kannst du deine eigenen Playlists.";
 const GEMISCHT: &str = "Gerade ist alles gemischt.\nMach zuerst den Zufall aus.";
 const LAEDT: &str = "Einen Moment noch.\nDie Lieder werden gerade geholt.";
+const UNFERTIG: &str = "Sortieren geht erst, wenn alle Lieder da sind.\nDas dauert noch.";
 const RECHT: &str = "Das Sortieren ist noch nicht fertig eingerichtet.\nDas machen die Eltern.";
 const MISSLUNGEN: &str = "Das hat leider nicht geklappt.\nDie Lieder stehen wieder wie vorher.";
 
@@ -61,7 +62,7 @@ impl App {
         match &self.titel.playlist {
             None if self.titel.laedt => Some(LAEDT),
             // (geändert und noch nicht ganz gelesen: Die gezeigten Titel stehen bei Spotify vielleicht anders)
-            Some(p) if p.eigen && self.titel.unklar => Some(LAEDT),
+            Some(p) if p.eigen && self.titel.unklar => Some(UNFERTIG),
             Some(p) if p.eigen => {
                 if self.shuffle {
                     Some(GEMISCHT)
@@ -270,6 +271,8 @@ impl App {
         if let Some(p) = &alt {
             self.titel.alle = p.namen();
             self.titel.playlist = alt.clone();
+            // (geändert und noch nicht ganz gelesen: Die alte Zahl stimmt nicht mehr)
+            self.titel.unklar = self.suche.playlist_unfertig(id);
             if p.frisch(crate::state::now_secs()) {
                 return;
             }

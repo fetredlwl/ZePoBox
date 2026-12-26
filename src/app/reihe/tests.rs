@@ -91,9 +91,14 @@ async fn lange_playlist_zeigt_keine_falsche_gesamtzahl() {
     (p.app.titel.alle, p.app.titel.playlist) = (alt.namen(), Some(alt));
     assert_ne!(p.app.sortieren_verboten(), Some(LAEDT));
     p.app.playlist_geladen(&uri, None);
-    assert_eq!(p.app.sortieren_verboten(), Some(LAEDT), "erst sortieren, wenn die Liste stimmt");
+    assert_eq!(p.app.sortieren_verboten(), Some(UNFERTIG), "erst sortieren, wenn die Liste stimmt");
     assert!(p.app.titel.unklar && p.app.current.is_some());
     assert!(!anzeige(&mut p.app).1, "keine Gesamtzahl");
+    // noch einmal angetippt: schon vor der Antwort nicht die alte Zahl
+    crate::titel::playlist_merken(&p.app.config.cache_dir, "EigeneLang2", p.app.titel.playlist.as_ref().unwrap());
+    p.app.titel = crate::titel::Titel { uri: uri.clone(), ..Default::default() };
+    p.app.playlist_holen(&uri, "EigeneLang2");
+    assert!(p.app.titel.unklar && p.app.titel.alle.len() == 2);
 }
 
 /// Was am Display steht: „3 / 24“ oder nur „3“, und ob die Titelliste „von 24“ zeigt

@@ -207,6 +207,15 @@ async fn whole_artist_from_the_pool() {
     p.write("ERF").await;
     p.tap("Erfundene Bande").await;
     assert_eq!(p.names().len(), 10, "die Box kannte noch keine Alben: Beim Öffnen holt sie die ersten");
+    // schon zu viel geblättert: still, und später geht es weiter
+    crate::spotify_anfragen::geblaettert_bis(true);
+    p.app.search_near_end(9);
+    p.app.load_albums(true);
+    p.cmd(Command::Wake).await;
+    let Some((Page::Artist(seite), _)) = p.app.search.pages.last() else { panic!("Künstler offen") };
+    assert!(seite.more && !seite.loading && seite.failed.is_none());
+    assert_eq!(p.names().len(), 10);
+    crate::spotify_anfragen::geblaettert_bis(false);
     p.app.search_near_end(9);
     p.cmd(Command::Wake).await;
     assert_eq!(p.names().len(), 14, "am Ende der Reihe die nächsten");

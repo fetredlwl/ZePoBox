@@ -51,8 +51,13 @@ const UHR_AB: u64 = 1_790_208_000;
 /// So viele Anfragen darf ein Abgleich, auf den ein Mensch wartet, sofort stellen; der Rest geht vom Budget ab
 pub const GLEICH: u32 = 5;
 
+/// So viele Seiten holt die Box in 60 Minuten, weil ein Kind weiterblättert. Wischt es bei 400 Alben bis ans Ende, wären
+/// es sonst 39 kurz hintereinander; den Rest liest der Hintergrund
+pub const BLAETTERN: usize = 20;
+
 tokio::task_local! {
     static VON: SpotifyVon;
+    static BLAETTERT: ();
     static NOCH: std::cell::Cell<u32>;
 }
 
@@ -64,9 +69,23 @@ pub fn von() -> SpotifyVon {
     }
 }
 
-/// Gilt ein Budget: der Hintergrund, oder ein verlangter Abgleich mit seinen ersten Anfragen
+/// Gilt eine Grenze: der Hintergrund, ein verlangter Abgleich mit seinen ersten Anfragen oder Weiterblättern
 pub fn mit_budget() -> bool {
-    von() != SpotifyVon::Wunsch || NOCH.try_with(|_| ()).is_ok()
+    von() != SpotifyVon::Wunsch || NOCH.try_with(|_| ()).is_ok() || blaettert()
+}
+
+fn blaettert() -> bool {
+    BLAETTERT.try_with(|_| ()).is_ok()
+}
+
+/// Das Kind ist am Ende einer Reihe: Die Anfragen in `arbeit` gehen nur hinaus, solange [`BLAETTERN`] reicht
+pub async fn blaettern<T>(arbeit: impl Future<Output = T>) -> T {
+    BLAETTERT.scope((), arbeit).await
+}
+
+/// Darf ein Kind noch weiterblättern?
+pub fn blaettern_frei() -> bool {
+    mit(|s| s.buch.blaettern_frei(now_secs()))
 }
 
 /// Jemand hat den Abgleich verlangt: die ersten Anfragen sofort, was mehr ist, im Budget des Hintergrunds
@@ -175,6 +194,8 @@ struct Buch {
     starts: Vec<Start>,
     /// Bis dahin gilt das halbe Budget
     halb_bis: u64,
+    /// Wann ein Kind weitergeblättert hat
+    geblaettert: Vec<u64>,
 }
 
 fn dazu(liste: &mut Vec<SpotifyAnfragen>, was: SpotifyWas, von: SpotifyVon, n: u32) {
@@ -185,6 +206,16 @@ fn dazu(liste: &mut Vec<SpotifyAnfragen>, was: SpotifyWas, von: SpotifyVon, n: u
 }
 
 impl Buch {
+    /// (nach beiden Seiten: Die Uhr geht nach dem Einschalten manchmal nach, oder sie ging vor)
+    fn blaettern_frei(&self, jetzt: u64) -> bool {
+        self.geblaettert.iter().filter(|t| t.abs_diff(jetzt) < STUNDE).count() < BLAETTERN
+    }
+
+    fn geblaettert(&mut self, jetzt: u64) {
+        self.geblaettert.retain(|t| t.abs_diff(jetzt) < STUNDE);
+        self.geblaettert.push(jetzt);
+    }
+
     fn zaehlen(&mut self, jetzt: u64, was: SpotifyWas, von: SpotifyVon) {
         let ab = jetzt - jetzt % STUNDE;
         // (Stunden „in der Zukunft“ bleiben: Direkt nach dem Einschalten geht die Uhr manchmal noch nach)
@@ -461,13 +492,16 @@ pub fn frei_in(von: SpotifyVon) -> u64 {
 }
 
 /// Eine Anfrage geht los. Ergebnis: ihre laufende Nummer, für [`antwort`] und [`gebremst`]. None: Das Budget des
-/// Hintergrunds ist aufgebraucht, sie darf nicht hinaus
+/// Hintergrunds oder das Weiterblättern ist aufgebraucht, sie darf nicht hinaus
 pub fn nehmen(was: SpotifyWas, url: &str) -> Option<u64> {
     let von = von();
     let jetzt = now_secs();
     let (nr, ende, faellig) = mit(|s| {
-        if !s.frei(jetzt, von, 0) {
+        if !s.frei(jetzt, von, 0) || blaettert() && !s.buch.blaettern_frei(jetzt) {
             return None;
+        }
+        if blaettert() {
+            s.buch.geblaettert(jetzt);
         }
         let ende = s.buch.zu_ende(jetzt);
         let nr = s.anfrage(jetzt, was, von, url);
@@ -539,6 +573,17 @@ pub fn gebremst(nr: u64, sekunden: u64, laut: Option<u64>, grund: SpotifyGrund, 
     }
 }
 
+/// Weiterblättern aufgebraucht oder wieder frei
+#[cfg(test)]
+pub fn geblaettert_bis(voll: bool) {
+    mit(|s| s.buch.geblaettert = if voll { vec![now_secs(); BLAETTERN] } else { Vec::new() });
+}
+
+#[cfg(test)]
+pub fn zuletzt_abgewiesen() -> u32 {
+    mit(|s| s.buch.pausen.last().map_or(0, |p| p.abgewiesen))
+}
+
 /// Am Display hieß es: „Spotify macht gerade Pause“
 pub fn abgewiesen() {
     let planen = mit(|s| s.buch.abgewiesen(now_secs()) && !std::mem::replace(&mut s.geplant, true));
@@ -581,6 +626,19 @@ mod tests {
     use super::*;
     use SpotifyVon::{Abgleich, Vorrat, Wunsch};
     use SpotifyWas::{KuenstlerAlben, Suche};
+
+    /// Weiterblättern: 20 Seiten in 60 Minuten, auch über das Ausschalten hinaus; eine falsche Uhr sperrt nicht ewig
+    #[test]
+    fn weiterblaettern_je_stunde() {
+        let mut b = Buch::default();
+        for n in 0..BLAETTERN as u64 {
+            assert!(b.blaettern_frei(UHR_AB + n));
+            b.geblaettert(UHR_AB + n);
+        }
+        let b: Buch = serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
+        assert!(!b.blaettern_frei(UHR_AB + STUNDE - 1) && b.blaettern_frei(UHR_AB + STUNDE));
+        assert!(b.blaettern_frei(UHR_AB - TAG));
+    }
 
     #[test]
     fn pause_merkt_sich_was_vorausging() {

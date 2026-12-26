@@ -981,7 +981,6 @@ mod tests {
         assert_eq!(Abo { kid: Some(Kid { at: 1, pool: String::new(), own: false }), ..eltern }.gruppen(), ALLES);
     }
 
-    /// Der Abgleich läuft alle paar Minuten: Ohne Änderung darf er Spotify fast nichts fragen
     /// Budget aufgebraucht: Der Abgleich wartet still. Tippt jemand auf „Jetzt abgleichen“, geht es sofort und ohne Budget
     #[tokio::test]
     async fn abgleich_wartet_auf_sein_budget() {
@@ -1097,6 +1096,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&files.cache);
     }
 
+    /// Der Abgleich läuft alle paar Minuten: Ohne Änderung darf er Spotify fast nichts fragen
     #[tokio::test]
     async fn zweiter_abgleich_fragt_fast_nichts() {
         let dir = std::env::temp_dir().join(format!("zepobox-sync-sparsam-{}", std::process::id()));

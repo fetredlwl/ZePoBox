@@ -139,6 +139,11 @@ pub async fn load_ard(client: &reqwest::Client, show_id: &str, cache_dir: &Path)
 /// So lange gilt die gemerkte Folgenliste eines Spotify-Podcasts, ohne nachzufragen
 const SPOTIFY_FRISCH: Duration = Duration::from_secs(1800);
 
+/// Hat die Box die Folgen dieses Spotify-Podcasts schon einmal geholt?
+pub fn spotify_bekannt(show_id: &str, cache_dir: &Path) -> bool {
+    cache_file(cache_dir, "spotify", show_id).exists()
+}
+
 /// Folgen eines Spotify-Podcasts (braucht die Zugangsdaten der Spotify-Suche). Kennt die Box die Sendung schon, holt
 /// sie nur so viele Seiten, bis eine bekannte Folge kommt.
 pub async fn load_spotify(client: &reqwest::Client, keys: &crate::spotify_search::Keys, show_id: &str, cache_dir: &Path) -> anyhow::Result<Show> {

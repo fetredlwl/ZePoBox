@@ -629,7 +629,9 @@ impl Suche {
         };
         data.pages.retain(|_, p| p.at + WOCHE > now_secs());
         let offline = crate::offline::Offline::new(&config, http.clone());
-        Suche { offline, config, http, remote, media_lock, data: Mutex::new(data), nicht_geschrieben: Default::default(), work: tokio::sync::Mutex::new(()), wake: tokio::sync::Notify::new() }
+        let s = Suche { offline, config, http, remote, media_lock, data: Mutex::new(data), nicht_geschrieben: Default::default(), work: tokio::sync::Mutex::new(()), wake: tokio::sync::Notify::new() };
+        s.playlists_vormerken();
+        s
     }
 
     fn data(&self) -> MutexGuard<'_, Data> {
@@ -1409,7 +1411,6 @@ impl Suche {
 
     // ---------- Playlists ----------
 
-    /// Playlists des Kontos (höchstens alle zehn Minuten neu)
     /// Nummern der Playlists auf der Box und im Vorrat
     fn playlists_der_box(&self) -> HashSet<String> {
         let media = self.library().0;
@@ -1417,6 +1418,7 @@ impl Suche {
         box_.chain(self.data().pool.iter().filter(|p| p.ding.art == Art::Playlist).map(|p| p.ding.key.clone())).collect()
     }
 
+    /// Playlists des Kontos (höchstens alle zehn Minuten neu)
     async fn refresh_mine(&self, gilt: Duration) -> R<()> {
         let konto = crate::spotify_konto::load(&self.config.spotify.konto_file).map_or(0, |k| k.verbunden);
         let kannte = self.playlists_der_box();
@@ -1638,6 +1640,10 @@ impl Suche {
         let Some(mut teil) = crate::titel::teil_gemerkt(cache, id) else { return Ok(None) };
         let fields = spotify_api::query(&[("fields", "items(is_local,item(name,is_playable)),next")]);
         let da = teil.eintraege.len();
+        if da >= 2000 {
+            self.data().playlists_offen.retain(|i| i != id);
+            return err("Die Playlist ist zu lang.");
+        }
         let v = self.account(reqwest::Method::GET, &format!("/playlists/{id}/items?{fields}&market=DE&limit=50&offset={da}"), None).await?;
         // (Kind und Hintergrund lesen dieselbe: Der andere war schneller)
         if crate::titel::teil_gemerkt(cache, id).is_none_or(|t| t.stand != teil.stand || t.eintraege.len() != da) {
@@ -1651,12 +1657,14 @@ impl Suche {
             // (`geprueft` 0: Beim nächsten Antippen sieht die Box nach, ob sie sich inzwischen geändert hat)
             return Ok(Some(crate::titel::Playlist { lieder: crate::titel::lieder(&teil.eintraege), eigen: true, stand: teil.stand, geprueft: 0 }));
         }
-        if teil.eintraege.len() >= 2000 {
-            self.data().playlists_offen.retain(|i| i != id);
-            return err("Die Playlist ist zu lang.");
-        }
         crate::titel::teil_merken(cache, id, Some(&teil));
         Ok(None)
+    }
+
+    /// Nach dem Einschalten: angefangene Playlists, die es auf der Box noch gibt, weiterlesen
+    fn playlists_vormerken(&self) {
+        let offen: Vec<String> = self.playlists_der_box().into_iter().filter(|id| crate::titel::teil_gemerkt(&self.config.cache_dir, id).is_some()).collect();
+        self.data().playlists_offen = offen;
     }
 
     /// Fehlen von dieser Playlist noch Titel?
@@ -1856,7 +1864,6 @@ impl Suche {
 
     // ---------- Im Hintergrund ----------
 
-    /// Der nächste Künstler im Vorrat, dessen Alben fehlen oder älter als ein Tag sind
     /// Wessen Alben als Nächstes dran sind: erst neue Künstler, dann der, bei dem es am längsten her ist
     fn next_artist(&self) -> Option<String> {
         let now = now_secs();

@@ -29,6 +29,7 @@ use crate::bt::Bt;
 use crate::config::{Config, PowerKind};
 use crate::net::Net;
 use crate::ha::Ha;
+use crate::diagnose::ereignis::SpotifyWas;
 use crate::playtime::{self, Playtime};
 use crate::remote::{Control, PlaytimeCmd, Remote, Shared, Snapshot};
 use settings::{SettingsMsg, SettingsState};
@@ -2104,10 +2105,21 @@ impl App {
             let what = if self.media.item(item).is_some_and(|i| crate::kuenstler::Woher::von(&i.source).is_some()) { "Alben" } else { "Folgen" };
             // geladen, aber leer (keine Folgen oder alle ausgeblendet) ist kein WLAN-Problem
             let geladen = artist.items.iter().any(|id| matches!(self.shows.get(id), Some(Some(_))));
+            let spotify = self.media.item(item).is_some_and(|i| matches!(i.source, Source::Spotify { .. }));
+            let was = if self.media.item(item).is_some_and(|i| i.source.search_term().is_some()) {
+                SpotifyWas::Suche
+            } else if what == "Alben" {
+                SpotifyWas::KuenstlerAlben
+            } else {
+                SpotifyWas::Sonstiges
+            };
             if self.alben_unfertig.contains(item) {
                 self.popup("Die Box holt die Alben noch.\nDas dauert ein bisschen.");
             } else if geladen && what == "Folgen" {
                 self.popup("Hier gibt es gerade keine Folgen.");
+            } else if spotify && crate::spotify_api::gesperrt(crate::spotify_api::bereich(was)).is_some() {
+                crate::spotify_anfragen::abgewiesen();
+                self.popup("Spotify macht gerade Pause.\nVersuch es später noch einmal.");
             } else {
                 self.popup(&format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"));
             }
@@ -2166,10 +2178,15 @@ impl App {
         let keys = crate::spotify_search::load(&self.config.spotify.search_file);
         tokio::spawn(async move {
             for item in todo {
-                if let (Some(id), Some(keys)) = (item.source.show_id(), &keys) {
-                    let result = episodes::load_spotify(&http, keys, id, &cache).await;
-                    let _ = tx.send(Internal::ShowLoaded { item: item.id.clone(), result: result.map_err(|e| format!("{e:#}")) });
-                    continue;
+                // Podcast bei Spotify: Das Bild kommt wie bei Alben ohne die Schnittstelle. Nach neuen Folgen (Punkt an der
+                // Kachel) sieht die Box nur im Budget nach, und nur, wenn sie die Sendung kennt: Das ist meist eine Anfrage
+                if let (Some(id), Some(keys)) = (item.source.show_id(), &keys)
+                    && episodes::spotify_bekannt(id, &cache)
+                {
+                    let holen = async { if crate::spotify_anfragen::frei() { Some(episodes::load_spotify(&http, keys, id, &cache).await) } else { None } };
+                    if let Some(result) = crate::spotify_anfragen::fuer(crate::diagnose::ereignis::SpotifyVon::Vorrat, holen).await {
+                        let _ = tx.send(Internal::ShowLoaded { item: item.id.clone(), result: result.map_err(|e| format!("{e:#}")) });
+                    }
                 }
                 match &item.source {
                     _ if item.source.search_term().is_some() => {}

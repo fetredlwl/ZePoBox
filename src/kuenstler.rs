@@ -152,8 +152,10 @@ pub fn bekannt(cache_dir: &Path, woher: &Woher) -> Option<Liste> {
     if let Some(g) = lesen(&datei) {
         return Some(g.into());
     }
-    let t = teil_lesen(&datei, 0)?;
-    Some(Liste { gesamt: t.gesamt.unwrap_or(t.alben.len()), alben: t.alben, alle: false, arten: true, name: t.name })
+    // (auch ein Rest, der zum Weiterlesen zu alt ist)
+    let t = teil_gemerkt(&datei)?;
+    let alben = t.zeigen();
+    Some(Liste { gesamt: t.gesamt.unwrap_or(0).max(alben.len()), alben, alle: false, arten: true, name: t.name })
 }
 
 /// Die gemerkten Alben, ohne Spotify zu fragen
@@ -228,6 +230,9 @@ pub fn kennt(cache_dir: &Path, id: &str) -> bool {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Teil {
     alben: Vec<Album>,
+    /// Aus dem vorigen Anlauf, hier noch nicht wieder gelesen: Was die Kachel schon zeigte, verschwindet nicht
+    #[serde(default)]
+    vorher: Vec<Album>,
     /// So viele Einträge hat Spotify schon geliefert: Hier geht es weiter
     offset: usize,
     /// Gesamtzahl der ersten Seite. Kommt währenddessen ein Album dazu, fällt es beim nächsten Nachsehen auf.
@@ -238,9 +243,17 @@ struct Teil {
     geschrieben: Option<Instant>,
 }
 
+impl Teil {
+    /// Alles, was die Box zeigen kann
+    fn zeigen(&self) -> Vec<Album> {
+        let da: HashSet<&str> = self.alben.iter().map(|a| a.id.as_str()).collect();
+        self.alben.iter().chain(self.vorher.iter().filter(|a| !da.contains(a.id.as_str()))).cloned().collect()
+    }
+}
+
 static TEILE: Mutex<Option<HashMap<PathBuf, Teil>>> = Mutex::new(None);
 /// Danach lieber von vorn: Bei Spotify hat sich zu viel verschoben
-const TEIL_GILT: u64 = 7 * TAG;
+const TEIL_GILT: u64 = 28 * TAG;
 /// Öfter schreibt die Box beim schnellen Lesen nicht auf die Karte
 const TEIL_SCHREIBEN: Duration = Duration::from_secs(30);
 /// Eine Seite derselben Liste holt immer nur einer (Display, Eltern-App und Hintergrund lesen sonst zugleich)
@@ -301,7 +314,7 @@ async fn weiterlesen(http: &reqwest::Client, keys: &Keys, datei: &Path, woher: &
     let weiter = teil_lesen(datei, seit);
     // (… oder ist schon weiter: Die erste Seite zählte sonst doppelt, und eine andere fehlte)
     let erste = erste.filter(|_| weiter.is_none());
-    let mut t = weiter.unwrap_or_else(|| Teil { begonnen: now_secs(), ..Teil::default() });
+    let mut t = weiter.unwrap_or_else(|| Teil { begonnen: now_secs(), vorher: teil_gemerkt(datei).map(|t| t.zeigen()).unwrap_or_default(), ..Teil::default() });
     let s = match erste {
         Some(s) => s,
         None => seite(http, keys, woher, t.offset).await?,
@@ -321,7 +334,9 @@ async fn weiterlesen(http: &reqwest::Client, keys: &Keys, datei: &Path, woher: &
         teil_merken(datei, t.clone());
         return Ok((t.alben, None));
     }
-    let g = Gemerkt { gesamt: t.gesamt.unwrap_or(t.alben.len()), alben: t.alben, alles: t.begonnen, name: t.name, arten: true, gesehen: now_secs() };
+    // (`alles`: das Ende, nicht der Anfang. Nach drei Wochen Lesen wäre die Liste sonst gleich wieder fällig; was sich
+    // währenddessen geändert hat, zeigt die Gesamtzahl der ersten Seite beim nächsten Nachsehen)
+    let g = Gemerkt { gesamt: t.gesamt.unwrap_or(t.alben.len()), alben: t.alben, alles: now_secs(), name: t.name, arten: true, gesehen: now_secs() };
     merken(datei, g.clone(), true);
     teil_vergessen(datei);
     Ok((g.alben.clone(), Some(g)))
@@ -368,7 +383,8 @@ pub async fn fuer_den_vorrat(http: &reqwest::Client, keys: &Keys, cache_dir: &Pa
                 teil_merken(&datei, t.clone());
                 return Ok((t.alben, false));
             }
-            teil_vergessen(&datei);
+            // (von vorn, siehe `weiterlesen`)
+            teil_merken(&datei, Teil { offset: 0, geschrieben: None, ..t });
         }
     }
     let (alben, fertig) = weiterlesen(http, keys, &datei, &woher, 0, Some(erste)).await?;
@@ -471,14 +487,17 @@ pub async fn oeffnen(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, wohe
     }
 }
 
-/// Am Ende der Reihe: die nächste Seite, eine Anfrage
+/// Am Ende der Reihe: die nächste Seite, eine Anfrage. Hat das Kind schon viel geblättert, nur was die Box kennt
 pub async fn weiter(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, woher: &Woher) -> Result<Liste, ApiError> {
     if !woher.gueltig() {
         return Err(ApiError::NotFound);
     }
     let datei = datei(cache_dir, woher);
     if lesen(&datei).is_none() {
-        weiterlesen(http, keys, &datei, woher, 0, None).await?;
+        match crate::spotify_anfragen::blaettern(weiterlesen(http, keys, &datei, woher, 0, None)).await {
+            Ok(_) | Err(ApiError::Spaeter) => {}
+            Err(e) => return Err(e),
+        }
     }
     Ok(bekannt(cache_dir, woher).unwrap_or_default())
 }
@@ -577,7 +596,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Eltern-App und Hintergrund lesen denselben Künstler zugleich: Keine Seite fehlt, keine zählt doppelt
     /// 400 Alben: Antippen kostet eine Anfrage, Weiterblättern je eine, und eine fällige Auffrischung auch nur eine
     #[tokio::test]
     async fn antippen_kostet_hoechstens_eine_anfrage() {
@@ -612,6 +630,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Eltern-App und Hintergrund lesen denselben Künstler zugleich: Keine Seite fehlt, keine zählt doppelt
     #[tokio::test]
     async fn zwei_leser_verlieren_kein_album() {
         let dir = std::env::temp_dir().join(format!("zepobox-kuenstler-zwei-{}", std::process::id()));
@@ -635,6 +654,55 @@ mod tests {
         let zwei = Woher::Kuenstler("ZweiAuf1mal".into());
         let (a, b) = tokio::join!(oeffnen(&http, &keys, &dir, &zwei), oeffnen(&http, &keys, &dir, &zwei));
         assert_eq!((a.unwrap().alben.len(), b.unwrap().alben.len(), crate::spotify_api::gefragt("/artists/ZweiAuf1mal/")), (10, 10, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Der Hintergrund braucht Wochen, oder Spotify hat ein Album weggenommen: Beides beginnt von vorn, und die Kachel
+    /// zeigt trotzdem weiter, was schon da war
+    #[tokio::test]
+    async fn gezeigte_alben_verschwinden_nicht() {
+        let dir = std::env::temp_dir().join(format!("zepobox-kuenstler-bleibt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::spotify_api::init(dir.join("sperre.json"), true);
+        let keys = Keys { client_id: "0".repeat(32), client_secret: "0".repeat(32), ..Keys::default() };
+        let http = reqwest::Client::new();
+        for (id, alt) in [("RieseBleibt1", true), ("RieseBleibt2", false)] {
+            let woher = Woher::Kuenstler(id.into());
+            let d = datei(&dir, &woher);
+            for _ in 0..5 {
+                naechste_seite(&http, &keys, &dir, id).await.unwrap();
+            }
+            let da = bekannt(&dir, &woher).unwrap();
+            assert_eq!((da.alben.len(), da.gesamt, da.alle), (50, 400, false));
+            let mut t = teil_gemerkt(&d).unwrap();
+            t.geschrieben = None;
+            if alt {
+                t.begonnen = now_secs() - TEIL_GILT + 60;
+                teil_merken(&d, t.clone());
+                assert_eq!(teil_lesen(&d, 0).unwrap().offset, 50, "so lange geht es dort weiter");
+                (t.begonnen, t.geschrieben) = (now_secs() - TEIL_GILT, None);
+            } else {
+                t.gesamt = Some(401);
+            }
+            teil_merken(&d, t);
+            // (aus und wieder an)
+            TEILE.lock().unwrap().get_or_insert_default().remove(&d);
+            assert_eq!(bekannt(&dir, &woher).unwrap().alben.len(), 50);
+            if alt { oeffnen(&http, &keys, &dir, &woher).await.unwrap(); } else { fuer_den_vorrat(&http, &keys, &dir, id).await.unwrap(); }
+            assert_eq!(teil_gemerkt(&d).unwrap().offset, 10, "von vorn");
+            assert_eq!(bekannt(&dir, &woher).unwrap(), da);
+            naechste_seite(&http, &keys, &dir, id).await.unwrap();
+            assert_eq!(bekannt(&dir, &woher).unwrap(), da, "keins doppelt");
+            // … und am Ende steht nur da, was Spotify jetzt nennt
+            let mut t = teil_gemerkt(&d).unwrap();
+            t.vorher.push(Album { id: "Weg".into(), ..da.alben[0].clone() });
+            t.begonnen = now_secs() - TEIL_GILT + 3600;
+            teil_merken(&d, t);
+            let alle = ganz(&http, &keys, &dir, &woher).await.unwrap();
+            assert!(alle.len() == 400 && alle.iter().all(|a| a.id != "Weg"));
+            let g = lesen(&d).unwrap();
+            assert!(now_secs() - g.alles < 600, "nicht gleich wieder fällig");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

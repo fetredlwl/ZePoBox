@@ -4,6 +4,7 @@
 //! Reihe Cover; `Tap` sagt, was ein Tipp darauf tut. Alles, was das Netz braucht, läuft nebenher und meldet sich mit
 //! `SearchMsg` zurück.
 
+use crate::spotify_anfragen::blaettern;
 use std::collections::HashSet;
 use std::future::Future;
 
@@ -501,6 +502,7 @@ impl App {
         let (suche, send) = (self.suche.clone(), self.search_msg());
         tokio::spawn(async move {
             let result = match mode {
+                Mode::Spotify if offset > 0 => blaettern(suche.search(&q, offset)).await,
                 Mode::Spotify => suche.search(&q, offset).await,
                 m => suche.kids(m == Mode::Radio, &q).await.map(|h| (h, false)),
             };
@@ -511,7 +513,8 @@ impl App {
 
     /// Das Ende der Reihe ist nah: die nächste Seite holen
     pub(super) fn search_near_end(&mut self, index: usize) {
-        if index + 6 < self.search.taps.len() {
+        // (schon viel geblättert: still, bis wieder etwas geht)
+        if index + 6 < self.search.taps.len() || !crate::spotify_anfragen::blaettern_frei() {
             return;
         }
         if let Some((page, _)) = self.search.pages.last() {
@@ -520,7 +523,7 @@ impl App {
                 && !p.loading
                 && !p.choosing
             {
-                self.load_albums();
+                self.load_albums(true);
             }
             return;
         }
@@ -536,20 +539,21 @@ impl App {
         }
     }
 
-    fn load_albums(&mut self) {
+    /// `blaettert`: Das Kind ist am Ende der Reihe (sonst hat es den Künstler gerade geöffnet)
+    fn load_albums(&mut self, blaettert: bool) {
         let Some((Page::Artist(p), _)) = self.search.pages.last_mut() else { return };
         p.loading = true;
         let (id, offset, freigegeben) = (p.ding.key.clone(), p.next, p.pool.is_some());
         let (suche, send) = (self.suche.clone(), self.search_msg());
         if freigegeben {
             tokio::spawn(async move {
-                let result = Box::new(suche.mehr_alben(&id).await);
+                let result = Box::new(if blaettert { blaettern(suche.mehr_alben(&id)).await } else { suche.mehr_alben(&id).await });
                 send(SearchMsg::MehrAlben { artist: id, result });
             });
             return;
         }
         tokio::spawn(async move {
-            let result = suche.artist(&id, offset).await;
+            let result = if blaettert { blaettern(suche.artist(&id, offset)).await } else { suche.artist(&id, offset).await };
             send(SearchMsg::Albums { artist: id, offset, result });
         });
     }
@@ -590,6 +594,8 @@ impl App {
                         f.hits.extend(hits.into_iter().filter(|h| !known.contains(&h.ding.ident())));
                         (f.more, f.next) = (more, offset + crate::spotify_api::PAGE);
                     }
+                    // (genug geblättert: was da ist, bleibt stehen, später geht es weiter)
+                    Err(Fehler::Spaeter) if offset > 0 => {}
                     Err(e) => {
                         (f.more, f.failed) = (false, true);
                         // (von selbst nachgeladen hat das Kind nichts)
@@ -614,6 +620,7 @@ impl App {
                         p.hits.extend(hits);
                         (p.more, p.next) = (more, offset + crate::spotify_api::PAGE);
                     }
+                    Err(Fehler::Spaeter) if offset > 0 => {}
                     Err(e) => (p.more, p.failed) = (false, Some(if offset == 0 { Self::absage(&e) } else { Self::error_text(&e) }.into())),
                 }
             }
@@ -632,6 +639,7 @@ impl App {
                         }
                         p.pool = Some(e);
                     }
+                    Err(Fehler::Spaeter) => {}
                     // (was da ist, bleibt stehen)
                     Err(e) => (p.more, p.failed) = (false, Some(Self::error_text(&e).into())),
                 }
@@ -1154,7 +1162,7 @@ impl App {
         self.search.next_page_nr += 1;
         self.search.page_nrs.push(self.search.next_page_nr);
         if load {
-            self.load_albums();
+            self.load_albums(false);
         }
         self.push_search(Some(0));
     }

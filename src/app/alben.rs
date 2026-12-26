@@ -357,6 +357,93 @@ mod tests {
         assert_eq!(titles(&p)[0], "Folge 1: Der Test");
     }
 
+    /// Ein Kind wischt bei 400 Alben bis ans Ende: höchstens 20 Seiten in einer Stunde, für Kacheln und Suche zusammen.
+    /// Danach passiert still nichts, der Hintergrund liest weiter, und Suchen und Öffnen gehen immer
+    #[tokio::test]
+    async fn weiterblaettern_hat_eine_grenze() {
+        let mut p = play("kuenstler-wischt", SearchConfig { display: true, pool: true, wishes: true, ..Default::default() });
+        std::fs::write(p.app.config.media_file(), format!(r#"{{"items":[{}]}}"#, TILE.replace("Artist1", "RieseWischt"))).unwrap();
+        p.app.reload().await;
+        p.app.on_command(Command::OpenHome(0)).await;
+        settle(&mut p).await;
+        let gefragt = |wer: &str| crate::spotify_api::gefragt(&format!("/artists/{wer}/albums"));
+        assert_eq!(gefragt("RieseWischt"), 1);
+        for _ in 0..45 {
+            let ende = p.app.list.as_ref().unwrap().entries.len() - 1;
+            p.app.on_command(Command::ListNearEnd(ende)).await;
+            if let Ok(Some(m)) = tokio::time::timeout(Duration::from_secs(2), p.inbox.internal.recv()).await {
+                p.app.on_internal(m);
+            }
+        }
+        println!("ZAEHLUNG wischen {}", gefragt("RieseWischt") - 1);
+        assert_eq!((gefragt("RieseWischt"), titles(&p).len()), (1 + crate::spotify_anfragen::BLAETTERN, 210));
+        assert!(p.app.popups.lock().unwrap().is_empty() && p.app.screen == Screen::List, "still");
+        assert!(!crate::spotify_anfragen::blaettern_frei());
+        // ein freigegebener Künstler: öffnen geht, weiterblättern nicht
+        p.app.suche.pool_add(crate::suche::Ding::new(crate::suche::Art::Artist, "RieseSuche", "Andere Bande", "", "")).unwrap();
+        assert_eq!(p.app.suche.mehr_alben("RieseSuche").await.unwrap().albums.unwrap().len(), 10);
+        assert!(matches!(crate::spotify_anfragen::blaettern(p.app.suche.mehr_alben("RieseSuche")).await, Err(crate::suche::Fehler::Spaeter)));
+        assert!(!p.app.suche.search("bande", 0).await.unwrap().0.is_empty());
+        assert!(crate::spotify_anfragen::blaettern(p.app.suche.search("bande", 10)).await.is_err());
+        // der Hintergrund liest weiter, und das Kind sieht beim Blättern, was er schon hat
+        let keys = crate::spotify_search::load(&p.app.config.spotify.search_file).unwrap();
+        crate::kuenstler::nachlesen(&p.app.http, &keys, &p.app.config.cache_dir, |_| true).await.unwrap().unwrap();
+        p.app.on_command(Command::ListNearEnd(209)).await;
+        settle(&mut p).await;
+        assert_eq!(titles(&p).len(), 220);
+    }
+
+    /// Spotify macht Pause, und von dem Künstler ist noch nichts da: Das liegt nicht am WLAN
+    #[tokio::test]
+    async fn pause_ist_kein_wlan_problem() {
+        for (uri, was) in [("artist:Artist1", SpotifyWas::KuenstlerAlben), ("show:Show1", SpotifyWas::Sonstiges), ("search:Bande", SpotifyWas::Suche)] {
+            let mut p = play("pause-kachel", SearchConfig::default());
+            std::fs::write(p.app.config.media_file(), format!(r#"{{"items":[{}]}}"#, TILE.replace("artist:Artist1", uri))).unwrap();
+            p.app.reload().await;
+            crate::spotify_api::ablehnen(600, true, was);
+            p.app.on_command(Command::OpenHome(0)).await;
+            settle(&mut p).await;
+            let popup = p.app.popups.lock().unwrap().last().cloned().unwrap_or_default();
+            assert!(popup.starts_with("Spotify macht gerade Pause."), "{uri}: {popup}");
+            assert_eq!(crate::spotify_anfragen::zuletzt_abgewiesen(), 1, "{uri}");
+        }
+    }
+
+    /// Podcast bei Spotify ohne eigenes Bild: Einschalten fragt nichts, solange die Box ihn nicht kennt, und danach nur im
+    /// Budget
+    #[tokio::test]
+    async fn podcast_ohne_bild_bleibt_im_budget() {
+        use crate::diagnose::ereignis::SpotifyVon::Vorrat;
+        let mut p = play("podcast-budget", SearchConfig::default());
+        std::fs::write(p.app.config.media_file(), format!(r#"{{"items":[{}]}}"#, TILE.replace("artist:Artist1", "show:ShowBudget"))).unwrap();
+        let gefragt = || crate::spotify_api::gefragt("/shows/ShowBudget");
+        p.app.reload().await;
+        settle(&mut p).await;
+        assert_eq!(gefragt(), 0);
+        p.app.on_command(Command::OpenHome(0)).await;
+        settle(&mut p).await;
+        let offen = gefragt();
+        assert!(offen > 0);
+        // die gemerkte Liste ist älter als eine halbe Stunde
+        let alt = || {
+            for f in std::fs::read_dir(p.app.config.cache_dir.join("folgen")).unwrap() {
+                std::fs::File::options().write(true).open(f.unwrap().path()).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+            }
+        };
+        alt();
+        p.app.prefetch_covers();
+        settle(&mut p).await;
+        assert_eq!(gefragt() - offen, 1);
+        for f in std::fs::read_dir(p.app.config.cache_dir.join("folgen")).unwrap() {
+            std::fs::File::options().write(true).open(f.unwrap().path()).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        }
+        crate::spotify_anfragen::fuer(Vorrat, async { while crate::spotify_anfragen::nehmen(SpotifyWas::KuenstlerAlben, "").is_some() {} }).await;
+        p.app.prefetch_covers();
+        settle(&mut p).await;
+        assert_eq!(gefragt() - offen, 1, "das Budget ist aufgebraucht");
+        assert!(!p.app.shows["k1"].as_ref().unwrap().gemerkt, "gilt nicht als ohne Internet: Dann ständen nur die Folgen auf der Karte da");
+    }
+
     /// „Die drei ältesten“ kennt die Box erst, wenn alle Alben da sind: bis dahin sagt sie das, statt falsche zu zeigen
     #[tokio::test]
     async fn aelteste_erst_wenn_alle_da_sind() {
