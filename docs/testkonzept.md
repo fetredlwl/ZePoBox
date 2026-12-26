@@ -121,6 +121,8 @@ in `tests/testbox/version-der-boxen.txt` und wird nach jedem Update der Boxen na
   neue Version, und eine kaputte bliebe drauf.
 - **Zurück zur vorigen Version,** im Browser auf der Update-Seite angetippt: Alle Daten sind gleich, danach geht es wieder vor.
 - **Programme des Systems:** Ein Update lässt sie, wie sie sind, und gelingt ohne Paketquellen. Fehlt etwas Nötiges, bleibt die vorige.
+- **Rückkehr von einem kaputten Update** (`testbox.sh rueckkehr`): auch wenn systemd gerade neu startet oder das kaputte Programm
+  sich nicht beenden lässt, läuft die vorige Version, und die Diagnose meldet keinen Absturz, den es nicht gab
 - **Schutz der Kinder** nach Update, Rückkehr und Absturz: Lautstärke am Ausgang höchstens bis zur Grenze, Tageslimit und Ruhezeit
   lehnen das Radio ab.
 - **Absturz mitten im Spielen:** systemd startet neu, der alte Abspieler ist beendet, die Daten sind da.

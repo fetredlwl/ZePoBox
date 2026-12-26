@@ -66,6 +66,9 @@ jobs:
       - name: Absturz mitten im Spielen
         if: matrix.teil == 'kern'
         run: sudo bash tests/testbox/testbox.sh absturz
+      - name: Rückkehr von einem kaputten Update, während systemd neu startet
+        if: matrix.teil == 'kern'
+        run: sudo bash tests/testbox/testbox.sh rueckkehr packaging
       - name: Gegenprobe – ein kaputtes Paket fällt auf
         if: matrix.teil == 'kern'
         run: sudo bash tests/testbox/testbox.sh gegenprobe zepobox-aarch64.tar.gz

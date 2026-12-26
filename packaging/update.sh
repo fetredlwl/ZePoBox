@@ -175,6 +175,9 @@ aktualisieren() {
 
 # Das vorige Programm wieder einsetzen
 zurueck() {
+	# Erst anhalten: systemd startet die gescheiterte Version alle 3 Sekunden neu. Käme ein solcher Start zwischen Tausch und
+	# Neustart, liefe die vorige kurz an und stürbe, bevor sie ihr Ende vermerken kann. (Hängt es dabei, geht es trotzdem weiter)
+	timeout 20 systemctl stop zepobox.service || true
 	cp -p "${ZIEL}/zepobox.vorher" "${ZIEL}/zepobox.neu"
 	mv -f "${ZIEL}/zepobox.neu" "${ZIEL}/zepobox"
 	cp -p "${ZIEL}/VERSION.vorher" "${ZIEL}/VERSION"
