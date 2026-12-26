@@ -129,8 +129,7 @@ def spotify_da(version, ordner, suche, spotify):
         nur = [p.get("nur") for p in anfragen["pausen"]]
         voll, ohne = ["suche", None, "kuenstler_alben"], [None] * 3
         # (wieder: Dazwischen schrieb die alte Version die Datei, was sie nicht kennt, fehlt dann. Die Pausen selbst bleiben)
-        # (alt: ab dev-0.0.20 kennt auch die vorige Version Pausen je Bereich und nennt sie, dann muss alles da sein)
-        if nur not in {"neu": [voll], "alt": [ohne if pausen is None else voll], "wieder": [voll, ohne]}[version]:
+        if nur not in {"neu": [voll], "alt": [ohne], "wieder": [voll, ohne]}[version]:
             fehler.append(f"Pausen: {anfragen['pausen']}")
     if sum(a["n"] for a in anfragen["tag"]) != 40:
         fehler.append(f"Anfragen heute: {anfragen['tag']}")
