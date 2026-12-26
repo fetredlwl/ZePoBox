@@ -131,6 +131,9 @@ in `tests/testbox/version-der-boxen.txt` und wird nach jedem Update der Boxen na
 - **Eigene Diagnose der Box:** Sie muss die beiden Abstürze und das kaputte Update melden und darf sonst nichts Ernstes
   enthalten. Verschickt wird nichts. Steht der Kern oder die Oberfläche (hier mit unsichtbarem Fenster)
   oder ist die Lautstärke am Ausgang nicht zu lesen, ist sie rot. Einen Stillstand im Treiber des Displays kann sie nicht zeigen.
+- **Arbeitsspeicher** (`testbox.sh speicher`): Pss von ZePoBox und mpv in Ruhe und nach einem festen Ablauf, bisherige und neue
+  Version im selben Lauf, mit denselben Daten. Ab 5 MB mehr (vorläufig) eine Warnung, nie rot. Taugt nur zum Vergleichen: Spotify-Player,
+  Grafik am Display und das Betriebssystem der Box fehlen, die Bibliothek ist winzig.
 - **Gegenproben:** Ein kaputtes Paket und ein Dienst ohne `Restart=` müssen auffallen.
 
 Ungeprüft bleiben dort Soloist (kein Spotify-Schlüssel, auch nicht als Geheimnis), Display, WLAN und Bluetooth.

@@ -12,6 +12,7 @@
 #   sudo bash tests/testbox/testbox.sh absturz
 #   sudo bash tests/testbox/testbox.sh schutz PAKET.tar.gz       (Lautstärke-Grenze, Tageslimit, Ruhezeit)
 #   sudo bash tests/testbox/testbox.sh pakete PAKET.tar.gz       (ein Update erneuert keine Programme des Systems)
+#   sudo bash tests/testbox/testbox.sh speicher BISHER.tar.gz NEU.tar.gz NAME    (zuletzt; Vergleich, wird nie rot)
 #   sudo bash tests/testbox/testbox.sh gegenprobe PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh protokoll
 #
@@ -371,6 +372,60 @@ sperre_gilt() { # Ende wann
 angefangen() { sha256sum "${WURZEL}"/var/cache/zepobox/{titel/teil-*,kuenstler/*.teil}.json || { schlecht "Die angefangenen Listen fehlen" >&2; }; }
 merken() { rm -rf "${ARBEIT}/vorher" && cp -r "${WURZEL}/var/lib/zepobox" "${ARBEIT}/vorher"; }
 
+# Arbeitsspeicher: Pss in kB von Programm und Abspieler, „-“ ohne Abspieler
+pss() {
+	drin /bin/sh -c 'for n in zepobox mpv; do
+		summe=-
+		for p in $(pgrep -x "$n"); do
+			k=$(sed -n "s/^Pss: *\([0-9]*\) kB$/\1/p" "/proc/$p/smaps_rollup")
+			[ -n "$k" ] || exit 1
+			[ "$summe" != - ] || summe=0
+			summe=$((summe + k))
+		done
+		echo "$summe"
+	done'
+}
+# Eine Version messen: gleiche Daten, gleicher Ablauf, gleiche Pausen. Vier Zahlen: in Ruhe und nach dem Ablauf, je Programm und Abspieler
+speicher_von() { # Paket
+	drin systemctl stop zepobox.service
+	rm -rf "${WURZEL}/var/lib/zepobox" "${WURZEL}/var/cache/zepobox"
+	cp -a "${ARBEIT}/speicher/lib" "${WURZEL}/var/lib/zepobox"
+	cp -a "${ARBEIT}/speicher/cache" "${WURZEL}/var/cache/zepobox"
+	tar -xzOf "$1" ./zepobox > "${WURZEL}/opt/zepobox/zepobox.neu"
+	chmod 755 "${WURZEL}/opt/zepobox/zepobox.neu"
+	mv -f "${WURZEL}/opt/zepobox/zepobox.neu" "${WURZEL}/opt/zepobox/zepobox"
+	drin systemctl start zepobox.service
+	warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Die Eltern-App antwortet nicht"
+	# (45 s nach dem Start liest sie noch einmal nach)
+	sleep 60
+	pss
+	spielen
+	sleep 10
+	folge_spielen
+	sleep 10
+	hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
+	for s in / /api/media /api/suche /api/spotify; do hol -o /dev/null "${SEITE}${s}"; done
+	sleep 10
+	pss
+	[ "$(drin systemctl show -p NRestarts --value zepobox.service)" = 0 ] || schlecht "Der Dienst ist neu gestartet"
+}
+# Ab so viel mehr eine Warnung. Vorläufig: Wie stark die Werte von Lauf zu Lauf schwanken, zeigen erst ein paar Läufe
+SPEICHER_MEHR=5120
+speicher_tabelle() { # Name der bisherigen, acht Zahlen in kB: bisherige, neue
+	awk -v name="$1" -v grenze="${SPEICHER_MEHR}" -v zahlen="${*:2}" 'BEGIN {
+		if (split(zahlen, z, " ") != 8) exit 1
+		split("ZePoBox, in Ruhe|mpv, in Ruhe|ZePoBox, nach dem Ablauf|mpv, nach dem Ablauf", was, "|")
+		printf "MB (Pss) | %s | neu | Unterschied\n", name
+		for (i = 1; i <= 4; i++) {
+			a = z[i]; n = z[i + 4]
+			# (das Programm selbst läuft immer)
+			if (i % 2 && (a !~ /^[1-9]/ || n !~ /^[1-9]/)) exit 1
+			if (a == "-" || n == "-") { printf "%s | %s | %s |\n", was[i], a == "-" ? "läuft nicht" : sprintf("%.1f", a / 1024), n == "-" ? "läuft nicht" : sprintf("%.1f", n / 1024); continue }
+			printf "%s | %.1f | %.1f | %+.1f%s\n", was[i], a / 1024, n / 1024, (n - a) / 1024, n - a >= grenze ? " MEHR" : ""
+		}
+	}'
+}
+
 # Programme des Systems
 paketstand() { drin dpkg-query -W -f='${Package} ${Version}\n' pipewire wireplumber libspa-0.2-bluetooth mpv bluez network-manager; }
 quellen() { # weg|da
@@ -619,6 +674,25 @@ case "${1:-}" in
 		diagnose "nach dem langsamen Start"
 		grep 'langsame[mn] Start' "${ARBEIT}/gemessen.txt" | hinweis "Langsamer Start"
 		;;
+	speicher) # Paket der bisherigen Version, neues Paket, Name der bisherigen
+		# Nur ein Vergleich: Weder mehr Speicher noch eine Messung, die nicht klappt, halten ein Update auf
+		schlecht() { echo "::warning::Arbeitsspeicher: $*"; exit 1; }
+		trap '[ $? = 0 ] || echo "::warning::Arbeitsspeicher: nicht gemessen"; exit 0' EXIT
+		sage "Arbeitsspeicher: bisherige und neue Version"
+		drin systemctl stop zepobox.service
+		mkdir -p "${ARBEIT}/speicher"
+		cp -a "${WURZEL}/var/lib/zepobox" "${ARBEIT}/speicher/lib"
+		cp -a "${WURZEL}/var/cache/zepobox" "${ARBEIT}/speicher/cache"
+		speicher_von "$2" | tee "${ARBEIT}/speicher/alt.txt"
+		speicher_von "$3" | tee "${ARBEIT}/speicher/neu.txt"
+		# shellcheck disable=SC2046
+		speicher_tabelle "$4" $(cat "${ARBEIT}/speicher/alt.txt" "${ARBEIT}/speicher/neu.txt") > "${ARBEIT}/speicher/tabelle.txt"
+		! grep -q 'MEHR$' "${ARBEIT}/speicher/tabelle.txt" || echo "::warning::Arbeitsspeicher: Die neue Version braucht deutlich mehr als $4: $(grep 'MEHR$' "${ARBEIT}/speicher/tabelle.txt" | tr '\n' ';')"
+		{
+			cat "${ARBEIT}/speicher/tabelle.txt"
+			echo "Nur zum Vergleichen: Spotify-Player, Grafik am Display und das Betriebssystem der Box fehlen hier, die Bibliothek ist winzig. Was eine Box insgesamt braucht, zeigt das nicht."
+		} | hinweis "Arbeitsspeicher"
+		;;
 	rueckkehr) # Ordner mit update.sh
 		# Von einem kaputten Update kehrt die Box selbst zurück. Trifft das mit einem Neustart durch systemd zusammen, darf die
 		# Diagnose keinen Absturz melden: Hier startet systemd fast ohne Pause, und der Tausch dauert verschieden lang
@@ -834,5 +908,5 @@ case "${1:-}" in
 		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
 		drin systemctl --failed --no-pager || true
 		;;
-	*) sed -n '2,17p' "$0"; exit 2 ;;
+	*) sed -n '2,18p' "$0"; exit 2 ;;
 esac

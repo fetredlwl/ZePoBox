@@ -82,6 +82,11 @@ jobs:
       - name: Langsamer Start
         if: matrix.teil == 'betrieb'
         run: sudo bash tests/testbox/testbox.sh kaltstart
+      - name: Arbeitsspeicher im Vergleich (wird nie rot)
+        if: matrix.teil == 'betrieb'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: sudo bash tests/testbox/testbox.sh speicher bisher.tar.gz zepobox-aarch64.tar.gz "${BISHER}"
 
       - name: Lautstärke-Grenze, Tageslimit, Ruhezeit
         if: matrix.teil == 'schutz'
