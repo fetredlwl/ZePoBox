@@ -171,6 +171,10 @@ impl App {
             }
             Err(e) => {
                 log::warn!("Alben von {item}: {e}");
+                // (in der offenen Liste kommt am Ende nichts nach)
+                if self.liste_waechst && self.list.as_ref().is_some_and(|l| l.artist.items.iter().any(|i| i == item)) {
+                    diagnose::absage(AbsageWo::Nachladen, AbsageGrund::GingNicht);
+                }
                 if !matches!(self.artist_albums.get(item), Some(Some(_))) {
                     self.artist_albums.insert(item.to_string(), None);
                 }

@@ -191,6 +191,8 @@ pub struct App {
     beginnt: Option<Instant>,
     /// Angehalten hat ein Mensch, nicht das Ende des Albums
     von_hand: bool,
+    /// Nach dem letzten Titel meldet Soloist „lädt“ (seit)
+    am_schluss: Option<Instant>,
     /// Zuletzt etwas gespielt (für Ausschalten ohne Wiedergabe)
     last_playing: Instant,
     display_on: bool,
@@ -345,6 +347,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         last_touch: Instant::now(),
         beginnt: None,
         von_hand: false,
+        am_schluss: None,
         last_playing: Instant::now(),
         display_on: true,
         brightness: 100,
@@ -465,6 +468,8 @@ const GEDULD: Duration = Duration::from_secs(15);
 pub const STARTET_NOCH: &str = "Spotify startet noch.\nGleich nochmal drücken.";
 /// So kurz vor dem Schluss gilt der letzte Titel als ausgehört
 const AUSGEHOERT_MS: u64 = 1_500;
+/// „Lädt“ nach dem letzten Titel: Kommt so lange nichts mehr, ist es zu Ende
+const SCHLUSS: Duration = Duration::from_secs(3);
 
 /// Der Ausgang soll genau so laut sein, wie die Box es anzeigt. Weicht er ab (auch nach unten), auf welche Lautstärke?
 /// Früher griff die Box nur über der Grenze ein: War der Ausgang heimlich leiser, tat ein Tipp auf „lauter“ scheinbar
@@ -912,7 +917,7 @@ impl App {
                 }
             }
             Command::OpenHome(i) => {
-                let Some(artist) = self.home.get(i).cloned() else { return };
+                let Some(artist) = self.home.get(i).cloned() else { return diagnose::absage(AbsageWo::Abspielen, AbsageGrund::GingNicht) };
                 let item = artist.items.first().and_then(|id| self.media.item(id)).cloned();
                 match item {
                     Some(item) if artist.standalone && !self.opens(&item) => self.play_item(&item.id, false, Screen::Home),
@@ -940,8 +945,9 @@ impl App {
                 self.go(Screen::Resume);
             }
             Command::OpenResume(i) => {
-                let Some(id) = self.resume_page.get(i).cloned() else { return };
-                let Some(r) = self.state.resume.get(&id).cloned() else { return };
+                let Some((id, r)) = self.resume_page.get(i).and_then(|id| Some((id.clone(), self.state.resume.get(id)?.clone()))) else {
+                    return diagnose::absage(AbsageWo::Abspielen, AbsageGrund::GingNicht);
+                };
                 match r.episode.clone() {
                     Some(episode_id) => {
                         let episode = Episode {
@@ -954,7 +960,7 @@ impl App {
                             ..Episode::default()
                         };
                         if episode.url.is_empty() {
-                            return;
+                            return diagnose::absage(AbsageWo::Abspielen, AbsageGrund::GingNicht);
                         }
                         let show_title = self.media.item(&id).map(|i| i.title.clone()).unwrap_or_default();
                         self.play_episode(&id, episode, show_title, Screen::Resume);
@@ -963,7 +969,11 @@ impl App {
                 }
             }
             Command::Say(_) | Command::Next | Command::Prev | Command::SeekBy(_) | Command::SeekTo(_) | Command::Track(_)
-                if self.playtime_refuses() => {}
+                if self.playtime_refuses() => {
+                if !matches!(cmd, Command::Say(_)) {
+                    diagnose::absage(AbsageWo::Abspielen, AbsageGrund::Spielzeit);
+                }
+            }
             Command::Say(text) => {
                 if !self.config.speech.on {
                     return;
@@ -1023,7 +1033,7 @@ impl App {
             Command::Stop => self.stop_playing(),
             Command::Shuffle => self.toggle_shuffle(),
             // (ungeduldig noch einmal getippt: Es lädt schon, Anhalten wäre das Gegenteil)
-            Command::TogglePlay if self.beginnt_noch() => {}
+            Command::TogglePlay if self.beginnt_noch() => diagnose::absage(AbsageWo::Abspielen, AbsageGrund::LaedtNoch),
             Command::TogglePlay => self.toggle_play(),
             Command::Next => self.blaettern(true),
             Command::Prev => self.blaettern(false),
@@ -1857,7 +1867,7 @@ impl App {
 
     /// Spielt einen Eintrag (Album, Playlist, Sender). `resume`: an der gemerkten Stelle weiter
     fn play_item(&mut self, id: &str, resume: bool, from: Screen) {
-        let Some(item) = self.media.item(id).cloned() else { return };
+        let Some(item) = self.media.item(id).cloned() else { return diagnose::absage(AbsageWo::Abspielen, AbsageGrund::GingNicht) };
         self.diag_tippen(&item.id);
         if self.laeuft_schon(|c| c.item == item.id && c.episode.is_none(), from) || self.spielzeit_absage() {
             return;
@@ -1963,7 +1973,7 @@ impl App {
         self.now = NowPlaying { status: Status::Loading, ..NowPlaying::default() };
         self.now_at = Instant::now();
         self.last_save = Instant::now();
-        (self.beginnt, self.von_hand) = (Some(Instant::now()), false);
+        (self.beginnt, self.von_hand, self.am_schluss) = (Some(Instant::now()), false, None);
         self.push_now();
         self.player_back = from;
         self.go(Screen::Player);
@@ -2014,6 +2024,14 @@ impl App {
         }
         self.von_hand = playing;
         self.speech_leaves_music();
+        if playing {
+            diagnose::start_abgebrochen();
+        } else if self.now.status == Status::Paused
+            && let Some(quelle) = self.diag_quelle(&current.item)
+        {
+            // (auch wer weiterhört, wartet auf den Ton)
+            diagnose::ereignis(diagnose::ereignis::Ereignis::WiedergabeAngefordert { quelle });
+        }
         match (current.engine, playing) {
             (EngineKind::Spotify, true) => self.spotify.send(SpotifyCmd::Pause),
             (EngineKind::Spotify, false) if self.now.status == Status::Idle && current.episode.is_some() => {
@@ -2079,6 +2097,8 @@ impl App {
                             };
                             let am_ende = self.now.duration_ms > 0 && self.position_now() + 5_000 >= self.now.duration_ms;
                             diagnose::ereignis(Ereignis::SoloistStopp { status, letzter_titel: self.letzter_titel(), am_ende });
+                            let schluss = am_ende && self.position_now() + AUSGEHOERT_MS >= self.now.duration_ms && self.letzter_bei_soloist();
+                            self.am_schluss = (now.status == Status::Loading && schluss).then(Instant::now);
                         }
                     }
                     self.now = now;
@@ -2086,6 +2106,9 @@ impl App {
                     self.playlist_abgleichen();
                     if stops && self.now.status == Status::Paused || track_changed {
                         self.save_progress(true);
+                    }
+                    if self.now.status != Status::Loading {
+                        self.am_schluss = None;
                     }
                     if self.now.status == Status::Playing {
                         self.last_playing = Instant::now();
@@ -2331,6 +2354,21 @@ impl App {
         spotify && self.letzter_titel() && !(self.von_hand && self.gesamtzahl_unklar()) && self.now.duration_ms > 0 && self.position_now() + AUSGEHOERT_MS >= self.now.duration_ms
     }
 
+    /// Nach diesem Titel hat Soloist nichts mehr (umsortiert kann in der neuen Reihenfolge trotzdem noch etwas kommen)
+    fn letzter_bei_soloist(&self) -> bool {
+        self.letzter_titel() || self.titel.sortiert.is_some() && self.now.track_index.is_some_and(|i| i as usize + 1 >= self.titel.alle.len())
+    }
+
+    /// Soloist meldet nach dem letzten Titel „lädt“ und danach vielleicht nichts mehr: Der Player zeigte es sonst weiter
+    /// an, und der nächste Tipp auf „Abspielen“ hielte an, statt zu spielen
+    fn schluss_pruefen(&mut self) {
+        if self.am_schluss.is_some_and(|t| t.elapsed() >= SCHLUSS) {
+            let now = NowPlaying { status: Status::Idle, ..self.now.clone() };
+            self.on_event(EngineEvent::Now(EngineKind::Spotify, now));
+            self.am_schluss = None;
+        }
+    }
+
     fn letzter_titel(&self) -> bool {
         // (Soloist kennt anfangs nur die nächsten Titel: Ist die ganze Liste des Albums da, zählt sie)
         let anzahl = self.now.tracks.len().max(self.titel.alle.len());
@@ -2453,6 +2491,7 @@ impl App {
             self.speaking_until = None;
             self.ui.send(UiMsg::Speaking(String::new()));
         }
+        self.schluss_pruefen();
         self.playtime_tick().await;
         // Hör-Verlauf: jede Sekunde, die wirklich spielt
         if self.now.status == Status::Playing
@@ -2720,6 +2759,9 @@ impl App {
         if let Some(text) = self.update_laeuft().await {
             log::warn!("Ausschalten ({why}) wartet auf das Update");
             self.stop_remote();
+            if why == "Taster" {
+                diagnose::absage(AbsageWo::Ausschalten, AbsageGrund::Update);
+            }
             self.popup(text);
             self.shutdown_later = Some((why.to_string(), reboot, Instant::now()));
             // (startet das Programm nach dem Update neu, holt es das Ausschalten nach)

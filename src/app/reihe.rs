@@ -182,6 +182,8 @@ impl App {
                 let p = p.clone();
                 let danach = self.umzug.danach.and_then(|n| self.titel.alle.get(n)).cloned();
                 self.umzug = Umzug::default();
+                let grund = if matches!(e, crate::suche::Fehler::Gesperrt | crate::suche::Fehler::Spaeter) { AbsageGrund::SpotifyPause } else { AbsageGrund::GingNicht };
+                diagnose::absage(AbsageWo::Sortieren, grund);
                 if hier {
                     // Zurück auf das, was bei Spotify steht; der laufende Titel behält seinen Platz dort
                     let platz = self.titel.sortiert.as_ref().and_then(|s| p.lieder.iter().position(|l| l.name == s.titel));
@@ -238,7 +240,7 @@ impl App {
         let gewechselt = !neu.title.is_empty() && neu.title != s.titel;
         // (der letzte der alten Reihenfolge ist aus: Soloist hält an, in der neuen kommt aber noch etwas)
         let alter_letzter = self.now.track_index.is_some_and(|i| i as usize + 1 >= self.titel.alle.len());
-        let zu_ende = self.now.status == Status::Playing
+        let zu_ende = (self.now.status == Status::Playing || self.am_schluss.is_some())
             && matches!(neu.status, Status::Paused | Status::Idle)
             && alter_letzter
             && self.now.duration_ms > 0

@@ -577,6 +577,15 @@ impl App {
         if matches!(e, Fehler::Gesperrt) {
             crate::spotify_anfragen::abgewiesen();
         }
+        Self::absage_melden(wo, e)
+    }
+
+    /// Beim Weiterblättern kommt nichts nach (gesucht hat das Kind da nichts: Es zählt nicht als abgewiesen)
+    fn nachladen(e: &Fehler) -> &'static str {
+        Self::absage_melden(AbsageWo::Nachladen, e)
+    }
+
+    fn absage_melden(wo: AbsageWo, e: &Fehler) -> &'static str {
         let grund = match e {
             Fehler::Gesperrt | Fehler::Spaeter => AbsageGrund::SpotifyPause,
             Fehler::Grenze => AbsageGrund::Grenze,
@@ -599,6 +608,9 @@ impl App {
                 f.busy = false;
                 match result {
                     Ok((hits, more)) => {
+                        if offset == 0 && hits.is_empty() {
+                            diagnose::absage(AbsageWo::Suche, AbsageGrund::Leer);
+                        }
                         let known: HashSet<String> = f.hits.iter().map(|h| h.ding.ident()).collect();
                         f.hits.extend(hits.into_iter().filter(|h| !known.contains(&h.ding.ident())));
                         (f.more, f.next) = (more, offset + crate::spotify_api::PAGE);
@@ -608,7 +620,7 @@ impl App {
                     Err(e) => {
                         (f.more, f.failed) = (false, true);
                         // (von selbst nachgeladen hat das Kind nichts)
-                        let text = if offset == 0 { Self::absage(AbsageWo::Suche, &e) } else { Self::error_text(&e) };
+                        let text = if offset == 0 { Self::absage(AbsageWo::Suche, &e) } else { Self::nachladen(&e) };
                         // (in der Pause steht der Satz schon über den Treffern, solange die Tastatur offen ist)
                         let steht_da = mode == Mode::Spotify && self.search.mode == Some(mode) && self.search.keys && pause();
                         if self.screen == Screen::Search && !steht_da {
@@ -630,7 +642,7 @@ impl App {
                         (p.more, p.next) = (more, offset + crate::spotify_api::PAGE);
                     }
                     Err(Fehler::Spaeter) if offset > 0 => {}
-                    Err(e) => (p.more, p.failed) = (false, Some(if offset == 0 { Self::absage(AbsageWo::SucheKuenstler, &e) } else { Self::error_text(&e) }.into())),
+                    Err(e) => (p.more, p.failed) = (false, Some(if offset == 0 { Self::absage(AbsageWo::SucheKuenstler, &e) } else { Self::nachladen(&e) }.into())),
                 }
             }
             SearchMsg::MehrAlben { artist, result } => {
@@ -650,7 +662,7 @@ impl App {
                     }
                     Err(Fehler::Spaeter) => {}
                     // (was da ist, bleibt stehen)
-                    Err(e) => (p.more, p.failed) = (false, Some(Self::error_text(&e).into())),
+                    Err(e) => (p.more, p.failed) = (false, Some(Self::nachladen(&e).into())),
                 }
             }
             SearchMsg::OnlySong { of, result } => {

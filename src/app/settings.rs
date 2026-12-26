@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::{App, Internal};
 use crate::bt::{BtStatus, Device};
+use crate::diagnose::{self, ereignis::{AbsageGrund, AbsageWo}};
 use crate::net::{self, Network, Status};
 use crate::ui::{BtData, NetData, Screen, UiMsg, WifiData};
 
@@ -615,6 +616,7 @@ impl App {
                 }
                 if let Err(e) = result {
                     log::info!("Hören mit: {e}");
+                    diagnose::absage(AbsageWo::Kopfhoerer, AbsageGrund::GingNicht);
                     // (das Fenster bleibt offen und sagt es auf der Kachel)
                     self.settings.missing_mac = mac;
                     if self.screen == Screen::Bluetooth {
@@ -649,7 +651,12 @@ impl App {
         self.spawn_settings(async move {
             // (das zuletzt gekoppelte zuerst; ist keins an, ist das kein Fehler)
             for d in paired.iter().rev() {
-                if bt.connect(&d.mac).await.is_ok() {
+                let ok = bt.connect(&d.mac).await.is_ok();
+                diagnose::zaehle(|z| {
+                    z.bt_versucht += 1;
+                    if ok { z.bt_verbunden += 1 } else { z.bt_vergeblich += 1 }
+                });
+                if ok {
                     log::info!("Bluetooth von selbst verbunden");
                     break;
                 }

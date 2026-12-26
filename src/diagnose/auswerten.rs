@@ -490,7 +490,7 @@ fn leistung(berichte: &[Bericht]) -> String {
 
 /// Der Bericht beginnt damit: Was wollte ein Kind, und es ging nicht?
 fn kinder(berichte: &[Bericht]) -> String {
-    use super::ereignis::{AbsageGrund, AbsageWo};
+    use super::ereignis::{AbsageGrund, AbsageWo, Zaehler};
     use super::regeln::{ABSAGE_ANZAHL, ABSAGE_VERSUCH_MS, ABSAGE_ZEIT_MS};
     #[derive(Default)]
     struct Fall {
@@ -501,6 +501,13 @@ fn kinder(berichte: &[Bericht]) -> String {
         pause_min: u64,
         befund: bool,
     }
+    #[derive(Default)]
+    struct Stocken {
+        n: usize,
+        max: u64,
+        ohne_netz: usize,
+        ausgang: usize,
+    }
     let wo_text = |w: AbsageWo| match w {
         AbsageWo::Suche => "Suchen",
         AbsageWo::SucheKuenstler => "Künstler in der Suche öffnen",
@@ -509,6 +516,10 @@ fn kinder(berichte: &[Bericht]) -> String {
         AbsageWo::Alben => "Künstler-Kachel öffnen",
         AbsageWo::Folgen => "Podcast oder Sendung öffnen",
         AbsageWo::Abspielen => "Abspielen",
+        AbsageWo::Nachladen => "In einer Liste weiterblättern",
+        AbsageWo::Sortieren => "Titel einer Playlist verschieben",
+        AbsageWo::Kopfhoerer => "Hören mit Kopfhörer",
+        AbsageWo::Ausschalten => "Ausschalten",
     };
     let grund_text = |g: AbsageGrund| match g {
         AbsageGrund::SpotifyPause => "Spotify verlangt eine Pause",
@@ -519,6 +530,8 @@ fn kinder(berichte: &[Bericht]) -> String {
         AbsageGrund::NochNichtDa => "Box holt die Alben noch",
         AbsageGrund::GingNicht => "hat nicht geklappt",
         AbsageGrund::Leer => "nichts da",
+        AbsageGrund::LaedtNoch => "getippt, während es noch lädt",
+        AbsageGrund::Update => "ein Update läuft",
         AbsageGrund::Spielzeit => "Spielzeit ist um",
         AbsageGrund::Grenze => "Grenze der Eltern erreicht",
         AbsageGrund::NichtFuerKinder => "nicht für Kinder",
@@ -526,6 +539,8 @@ fn kinder(berichte: &[Bericht]) -> String {
     let mut faelle: BTreeMap<(String, String), Fall> = BTreeMap::new();
     let mut gewollt: BTreeMap<&str, usize> = BTreeMap::new();
     let mut alt = false;
+    let (mut allein, mut bedient) = (Stocken::default(), Stocken::default());
+    let mut summe = Zaehler::default();
     for b in berichte {
         let mut je_lauf: BTreeMap<u32, Vec<&Zeile>> = BTreeMap::new();
         for z in &b.zeilen {
@@ -541,7 +556,20 @@ fn kinder(berichte: &[Bericht]) -> String {
                 match &z.inhalt {
                     Inhalt::Ereignis(Ereignis::TestStart { .. }) => testet = true,
                     Inhalt::Ereignis(Ereignis::Test { .. }) => testet = false,
+                    Inhalt::Zaehler(n) => {
+                        summe.bt_versucht += n.bt_versucht;
+                        summe.bt_verbunden += n.bt_verbunden;
+                        summe.bt_vergeblich += n.bt_vergeblich;
+                        summe.bild_fehler += n.bild_fehler;
+                    }
                     _ if testet => {}
+                    Inhalt::Ereignis(Ereignis::Stockung { ms, davor_s, ohne_netz, ausgang_neu, .. }) => {
+                        let s = if davor_s.is_some_and(|d| d < 5) { &mut bedient } else { &mut allein };
+                        s.n += 1;
+                        s.max = s.max.max(*ms);
+                        s.ohne_netz += usize::from(*ohne_netz);
+                        s.ausgang += usize::from(*ausgang_neu);
+                    }
                     Inhalt::Ereignis(Ereignis::SpotifyBremst { minuten, .. }) => pause = *minuten,
                     Inhalt::Ereignis(Ereignis::Absage { wo, grund }) if grund.gewollt() => *gewollt.entry(grund_text(*grund)).or_default() += 1,
                     Inhalt::Ereignis(Ereignis::Absage { wo, grund }) => {
@@ -567,7 +595,7 @@ fn kinder(berichte: &[Bericht]) -> String {
             }
             // Ein Befund zählt wie auf der Box über alle Stellen mit demselben Grund
             let mut versuche: BTreeMap<AbsageGrund, Vec<u64>> = BTreeMap::new();
-            for ((_, g), t) in &zeiten {
+            for ((_, g), t) in zeiten.iter().filter(|((wo, g), _)| g.zaehlt(*wo)) {
                 versuche.entry(*g).or_default().extend(t);
             }
             let befund: Vec<AbsageGrund> = versuche
@@ -589,7 +617,7 @@ fn kinder(berichte: &[Bericht]) -> String {
                 let f = faelle.entry((wo_text(wo).into(), grund_text(grund).into())).or_default();
                 f.n += t.len();
                 f.laeufe += 1;
-                f.befund |= befund.contains(&grund);
+                f.befund |= grund.zaehlt(wo) && befund.contains(&grund);
                 let mut ab = t[0];
                 for w in t.windows(2) {
                     if w[1].saturating_sub(w[0]) >= ABSAGE_ZEIT_MS {
@@ -625,6 +653,17 @@ fn kinder(berichte: &[Bericht]) -> String {
             let _ = writeln!(o, "| {wo} | {warum} | {} | {} | {lange} | {} |", f.n, f.laeufe, if f.befund { "**ja**" } else { "–" });
         }
         let _ = writeln!(o, "\nWie lange: vom ersten bis zum letzten vergeblichen Versuch, längster Fall. Befund bei Absagen: {ABSAGE_ANZAHL} Versuche aus demselben Grund in {} Minuten.", ABSAGE_ZEIT_MS / 60_000);
+    }
+    for (was, s) in [("Musik stockte von allein", allein), ("Musik kam nach einer Bedienung spät", bedient)] {
+        if s.n > 0 {
+            let _ = writeln!(o, "\n{was}: {} mal, längste Pause {} s (ohne Netz: {}, Tonausgang gewechselt: {}).", s.n, s.max.div_ceil(1000), s.ohne_netz, s.ausgang);
+        }
+    }
+    if summe.bild_fehler > 0 {
+        let _ = writeln!(o, "\nBilder nicht geladen: {} mal.", summe.bild_fehler);
+    }
+    if summe.bt_versucht > 0 {
+        let _ = writeln!(o, "\nKopfhörer von selbst verbinden: {} Versuche, {} mal verbunden, {} mal vergeblich.", summe.bt_versucht, summe.bt_verbunden, summe.bt_vergeblich);
     }
     if !gewollt.is_empty() {
         let _ = writeln!(o, "\nVon den Eltern so gewollt: {}", gewollt.iter().map(|(g, n)| format!("{g} ({n})")).collect::<Vec<_>>().join(", "));
@@ -1060,6 +1099,23 @@ mod tests {
         assert!(o.contains("| Abspielen | Spotify startet noch | 1 | 1 | – | – |") && o.contains("gewollt: Spielzeit ist um (5)") && !o.contains("| Wünschen"), "{o}");
         // nur die feste Auswahl, nie ein Wort des Kindes
         assert!(pruefen(&absage(1, "suche", "Lumi")).is_none() && pruefen(&absage(1, "Lumi", "leer")).is_none());
+    }
+
+    #[test]
+    fn stocken_und_bluetooth_im_bericht() {
+        let text = [
+            r#"{"lauf":1,"t":1000,"art":"ereignis","e":"STOCKUNG","quelle":"spotify_album","ms":2000,"bedient":"display","davor_s":40,"ohne_netz":true,"ausgang_neu":false,"weiter":true}"#,
+            r#"{"lauf":1,"t":9000,"art":"ereignis","e":"STOCKUNG","quelle":"podcast","ms":4200,"ohne_netz":false,"ausgang_neu":true,"weiter":false}"#,
+            r#"{"lauf":1,"t":19000,"art":"ereignis","e":"STOCKUNG","quelle":"spotify_album","ms":6000,"bedient":"display","davor_s":1,"ohne_netz":false,"ausgang_neu":false,"weiter":true}"#,
+            r#"{"lauf":1,"t":20000,"art":"zaehler","verworfen":0,"wiederholt":0,"meldungen_wiederholt":0,"bt_versucht":7,"bt_verbunden":2,"bt_vergeblich":5}"#,
+            // (Zähler aus der Zeit davor)
+            r#"{"lauf":1,"t":21000,"art":"zaehler","verworfen":0,"wiederholt":0,"meldungen_wiederholt":0}"#,
+        ];
+        let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
+        let o = bericht(&[Bericht { name: "s.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new());
+        assert!(o.contains("Musik stockte von allein: 2 mal, längste Pause 5 s (ohne Netz: 1, Tonausgang gewechselt: 1)."), "{o}");
+        assert!(o.contains("nach einer Bedienung spät: 1 mal, längste Pause 6 s"), "{o}");
+        assert!(o.contains("7 Versuche, 2 mal verbunden, 5 mal vergeblich"), "{o}");
     }
 
     #[test]

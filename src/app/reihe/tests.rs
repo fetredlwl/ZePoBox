@@ -408,14 +408,27 @@ async fn nach_dem_sortieren_weiter_zurueck_und_antippen() {
 /// Der letzte der neuen ist aus, Soloist will weiterspielen
 #[tokio::test]
 async fn ende_zaehlt_in_der_neuen_reihenfolge() {
-    let (mut p, mut rx) = spielt("EigeneEnde").await;
+    ende_in_der_neuen_reihenfolge(false).await;
+    ende_in_der_neuen_reihenfolge(true).await;
+}
+
+async fn ende_in_der_neuen_reihenfolge(laedt: bool) {
+    let id = if laedt { "EigeneEndeLaedt" } else { "EigeneEnde" };
+    let (mut p, mut rx) = spielt(id).await;
     geladen(&mut p).await;
     let ende = |status| NowPlaying { position_ms: 179_500, ..stand("Lied 6", 5, 6, status) };
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, ende(Status::Playing)));
     p.app.on_command(Command::TrackMove(5, 0)).await;
     uebernommen(&mut p).await;
-    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, ende(Status::Paused)));
-    assert_eq!(alles(&mut rx), [play_cmd("EigeneEnde", 1)]);
+    if laedt {
+        // (Soloist meldet „lädt“ statt „fertig“)
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, ende(Status::Loading)));
+        p.app.am_schluss = p.app.am_schluss.and_then(|t| t.checked_sub(SCHLUSS));
+        p.app.schluss_pruefen();
+    } else {
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, ende(Status::Paused)));
+    }
+    assert_eq!(alles(&mut rx), [play_cmd(id, 1)]);
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { tracks: Vec::new(), ..stand("Lied 1", 1, 0, Status::Playing) }));
     p.app.on_command(Command::TrackMove(1, 5)).await;
     uebernommen(&mut p).await;
@@ -433,6 +446,8 @@ async fn sortieren_misslingt_und_geht_zurueck() {
     assert_eq!(nummern(&p.app), (vec![1, 3, 4, 5, 2, 6], 4));
     p.app.umzug.laeuft = false;
     p.app.umsortiert(Err(crate::suche::Fehler::Gesperrt));
+    use crate::diagnose::ereignis::{AbsageGrund, AbsageWo};
+    assert_eq!(crate::diagnose::ABSAGEN.with(|a| a.borrow().last().copied()), Some((AbsageWo::Sortieren, AbsageGrund::SpotifyPause)));
     assert_eq!(nummern(&p.app), (vec![1, 2, 3, 4, 5, 6], 1));
     assert_eq!(p.app.popups.lock().unwrap().last().unwrap(), MISSLUNGEN);
     // (für den vorgelesenen Hinweis hält sie nur kurz an)
