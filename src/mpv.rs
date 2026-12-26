@@ -122,8 +122,7 @@ async fn sitzung<R, W>(
     ende: impl std::future::Future<Output = anyhow::Error>,
     events: &Events,
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<MpvCmd>,
-    af: &mut &'static str,
-    lief: &mut bool,
+    stand: &mut Stand,
 ) -> anyhow::Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -147,8 +146,11 @@ where
         json!({"command": ["observe_property", 4, "media-title"]}),
         json!({"command": ["observe_property", 5, "paused-for-cache"]}),
     ];
-    if !af.is_empty() {
-        out.push(json!({"command": ["set_property", "af", *af]}));
+    if !stand.af.is_empty() {
+        out.push(json!({"command": ["set_property", "af", stand.af]}));
+    }
+    if stand.leise {
+        out.push(json!({"command": ["set_property", "volume", LEISE]}));
     }
     let mut now = NowPlaying::default();
     let mut live = false;
@@ -161,6 +163,8 @@ where
     let mut pausiert = false;
     let mut geladen: Option<tokio::time::Instant> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
+    // Seit wann nichts zu tun ist
+    let mut ruht = tokio::time::Instant::now();
 
     loop {
         for v in out.drain(..) {
@@ -243,7 +247,8 @@ where
                     }
                 }
             }
-            cmd = rx.recv() => match cmd {
+            // (das Abspielen, für das mpv gestartet wurde, kommt vor allem anderen)
+            cmd = async { if stand.zuerst.is_some() { stand.zuerst.take() } else { rx.recv().await } } => match cmd {
                 None => return Ok(()),
                 Some(MpvCmd::Play { url: u, title, subtitle, start_ms, live: l }) => {
                     live = l;
@@ -280,10 +285,13 @@ where
                     now.position_ms = ms;
                 }
                 Some(MpvCmd::SeekTo(_)) => {}
-                Some(MpvCmd::Duck(on)) => out.push(json!({"command": ["set_property", "volume", if on { 35 } else { 100 }]})),
+                Some(MpvCmd::Duck(on)) => {
+                    stand.leise = on;
+                    out.push(json!({"command": ["set_property", "volume", if on { LEISE } else { 100 }]}));
+                }
                 Some(MpvCmd::Loudness(mode)) => {
-                    *af = filter(&mode);
-                    out.push(json!({"command": ["set_property", "af", *af]}));
+                    stand.af = filter(&mode);
+                    out.push(json!({"command": ["set_property", "af", stand.af]}));
                 }
                 Some(MpvCmd::Stop) => {
                     out.push(json!({"command": ["stop"]}));
@@ -292,6 +300,11 @@ where
                 }
             },
             _ = tick.tick() => {
+                if now.status != Status::Idle || neu_laden.is_some() {
+                    ruht = tokio::time::Instant::now();
+                } else if ruht.elapsed() >= RUHE {
+                    return Ok(());
+                }
                 if let Some((wann, start_ms)) = neu_laden
                     && tokio::time::Instant::now() >= wann
                 {
@@ -313,10 +326,49 @@ where
             }
         }
         if now != before {
-            *lief = matches!(now.status, Status::Playing | Status::Loading | Status::Paused);
+            stand.lief = matches!(now.status, Status::Playing | Status::Loading | Status::Paused);
             let _ = events.send(EngineEvent::Now(EngineKind::Mpv, now.clone()));
         }
     }
+}
+
+/// So leise während einer Ansage
+const LEISE: u8 = 35;
+/// So lange ohne Podcast oder Radio, dann endet mpv und gibt seinen Speicher frei
+const RUHE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// So oft darf mpv hintereinander nicht starten, dann sagt die Box es
+#[cfg_attr(not(unix), allow(dead_code))]
+const STARTS: u32 = 3;
+
+/// Was über mehrere Starts von mpv hinweg gilt
+#[derive(Default)]
+struct Stand {
+    /// Lautstärke angleichen (ein neu gestartetes mpv hat keinen Filter mehr)
+    af: &'static str,
+    /// Gerade spricht die Box
+    leise: bool,
+    /// Lief gerade etwas? (stirbt mpv, muss die Box „angehalten“ zeigen, sonst steht sie für immer auf „spielt“)
+    lief: bool,
+    /// Das Abspielen, für das mpv startet
+    zuerst: Option<MpvCmd>,
+}
+
+/// mpv läuft nicht: warten, bis etwas abzuspielen ist. Einstellungen merkt sich die Box so lange; alles andere gilt
+/// einem Abspielen, das es nicht gibt. false: Die Box endet
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+async fn auf_abspielen(rx: &mut tokio::sync::mpsc::UnboundedReceiver<MpvCmd>, stand: &mut Stand) -> bool {
+    while let Some(cmd) = rx.recv().await {
+        match cmd {
+            MpvCmd::Play { .. } => {
+                stand.zuerst = Some(cmd);
+                return true;
+            }
+            MpvCmd::Loudness(mode) => stand.af = filter(&mode),
+            MpvCmd::Duck(on) => stand.leise = on,
+            MpvCmd::Pause | MpvCmd::Resume | MpvCmd::Stop | MpvCmd::SeekBy(_) | MpvCmd::SeekTo(_) => {}
+        }
+    }
+    false
 }
 
 /// So lange darf mpv zum Starten brauchen (gleich nach dem Einschalten hat der Pi viel zu tun). Es vorher abzubrechen
@@ -361,23 +413,31 @@ mod real {
     }
 
     pub async fn supervise(socket: PathBuf, events: Events, mut rx: UnboundedReceiver<MpvCmd>) {
-        // (ein neu gestartetes mpv hat keinen Filter mehr)
-        let mut af = "";
-        // Lief gerade etwas? (stirbt mpv, muss die Box „angehalten“ zeigen, sonst steht sie für immer auf „spielt“)
-        let mut lief = false;
+        let mut stand = super::Stand::default();
         let mut start = super::Start::neu();
-        loop {
-            if let Err(e) = run_once(&socket, &events, &mut rx, &mut af, &mut lief, &mut start).await {
-                log::warn!("mpv: {e:#}");
-                let _ = events.send(EngineEvent::Now(EngineKind::Mpv, NowPlaying::default()));
-                if std::mem::take(&mut lief) {
-                    let _ = events.send(EngineEvent::Error(EngineKind::Mpv, "mpv beendet".into()));
+        let mut vergeblich = 0;
+        // (nur für Podcasts und Radio: Wer nur Spotify hört, spart den Speicher)
+        while stand.zuerst.is_some() || super::auf_abspielen(&mut rx, &mut stand).await {
+            match run_once(&socket, &events, &mut rx, &mut stand, &mut start).await {
+                Ok(()) => vergeblich = 0,
+                Err(e) => {
+                    log::warn!("mpv: {e:#}");
+                    // (gar nicht erst gestartet: gleich noch einmal, das Kind wartet)
+                    vergeblich = if stand.zuerst.is_some() { vergeblich + 1 } else { 0 };
+                    if stand.zuerst.is_none() || vergeblich >= super::STARTS {
+                        let _ = events.send(EngineEvent::Now(EngineKind::Mpv, NowPlaying::default()));
+                        let (lief, offen) = (std::mem::take(&mut stand.lief), stand.zuerst.take());
+                        if lief || offen.is_some() {
+                            let _ = events.send(EngineEvent::Error(EngineKind::Mpv, "mpv beendet".into()));
+                        }
+                        vergeblich = 0;
+                    }
+                    tokio::time::sleep(Duration::from_millis(if stand.zuerst.is_some() { 300 } else { 2_000 })).await;
                 }
             }
             if rx.is_closed() {
                 return;
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
 
@@ -385,8 +445,7 @@ mod real {
         socket: &PathBuf,
         events: &Events,
         rx: &mut UnboundedReceiver<MpvCmd>,
-        af: &mut &'static str,
-        lief: &mut bool,
+        stand: &mut super::Stand,
         start: &mut super::Start,
     ) -> anyhow::Result<()> {
         if let Some(dir) = socket.parent() {
@@ -423,7 +482,10 @@ mod real {
                 Err(e) => e.into(),
             }
         };
-        let r = super::sitzung(read, write, ende, events, rx, af, lief).await;
+        let r = super::sitzung(read, write, ende, events, rx, stand).await;
+        if r.is_ok() {
+            log::info!("mpv beendet, bis wieder etwas zu spielen ist");
+        }
         let _ = child.kill().await;
         r
     }
@@ -431,7 +493,7 @@ mod real {
 
 #[cfg(test)]
 mod tests {
-    use super::{START_MAX, bereit, NachEof, OHNE_SKRIPTE, Start, nach_eof, versuche_zurueck};
+    use super::{NachEof, OHNE_SKRIPTE, START_MAX, Stand, Start, auf_abspielen, bereit, nach_eof, versuche_zurueck};
     use std::time::Duration;
 
     /// Kennt mpv eine Einstellung nicht, startet es beim nächsten Mal ohne die Zusätze, und dabei bleibt es
@@ -474,6 +536,49 @@ mod tests {
         assert!(m.befehle(500, 0.0).await.iter().any(|c| c.contains("loadfile")));
     }
 
+    /// Wer nur Spotify hört, braucht kein mpv: Es startet erst zum Abspielen und kennt dann Lautstärke und Ansage
+    #[tokio::test(start_paused = true)]
+    async fn mpv_startet_erst_zum_abspielen() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut stand = Stand::default();
+        for cmd in [MpvCmd::Loudness("soft".into()), MpvCmd::Stop, MpvCmd::Duck(true), MpvCmd::Pause] {
+            tx.send(cmd).unwrap();
+        }
+        assert!(tokio::time::timeout(Duration::from_secs(3600), auf_abspielen(&mut rx, &mut stand)).await.is_err());
+        assert!(stand.leise && stand.af == super::filter("soft") && !stand.af.is_empty());
+        tx.send(MpvCmd::Play { url: "https://radio.example/live".into(), title: "T".into(), subtitle: String::new(), start_ms: 0, live: true }).unwrap();
+        assert!(auf_abspielen(&mut rx, &mut stand).await);
+        let mut m = Mpv::gestartet_fuer(stand.zuerst.take());
+        // (inzwischen angehalten: gilt danach)
+        m.tx.send(MpvCmd::Pause).unwrap();
+        let b = m.befehle(500, 0.0).await;
+        let stelle = |t: &str| b.iter().position(|c| c.contains(t)).unwrap_or_else(|| panic!("{t}: {b:?}"));
+        assert!(stelle("loadfile") < stelle(r#""pause",true"#));
+        drop(tx);
+        assert!(!auf_abspielen(&mut rx, &mut stand).await, "die Box endet");
+    }
+
+    /// Zehn Minuten nichts zu tun: mpv endet ohne Fehler. Nicht, solange etwas spielt oder angehalten ist
+    #[tokio::test(start_paused = true)]
+    async fn mpv_endet_nach_langer_ruhe() {
+        let mut m = Mpv::neu();
+        m.spiele(false, 400.0).await;
+        m.befehle(3_600_000, 400.0).await;
+        assert!(!m.sitzung.is_finished(), "spielt");
+        m.tx.send(MpvCmd::Pause).unwrap();
+        m.sende(serde_json::json!({"event": "property-change", "name": "pause", "data": true})).await;
+        m.befehle(3_600_000, 400.0).await;
+        assert!(!m.sitzung.is_finished(), "angehalten");
+        m.ereignisse();
+        m.tx.send(MpvCmd::Stop).unwrap();
+        m.befehle(9 * 60_000, 0.0).await;
+        assert!(!m.sitzung.is_finished(), "vielleicht kommt gleich der nächste");
+        m.befehle(2 * 60_000, 0.0).await;
+        let (r, lief) = tokio::time::timeout(Duration::from_secs(5), &mut m.sitzung).await.unwrap().unwrap();
+        assert!(r.is_ok() && !lief);
+        assert_eq!((m.ereignisse().0, m.ereignisse().1), (0, 0), "kein Ende einer Folge, kein Fehler");
+    }
+
     /// Ein erfundenes mpv am anderen Ende der Verbindung; die Unterhaltung ist die echte (`sitzung`). Die Uhr steht
     /// im Test (start_paused) und springt, sobald alle warten: 60 s stabiler Lauf kosten keine echte Zeit.
     mod falsches_mpv {
@@ -495,19 +600,23 @@ mod tests {
 
         impl Mpv {
             pub fn neu() -> Mpv {
+                Mpv::gestartet_fuer(None)
+            }
+
+            pub fn gestartet_fuer(zuerst: Option<MpvCmd>) -> Mpv {
                 let (box_seite, mpv_seite) = tokio::io::duplex(1 << 16);
                 let (r, w) = tokio::io::split(box_seite);
                 let (etx, ev) = unbounded_channel();
                 let (tx, mut rx) = unbounded_channel();
                 let (sterben, tot) = tokio::sync::oneshot::channel::<()>();
                 let sitzung = tokio::spawn(async move {
-                    let (mut af, mut lief) = ("", false);
+                    let mut stand = super::super::Stand { zuerst, ..super::super::Stand::default() };
                     let ende = async move {
                         let _ = tot.await;
                         anyhow::anyhow!("mpv beendet")
                     };
-                    let r = super::super::sitzung(r, w, ende, &etx, &mut rx, &mut af, &mut lief).await;
-                    (r, lief)
+                    let r = super::super::sitzung(r, w, ende, &etx, &mut rx, &mut stand).await;
+                    (r, stand.lief)
                 });
                 let (r, w) = tokio::io::split(mpv_seite);
                 Mpv { lines: BufReader::new(r).lines(), w, ev, tx, sterben: Some(sterben), sitzung }

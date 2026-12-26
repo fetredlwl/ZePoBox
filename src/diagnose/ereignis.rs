@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 10;
+pub const FORMAT: u32 = 11;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -621,6 +621,24 @@ pub enum Ereignis {
     WiedergabeAngefordert { quelle: Quelle },
     /// Die gleiche Kachel dreimal in kurzer Zeit: Hinweis auf „es passiert nichts“
     MehrfachGetippt { quelle: Quelle },
+    /// Am Display ging etwas nicht, und die Box hat es gesagt: wo und warum, nie was (seit Format 11)
+    Absage { wo: AbsageWo, grund: AbsageGrund },
+    /// Mitten im Titel war es still, danach ging es weiter oder jemand hat eingegriffen (seit Format 11)
+    Stockung {
+        quelle: Quelle,
+        ms: u64,
+        /// Die Bedienung davor und wie viele Sekunden vor der Stille (keine in den letzten 10 Minuten: fehlt)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bedient: Option<Grund>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        davor_s: Option<u64>,
+        /// Gleichzeitig war das WLAN oder das Internet weg
+        ohne_netz: bool,
+        /// Gleichzeitig hat der Ton den Ausgang gewechselt
+        ausgang_neu: bool,
+        /// Es spielte wieder (sonst hat jemand eingegriffen)
+        weiter: bool,
+    },
     WiedergabeLaeuft { quelle: Quelle, ms: u64 },
     WiedergabeEnde { quelle: Quelle, grund: Grund },
     WiedergabeFehler { quelle: Quelle, muster: Muster },
@@ -880,6 +898,68 @@ pub enum TestErgebnis {
     Abgebrochen,
 }
 
+/// Was das Kind am Display gerade wollte
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbsageWo {
+    Suche,
+    /// Künstler in der Suche öffnen
+    SucheKuenstler,
+    /// Titel eines Treffers ansehen oder einen auswählen
+    SucheTitel,
+    /// Wünschen, hinzufügen, in eine Playlist legen
+    Wunsch,
+    /// Künstler-Kachel öffnen
+    Alben,
+    /// Podcast oder Sendung öffnen
+    Folgen,
+    Abspielen,
+    /// Weiterblättern: Der Rest der Liste kommt nicht
+    Nachladen,
+    /// Titel einer Playlist verschieben: springt zurück
+    Sortieren,
+    /// „Hören mit“
+    Kopfhoerer,
+    Ausschalten,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbsageGrund {
+    SpotifyPause,
+    SpotifyStartet,
+    SpotifyGehtNicht,
+    /// Mit keinem Konto verbunden
+    KeinKonto,
+    NichtEingerichtet,
+    /// Die Box liest die Alben noch
+    NochNichtDa,
+    /// Keine oder eine falsche Antwort, Datei nicht gespeichert, Abspielen misslungen
+    GingNicht,
+    /// Geladen, aber es gibt nichts
+    Leer,
+    /// Getippt, während es noch lädt
+    LaedtNoch,
+    /// Während eines Updates schaltet die Box nicht aus
+    Update,
+    // was die Eltern so wollen
+    Spielzeit,
+    Grenze,
+    NichtFuerKinder,
+}
+
+impl AbsageGrund {
+    /// Eine Regel der Eltern: kein Fehler
+    pub fn gewollt(self) -> bool {
+        matches!(self, AbsageGrund::Spielzeit | AbsageGrund::Grenze | AbsageGrund::NichtFuerKinder)
+    }
+
+    /// Zählt, wenn es sich wiederholt, als Befund (nichts gefunden, Ungeduld und Warten aufs Update nicht: Das ist richtig so)
+    pub fn zaehlt(self, wo: AbsageWo) -> bool {
+        !self.gewollt() && !matches!(self, AbsageGrund::LaedtNoch | AbsageGrund::Update) && !(self == AbsageGrund::Leer && wo == AbsageWo::Suche)
+    }
+}
+
 /// Erkannte Fehlerbilder
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -909,6 +989,8 @@ pub enum Befund {
     AnsageStumm,
     SeiteFehler,
     UpdateFehler,
+    /// Ein Kind kam am Display mehrmals aus demselben Grund nicht weiter
+    KindKommtNichtWeiter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -937,6 +1019,8 @@ pub enum Ursache {
     AnzeigeTreiber,
     /// Ausgegangen, ohne herunterzufahren (Stecker, Akku)
     StromWeg,
+    /// Spotify verlangt eine Pause
+    SpotifyPause,
     Unklar,
 }
 
@@ -1030,6 +1114,20 @@ pub struct Zaehler {
     pub wiederholt: u32,
     /// Meldungen von Soloist/mpv, die nicht gespeichert wurden (gleich wie kurz davor)
     pub meldungen_wiederholt: u32,
+    /// Kopfhörer von selbst verbinden: Versuche, verbunden, vergeblich (seit Format 11)
+    #[serde(default, skip_serializing_if = "null")]
+    pub bt_versucht: u32,
+    #[serde(default, skip_serializing_if = "null")]
+    pub bt_verbunden: u32,
+    #[serde(default, skip_serializing_if = "null")]
+    pub bt_vergeblich: u32,
+    /// Bilder, die sich nicht laden ließen
+    #[serde(default, skip_serializing_if = "null")]
+    pub bild_fehler: u32,
+}
+
+fn null(n: &u32) -> bool {
+    *n == 0
 }
 
 /// Höchst- und Tiefstwerte einer Viertelstunde (leistung.rs)

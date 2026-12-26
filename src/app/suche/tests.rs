@@ -410,7 +410,8 @@ async fn spotify_pause_zeigt_was_trotzdem_geht() {
         assert!(namen.iter().any(|n| n == da), "{da} fehlt: {namen:?}");
     }
     assert!(!namen.iter().any(|n| n == "Folge 2: Der Test" || n.starts_with("Lied")), "scheitert in der Pause: {namen:?}");
-    // etwas, wonach noch niemand gesucht hat: was auf der Box ist
+    // etwas, wonach noch niemand gesucht hat: was auf der Box ist, und die Diagnose erfährt von der Absage
+    crate::diagnose::ABSAGEN.with(|a| a.borrow_mut().clear());
     p.cmd(Command::Back).await;
     p.cmd(Command::Search).await;
     p.tap("Spotify").await;
@@ -418,6 +419,8 @@ async fn spotify_pause_zeigt_was_trotzdem_geht() {
     p.app.ask(Mode::Spotify, 0);
     p.cmd(Command::Wake).await;
     assert_eq!(p.names(), ["Lumi", "Lumi und die Bande"]);
+    use crate::diagnose::ereignis::{AbsageGrund, AbsageWo};
+    assert_eq!(crate::diagnose::ABSAGEN.with(|a| a.borrow().clone()), [(AbsageWo::Suche, AbsageGrund::SpotifyPause)]);
     // … und ganz ohne Treffer nur der Satz
     p.app.search.text = "gibtsnirgends".into();
     p.app.push_search(None);

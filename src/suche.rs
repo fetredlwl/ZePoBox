@@ -408,7 +408,8 @@ struct Data {
     pages: HashMap<String, Page>,
     /// In den letzten 24 Stunden gezeigt: nur das lässt sich wünschen oder holen
     offered: HashMap<String, (u64, Ding)>,
-    songs: HashMap<String, (Instant, Vec<Ding>)>,
+    /// Songs einer Playlist und wann gelesen (None: Die Reihenfolge stimmt nicht mehr, beim nächsten Mal neu lesen)
+    songs: HashMap<String, (Option<Instant>, Vec<Ding>)>,
     mine: Option<Mine>,
     /// Nummer des Kontos, das seit dann verbunden ist
     ich: Option<(u64, String)>,
@@ -1086,7 +1087,8 @@ impl Suche {
         let page = match self.page(&key, Bereich::KuenstlerAlben) {
             Some(p) => p,
             None => {
-                let v = self.catalog(&format!("/artists/{id}/albums?include_groups={}&market=DE&limit={PAGE}&offset={offset}", crate::spotify_sync::ALLES)).await?;
+                let pfad = format!("/artists/{id}/albums?include_groups={}&market=DE&limit={PAGE}&offset={offset}", crate::spotify_sync::ALLES);
+                let v = if offset == 0 { crate::spotify_anfragen::erste(self.catalog(&pfad)).await? } else { self.catalog(&pfad).await? };
                 let items = v["items"].as_array().into_iter().flatten().filter_map(|x| ding(x, Art::Album)).collect();
                 let p = Page { at: now_secs(), items, more: v["next"].is_string(), explicit: false, total: 0 };
                 self.keep_page(key, p.clone());
@@ -1556,7 +1558,7 @@ impl Suche {
         if !valid_spotify_id(playlist) {
             return err("Unbekannte Playlist");
         }
-        if let Some((at, songs)) = self.data().songs.get(playlist)
+        if let Some((Some(at), songs)) = self.data().songs.get(playlist)
             && at.elapsed() < Duration::from_secs(600)
         {
             return Ok(songs.clone());
@@ -1573,7 +1575,7 @@ impl Suche {
             }
         }
         let songs: Vec<Ding> = out.into_iter().flatten().collect();
-        self.data().songs.insert(playlist.into(), (Instant::now(), songs.clone()));
+        self.data().songs.insert(playlist.into(), (Some(Instant::now()), songs.clone()));
         Ok(songs)
     }
 
@@ -1598,11 +1600,11 @@ impl Suche {
         let aenderungen = self.data().aenderungen;
         let neu = match self.eigene_playlist(id, alt.as_ref()).await {
             Ok(Some(p)) => Some(p),
-            Ok(None) => crate::titel::fremde_playlist(&self.http, id).await,
+            Ok(None) => crate::titel::fremde_playlist(&self.http, &self.config.cache_dir, id).await,
             Err(e) => {
                 log::info!("Titel einer Playlist: {}", e.text());
                 // (eine gemerkte eigene nicht durch die öffentliche ersetzen: die lässt sich nicht sortieren)
-                if alt.as_ref().is_some_and(|a| a.eigen) { None } else { crate::titel::fremde_playlist(&self.http, id).await }
+                if alt.as_ref().is_some_and(|a| a.eigen) { None } else { crate::titel::fremde_playlist(&self.http, &self.config.cache_dir, id).await }
             }
         }?;
         // (inzwischen hat die Box selbst etwas geändert: Die Antwort kann von davor sein)
@@ -1728,7 +1730,10 @@ impl Suche {
         }
         let v = self.account(reqwest::Method::PUT, &format!("/playlists/{id}/items"), Some(body)).await?;
         let mut d = self.data();
-        d.songs.remove(id);
+        // (welche Songs darin sind, weiß die Box noch: Das braucht sie, wenn das Kind gleich einen herausnimmt)
+        if let Some((at, _)) = d.songs.get_mut(id) {
+            *at = None;
+        }
         // (was der Hintergrund gerade liest, ist jetzt veraltet und darf die neue Reihenfolge nicht ersetzen)
         d.playlists_offen.retain(|i| i != id);
         crate::titel::teil_merken(&self.config.cache_dir, id, None);

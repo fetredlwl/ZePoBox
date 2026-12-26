@@ -219,7 +219,7 @@ export const KAPITEL = [
       ol('An der MuPiBox: Einstellungen › Backup, das Backup der <b>Einstellungen</b> herunterladen (eine ZIP-Datei).', 'Hier: Einstellungen › Backup &amp; Zurücksetzen › Datei wählen › <b>Backup einspielen und Einträge ersetzen</b>.', 'Die Seite sagt, was übernommen wurde und was es hier nicht gibt (z. B. eigene Dateien, TIDAL).') +
       h('Von der ZePoBox zur MuPiBox') +
       ol('Hier: Einstellungen › Backup &amp; Zurücksetzen › „Backup für eine MuPiBox“, dann <b>Backup für die MuPiBox</b> herunterladen.', 'An der MuPiBox unter Einstellungen › Backup wiederherstellen.', 'Dort kurz Passwort und Ton-Ausgabe ansehen.') +
-      p('In dieser Datei stehen wie bei der MuPiBox auch die Spotify-Zugangsdaten. Bitte sicher aufheben.') +
+      p('In dieser Datei stehen wie bei der MuPiBox auch die Spotify-Zugangsdaten. Bitte sicher aufheben. Einzelne Lieder nimmt sie nicht mit, und Podcasts liegen dort nicht mehr in einem Ordner. Was das bei dir betrifft, steht vor dem Herunterladen da.') +
       h('Updates') +
       p('Gibt es eine neue Version, steht das auf der Startseite. Einstellungen › Updates › „Aktualisieren“: Das dauert 5 bis 15 Minuten, dabei nicht ausschalten. Startet die neue Version nicht, kommt die vorige von selbst zurück. Läuft sie, macht aber Ärger: siehe „Wenn etwas nicht geht“.') +
       p('Unter „Andere Versionen“ wählst du, woher die Box ihre Versionen holt:') +

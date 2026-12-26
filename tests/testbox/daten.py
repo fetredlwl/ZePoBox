@@ -1,6 +1,7 @@
 """Erfundene Daten einer Familie für die digitale Testbox.
 
 daten.py anlegen ORDNER RADIO_PORT ANMELDUNG    in den Datenordner der Box schreiben
+daten.py gross ORDNER RADIO_PORT                 150 Einträge mit Bildern dazu, nur für den Vergleich des Arbeitsspeichers
 daten.py spotify ORDNER ZWISCHENSPEICHER            was sich die neue Version von Spotify merkt, erfunden
 daten.py spotify-da neu|alt|wieder ORDNER SUCHE SPOTIFY    Hat die laufende Version es gelesen? (Antworten von /api/suche und /api/spotify)
 daten.py vergleichen VORHER NACHHER [geaendert]   Ist alles noch da? (Neues darf dazukommen, nichts darf fehlen oder anders sein)
@@ -10,8 +11,10 @@ daten.py vergleichen VORHER NACHHER [geaendert]   Ist alles noch da? (Neues darf
 import hashlib
 import json
 import os
+import struct
 import sys
 import time
+import zlib
 
 
 def daten(port):
@@ -43,6 +46,25 @@ def geaendert(alles):
     # (die Stelle selbst vergleicht `fehlt` mit VORHER)
     alles["state.json"]["resume"]["testpodcast"] = {"episode": "testfolge"}
     return alles
+
+
+def bild(nr, seite=300):
+    """Ein buntes PNG, jedes anders (so groß wie die Bilder, die sich die Box merkt)"""
+    zeilen = b"".join(b"\0" + bytes(w for x in range(seite) for w in ((x * nr) % 256, (y + nr * 7) % 256, (x ^ y) % 256)) for y in range(seite))
+    stueck = lambda art, d: struct.pack(">I", len(d)) + art + d + struct.pack(">I", zlib.crc32(art + d))
+    return b"\x89PNG\r\n\x1a\n" + stueck(b"IHDR", struct.pack(">IIBBBBB", seite, seite, 8, 2, 0, 0, 0)) + stueck(b"IDAT", zlib.compress(zeilen, 6)) + stueck(b"IEND", b"")
+
+
+def gross(ordner, port):
+    os.makedirs(os.path.join(ordner, "cover"), exist_ok=True)
+    medien = lesen(ordner, "media.json")
+    for i in range(1, 151):
+        with open(os.path.join(ordner, "cover", f"{i:016x}.png"), "wb") as f:
+            f.write(bild(i))
+        quelle = {"kind": "radio", "stream": f"http://127.0.0.1:{port}/radio.mp3?{i}"} if i % 10 == 0 else {"kind": "podcast", "feed": f"http://127.0.0.1:{port}/feed.xml?{i}"} if i % 10 == 5 else {"kind": "spotify", "uri": f"spotify:album:{i:022d}"}
+        medien["items"].append({"id": f"gross{i}", "artist": f"Erfundene Gruppe {i % 25}", "title": f"Folge {i}", "category": ("audiobook", "music", "other")[i % 3], "cover": f"eigen:{i:016x}.png", "source": quelle})
+    with open(os.path.join(ordner, "media.json"), "w", encoding="utf-8") as f:
+        json.dump(medien, f, ensure_ascii=False)
 
 
 # Was die Box sich von Spotify merkt, wie die neue Version es schreibt. Ohne Schlüssel fragt die Testbox dort nie an, deshalb erfunden
@@ -143,6 +165,8 @@ if sys.argv[1] == "anlegen":
     for name, inhalt in alles.items():
         with open(os.path.join(sys.argv[2], name), "w", encoding="utf-8") as f:
             json.dump(inhalt, f, ensure_ascii=False)
+elif sys.argv[1] == "gross":
+    gross(sys.argv[2], sys.argv[3])
 elif sys.argv[1] == "spotify":
     spotify_schreiben(sys.argv[2], sys.argv[3])
 elif sys.argv[1] == "spotify-da":

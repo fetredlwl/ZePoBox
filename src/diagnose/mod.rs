@@ -32,6 +32,7 @@ use crate::player::{EngineKind, SpotifyState};
 use crate::remote::Shared;
 use datei::Ablage;
 use ereignis::{
+    AbsageGrund, AbsageWo,
     Ausgang, Befund, BefundZeile, DateiArt, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Herkunft, Inhalt, Kopf, Muster, Quelle, SpotifyZ, Stillstand, UiArbeit, UiFaden, UiStelle, Vorher, Zaehler, Zeile, Zustand,
 };
 use regeln::{Beobachter, Ergebnis, Signal};
@@ -628,6 +629,28 @@ pub fn ereignis(e: Ereignis) {
     if let Some(d) = D.get() {
         d.mit(|i, t| d.aufnehmen(i, t, e));
     }
+}
+
+/// Am Display ging etwas nicht: wo und warum
+pub fn absage(wo: AbsageWo, grund: AbsageGrund) {
+    #[cfg(test)]
+    ABSAGEN.with(|a| a.borrow_mut().push((wo, grund)));
+    ereignis(Ereignis::Absage { wo, grund });
+}
+
+#[cfg(test)]
+thread_local!(pub static ABSAGEN: std::cell::RefCell<Vec<(AbsageWo, AbsageGrund)>> = const { std::cell::RefCell::new(Vec::new()) });
+
+/// Etwas nur zählen (steht einmal am Tag in der Datei)
+pub fn zaehle(f: impl FnOnce(&mut Zaehler)) {
+    if let Some(d) = D.get() {
+        d.mit(|i, _| f(&mut i.zaehler));
+    }
+}
+
+/// Angefordert, aber vor dem ersten Ton wieder angehalten: Dass nichts läuft, ist dann richtig
+pub fn start_abgebrochen() {
+    signal(Signal::StartAbgebrochen);
 }
 
 /// Eine Beobachtung für die Regeln (kommt nicht in die Datei)

@@ -105,13 +105,48 @@ impl App {
         self.hinweis(if folgen { FOLGEN } else { KACHELN });
     }
 
+    /// Die Box hat an der laufenden Playlist inzwischen etwas geändert (Lied dazu oder heraus): wie sie jetzt aussieht
+    pub(super) fn playlist_geaendert(&self) -> Option<Playlist> {
+        let gezeigt = self.titel.playlist.as_ref().filter(|_| self.umzug.offen.is_empty())?;
+        let karte = crate::titel::playlist_gemerkt(&self.config.cache_dir, crate::titel::playlist_id(&self.titel.uri)?)?;
+        (!karte.lieder.is_empty() && karte.namen() != gezeigt.namen()).then_some(karte)
+    }
+
+    /// Ab jetzt zeigt und zählt die Box diese Liste
+    fn playlist_gilt(&mut self, p: Playlist) {
+        self.titel.alle = p.namen();
+        self.titel.playlist = Some(p);
+        (self.titel.soloist, self.titel.gesamt) = (None, None);
+    }
+
     /// Losgelassen: Titel `von` steht jetzt an Stelle `nach`
     pub(super) fn titel_verschieben(&mut self, von: usize, nach: usize) {
         if !self.kind_darf(self.config.search.playlist_sort) || self.sortieren_verboten().is_some() {
             self.ui.send(UiMsg::TrackSorting(false));
             return self.push_now();
         }
-        let stelle = self.titelliste(true).1;
+        let (gezeigt, mut stelle) = self.titelliste(true);
+        let (mut von, mut nach) = (von, nach);
+        // (Spotify zählt nach der jetzigen Playlist, nicht nach der, die beim Antippen darin stand)
+        if let Some(neu) = self.playlist_geaendert() {
+            let namen = neu.namen();
+            let dort = |n| crate::titel::umrechnen(&gezeigt, n, &namen);
+            // (an der Stelle stand ein Lied, das es nicht mehr gibt: hinter das davor)
+            let davor = || (0..nach).rev().find_map(&dort);
+            let ziel = dort(nach).unwrap_or_else(|| davor().map_or(0, |i| if von > nach { i + 1 } else { i }));
+            let (jetzt, v) = (dort(stelle), dort(von));
+            if let Some(jetzt) = jetzt {
+                stelle = jetzt;
+                self.titel.sortiert = Some(Sortiert { stelle, titel: self.now.title.clone() });
+                self.playlist_gilt(neu);
+            }
+            let (Some(_), Some(v)) = (jetzt, v) else {
+                self.ui.send(UiMsg::TrackSorting(false));
+                self.hinweis(LAEDT);
+                return self.push_now();
+            };
+            (von, nach) = (v, ziel);
+        }
         let Some(p) = &mut self.titel.playlist else { return };
         let vorher = p.clone();
         let Some((start, vor)) = p.verschieben(von, nach) else { return self.push_now() };
@@ -164,6 +199,8 @@ impl App {
                         karte.nachziehen(zug.von, zug.vor);
                         crate::titel::playlist_merken(&self.config.cache_dir, id, &karte);
                     }
+                    // (keine mehr da: Dann war nicht zu erkennen, was herausgenommen wurde. Neu lesen statt die alte merken)
+                    None if crate::titel::playlist_gemerkt(&self.config.cache_dir, id).is_none() => {}
                     None => crate::titel::playlist_merken(&self.config.cache_dir, id, p),
                 }
                 if !self.umzug.offen.is_empty() {
@@ -182,6 +219,8 @@ impl App {
                 let p = p.clone();
                 let danach = self.umzug.danach.and_then(|n| self.titel.alle.get(n)).cloned();
                 self.umzug = Umzug::default();
+                let grund = if matches!(e, crate::suche::Fehler::Gesperrt | crate::suche::Fehler::Spaeter) { AbsageGrund::SpotifyPause } else { AbsageGrund::GingNicht };
+                diagnose::absage(AbsageWo::Sortieren, grund);
                 if hier {
                     // Zurück auf das, was bei Spotify steht; der laufende Titel behält seinen Platz dort
                     let platz = self.titel.sortiert.as_ref().and_then(|s| p.lieder.iter().position(|l| l.name == s.titel));
@@ -212,6 +251,13 @@ impl App {
             self.umzug.danach = Some(n);
             return;
         }
+        // (Soloist liest sie dabei neu: Es zählt, was jetzt darin steht. Ist gerade dieses Lied weg, kommt das nächste)
+        let mut n = n;
+        if let Some(neu) = self.playlist_geaendert() {
+            let (alle, namen) = (&self.titel.alle, neu.namen());
+            n = (n..alle.len()).find_map(|i| crate::titel::umrechnen(alle, i, &namen)).unwrap_or(namen.len() - 1);
+            self.playlist_gilt(neu);
+        }
         self.titel.sortiert = None;
         self.titel.gemischt = false;
         self.spotify.send(SpotifyCmd::Play { uri: self.titel.uri.clone(), track: n as u32, position_ms: 0, shuffle: false });
@@ -238,7 +284,7 @@ impl App {
         let gewechselt = !neu.title.is_empty() && neu.title != s.titel;
         // (der letzte der alten Reihenfolge ist aus: Soloist hält an, in der neuen kommt aber noch etwas)
         let alter_letzter = self.now.track_index.is_some_and(|i| i as usize + 1 >= self.titel.alle.len());
-        let zu_ende = self.now.status == Status::Playing
+        let zu_ende = (self.now.status == Status::Playing || self.am_schluss.is_some())
             && matches!(neu.status, Status::Paused | Status::Idle)
             && alter_letzter
             && self.now.duration_ms > 0
@@ -275,6 +321,7 @@ impl App {
     /// Die Titel einer Playlist: gemerkt sofort, und nebenbei nachsehen, ob sie noch stimmen
     pub(super) fn playlist_holen(&mut self, uri: &str, id: &str) {
         let alt = crate::titel::playlist_gemerkt(&self.config.cache_dir, id);
+        self.titel.gesamt = crate::titel::playlist_anzahl(&self.config.cache_dir, id);
         if let Some(p) = &alt {
             self.titel.alle = p.namen();
             self.titel.playlist = alt.clone();
@@ -307,7 +354,7 @@ impl App {
         // (inzwischen kann der Hintergrund fertig geworden sein)
         match p.or_else(|| if unfertig { None } else { crate::titel::playlist_gemerkt(&self.config.cache_dir, id).filter(|k| self.titel.playlist.as_ref() != Some(k)) }) {
             Some(p) => {
-                self.titel.unklar = false;
+                (self.titel.unklar, self.titel.gesamt) = (false, None);
                 // (was Soloist nachweislich spielt, gilt bis zum nächsten Antippen)
                 let bleibt = self.titel.soloist.is_some_and(|sicher| if sicher { p.lieder.len() != self.titel.alle.len() } else { p.lieder.len() < self.titel.alle.len() });
                 if !bleibt {
@@ -317,10 +364,11 @@ impl App {
                 self.titel.playlist = Some(p);
             }
             None => {
+                self.titel.gesamt = crate::titel::playlist_anzahl(&self.config.cache_dir, id);
                 let leer = self.titel.alle.is_empty();
                 let frisch = self.titel.playlist.as_ref().is_some_and(|p| p.frisch(crate::state::now_secs()));
                 self.titel.unklar = unfertig || if leer { !self.config.simulate } else { !frisch };
-                if unfertig || leer && self.titel.unklar {
+                if unfertig || leer && self.titel.unklar && self.titel.gesamt.is_none() {
                     self.titel_nachholen();
                 }
             }

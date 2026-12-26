@@ -29,7 +29,7 @@ use crate::bt::Bt;
 use crate::config::{Config, PowerKind};
 use crate::net::Net;
 use crate::ha::Ha;
-use crate::diagnose::ereignis::SpotifyWas;
+use crate::diagnose::ereignis::{AbsageGrund, AbsageWo, SpotifyWas};
 use crate::playtime::{self, Playtime};
 use crate::remote::{Control, PlaytimeCmd, Remote, Shared, Snapshot};
 use settings::{SettingsMsg, SettingsState};
@@ -191,6 +191,8 @@ pub struct App {
     beginnt: Option<Instant>,
     /// Angehalten hat ein Mensch, nicht das Ende des Albums
     von_hand: bool,
+    /// Nach dem letzten Titel meldet Soloist „lädt“ (seit)
+    am_schluss: Option<Instant>,
     /// Zuletzt etwas gespielt (für Ausschalten ohne Wiedergabe)
     last_playing: Instant,
     display_on: bool,
@@ -345,6 +347,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         last_touch: Instant::now(),
         beginnt: None,
         von_hand: false,
+        am_schluss: None,
         last_playing: Instant::now(),
         display_on: true,
         brightness: 100,
@@ -465,6 +468,8 @@ const GEDULD: Duration = Duration::from_secs(15);
 pub const STARTET_NOCH: &str = "Spotify startet noch.\nGleich nochmal drücken.";
 /// So kurz vor dem Schluss gilt der letzte Titel als ausgehört
 const AUSGEHOERT_MS: u64 = 1_500;
+/// „Lädt“ nach dem letzten Titel: Kommt so lange nichts mehr, ist es zu Ende
+const SCHLUSS: Duration = Duration::from_secs(3);
 
 /// Der Ausgang soll genau so laut sein, wie die Box es anzeigt. Weicht er ab (auch nach unten), auf welche Lautstärke?
 /// Früher griff die Box nur über der Grenze ein: War der Ausgang heimlich leiser, tat ein Tipp auf „lauter“ scheinbar
@@ -812,8 +817,9 @@ impl App {
         if track.is_empty() && let Some(name) = tracks.get(index) {
             track.clone_from(name);
         }
+        let total = self.gesamtzahl(tracks.len(), index);
         let counter = if current.engine == EngineKind::Spotify && current.list {
-            if tracks.is_empty() || self.gesamtzahl_unklar() { format!("{}", index + 1) } else { format!("{} / {}", index + 1, tracks.len()) }
+            if total == 0 { format!("{}", index + 1) } else { format!("{} / {total}", index + 1) }
         } else {
             String::new()
         };
@@ -834,7 +840,7 @@ impl App {
             duration: if dur > 0 { fmt_time(dur) } else { String::new() },
             live: current.live,
             counter,
-            total_unknown: self.gesamtzahl_unklar(),
+            total,
             tracks,
             track_index: index,
             can_skip: current.engine == EngineKind::Spotify && current.list,
@@ -911,7 +917,7 @@ impl App {
                 }
             }
             Command::OpenHome(i) => {
-                let Some(artist) = self.home.get(i).cloned() else { return };
+                let Some(artist) = self.home.get(i).cloned() else { return diagnose::absage(AbsageWo::Abspielen, AbsageGrund::GingNicht) };
                 let item = artist.items.first().and_then(|id| self.media.item(id)).cloned();
                 match item {
                     Some(item) if artist.standalone && !self.opens(&item) => self.play_item(&item.id, false, Screen::Home),
@@ -939,8 +945,9 @@ impl App {
                 self.go(Screen::Resume);
             }
             Command::OpenResume(i) => {
-                let Some(id) = self.resume_page.get(i).cloned() else { return };
-                let Some(r) = self.state.resume.get(&id).cloned() else { return };
+                let Some((id, r)) = self.resume_page.get(i).and_then(|id| Some((id.clone(), self.state.resume.get(id)?.clone()))) else {
+                    return diagnose::absage(AbsageWo::Abspielen, AbsageGrund::GingNicht);
+                };
                 match r.episode.clone() {
                     Some(episode_id) => {
                         let episode = Episode {
@@ -953,7 +960,7 @@ impl App {
                             ..Episode::default()
                         };
                         if episode.url.is_empty() {
-                            return;
+                            return diagnose::absage(AbsageWo::Abspielen, AbsageGrund::GingNicht);
                         }
                         let show_title = self.media.item(&id).map(|i| i.title.clone()).unwrap_or_default();
                         self.play_episode(&id, episode, show_title, Screen::Resume);
@@ -962,7 +969,11 @@ impl App {
                 }
             }
             Command::Say(_) | Command::Next | Command::Prev | Command::SeekBy(_) | Command::SeekTo(_) | Command::Track(_)
-                if self.playtime_refuses() => {}
+                if self.playtime_refuses() => {
+                if !matches!(cmd, Command::Say(_)) {
+                    diagnose::absage(AbsageWo::Abspielen, AbsageGrund::Spielzeit);
+                }
+            }
             Command::Say(text) => {
                 if !self.config.speech.on {
                     return;
@@ -1022,7 +1033,7 @@ impl App {
             Command::Stop => self.stop_playing(),
             Command::Shuffle => self.toggle_shuffle(),
             // (ungeduldig noch einmal getippt: Es lädt schon, Anhalten wäre das Gegenteil)
-            Command::TogglePlay if self.beginnt_noch() => {}
+            Command::TogglePlay if self.beginnt_noch() => diagnose::absage(AbsageWo::Abspielen, AbsageGrund::LaedtNoch),
             Command::TogglePlay => self.toggle_play(),
             Command::Next => self.blaettern(true),
             Command::Prev => self.blaettern(false),
@@ -1332,6 +1343,10 @@ impl App {
             // (der laufende noch einmal: von vorn, dafür muss nichts neu starten)
             return if s.stelle == n { self.spotify.send(SpotifyCmd::Seek(0)) } else { self.ab_titel(n) };
         }
+        // (noch unterwegs zum vorigen Tipp: Dann startet die Playlist neu, und es zählt, was jetzt darin steht)
+        if !self.titel.gemischt && self.now.status == Status::Loading && self.playlist_geaendert().is_some() {
+            return self.ab_titel(n);
+        }
         let alle = &self.titel.alle;
         if self.soloist_haengt_nach()
             && let Some(dort) = alle.get(n).and_then(|name| self.now.tracks.iter().position(|t| t == name))
@@ -1346,6 +1361,11 @@ impl App {
             gezeigt.get(n).and_then(|name| alle.iter().position(|t| t == name))
         } else {
             Some(n)
+        };
+        // (Soloist lädt die Playlist dafür neu, so wie sie jetzt ist)
+        let platz = match self.playlist_geaendert() {
+            Some(neu) => platz.and_then(|n| crate::titel::umrechnen(alle, n, &neu.namen())),
+            None => platz,
         };
         if let Some(platz) = platz {
             self.titel.gemischt = self.shuffle;
@@ -1365,6 +1385,15 @@ impl App {
             Some(sicher) => !sicher && !self.now.tracks_ganz,
             None => !self.now.tracks_ganz && (t.unklar || t.playlist.is_some() && !t.gemischt && self.now.tracks.len() > t.alle.len()),
         }
+    }
+
+    /// Die Zahl unter dem Cover und über der Titelliste (0: keine). Nennt niemand alle Titel, hilft die Anzahl, die
+    /// Spotify öffentlich angibt; sie gilt nur, wenn sie zu dem passt, was die Box schon kennt
+    fn gesamtzahl(&self, bekannt: usize, index: usize) -> usize {
+        if bekannt > 0 && !self.gesamtzahl_unklar() {
+            return bekannt;
+        }
+        self.titel.gesamt.filter(|n| *n >= bekannt && *n > index).unwrap_or(0)
     }
 
     /// Titelliste und der laufende Titel darin. Kennt noch niemand so viele Titel, stehen die fehlenden ohne Namen da
@@ -1746,6 +1775,28 @@ impl App {
         }
     }
 
+    /// Der Satz für ein Kind, das gerade etwas von Spotify abspielen wollte
+    fn spotify_absage(&self) -> Option<String> {
+        let text = self.spotify_problem()?;
+        let grund = match &self.spotify_state {
+            SpotifyState::Starting => AbsageGrund::SpotifyStartet,
+            SpotifyState::NotPaired => AbsageGrund::KeinKonto,
+            SpotifyState::Off | SpotifyState::NoKey => AbsageGrund::NichtEingerichtet,
+            SpotifyState::Ready | SpotifyState::Broken(_) => AbsageGrund::SpotifyGehtNicht,
+        };
+        diagnose::absage(AbsageWo::Abspielen, grund);
+        Some(text)
+    }
+
+    /// Ein Kind wollte etwas abspielen, und die Spielzeit ist um
+    fn spielzeit_absage(&self) -> bool {
+        let um = self.playtime_refuses();
+        if um {
+            diagnose::absage(AbsageWo::Abspielen, AbsageGrund::Spielzeit);
+        }
+        um
+    }
+
     fn spotify_problem(&self) -> Option<String> {
         match &self.spotify_state {
             SpotifyState::Ready => None,
@@ -1805,13 +1856,13 @@ impl App {
         let aufgabe = tokio::spawn(async move {
             if let Some(id) = titel::playlist_id(&uri) {
                 // (was zuerst da ist: die öffentliche Seite, oder der Hintergrund hat die eigene zu Ende gelesen)
-                let seite = async { if leer { titel::playlist_nachholen(&http, id).await } else { None } };
+                let seite = async { if leer { titel::playlist_nachholen(&http, &cache, id).await } else { None } };
                 let p = tokio::select! {
                     Some(p) = seite => Some(p),
                     Some(p) = suche.playlist_abwarten(id) => Some(p),
                     else => None,
                 };
-                if p.is_some() {
+                if p.is_some() || titel::playlist_anzahl(&cache, id).is_some() {
                     let _ = tx.send(Internal::PlaylistGeladen { uri, playlist: p });
                 }
             } else if let Some(id) = titel::album_id(&uri)
@@ -1825,18 +1876,19 @@ impl App {
 
     /// Spielt einen Eintrag (Album, Playlist, Sender). `resume`: an der gemerkten Stelle weiter
     fn play_item(&mut self, id: &str, resume: bool, from: Screen) {
-        let Some(item) = self.media.item(id).cloned() else { return };
+        let Some(item) = self.media.item(id).cloned() else { return diagnose::absage(AbsageWo::Abspielen, AbsageGrund::GingNicht) };
         self.diag_tippen(&item.id);
-        if self.laeuft_schon(|c| c.item == item.id && c.episode.is_none(), from) || self.playtime_refuses() {
+        if self.laeuft_schon(|c| c.item == item.id && c.episode.is_none(), from) || self.spielzeit_absage() {
             return;
         }
         match &item.source {
             Source::Spotify { uri } => {
-                if let Some(text) = self.spotify_problem() {
+                if let Some(text) = self.spotify_absage() {
                     self.popup(&text);
                     return;
                 }
                 if item.source.search_term().is_some() {
+                    diagnose::absage(AbsageWo::Abspielen, AbsageGrund::NichtEingerichtet);
                     self.popup("Die Spotify-Suche ist nicht eingerichtet.\nDas machen die Eltern.");
                     return;
                 }
@@ -1864,11 +1916,11 @@ impl App {
 
     fn play_episode(&mut self, item_id: &str, episode: Episode, show_title: String, from: Screen) {
         self.diag_tippen(item_id);
-        if self.laeuft_schon(|c| c.item == item_id && c.episode.as_ref().is_some_and(|e| e.id == episode.id), from) || self.playtime_refuses() {
+        if self.laeuft_schon(|c| c.item == item_id && c.episode.as_ref().is_some_and(|e| e.id == episode.id), from) || self.spielzeit_absage() {
             return;
         }
         let spotify = episode.url.starts_with("spotify:");
-        if spotify && let Some(text) = self.spotify_problem() {
+        if spotify && let Some(text) = self.spotify_absage() {
             self.popup(&text);
             return;
         }
@@ -1930,7 +1982,7 @@ impl App {
         self.now = NowPlaying { status: Status::Loading, ..NowPlaying::default() };
         self.now_at = Instant::now();
         self.last_save = Instant::now();
-        (self.beginnt, self.von_hand) = (Some(Instant::now()), false);
+        (self.beginnt, self.von_hand, self.am_schluss) = (Some(Instant::now()), false, None);
         self.push_now();
         self.player_back = from;
         self.go(Screen::Player);
@@ -1976,11 +2028,19 @@ impl App {
         let Some(current) = self.current.clone() else { return };
         let playing = matches!(self.now.status, Status::Playing | Status::Loading);
         self.beginnt = None;
-        if !playing && self.playtime_refuses() {
+        if !playing && self.spielzeit_absage() {
             return;
         }
         self.von_hand = playing;
         self.speech_leaves_music();
+        if playing {
+            diagnose::start_abgebrochen();
+        } else if self.now.status == Status::Paused
+            && let Some(quelle) = self.diag_quelle(&current.item)
+        {
+            // (auch wer weiterhört, wartet auf den Ton)
+            diagnose::ereignis(diagnose::ereignis::Ereignis::WiedergabeAngefordert { quelle });
+        }
         match (current.engine, playing) {
             (EngineKind::Spotify, true) => self.spotify.send(SpotifyCmd::Pause),
             (EngineKind::Spotify, false) if self.now.status == Status::Idle && current.episode.is_some() => {
@@ -2046,6 +2106,8 @@ impl App {
                             };
                             let am_ende = self.now.duration_ms > 0 && self.position_now() + 5_000 >= self.now.duration_ms;
                             diagnose::ereignis(Ereignis::SoloistStopp { status, letzter_titel: self.letzter_titel(), am_ende });
+                            let schluss = am_ende && self.position_now() + AUSGEHOERT_MS >= self.now.duration_ms && self.letzter_bei_soloist();
+                            self.am_schluss = (now.status == Status::Loading && schluss).then(Instant::now);
                         }
                     }
                     self.now = now;
@@ -2053,6 +2115,9 @@ impl App {
                     self.playlist_abgleichen();
                     if stops && self.now.status == Status::Paused || track_changed {
                         self.save_progress(true);
+                    }
+                    if self.now.status != Status::Loading {
+                        self.am_schluss = None;
                     }
                     if self.now.status == Status::Playing {
                         self.last_playing = Instant::now();
@@ -2088,6 +2153,7 @@ impl App {
                 diagnose::wiedergabe_fehler(kind, quelle, &text);
                 if self.current.as_ref().is_some_and(|c| c.engine == kind) && matches!(self.now.status, Status::Loading | Status::Idle) {
                     let what = if kind == EngineKind::Spotify { "Spotify" } else { "Das" };
+                    diagnose::absage(AbsageWo::Abspielen, AbsageGrund::GingNicht);
                     self.popup(&format!("{what} lässt sich gerade nicht abspielen."));
                     self.now.status = Status::Idle;
                     self.push_now();
@@ -2182,16 +2248,24 @@ impl App {
             } else {
                 SpotifyWas::Sonstiges
             };
-            if self.alben_unfertig.contains(item) {
-                self.popup(alben::NOCH_NICHT_ALLE);
+            let grund = if self.alben_unfertig.contains(item) {
+                AbsageGrund::NochNichtDa
             } else if geladen {
-                self.popup(&format!("Hier gibt es gerade keine {what}."));
+                AbsageGrund::Leer
             } else if spotify && crate::spotify_api::gesperrt(crate::spotify_api::bereich(was)).is_some() {
                 crate::spotify_anfragen::abgewiesen();
-                self.popup("Spotify macht gerade Pause.\nVersuch es später noch einmal.");
+                AbsageGrund::SpotifyPause
             } else {
-                self.popup(&format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"));
-            }
+                AbsageGrund::GingNicht
+            };
+            diagnose::absage(if what == "Alben" { AbsageWo::Alben } else { AbsageWo::Folgen }, grund);
+            let text = match grund {
+                AbsageGrund::NochNichtDa => alben::NOCH_NICHT_ALLE.to_string(),
+                AbsageGrund::Leer => format!("Hier gibt es gerade keine {what}."),
+                AbsageGrund::SpotifyPause => "Spotify macht gerade Pause.\nVersuch es später noch einmal.".to_string(),
+                _ => format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"),
+            };
+            self.popup(&text);
         }
     }
 
@@ -2287,6 +2361,21 @@ impl App {
         // (ist nicht sicher, wie viele Titel es sind, kann nach dem vierten noch etwas kommen: Hat jemand angehalten, bleibt
         // die Stelle; hält das Album selbst an, ist es zu Ende)
         spotify && self.letzter_titel() && !(self.von_hand && self.gesamtzahl_unklar()) && self.now.duration_ms > 0 && self.position_now() + AUSGEHOERT_MS >= self.now.duration_ms
+    }
+
+    /// Nach diesem Titel hat Soloist nichts mehr (umsortiert kann in der neuen Reihenfolge trotzdem noch etwas kommen)
+    fn letzter_bei_soloist(&self) -> bool {
+        self.letzter_titel() || self.titel.sortiert.is_some() && self.now.track_index.is_some_and(|i| i as usize + 1 >= self.titel.alle.len())
+    }
+
+    /// Soloist meldet nach dem letzten Titel „lädt“ und danach vielleicht nichts mehr: Der Player zeigte es sonst weiter
+    /// an, und der nächste Tipp auf „Abspielen“ hielte an, statt zu spielen
+    fn schluss_pruefen(&mut self) {
+        if self.am_schluss.is_some_and(|t| t.elapsed() >= SCHLUSS) {
+            let now = NowPlaying { status: Status::Idle, ..self.now.clone() };
+            self.on_event(EngineEvent::Now(EngineKind::Spotify, now));
+            self.am_schluss = None;
+        }
     }
 
     fn letzter_titel(&self) -> bool {
@@ -2411,6 +2500,7 @@ impl App {
             self.speaking_until = None;
             self.ui.send(UiMsg::Speaking(String::new()));
         }
+        self.schluss_pruefen();
         self.playtime_tick().await;
         // Hör-Verlauf: jede Sekunde, die wirklich spielt
         if self.now.status == Status::Playing
@@ -2678,6 +2768,9 @@ impl App {
         if let Some(text) = self.update_laeuft().await {
             log::warn!("Ausschalten ({why}) wartet auf das Update");
             self.stop_remote();
+            if why == "Taster" {
+                diagnose::absage(AbsageWo::Ausschalten, AbsageGrund::Update);
+            }
             self.popup(text);
             self.shutdown_later = Some((why.to_string(), reboot, Instant::now()));
             // (startet das Programm nach dem Update neu, holt es das Ausschalten nach)

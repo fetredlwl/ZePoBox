@@ -111,6 +111,7 @@ fn now(kind: &str) -> NowData {
         counter: "3 / 8".into(),
         tracks: (1..=8).map(|n| format!("{n:02} Kapitel {n}")).collect(),
         track_index: 2,
+        total: 8,
         can_skip: true,
         ..NowData::default()
     };

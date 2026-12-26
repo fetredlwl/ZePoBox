@@ -4,11 +4,18 @@
 
 use std::collections::VecDeque;
 
-use super::ereignis::{Befund, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Massnahme, Quelle, Sicher, SpotifyZ, UpdateErgebnis, Ursache, WlanErgebnis, Zustand};
+use super::ereignis::{AbsageGrund, Befund, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Massnahme, Quelle, Sicher, SoloistStatus, SpotifyZ, UpdateErgebnis, Ursache, WlanErgebnis, Zustand};
 
 /// Ein Stopp innerhalb dieser Zeit nach einer Bedienung oder einem bekannten Grund ist erwartet
 const ERWARTET_MS: u64 = 5_000;
 /// So lange darf Spotify nach einem Neustart abgemeldet sein, bis es ein Befund ist
+/// Kürzere Stille mitten im Titel bemerkt niemand; gleich nach einer Bedienung (Vorspulen, anderer Titel) lädt es immer kurz
+const STOCKT_MS: u64 = 500;
+const STOCKT_BEDIENT_MS: u64 = 3_000;
+/// Eine Bedienung, die länger her ist, hat mit der Stille nichts zu tun
+const DAVOR_MS: u64 = 10 * 60_000;
+/// So viele je Stunde kommen in die Datei (bei schlechtem Netz stockt es sonst ohne Ende)
+const STOCKT_JE_STUNDE: usize = 60;
 const ABGEMELDET_MS: u64 = 20_000;
 /// So lange wartet die Regel auf einen nachträglich gemeldeten Grund
 const STOPP_PRUEFEN_MS: u64 = 3_000;
@@ -23,6 +30,11 @@ const MERKEN: usize = 200;
 /// So oft muss ein Dienst in dieser Zeit versagen, damit es ein Befund ist (einmal kann immer etwas haken)
 const DIENST_ANZAHL: usize = 3;
 const DIENST_ZEIT_MS: u64 = 30 * 60_000;
+/// So oft muss ein Kind in dieser Zeit aus demselben Grund nicht weiterkommen, damit es ein Befund ist. Schnelles
+/// Tippen hintereinander ist ein Versuch
+pub const ABSAGE_ANZAHL: usize = 3;
+pub const ABSAGE_ZEIT_MS: u64 = 60 * 60_000;
+pub const ABSAGE_VERSUCH_MS: u64 = 10_000;
 /// So lange nach dem Vermerk „beendet“ gehört das Ende von mpv und Soloist zum Ausschalten
 const AUSSCHALTEN_MS: u64 = 60_000;
 /// Damit beendet das System Programme beim Ausschalten (ein Absturz hat ein anderes Signal)
@@ -40,6 +52,18 @@ pub enum Signal {
     /// Soloist hat auf einen Befehl geantwortet
     SpotifyAntwort,
     SpotifyZustand(SpotifyZ),
+    StartAbgebrochen,
+}
+
+/// Mitten im Titel ist es still
+#[derive(Debug, Clone, Copy)]
+struct Stille {
+    ab: u64,
+    quelle: Quelle,
+    /// Bedienung davor (Zeit, Grund)
+    bedient: Option<(u64, Grund)>,
+    ohne_netz: bool,
+    ausgang_neu: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +84,13 @@ pub struct Beobachter {
     /// Zuletzt bedient oder bekannter Grund (Zeit, Grund)
     bedient: Option<(u64, Grund)>,
     stopp_kandidat: Option<(u64, Quelle)>,
+    stille: Option<Stille>,
+    /// Gleich nach einer Bedienung verstummt: Stockt es, oder war es so gewollt?
+    stille_bedient: Option<Stille>,
+    stockungen: VecDeque<u64>,
+    /// Spotify hielt am Ende des letzten Titels an (seit)
+    am_schluss: Option<u64>,
+    ausgang_seit: Option<u64>,
     ws_kandidat: Option<u64>,
     /// Seit wann Spotify abgemeldet ist (noch nicht gemeldet)
     abgemeldet: Option<u64>,
@@ -76,6 +107,7 @@ pub struct Beobachter {
     /// Selbstheilung, deren Erfolg noch offen ist
     heilung: Option<(u64, Befund, Massnahme)>,
     dienste: Vec<(u64, Dienst)>,
+    absagen: Vec<(u64, AbsageGrund)>,
     anzeige_gemeldet: bool,
     /// Der Stillstand der Oberfläche ist schon gemeldet, während er andauerte
     ui_steht: bool,
@@ -112,6 +144,7 @@ impl Beobachter {
             Ereignis::WiedergabeAngefordert { quelle } => {
                 self.angefordert = Some((t, *quelle));
                 self.stopp_kandidat = None;
+                (self.stille, self.stille_bedient, self.am_schluss) = (None, None, None);
             }
             Ereignis::WiedergabeFehler { quelle, .. } => {
                 self.angefordert = None;
@@ -120,6 +153,21 @@ impl Beobachter {
             Ereignis::SoloistStart => {
                 self.soloist_start = Some(t);
                 self.soloist_adresse = false;
+            }
+            Ereignis::SoloistStopp { status, letzter_titel, am_ende } => {
+                if *am_ende {
+                    // (zwischen zwei Titeln ist kurz Pause)
+                    (self.stille, self.stille_bedient) = (None, None);
+                    self.am_schluss = letzter_titel.then_some(t);
+                } else if let Some(s) = self.stille_bedient.take().filter(|_| *status == SoloistStatus::Puffert) {
+                    self.stille = Some(s);
+                }
+            }
+            Ereignis::Ausgang { .. } => {
+                self.ausgang_seit = Some(t);
+                if let Some(s) = &mut self.stille {
+                    s.ausgang_neu = true;
+                }
             }
             Ereignis::SoloistWsAdresse { .. } => self.soloist_adresse = true,
             Ereignis::SoloistKeineWsAdresse => self.melde(&mut r, Befund::SpotifyStartetNicht, None, t, z),
@@ -220,6 +268,22 @@ impl Beobachter {
                     self.melde_als(&mut r, Befund::DienstGestoert, Ursache::Gegenstelle, t);
                 }
             }
+            Ereignis::Absage { wo, grund } if grund.zaehlt(*wo) => {
+                self.absagen.retain(|(t0, _)| t.saturating_sub(*t0) < ABSAGE_ZEIT_MS);
+                if self.absagen.iter().any(|(t0, g)| g == grund && t.saturating_sub(*t0) < ABSAGE_VERSUCH_MS) {
+                    return r;
+                }
+                self.absagen.push((t, *grund));
+                if self.absagen.iter().filter(|(_, g)| g == grund).count() >= ABSAGE_ANZAHL {
+                    self.absagen.retain(|(_, g)| g != grund);
+                    match grund {
+                        AbsageGrund::SpotifyPause => self.melde_als(&mut r, Befund::KindKommtNichtWeiter, Ursache::SpotifyPause, t),
+                        AbsageGrund::KeinKonto => self.melde_als(&mut r, Befund::KindKommtNichtWeiter, Ursache::NichtGekoppelt, t),
+                        AbsageGrund::NochNichtDa | AbsageGrund::NichtEingerichtet | AbsageGrund::Leer => self.melde_als(&mut r, Befund::KindKommtNichtWeiter, Ursache::Unklar, t),
+                        _ => self.melde(&mut r, Befund::KindKommtNichtWeiter, None, t, z),
+                    }
+                }
+            }
             Ereignis::AnsageStumm => self.melde_als(&mut r, Befund::AnsageStumm, Ursache::TonAusgang, t),
             // (beim Ausschalten antwortet der Kern der Eltern-App nicht mehr: kein Programmfehler)
             Ereignis::SeiteFehler { stelle: super::ereignis::Stelle::Server, .. } if self.schaltet_aus(t) => {}
@@ -235,7 +299,7 @@ impl Beobachter {
     }
 
     /// Eine Beobachtung, die nicht in die Datei kommt
-    pub fn signal(&mut self, t: u64, s: Signal, _z: &Zustand) -> Ergebnis {
+    pub fn signal(&mut self, t: u64, s: Signal, z: &Zustand) -> Ergebnis {
         let mut r = Ergebnis::default();
         match s {
             Signal::Status { laeuft: true, quelle } => {
@@ -249,13 +313,28 @@ impl Beobachter {
                     }
                 }
                 self.stopp_kandidat = None;
+                (self.stille_bedient, self.am_schluss) = (None, None);
+                self.stille_vorbei(&mut r, t, true, z);
                 self.heilung_geklappt(&mut r, t, |_| true);
             }
             Signal::Status { laeuft: false, .. } => {
                 if let Some((_, q)) = self.laeuft.take() {
                     self.stumm_seit = None;
                     self.stumm_gemeldet = false;
-                    match self.grund(t) {
+                    let grund = self.grund(t);
+                    let stille = Stille {
+                        ab: t,
+                        quelle: q,
+                        bedient: self.bedient.filter(|(tb, _)| t.saturating_sub(*tb) <= DAVOR_MS),
+                        ohne_netz: self.ohne_netz(z),
+                        ausgang_neu: self.ausgang_seit.is_some_and(|ta| t.saturating_sub(ta) <= ERWARTET_MS),
+                    };
+                    match grund {
+                        None => self.stille = Some(stille),
+                        Some(Grund::Display | Grund::ElternSeite | Grund::HomeAssistant) if q.spotify() => self.stille_bedient = Some(stille),
+                        Some(_) => {}
+                    }
+                    match grund {
                         Some(g) => r.ereignisse.push(Ereignis::WiedergabeEnde { quelle: q, grund: g }),
                         None => self.stopp_kandidat = Some((t, q)),
                     }
@@ -264,6 +343,7 @@ impl Beobachter {
             Signal::Bedient(g) => {
                 // (ein Start, der noch aussteht, bleibt beobachtet: erneutes Tippen ist oft „es passiert nichts“)
                 self.bedient = Some((t, g));
+                self.stille_vorbei(&mut r, t, false, z);
                 if let Some((t0, q)) = self.stopp_kandidat
                     && t.saturating_sub(t0) <= ERWARTET_MS
                 {
@@ -273,6 +353,7 @@ impl Beobachter {
             }
             Signal::SpotifyAntwort => self.heilung_geklappt(&mut r, t, |b| b == Befund::SpotifyBefehlOhneAntwort),
             Signal::SpotifyZustand(s) => self.spotify = s,
+            Signal::StartAbgebrochen => self.angefordert = None,
         }
         r
     }
@@ -280,11 +361,17 @@ impl Beobachter {
     /// Regelmäßig (jede Sekunde): Fristen prüfen
     pub fn tick(&mut self, t: u64, z: &Zustand) -> Ergebnis {
         let mut r = Ergebnis::default();
+        let ohne_netz = self.ohne_netz(z);
+        if let Some(s) = &mut self.stille {
+            s.ohne_netz |= ohne_netz;
+        }
         if let Some((t0, q)) = self.stopp_kandidat
             && t.saturating_sub(t0) >= STOPP_PRUEFEN_MS
         {
             self.stopp_kandidat = None;
-            match self.grund(t0) {
+            // (Soloist meldet nach dem letzten Titel „lädt“ statt „fertig“: Kommt nichts mehr, ist es zu Ende)
+            let schluss = self.am_schluss.take().filter(|ts| ts.abs_diff(t0) <= 1_000).map(|_| Grund::Ende);
+            match self.grund(t0).or(schluss) {
                 Some(g) => r.ereignisse.push(Ereignis::WiedergabeEnde { quelle: q, grund: g }),
                 None => self.melde(&mut r, Befund::StoppUnerwartet, Some(q), t0, z),
             }
@@ -332,6 +419,25 @@ impl Beobachter {
     }
 
     /// Gab es kurz vor `t` einen bekannten Grund für einen Stopp?
+    fn ohne_netz(&self, z: &Zustand) -> bool {
+        self.gemessen && !z.netz.wlan || z.netz.internet == Some(false)
+    }
+
+    /// Es spielt wieder, oder jemand greift ein
+    fn stille_vorbei(&mut self, r: &mut Ergebnis, t: u64, weiter: bool, z: &Zustand) {
+        let Some(s) = self.stille.take() else { return };
+        let ms = t.saturating_sub(s.ab);
+        let davor = s.bedient.map(|(tb, _)| s.ab.saturating_sub(tb));
+        let ab = if davor.is_some_and(|d| d <= ERWARTET_MS) { STOCKT_BEDIENT_MS } else { STOCKT_MS };
+        self.stockungen.retain(|t0| t.saturating_sub(*t0) < 60 * 60_000);
+        if ms < ab || self.stockungen.len() >= STOCKT_JE_STUNDE {
+            return;
+        }
+        self.stockungen.push_back(t);
+        let ohne_netz = s.ohne_netz || self.ohne_netz(z);
+        r.ereignisse.push(Ereignis::Stockung { quelle: s.quelle, ms, bedient: s.bedient.map(|(_, g)| g), davor_s: davor.map(|d| d / 1000), ohne_netz, ausgang_neu: s.ausgang_neu, weiter });
+    }
+
     fn grund(&self, t: u64) -> Option<Grund> {
         self.bedient.filter(|(tb, _)| t.saturating_sub(*tb) <= ERWARTET_MS || *tb > t).map(|(_, g)| g)
     }
@@ -481,6 +587,29 @@ mod tests {
     }
 
     #[test]
+    fn kind_kommt_dreimal_nicht_weiter() {
+        use crate::diagnose::ereignis::AbsageWo;
+        let (mut b, z) = (Beobachter::default(), z());
+        let mut absage = |t: u64, grund| {
+            let r = b.ereignis(t * 1000, &Ereignis::Absage { wo: AbsageWo::Suche, grund }, &z);
+            r.befunde.first().map(|b| (b.b, b.ursache))
+        };
+        use AbsageGrund::*;
+        // schnell hintereinander getippt: ein Versuch
+        for t in [0, 2, 4, 9] {
+            assert_eq!(absage(t, SpotifyPause), None);
+        }
+        assert_eq!((absage(60, SpotifyPause), absage(70, GingNicht)), (None, None));
+        assert_eq!(absage(120, SpotifyPause), Some((Befund::KindKommtNichtWeiter, Ursache::SpotifyPause)));
+        // danach zählt es neu, und über eine Stunde verteilt ist es keiner
+        assert_eq!((absage(200, SpotifyPause), absage(1800, SpotifyPause), absage(3900, SpotifyPause)), (None, None, None));
+        // die Regeln der Eltern sind kein Fehler
+        for t in 0..6 {
+            assert_eq!(absage(5000 + t * 60, Spielzeit), None);
+        }
+    }
+
+    #[test]
     fn dienste_wlan_update_und_anzeige() {
         use crate::diagnose::ereignis::Stelle;
         let mut b = Beobachter::default();
@@ -506,6 +635,67 @@ mod tests {
         assert!(b.geraet(23_000, &Geraet { dsi_fehler: Some(0), ..Geraet::default() }).befunde.is_empty());
         assert_eq!(befunde(&b.geraet(24_000, &Geraet { dsi_fehler: Some(1), ..Geraet::default() })), [Befund::AnzeigeFehler]);
         assert!(b.geraet(25_000, &Geraet { dsi_fehler: Some(2), ..Geraet::default() }).befunde.is_empty());
+    }
+
+    /// Diagnose vom 26.12.2026: Alle fünf „hörte von selbst auf“ waren das Ende eines Albums, Soloist meldete „lädt“
+    #[test]
+    fn laedt_nach_dem_letzten_titel_ist_das_ende() {
+        for (letzter_titel, am_ende, befund) in [(true, true, false), (false, false, true), (true, false, true), (false, true, true)] {
+            let (mut b, z) = (Beobachter::default(), z());
+            b.signal(0, Signal::Status { laeuft: true, quelle: Some(Quelle::SpotifyAlbum) }, &z);
+            b.signal(600_000, Signal::Status { laeuft: false, quelle: None }, &z);
+            b.ereignis(600_000, &Ereignis::SoloistStopp { status: SoloistStatus::Puffert, letzter_titel, am_ende }, &z);
+            let r = b.tick(603_100, &z);
+            assert_eq!(!r.befunde.is_empty(), befund, "{letzter_titel} {am_ende}");
+            if !befund {
+                assert_eq!(r.ereignisse, [Ereignis::WiedergabeEnde { quelle: Quelle::SpotifyAlbum, grund: Grund::Ende }]);
+            }
+        }
+    }
+
+    #[test]
+    fn stocken_von_allein_und_nach_einer_bedienung() {
+        let q = Quelle::SpotifyAlbum;
+        let puffert = |am_ende| Ereignis::SoloistStopp { status: SoloistStatus::Puffert, letzter_titel: false, am_ende };
+        let an = || Signal::Status { laeuft: true, quelle: Some(Quelle::SpotifyAlbum) };
+        let aus = || Signal::Status { laeuft: false, quelle: None };
+        let (mut b, mut z) = (Beobachter::default(), z());
+        let stockung = |r: Ergebnis| r.ereignisse.into_iter().find(|e| matches!(e, Ereignis::Stockung { .. }));
+        // von allein, 40 s nach der letzten Bedienung, das Internet war dabei weg
+        b.signal(0, an(), &z);
+        b.signal(20_000, Signal::Bedient(Grund::Display), &z);
+        b.signal(60_000, aus(), &z);
+        b.ereignis(60_000, &puffert(false), &z);
+        z.netz.internet = Some(false);
+        b.tick(61_000, &z);
+        z.netz.internet = Some(true);
+        assert_eq!(stockung(b.signal(62_000, an(), &z)), Some(Ereignis::Stockung { quelle: q, ms: 2_000, bedient: Some(Grund::Display), davor_s: Some(40), ohne_netz: true, ausgang_neu: false, weiter: true }));
+        // zu kurz, zwischen zwei Titeln: nichts
+        b.signal(1_000_000, aus(), &z);
+        assert_eq!(stockung(b.signal(1_000_300, an(), &z)), None);
+        b.signal(1_100_000, aus(), &z);
+        b.ereignis(1_100_000, &puffert(true), &z);
+        assert_eq!(stockung(b.signal(1_102_000, an(), &z)), None);
+        // ohne Bedienung davor; das Kind tippt in die Stille; dabei sprang der Ton um
+        b.signal(1_200_000, aus(), &z);
+        b.ereignis(1_200_500, &Ereignis::Ausgang { ausgang: crate::diagnose::ereignis::Ausgang::Lautsprecher }, &z);
+        assert_eq!(stockung(b.signal(1_204_000, Signal::Bedient(Grund::Display), &z)), Some(Ereignis::Stockung { quelle: q, ms: 4_000, bedient: None, davor_s: None, ohne_netz: false, ausgang_neu: true, weiter: false }));
+        assert_eq!(stockung(b.signal(1_206_000, an(), &z)), None);
+        // nach dem Vorspulen lädt es kurz (nichts) oder lange (steht da); angehalten ist kein Stocken
+        for (dauer, status, steht_da) in [(1_500, SoloistStatus::Puffert, false), (5_000, SoloistStatus::Puffert, true), (5_000, SoloistStatus::Angehalten, false)] {
+            b.signal(2_000_000, Signal::Bedient(Grund::Display), &z);
+            b.signal(2_001_000, aus(), &z);
+            b.ereignis(2_001_000, &Ereignis::SoloistStopp { status, letzter_titel: false, am_ende: false }, &z);
+            assert_eq!(stockung(b.signal(2_001_000 + dauer, an(), &z)).is_some(), steht_da, "{dauer} {status:?}");
+        }
+    }
+
+    #[test]
+    fn angehalten_vor_dem_ersten_ton_ist_kein_befund() {
+        let (mut b, z) = (Beobachter::default(), z());
+        b.ereignis(0, &Ereignis::WiedergabeAngefordert { quelle: Quelle::Podcast }, &z);
+        b.signal(2_000, Signal::StartAbgebrochen, &z);
+        assert!(b.tick(60_000, &z).befunde.is_empty());
     }
 
     #[test]

@@ -353,8 +353,17 @@ pub async fn naechste_seite(http: &reqwest::Client, keys: &Keys, cache_dir: &Pat
     if let Some(g) = lesen(&datei).filter(|g| g.arten) {
         return Ok((g.alben, true));
     }
-    let (alben, fertig) = weiterlesen(http, keys, &datei, &woher, 0, None).await?;
-    Ok((alben, fertig.is_some()))
+    let lesen = weiterlesen(http, keys, &datei, &woher, 0, None);
+    let Some(da) = teil_gemerkt(&datei).map(|t| t.zeigen()).filter(|a| !a.is_empty()) else {
+        let (alben, fertig) = crate::spotify_anfragen::erste(lesen).await?;
+        return Ok((alben, fertig.is_some()));
+    };
+    match lesen.await {
+        Ok((alben, fertig)) => Ok((alben, fertig.is_some())),
+        // (für heute genug gefragt: Was die Box kennt, bleibt)
+        Err(ApiError::Spaeter) if !crate::spotify_anfragen::im_hintergrund() && !crate::spotify_anfragen::blaettert() => Ok((da, false)),
+        Err(e) => Err(e),
+    }
 }
 
 /// Vorrat der Suche: nachsehen, was es Neues gibt, möglichst mit einer Anfrage. Von einem Künstler, den die Box noch nicht
@@ -435,6 +444,17 @@ pub async fn oeffnen(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, wohe
     if !woher.gueltig() {
         return Err(ApiError::NotFound);
     }
+    match oeffnen_mit_frage(http, keys, cache_dir, woher).await {
+        // (für heute genug gefragt: Wer davorsteht, bekommt, was die Box kennt, und den Rest liest der Hintergrund)
+        Err(ApiError::Spaeter) if !crate::spotify_anfragen::im_hintergrund() => {
+            vormerken(cache_dir, woher);
+            Ok(bekannt(cache_dir, woher).unwrap_or_default())
+        }
+        r => r,
+    }
+}
+
+async fn oeffnen_mit_frage(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, woher: &Woher) -> Result<Liste, ApiError> {
     let _einer = NACHEINANDER.lock().await;
     let datei = datei(cache_dir, woher);
     let jetzt = now_secs();
@@ -442,7 +462,7 @@ pub async fn oeffnen(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, wohe
     let nachsehen = if matches!(woher, Woher::Suche(_)) { TAG } else { NACHSEHEN };
     let Some(mut g) = lesen(&datei) else {
         if teil_lesen(&datei, 0).is_none() {
-            weiterlesen(http, keys, &datei, woher, 0, None).await?;
+            crate::spotify_anfragen::erste(weiterlesen(http, keys, &datei, woher, 0, None)).await?;
         }
         let l = stand();
         if !l.alle {
@@ -532,6 +552,19 @@ pub async fn nachlesen(http: &reqwest::Client, keys: &Keys, cache_dir: &Path, nu
             }
         });
     }
+}
+
+/// Warten, bis alle vorher Angestellten dran waren (nur Tests)
+#[cfg(test)]
+pub async fn schlange_frei() {
+    drop(NACHEINANDER.lock().await);
+}
+
+/// Nur noch, was auf der Karte steht (nur Tests)
+#[cfg(test)]
+pub fn aus_und_an(cache_dir: &Path) {
+    SPEICHER.lock().unwrap().get_or_insert_default().retain(|d, _| !d.starts_with(cache_dir));
+    TEILE.lock().unwrap().get_or_insert_default().retain(|d, _| !d.starts_with(cache_dir));
 }
 
 /// Die ganze Liste, wie sie nach und nach entsteht (nur Tests)
@@ -669,6 +702,7 @@ mod tests {
         for (id, alt) in [("RieseBleibt1", true), ("RieseBleibt2", false)] {
             let woher = Woher::Kuenstler(id.into());
             let d = datei(&dir, &woher);
+            crate::spotify_anfragen::vergessen();
             for _ in 0..5 {
                 naechste_seite(&http, &keys, &dir, id).await.unwrap();
             }

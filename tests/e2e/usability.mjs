@@ -999,6 +999,162 @@ try {
     await page.unroute('**/api/spotify')
     return [schlecht.length === 0, schlecht.join(' / ')]
   })
+
+  /* ---------- Rundgang: Sieht man, was ein Eintrag ist, woher er kommt und was man tun kann? ---------- */
+
+  const medien = () => page.evaluate(async () => (await (await fetch('/api/media')).json()))
+  const setzen = (items) =>
+    page.evaluate(async (neu) => {
+      const csrf = (await (await fetch('/api/session')).json()).csrf
+      const { version } = await (await fetch('/api/media')).json()
+      return (await fetch('/api/media', { method: 'PUT', headers: { 'content-type': 'application/json', 'X-CSRF': csrf }, body: JSON.stringify({ items: neu, version }) })).status
+    }, items)
+  const vorherMedien = (await medien()).items
+  const eintrag = (id, title, art, mehr = {}) => ({ id, title, category: 'music', cover: 'fixtures/covers/cover-1.svg', source: { kind: 'spotify', uri: `spotify:${art}:${id}` }, ...mehr })
+  await setzen([
+    ...vorherMedien,
+    eintrag('rgParty', 'Tanzparty', 'playlist', { artist: 'Party' }),
+    eintrag('rgMix1', 'Erstes Album', 'album', { artist: 'Gemischtes' }),
+    eintrag('rgMix2', 'Zweites Album', 'album', { artist: 'Gemischtes', options: { sorting: 'za' } }),
+    eintrag('rgMix3', 'Meine Playlist', 'playlist', { artist: 'Gemischtes', kid: { at: 1766500000 } }),
+    eintrag('rgAlt1', 'Lied eins', 'album', { artist: 'Nur Alben' }),
+    eintrag('rgAlt2', 'Lied zwei', 'album', { artist: 'Nur Alben' }),
+    eintrag('rgAllein', 'Allein', 'playlist', { cover: '' }),
+  ])
+  let gefragt = 0
+  await page.route('**/api/media/resolve', async (r) => {
+    if (!r.request().postDataJSON().link?.endsWith('/rgAllein')) return r.fulfill({ status: 400, json: { error: 'nein' } })
+    gefragt++
+    await r.fulfill({ json: { title: 'Name bei Spotify', cover: 'https://bild.example/a.png', category: 'music', source: {} } })
+  })
+  await page.route('https://bild.example/**', (r) => r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>' }))
+  const zeileVon = (t) => page.locator('#lib-list [data-group]', { hasText: t }).first()
+  const oeffne = async (t) => {
+    await geh('bibliothek', 900)
+    await zeileVon(t).click()
+    await warte(400)
+  }
+  const blatt = async () => (await page.locator('#sheet').innerText()).replace(/\s+/g, ' ')
+
+  await fall('R-01 Ein Ordner ist als Ordner zu sehen, auch mit einem Eintrag; die Alben eines Künstlers sind keiner', async () => {
+    await geh('bibliothek', 900)
+    const [einer, viele, kuenstler] = [await zeileVon('Party').innerText(), await zeileVon('Gemischtes').innerText(), await zeileVon('Nur Alben').innerText()]
+    await zeileVon('Party').click()
+    await warte(400)
+    const innen = await blatt()
+    await page.click('#sheet [data-folder]')
+    await warte(300)
+    const name = await page.inputValue('#fo-name')
+    return [einer.includes('Ordner · 1 Eintrag') && !einer.includes('Tanzparty') && viele.includes('Ordner · 3 Einträge') && kuenstler.includes('2 Alben') && !kuenstler.includes('Ordner') && innen.includes('Tanzparty Playlist') && name === 'Party', JSON.stringify({ einer, viele, kuenstler, innen, name })]
+  })
+
+  await fall('R-02 Beim Suchen steht ein Treffer für sich und nennt seinen Ordner', async () => {
+    await geh('bibliothek', 900)
+    await page.fill('#lib-q', 'tanzp')
+    await warte(300)
+    const zeile = (await zeileVon('Tanzparty').innerText()).replace(/\s+/g, ' ')
+    await zeileVon('Tanzparty').click()
+    await warte(300)
+    const direkt = await page.inputValue('#f-title')
+    await page.click('#i-folder')
+    await warte(300)
+    const ordner = await page.inputValue('#fo-name')
+    await geh('bibliothek', 500)
+    await page.fill('#lib-q', '')
+    return [zeile.includes('Playlist · Spotify · im Ordner „Party“') && direkt === 'Tanzparty' && ordner === 'Party', JSON.stringify({ zeile, direkt, ordner })]
+  })
+
+  await fall('R-03 Eintrag: Art, Herkunft, Link, Name und Bild von Spotify', async () => {
+    await geh('bibliothek', 900)
+    await zeileVon('Allein').scrollIntoViewIfNeeded()
+    await zeileVon('Allein').locator('img').waitFor({ state: 'attached', timeout: 5000 })
+    await zeileVon('Allein').click()
+    await page.waitForSelector('#i-name:not([hidden])', { timeout: 5000 })
+    const m = await page.evaluate(() => ({ art: document.querySelector('#i-art').textContent, name: document.querySelector('#i-name').textContent, link: document.querySelector('#i-open').href, bild: !!document.querySelector('[data-cover-show="f-cover"] img') || 'weg', kopieren: !!document.querySelector('#i-copy'), sort: !!document.querySelector('#f-sort'), ordnerbild: document.querySelector('#f-folder-cover').hidden }))
+    await page.fill('#f-artist', 'Neu')
+    const danach = await page.evaluate(() => document.querySelector('#f-folder-cover').hidden)
+    return [m.art === 'Playlist · Spotify' && m.name.includes('Name bei Spotify') && m.link === 'https://open.spotify.com/playlist/rgAllein' && m.bild === true && m.kopieren && !m.sort && m.ordnerbild && !danach && gefragt === 1, JSON.stringify({ ...m, danach, gefragt })]
+  })
+
+  await fall('R-04 Reihenfolge: gilt für den Ordner, zeigt, was gilt, und wirkt', async () => {
+    await oeffne('Gemischtes')
+    await page.locator('#sheet [data-entry]', { hasText: 'Meine Playlist' }).click()
+    await warte(300)
+    const text = await page.evaluate(() => ({ label: document.querySelector('label[for="f-sort"]').textContent, wert: document.querySelector('#f-sort').value, art: document.querySelector('#i-art').textContent }))
+    await page.evaluate(() => (document.querySelector('#sheet details').open = true))
+    await page.selectOption('#f-sort', 'az')
+    await page.click('#i-save')
+    await warte(900)
+    const nach = (await medien()).items.filter((i) => i.artist === 'Gemischtes').map((i) => i.options?.sorting || '').join('|')
+    return [text.label.includes('im Ordner „Gemischtes“') && text.wert === 'za' && text.art.includes('vom Kind geholt') && nach === '||az', JSON.stringify({ ...text, nach })]
+  })
+
+  await fall('R-05 Speichern ohne Änderung lässt die Einstellungen, wie sie sind', async () => {
+    const gleich = []
+    for (const t of ['Beispiel-Podcast', 'Allein']) {
+      const davor = JSON.stringify((await medien()).items.find((i) => i.title === t))
+      await oeffne(t)
+      await page.click('#i-save')
+      await warte(700)
+      gleich.push(JSON.stringify((await medien()).items.find((i) => i.title === t)) === davor)
+    }
+    return [gleich.every(Boolean), gleich.join()]
+  })
+
+  await fall('R-06 Bluetooth: Seite verlassen, während die Box noch sucht', async () => {
+    await page.route('**/api/bt', async (r) => {
+      if (r.request().method() === 'POST') await warte(700)
+      await r.continue().catch(() => {})
+    })
+    const js = []
+    const merken = (e) => js.push(e.message)
+    page.on('pageerror', merken)
+    await geh('bluetooth', 900)
+    await page.click('#bt-scan')
+    await geh('rechtliches', 1800)
+    page.off('pageerror', merken)
+    await page.unroute('**/api/bt')
+    return [js.length === 0, js.join(' / ')]
+  })
+  await fall('R-07 Jede Seite verlassen, bevor die Box geantwortet hat', async () => {
+    const js = []
+    let seite = ''
+    const merken = (e) => js.push(`${seite}: ${e.message}`)
+    page.on('pageerror', merken)
+    await page.route('**/api/**', async (r) => {
+      await warte(350)
+      await r.continue().catch(() => {})
+    })
+    const seiten = 'spielzeit bibliothek einstellungen verlauf spotifysuche podsuche radiosuche link verwaltet spotify wuensche freigaben inhalte einrichten aussehen ansicht startbilder texte display suche lautstaerke bluetooth sprachausgabe autoaus neustart wlan passwort ueber updates backup protokolle handbuch rechtliches zustand homeassistant'
+    for (seite of seiten.split(' ')) {
+      await geh(seite, 120)
+      await geh('start', 500)
+    }
+    await page.unroute('**/api/**')
+    await warte(600)
+    page.off('pageerror', merken)
+    return [js.length === 0, js.slice(0, 5).join(' / ')]
+  })
+  await fall('R-08 Backup für eine MuPiBox: sagt vor dem Laden, was nicht mitgeht', async () => {
+    const lesen = async () => {
+      await geh('start', 300)
+      await geh('backup', 900)
+      await page.click('#mb-fold summary')
+      await warte(900)
+      return (await page.locator('#mb-ohne').innerText()).replace(/\s+/g, ' ')
+    }
+    const da = (await medien()).items
+    const podcast = { id: 'rgPod', title: 'Lose Sendung', category: 'other', cover: '', artist: 'Meine Sendungen', source: { kind: 'podcast', feed: 'https://pod.example/feed' } }
+    await setzen([...da, eintrag('rgLied', 'Ein <b>Lied</b>', 'track'), podcast])
+    const mit = await lesen()
+    await setzen([eintrag('rgNur', 'Nur ein Album', 'album')])
+    const ohne = await lesen()
+    await setzen(da)
+    return [mit.includes('„Ein <b>Lied</b>“ (Titel)') && mit.includes('„Lose Sendung“ (Ordner „Meine Sendungen“)') && ohne === '', JSON.stringify({ mit, ohne })]
+  })
+  await page.unroute('**/api/media/resolve')
+  await geh('start', 300)
+  if ((await setzen(vorherMedien)) !== 200) fehler.push('Rundgang: Beispiele nicht zurückgestellt')
 } catch (e) {
   fehler.push(`Abbruch: ${e.message}`)
 } finally {

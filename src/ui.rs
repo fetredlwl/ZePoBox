@@ -233,8 +233,8 @@ pub struct NowData {
     pub live: bool,
     /// „3 / 8“ (leer: kein Titelknopf)
     pub counter: String,
-    /// Die Titelliste ist vielleicht nicht vollständig: keine Gesamtzahl zeigen
-    pub total_unknown: bool,
+    /// So viele Titel hat es (0: nicht sicher, dann keine Zahl zeigen). Kann mehr sein, als `tracks` nennt
+    pub total: usize,
     pub tracks: Vec<String>,
     pub track_index: usize,
     pub can_skip: bool,
@@ -993,7 +993,7 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
             w.set_now_duration(n.duration.into());
             w.set_now_live(n.live);
             w.set_now_counter(n.counter.into());
-            w.set_tracks_total_unknown(n.total_unknown);
+            w.set_tracks_total(n.total as i32);
             w.set_now_can_skip(n.can_skip);
             w.set_now_shuffle(match n.shuffle {
                 None => 0,

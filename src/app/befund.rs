@@ -909,6 +909,73 @@ async fn spotify_startet_noch_mit_eigenem_satz() {
     assert_eq!(p.app.speech.pending, 0);
 }
 
+/// Diagnose vom 26.12.2026: Nach dem letzten Titel meldet Soloist „lädt“. Der Player bliebe darauf stehen, und „Abspielen“ hielte an
+#[tokio::test]
+async fn nach_dem_letzten_titel_laedt_es_nicht_ewig() {
+    let mut p = play("schluss", SearchConfig::default());
+    let (mut spotify, _mpv) = abhoeren(&mut p.app);
+    p.app.config.simulate = false;
+    let stand = |status, index: u32, position_ms| {
+        let tracks = (1..=5).map(|n| format!("Titel {n}")).collect();
+        EngineEvent::Now(EngineKind::Spotify, NowPlaying { status, position_ms, duration_ms: 180_000, track_index: Some(index), tracks, ..NowPlaying::default() })
+    };
+    let warten = |app: &mut App| {
+        if let Some(t) = &mut app.am_schluss {
+            *t = t.checked_sub(SCHLUSS).unwrap();
+        }
+        app.schluss_pruefen();
+    };
+    // (mitten im Titel oder im Album lädt es wirklich)
+    for (index, position, zu_ende) in [(4, 60_000, false), (2, 179_500, false), (4, 179_500, true)] {
+        p.app.play_item("a1", false, Screen::Home);
+        p.app.titel.laedt = false;
+        p.app.on_event(stand(Status::Playing, index, position));
+        p.app.on_event(stand(Status::Loading, index, position));
+        p.app.schluss_pruefen();
+        assert_eq!(p.app.now.status, Status::Loading, "nicht sofort");
+        warten(&mut p.app);
+        assert_eq!(p.app.now.status == Status::Idle, zu_ende, "{index} {position}");
+        alles(&mut spotify);
+        if zu_ende {
+            p.app.on_command(Command::TogglePlay).await;
+            assert_eq!(alles(&mut spotify), ["Resume"]);
+        }
+        p.app.stop_playing();
+    }
+    // spielt es doch weiter oder beginnt etwas Neues, bleibt es dabei
+    p.app.play_item("a1", false, Screen::Home);
+    p.app.titel.laedt = false;
+    p.app.on_event(stand(Status::Playing, 4, 179_500));
+    p.app.on_event(stand(Status::Loading, 4, 179_500));
+    p.app.on_event(stand(Status::Playing, 0, 0));
+    warten(&mut p.app);
+    assert_eq!(p.app.now.status, Status::Playing);
+}
+
+/// Was am Display still blieb, steht jetzt mit Stelle und Grund in der Diagnose
+#[tokio::test]
+async fn stille_absagen_stehen_in_der_diagnose() {
+    use crate::diagnose::ereignis::{AbsageGrund as G, AbsageWo as W};
+    let mut p = play("stille-absagen", SearchConfig::default());
+    let _rx = abhoeren(&mut p.app);
+    let holen = || crate::diagnose::ABSAGEN.with(|a| std::mem::take(&mut *a.borrow_mut()));
+    p.app.on_command(Command::OpenHome(99)).await;
+    p.app.on_command(Command::OpenResume(99)).await;
+    p.app.play_item("weg", false, Screen::Home);
+    assert_eq!(holen(), [(W::Abspielen, G::GingNicht); 3]);
+    p.app.play_item("a1", false, Screen::Home);
+    p.app.on_command(Command::TogglePlay).await;
+    assert_eq!(holen(), [(W::Abspielen, G::LaedtNoch)]);
+    p.app.on_settings(settings::SettingsMsg::Output(Err("weg".into()))).await;
+    assert_eq!(holen(), [(W::Kopfhoerer, G::GingNicht)]);
+    p.app.playtime.block_for(chrono::Local::now().timestamp(), 10);
+    p.app.on_command(Command::Next).await;
+    p.app.on_command(Command::Say("Lumi".into())).await;
+    assert_eq!(holen(), [(W::Abspielen, G::Spielzeit)], "nur, was das Kind gewollt hat");
+    // was richtig so ist, wird nie ein Befund
+    assert!(!G::Leer.zaehlt(W::Suche) && !G::LaedtNoch.zaehlt(W::Abspielen) && !G::Update.zaehlt(W::Ausschalten) && G::Leer.zaehlt(W::Folgen));
+}
+
 /// Am Ende von Titel 4 angehalten, und die Box kennt erst vier Titel: Die Stelle bleibt gemerkt
 #[tokio::test]
 async fn angehalten_am_ende_einer_unsicheren_liste() {

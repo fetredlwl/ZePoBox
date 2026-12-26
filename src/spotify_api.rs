@@ -188,6 +188,18 @@ fn abgelehnt(nr: u64, sekunden: u64, laut: Option<u64>, antwort: &[u8], was: Spo
     crate::spotify_anfragen::gebremst(nr, sekunden, laut, grund, nur.then(|| bereich(was)));
 }
 
+/// Jemand ändert oder liest etwas am Handy: an der Box, ihren Pausen und Zählern vorbei (Tests)
+#[cfg(test)]
+pub fn am_handy(method: &str, path: &str, body: Option<Value>) -> Value {
+    erfunden::answer(method, &format!("{API}{path}"), body).unwrap_or(Value::Null)
+}
+
+/// Die Pause ist vorbei (Tests)
+#[cfg(test)]
+pub fn pause_vorbei() {
+    mit_sperre(|b| *b = Block::default());
+}
+
 #[cfg(test)]
 pub fn ablehnen(sekunden: u64, kontingent: bool, was: SpotifyWas) {
     let antwort = if kontingent { r#"{"error":{"status":429,"message":"Too many requests","reason":"QUOTA_EXCEEDED"}}"# } else { r#"{"error":{"status":429,"message":"Too many requests"}}"# };
@@ -249,7 +261,7 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
     frei()?;
     if simulated() {
         // (am PC zählt nur, wofür ein Budget gilt)
-        if crate::spotify_anfragen::mit_budget() && crate::spotify_anfragen::nehmen(was, &url).is_none() {
+        if (crate::spotify_anfragen::mit_budget() || cfg!(test) && was == SpotifyWas::KuenstlerAlben) && crate::spotify_anfragen::nehmen(was, &url).is_none() {
             return Err(ApiError::Spaeter);
         }
         #[cfg(test)]

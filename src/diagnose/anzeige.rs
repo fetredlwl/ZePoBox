@@ -35,6 +35,7 @@ pub fn befund_text(b: Befund) -> (&'static str, &'static str) {
         Befund::DienstGestoert => ("Ein Dienst im Internet antwortete nicht", "Suche, Ansagen oder Folgenlisten gingen zeitweise nicht. Oft hilft Abwarten."),
         Befund::AnsageStumm => ("Ansage war nicht zu hören", "Die Box konnte eine Ansage nicht abspielen."),
         Befund::SeiteFehler => ("Fehler in der Eltern-App", "Ein Teil der App ist auf einen Programmfehler gelaufen. Die Stelle ist im Bericht vermerkt."),
+        Befund::KindKommtNichtWeiter => ("Am Display ging mehrmals etwas nicht", "Ein Kind hat etwas mehrmals versucht, und die Box musste jedes Mal absagen."),
         Befund::UpdateFehler => ("Update hat nicht geklappt", "Die Box läuft mit der vorigen Version weiter. Später noch einmal versuchen."),
     }
 }
@@ -64,6 +65,7 @@ pub fn ursache_text(u: Ursache) -> &'static str {
         Ursache::Gegenstelle => "Der Dienst hat Fehler geschickt.",
         Ursache::AnzeigeTreiber => "Der Treiber des Displays meldet Fehler.",
         Ursache::StromWeg => "Die Box ging aus, ohne herunterzufahren (Stecker gezogen oder Akku leer).",
+        Ursache::SpotifyPause => "Spotify nahm eine Weile keine Anfragen an. Was auf der Box ist, spielt weiter.",
         Ursache::Unklar => "Ursache noch unbekannt.",
     }
 }

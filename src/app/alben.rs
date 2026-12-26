@@ -171,6 +171,10 @@ impl App {
             }
             Err(e) => {
                 log::warn!("Alben von {item}: {e}");
+                // (in der offenen Liste kommt am Ende nichts nach)
+                if self.liste_waechst && self.list.as_ref().is_some_and(|l| l.artist.items.iter().any(|i| i == item)) {
+                    diagnose::absage(AbsageWo::Nachladen, AbsageGrund::GingNicht);
+                }
                 if !matches!(self.artist_albums.get(item), Some(Some(_))) {
                     self.artist_albums.insert(item.to_string(), None);
                 }
@@ -200,11 +204,19 @@ mod tests {
 
     /// Meldungen abarbeiten, bis eine Weile nichts mehr kommt
     async fn settle(p: &mut Play) {
+        // (alle Tests teilen sich eine Schlange für Künstlerlisten: erst zu Ende, wenn die eigene Frage dran war)
+        let mut still = 0;
         loop {
             tokio::select! {
                 Some(m) = p.inbox.internal.recv() => p.app.on_internal(m),
                 Some(e) = p.inbox.events.recv() => p.app.on_event(e),
-                () = tokio::time::sleep(Duration::from_millis(800)) => break,
+                () = tokio::time::sleep(Duration::from_millis(800)) => {
+                    still += 1;
+                    if still > 1 {
+                        break;
+                    }
+                    crate::kuenstler::schlange_frei().await;
+                }
             }
         }
     }
@@ -345,6 +357,27 @@ mod tests {
         assert!(p.app.media.item("k1~Artist1Album14").unwrap().options.shuffle);
     }
 
+    /// Jede Absage beim Abspielen steht mit ihrem Grund in der Diagnose
+    #[tokio::test]
+    async fn absage_beim_abspielen_nennt_den_grund() {
+        use crate::diagnose::ereignis::{AbsageGrund, AbsageWo};
+        let mut p = play("absage-abspielen", SearchConfig::default());
+        let album = TILE.replace("spotify:artist:Artist1", "spotify:album:Artist1Album1");
+        std::fs::write(p.app.config.media_file(), format!(r#"{{"items":[{album}]}}"#)).unwrap();
+        p.app.reload().await;
+        for (zustand, grund) in [(SpotifyState::Starting, AbsageGrund::SpotifyStartet), (SpotifyState::NotPaired, AbsageGrund::KeinKonto), (SpotifyState::Off, AbsageGrund::NichtEingerichtet), (SpotifyState::Broken("x".into()), AbsageGrund::SpotifyGehtNicht)] {
+            crate::diagnose::ABSAGEN.with(|a| a.borrow_mut().clear());
+            p.app.spotify_state = zustand;
+            p.app.on_command(Command::OpenHome(0)).await;
+            assert_eq!(crate::diagnose::ABSAGEN.with(|a| a.borrow().clone()), [(AbsageWo::Abspielen, grund)]);
+            assert!(p.app.current.is_none());
+        }
+        p.app.spotify_state = SpotifyState::Ready;
+        p.app.playtime.block_for(chrono::Local::now().timestamp(), 10);
+        p.app.on_command(Command::OpenHome(0)).await;
+        assert_eq!(crate::diagnose::ABSAGEN.with(|a| a.borrow().last().copied()), Some((AbsageWo::Abspielen, AbsageGrund::Spielzeit)));
+    }
+
     /// Das Kind blättert, während der Hintergrund fertig wird: Was es sieht, bleibt an seinem Platz
     #[tokio::test]
     async fn offene_liste_waechst_hinten() {
@@ -397,6 +430,45 @@ mod tests {
         p.app.on_command(Command::ListNearEnd(209)).await;
         settle(&mut p).await;
         assert_eq!(titles(&p).len(), 220);
+    }
+
+    /// Für heute sind die Anfragen nach Alben verbraucht: Bekanntes öffnet sich wie immer, auch nach dem Einschalten, und
+    /// zu einem neuen Künstler sagt die Box, dass sie die Alben noch holt. Nie „WLAN“ oder „Pause“
+    #[tokio::test]
+    async fn alben_fuer_heute_verbraucht() {
+        use crate::spotify_anfragen::{erste, nehmen};
+        let mut p = with_tile("heute-genug", "{}").await;
+        p.app.on_command(Command::OpenHome(0)).await;
+        settle(&mut p).await;
+        nachlesen(&mut p).await;
+        p.app.go(Screen::Home);
+        p.app.on_command(Command::OpenHome(0)).await;
+        let da = titles(&p);
+        assert!(!da.is_empty());
+        while nehmen(SpotifyWas::KuenstlerAlben, "").is_some() {}
+        // (gleich wieder fällig, und die Box war aus)
+        for f in std::fs::read_dir(p.app.config.cache_dir.join("kuenstler")).unwrap() {
+            let f = f.unwrap().path();
+            let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+            v["gesehen"] = 1.into();
+            std::fs::write(&f, v.to_string()).unwrap();
+        }
+        crate::kuenstler::aus_und_an(&p.app.config.cache_dir);
+        p.app.go(Screen::Home);
+        p.app.artist_albums.clear();
+        p.app.reload().await;
+        p.app.on_command(Command::OpenHome(0)).await;
+        settle(&mut p).await;
+        assert_eq!(titles(&p), da);
+        assert!(p.app.popups.lock().unwrap().is_empty());
+        // ganz neu: Dafür ist noch etwas übrig, und danach der Satz
+        while erste(async { nehmen(SpotifyWas::KuenstlerAlben, "").is_some() }).await {}
+        std::fs::write(p.app.config.media_file(), format!(r#"{{"items":[{}]}}"#, TILE.replace("Artist1", "ArtistNeu"))).unwrap();
+        p.app.go(Screen::Home);
+        p.app.reload().await;
+        p.app.on_command(Command::OpenHome(0)).await;
+        settle(&mut p).await;
+        assert_eq!((p.app.screen, p.app.popups.lock().unwrap().pop().as_deref()), (Screen::Home, Some(NOCH_NICHT_ALLE)));
     }
 
     /// Spotify macht Pause, und von dem Künstler ist noch nichts da: Das liegt nicht am WLAN
@@ -457,6 +529,8 @@ mod tests {
         p.app.on_command(Command::OpenHome(0)).await;
         settle(&mut p).await;
         assert!(p.app.list.as_ref().is_none_or(|l| l.entries.is_empty()) && p.app.current.is_none(), "keine falschen");
+        use crate::diagnose::ereignis::{AbsageGrund, AbsageWo};
+        assert_eq!(crate::diagnose::ABSAGEN.with(|a| a.borrow().clone()), [(AbsageWo::Alben, AbsageGrund::NochNichtDa)]);
         let gemeldet = |p: &Play| {
             assert_eq!((p.app.screen, p.app.popups.lock().unwrap().pop().as_deref()), (Screen::Home, Some(NOCH_NICHT_ALLE)), "keine leere Seite");
         };

@@ -292,6 +292,7 @@ impl Covers {
                 }
                 Err(e) => {
                     log::info!("Cover nicht geladen: {e:#}");
+                    crate::diagnose::zaehle(|z| z.bild_fehler += 1);
                     if s.fehler.len() > 500 {
                         s.fehler.retain(|_, t| t.elapsed() < SPERRE);
                     }

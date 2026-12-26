@@ -27,6 +27,7 @@ welt = {"runde": 0, "aus": False, "radio": 0, "folge": 0}
 
 class Sender(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        self.path = self.path.split("?")[0]
         if self.path == "/abreissen":
             welt["runde"] += 1
         elif self.path in ("/aus", "/an"):

@@ -162,17 +162,92 @@ async fn gesamtzahl_einer_privaten_playlist_in_der_pause() {
 /// Was sich Spotify gemerkt hat, ist veraltet, Soloist kennt alle: Es gilt seine Liste
 #[tokio::test]
 async fn gesamtzahl_von_soloist_statt_der_veralteten() {
-    let (mut p, _rx) = spielt("EigeneAlt").await;
+    let (mut p, _rx) = spielt("EigeneVeraltet").await;
     geladen(&mut p).await;
     p.app.titel.unklar = true;
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { tracks_ganz: true, ..stand("Lied 2", 1, 5, Status::Playing) }));
     assert_eq!(anzeige(&mut p.app), ("2 / 5".into(), true));
 }
 
+/// Eine fremde Playlist mit `n` Titeln läuft, die Antworten von Spotify sind da
+async fn fremde(name: &str, n: usize, anzahl: Option<&str>, zufall: bool) -> (Play, Rx) {
+    crate::titel::tests::fremd(n, anzahl);
+    let (mut p, rx) = spielt(name).await;
+    p.app.config.simulate = false;
+    p.app.titel.gemischt = zufall;
+    p.app.shuffle = zufall;
+    bis(&mut p, |a| !a.titel.laedt).await;
+    (p, rx)
+}
+
+/// Rückmeldung 26.12.2026: Eine fremde Playlist mit Zufall zeigte nie eine Gesamtzahl. Ab 100 Titeln nennt die kleine
+/// öffentliche Seite nicht alle, und Soloist kennt nur den laufenden und 80 kommende
+#[tokio::test]
+async fn gesamtzahl_einer_langen_fremden_playlist() {
+    for zufall in [false, true] {
+        let name = format!("Fremd143{zufall}");
+        let (mut p, mut rx) = fremde(&name, 143, Some("143"), zufall).await;
+        for (index, bekannt) in [(0, 81), (21, 102), (62, 143), (142, 143)] {
+            let titel = format!("Lied {}", index + 1);
+            p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand(&titel, index, bekannt, Status::Playing)));
+            assert_eq!(anzeige(&mut p.app), (format!("{} / 143", index + 1), true), "{zufall}");
+            let (liste, bei) = p.app.titelliste(true);
+            assert_eq!((liste.len(), &liste[bei]), (bekannt, &titel), "nur, was die Box kennt");
+        }
+        // Tippen spielt genau den angetippten
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 2", 1, 82, Status::Playing)));
+        let _ = alles(&mut rx);
+        p.app.on_command(Command::Track(57)).await;
+        assert_eq!(alles(&mut rx), ["Track(57)"], "{zufall}");
+        // beim nächsten Mal steht sie gleich da, ohne die große Seite noch einmal zu lesen
+        assert_eq!(crate::titel::tests::kopf_gefragt(), 1);
+        p.app.stop_playing();
+        p.app.play_item("p1", false, Screen::Home);
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 1", 0, 4, Status::Playing)));
+        assert_eq!(anzeige(&mut p.app), ("1 / 143".into(), true));
+        bis(&mut p, |a| !a.titel.laedt).await;
+        assert_eq!((anzeige(&mut p.app).0, crate::titel::tests::kopf_gefragt()), ("1 / 143".into(), 1));
+    }
+}
+
+/// Um die Grenze herum: 99 nennt die kleine Seite ganz, ab 100 hilft die große
+#[tokio::test]
+async fn gesamtzahl_fremder_playlists_um_hundert() {
+    for (n, gelesen) in [(99, 0), (100, 1), (101, 1)] {
+        for zufall in [false, true] {
+            let (mut p, _rx) = fremde(&format!("Fremd{n}{zufall}"), n, Some(&n.to_string()), zufall).await;
+            p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 1", 0, 81, Status::Playing)));
+            assert_eq!(anzeige(&mut p.app), (format!("1 / {n}"), true), "{zufall}");
+            assert_eq!(crate::titel::tests::kopf_gefragt(), gelesen);
+        }
+    }
+}
+
+/// Fehlt die Zahl, ist sie unsinnig oder kleiner als das, was schon zu sehen ist: keine
+#[tokio::test]
+async fn unsinnige_gesamtzahl_zeigt_die_box_nicht() {
+    for (n, anzahl) in [("fehlt", None), ("klein", Some("12")), ("wort", Some("viele")), ("weniger", Some("110"))] {
+        let (mut p, _rx) = fremde(&format!("Unsinn{n}"), 143, anzahl, true).await;
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 41", 40, 121, Status::Playing)));
+        assert_eq!(anzeige(&mut p.app), ("41".into(), false), "{n}");
+        p.app.stop_playing();
+    }
+    // antwortet die große Seite erst später, kommt die Zahl von selbst
+    let (mut p, _rx) = fremde("SpaeterZahl", 143, None, true).await;
+    assert_eq!(anzeige(&mut p.app), ("2".into(), false));
+    crate::titel::tests::fremd(143, Some("143"));
+    tokio::time::pause();
+    while p.app.titel.gesamt.is_none() {
+        let m = tokio::time::timeout(Duration::from_secs(600), p.inbox.internal.recv()).await.expect("die Zahl kommt nie").unwrap();
+        p.app.on_internal(m);
+    }
+    assert_eq!(anzeige(&mut p.app), ("2 / 143".into(), true));
+}
+
 /// Was am Display steht: „3 / 24“ oder nur „3“, und ob die Titelliste „von 24“ zeigt
 fn anzeige(app: &mut App) -> (String, bool) {
     app.push_now();
-    app.ui.gesendet.lock().unwrap().iter().rev().find_map(|m| if let UiMsg::Now(n) = m { Some((n.counter.clone(), !n.total_unknown)) } else { None }).expect("Player")
+    app.ui.gesendet.lock().unwrap().iter().rev().find_map(|m| if let UiMsg::Now(n) = m { Some((n.counter.clone(), n.total > 0 && n.counter.ends_with(&format!(" / {}", n.total)))) } else { None }).expect("Player")
 }
 
 /// Ein Album läuft, Spotify hat nicht geantwortet, Soloist kennt vier Titel
@@ -333,14 +408,27 @@ async fn nach_dem_sortieren_weiter_zurueck_und_antippen() {
 /// Der letzte der neuen ist aus, Soloist will weiterspielen
 #[tokio::test]
 async fn ende_zaehlt_in_der_neuen_reihenfolge() {
-    let (mut p, mut rx) = spielt("EigeneEnde").await;
+    ende_in_der_neuen_reihenfolge(false).await;
+    ende_in_der_neuen_reihenfolge(true).await;
+}
+
+async fn ende_in_der_neuen_reihenfolge(laedt: bool) {
+    let id = if laedt { "EigeneEndeLaedt" } else { "EigeneEnde" };
+    let (mut p, mut rx) = spielt(id).await;
     geladen(&mut p).await;
     let ende = |status| NowPlaying { position_ms: 179_500, ..stand("Lied 6", 5, 6, status) };
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, ende(Status::Playing)));
     p.app.on_command(Command::TrackMove(5, 0)).await;
     uebernommen(&mut p).await;
-    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, ende(Status::Paused)));
-    assert_eq!(alles(&mut rx), [play_cmd("EigeneEnde", 1)]);
+    if laedt {
+        // (Soloist meldet „lädt“ statt „fertig“)
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, ende(Status::Loading)));
+        p.app.am_schluss = p.app.am_schluss.and_then(|t| t.checked_sub(SCHLUSS));
+        p.app.schluss_pruefen();
+    } else {
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, ende(Status::Paused)));
+    }
+    assert_eq!(alles(&mut rx), [play_cmd(id, 1)]);
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { tracks: Vec::new(), ..stand("Lied 1", 1, 0, Status::Playing) }));
     p.app.on_command(Command::TrackMove(1, 5)).await;
     uebernommen(&mut p).await;
@@ -358,6 +446,8 @@ async fn sortieren_misslingt_und_geht_zurueck() {
     assert_eq!(nummern(&p.app), (vec![1, 3, 4, 5, 2, 6], 4));
     p.app.umzug.laeuft = false;
     p.app.umsortiert(Err(crate::suche::Fehler::Gesperrt));
+    use crate::diagnose::ereignis::{AbsageGrund, AbsageWo};
+    assert_eq!(crate::diagnose::ABSAGEN.with(|a| a.borrow().last().copied()), Some((AbsageWo::Sortieren, AbsageGrund::SpotifyPause)));
     assert_eq!(nummern(&p.app), (vec![1, 2, 3, 4, 5, 6], 1));
     assert_eq!(p.app.popups.lock().unwrap().last().unwrap(), MISSLUNGEN);
     // (für den vorgelesenen Hinweis hält sie nur kurz an)
@@ -606,4 +696,69 @@ async fn veraltete_liste_ohne_spotify_nennt_keine_zahl() {
     let n = p.app.titelliste(true).0.iter().position(|t| t == "Lied 6").unwrap();
     p.app.on_command(Command::Track(n)).await;
     assert_eq!(alles(&mut rx), ["Track(4)"], "das angetippte Lied");
+}
+
+mod ablauf;
+
+/// Was wirklich in der Playlist steht
+fn dort(id: &str) -> Vec<String> {
+    ablauf::nummern_dort(id).iter().map(|l| format!("Lied {}", l.rsplit("Lied").next().unwrap())).collect()
+}
+
+fn lieder(nummern: &[u32]) -> Vec<String> {
+    nummern.iter().map(|n| format!("Lied {n}")).collect()
+}
+
+/// Ablauf-Test 26.12.2026: verschoben, ein Lied herausgenommen und noch einmal verschoben, während sie läuft. Danach
+/// stand das entfernte Lied wieder in der Liste, und ein Tipp spielte das Lied daneben
+#[tokio::test]
+async fn sortieren_und_herausnehmen_spielt_das_richtige_lied() {
+    let (mut p, mut rx, id, eintrag) = kinderliste("SortiertUndWeg", 6).await;
+    p.app.titel_verschieben(5, 1);
+    uebernommen(&mut p).await;
+    assert_eq!(dort(&id), lieder(&[1, 6, 2, 3, 4, 5]));
+    p.app.suche.take_out(&id, "Artist2Album1Lied3").await.unwrap();
+    // „Lied 5“ hinter das erste
+    p.app.titel_verschieben(5, 1);
+    uebernommen(&mut p).await;
+    let soll = lieder(&[1, 5, 6, 2, 4]);
+    assert_eq!(dort(&id), soll);
+    assert_eq!(p.app.titelliste(true), (soll.clone(), 0));
+    assert_eq!(crate::titel::playlist_gemerkt(&p.app.config.cache_dir, &id).unwrap().namen(), soll);
+    alles(&mut rx);
+    p.app.titel_waehlen(4);
+    assert_eq!(alles(&mut rx), [play_cmd(&id, 4)]);
+    p.app.stop_playing();
+    p.app.play_item(&eintrag, false, Screen::Home);
+    assert_eq!(p.app.titelliste(true).0, soll);
+}
+
+/// Verschoben, dann ein Lied herausgenommen: Die Box startet die Playlist für den nächsten Titel neu, und dann zählt,
+/// was jetzt darin steht
+#[tokio::test]
+async fn nach_dem_herausnehmen_zaehlt_die_neue_liste() {
+    for (name, weg, tipp, platz) in [("WegDavor", 2, 4, 3), ("WegDanach", 5, 3, 3), ("WegSelbst", 4, 4, 4)] {
+        let (mut p, mut rx, id, _) = kinderliste(name, 6).await;
+        p.app.titel_verschieben(5, 1);
+        uebernommen(&mut p).await;
+        p.app.suche.take_out(&id, &format!("Artist2Album1Lied{weg}")).await.unwrap();
+        alles(&mut rx);
+        // gezeigt: 1 6 2 3 4 5
+        p.app.titel_waehlen(tipp);
+        assert_eq!(alles(&mut rx), [play_cmd(&id, platz)], "{name}");
+        // (Soloist fängt neu an und kennt noch keinen Titel)
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { status: Status::Loading, track_index: Some(platz), ..NowPlaying::default() }));
+        assert_eq!(p.app.titelliste(true), (dort(&id), platz as usize), "{name}");
+    }
+}
+
+/// Wer das laufende Lied herausgenommen hat, sortiert erst nach dem nächsten Antippen wieder; nichts gerät durcheinander
+#[tokio::test]
+async fn laufendes_lied_herausgenommen_und_sortiert() {
+    let (mut p, _rx, id, _) = kinderliste("LaufendesWeg", 5).await;
+    p.app.suche.take_out(&id, "Artist2Album1Lied1").await.unwrap();
+    p.app.titel_verschieben(3, 1);
+    assert!(p.app.umzug.offen.is_empty());
+    assert_eq!(p.app.popups.lock().unwrap().pop().as_deref(), Some(LAEDT));
+    assert_eq!(dort(&id), lieder(&[2, 3, 4, 5]));
 }

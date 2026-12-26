@@ -85,6 +85,8 @@ Beispiele für Ereignisse (Auswahl, vollständige Liste im Code):
 | WLAN | `WLAN_VERBINDEN` (Ergebnis: ok / Passwort / nicht gefunden / Adresse / kein Empfänger / gesperrt / Zeit), `WPS` (Ergebnis) |
 | Dienste | `DIENST_FEHLER` (welcher Dienst: Spotify, Google-Stimme, Apple, ARD, Radio-Verzeichnis, Podcast, Cover-Suche, GitHub; Art: kein Netz / Zeit / Status + Nummer / Antwort) – nie, wonach gefragt wurde |
 | Spotify bremst | `SPOTIFY_BREMST` (seit Format 7: Dauer der Pause in Minuten, dazu die Anfragen der 24 Stunden davor als Anzahl je Art – Künstler-Alben, Suche, Playlists, Album, Konto, Sonstiges – und Anlass – Abgleich, Vorrat, Wunsch; seit Format 9 auch `genau`: Art, Anlass und Seite der auslösenden Anfrage, Grund laut Spotify – Kontingent, anderer, keiner –, Anfragen in den 30 s, 5 min, 60 min und 24 h davor, Zahl der verschiedenen Künstler), `SPOTIFY_PAUSE_ENDE` (seit Format 9, mit der ersten Anfrage danach: wie oft das Display ein Kind deswegen abwies), `SPOTIFY_TROTZ_PAUSE` (seit Format 10, einmal je Pause: dieser Bereich ruht, jener antwortet) – nie, wonach gefragt wurde |
+| Absagen am Display | `ABSAGE` (seit Format 11): wo (Suche, Künstler in der Suche, Titel eines Treffers, Wunsch, Künstler-Kachel, Folgen, Abspielen, Weiterblättern, Sortieren, Kopfhörer, Ausschalten) und Grund (Spotify-Pause, Spotify startet noch, Spotify geht nicht, kein Konto, nicht eingerichtet, noch nicht da, ging nicht, leer, lädt noch, Update läuft; von den Eltern gewollt: Spielzeit, Grenze, nicht für Kinder). Nie, was das Kind wollte: kein Name, kein Suchwort |
+| Stocken | `STOCKUNG` (seit Format 11): mitten im Titel war es mindestens eine halbe Sekunde still, ohne dass jemand angehalten hat (gleich nach einer Bedienung zählt es erst ab 3 s). Dauer, Art der Quelle, wer zuletzt bedient hat und wie viele Sekunden davor, ob das Netz weg war, ob der Ton den Ausgang wechselte, ob es von selbst weiterging. Höchstens 60 je Stunde. Nie der Titel |
 | Ansagen | `ANSAGE_STUMM` (der Ton ließ sich nicht abspielen) |
 | Eltern-App | `SEITE_FEHLER` (Datei aus fester Liste, Zeile) – nie die Meldung selbst |
 | Wartung | `UPDATE_GESTARTET`, `UPDATE_ERGEBNIS` (ok / laden / einspielen / zurück zur vorigen Version) |
@@ -201,6 +203,11 @@ Seit Format 2 dazu: `ANZEIGE_FEHLER` (der Kernel meldet Fehler am Display), `WLA
 Seit Format 8: `KERN_HAENGT` (nur gemeldet, die Box greift nicht ein). `UI_HAENGT` kommt bei langem Stillstand schon nach
 10 s und nicht erst, wenn das Display wieder lebt. Ging die Box im Stillstand aus, gilt nicht „Strom weg“ als Ursache.
 
+Seit Format 11: `KIND_KOMMT_NICHT_WEITER`, wenn ein Kind am Display dreimal in 60 Minuten aus demselben Grund eine Absage
+bekam. Tippen innerhalb von 10 s zählt als ein Versuch; Spielzeit, Grenzen der Eltern und „nicht für Kinder“ zählen nie,
+ebenso nichts gefunden, Tippen beim Laden und Ausschalten während eines Updates.
+Die Auswertung beginnt mit „Was ging für die Kinder nicht?“: was, warum, wie oft, wie lange, das Häufigste zuerst.
+
 Dazu `SPOTIFY_HAENGT` (Soloist antwortet nicht oder ein Titel steht; die Box startet ihn neu und spielt weiter) und die
 Ereignisse `wlanwaechter` (neu verbunden, geholfen ja/nein) und `systemupdate` (geklappt ja/nein).
 
@@ -213,7 +220,8 @@ Lautstärke gekappt), WLAN (Abbrüche, Signal), Oberfläche (hängt, Startzeit),
   `tag-6.jsonl`; danach gelöscht. Höchstens 2 MB insgesamt, sonst werden die ältesten Ereignisse verworfen (Befunde
   bleiben).
 - Zeilenarten: `kopf` (einmal je Programmstart), `ereignis`, `zustand` (nur bei Änderung), `befund`, `leistung`
-  (jede Viertelstunde), `zaehler` (Tagessummen).
+  (jede Viertelstunde), `zaehler` (Tagessummen; seit Format 11 auch: Versuche, einen Kopfhörer von selbst zu verbinden, und
+  Bilder, die sich nicht laden ließen; nur Anzahlen).
 - Kein Datum: Die Datei heißt „Tag 0, −1, …“, die Zeit ist „ms seit Programmstart“.
 - Format mit Versionsnummer (`v`), beschrieben als JSON-Schema im Repository (`docs/diagnose-schema.json`).
 

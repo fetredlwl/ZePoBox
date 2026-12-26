@@ -64,6 +64,9 @@ impl Mode {
 
 const PAUSE: &str = "Spotify macht gerade Pause – versuch es später noch einmal.";
 
+const HEUTE_KEINE: &str = "Heute keine neue Playlist mehr.";
+const NICHT_FUER_KINDER: &str = " ist nicht für Kinder.";
+
 /// Macht die Suche bei Spotify gerade Pause?
 fn pause() -> bool {
     crate::spotify_api::gesperrt(crate::diagnose::ereignis::SpotifyBereich::Suche).is_some()
@@ -561,7 +564,7 @@ impl App {
     fn error_text(e: &Fehler) -> &'static str {
         match e {
             Fehler::Gesperrt | Fehler::Spaeter => PAUSE,
-            Fehler::Grenze => "Heute keine neue Playlist mehr.",
+            Fehler::Grenze => HEUTE_KEINE,
             Fehler::Text(t) => {
                 log::info!("Suche am Display: {t}");
                 "Das hat nicht geklappt."
@@ -570,10 +573,25 @@ impl App {
     }
 
     /// Der Satz für ein Kind, das gerade etwas wollte. Lag es an Spotify, zählt die Pause mit
-    fn absage(e: &Fehler) -> &'static str {
+    fn absage(wo: AbsageWo, e: &Fehler) -> &'static str {
         if matches!(e, Fehler::Gesperrt) {
             crate::spotify_anfragen::abgewiesen();
         }
+        Self::absage_melden(wo, e)
+    }
+
+    /// Beim Weiterblättern kommt nichts nach (gesucht hat das Kind da nichts: Es zählt nicht als abgewiesen)
+    fn nachladen(e: &Fehler) -> &'static str {
+        Self::absage_melden(AbsageWo::Nachladen, e)
+    }
+
+    fn absage_melden(wo: AbsageWo, e: &Fehler) -> &'static str {
+        let grund = match e {
+            Fehler::Gesperrt | Fehler::Spaeter => AbsageGrund::SpotifyPause,
+            Fehler::Grenze => AbsageGrund::Grenze,
+            Fehler::Text(_) => AbsageGrund::GingNicht,
+        };
+        diagnose::absage(wo, grund);
         Self::error_text(e)
     }
 
@@ -590,6 +608,9 @@ impl App {
                 f.busy = false;
                 match result {
                     Ok((hits, more)) => {
+                        if offset == 0 && hits.is_empty() {
+                            diagnose::absage(AbsageWo::Suche, AbsageGrund::Leer);
+                        }
                         let known: HashSet<String> = f.hits.iter().map(|h| h.ding.ident()).collect();
                         f.hits.extend(hits.into_iter().filter(|h| !known.contains(&h.ding.ident())));
                         (f.more, f.next) = (more, offset + crate::spotify_api::PAGE);
@@ -599,7 +620,7 @@ impl App {
                     Err(e) => {
                         (f.more, f.failed) = (false, true);
                         // (von selbst nachgeladen hat das Kind nichts)
-                        let text = if offset == 0 { Self::absage(&e) } else { Self::error_text(&e) };
+                        let text = if offset == 0 { Self::absage(AbsageWo::Suche, &e) } else { Self::nachladen(&e) };
                         // (in der Pause steht der Satz schon über den Treffern, solange die Tastatur offen ist)
                         let steht_da = mode == Mode::Spotify && self.search.mode == Some(mode) && self.search.keys && pause();
                         if self.screen == Screen::Search && !steht_da {
@@ -621,7 +642,7 @@ impl App {
                         (p.more, p.next) = (more, offset + crate::spotify_api::PAGE);
                     }
                     Err(Fehler::Spaeter) if offset > 0 => {}
-                    Err(e) => (p.more, p.failed) = (false, Some(if offset == 0 { Self::absage(&e) } else { Self::error_text(&e) }.into())),
+                    Err(e) => (p.more, p.failed) = (false, Some(if offset == 0 { Self::absage(AbsageWo::SucheKuenstler, &e) } else { Self::nachladen(&e) }.into())),
                 }
             }
             SearchMsg::MehrAlben { artist, result } => {
@@ -641,7 +662,7 @@ impl App {
                     }
                     Err(Fehler::Spaeter) => {}
                     // (was da ist, bleibt stehen)
-                    Err(e) => (p.more, p.failed) = (false, Some(Self::error_text(&e).into())),
+                    Err(e) => (p.more, p.failed) = (false, Some(Self::nachladen(&e).into())),
                 }
             }
             SearchMsg::OnlySong { of, result } => {
@@ -661,9 +682,12 @@ impl App {
                             p.view = View::Targets;
                         }
                     }
-                    Ok(None) => self.toast(&format!("{} ist nicht für Kinder.", d.name)),
+                    Ok(None) => {
+                        diagnose::absage(AbsageWo::SucheTitel, AbsageGrund::NichtFuerKinder);
+                        self.toast(&format!("{}{NICHT_FUER_KINDER}", d.name));
+                    }
                     Err(e) => {
-                        let text = Self::absage(&e);
+                        let text = Self::absage(AbsageWo::SucheTitel, &e);
                         self.toast(text);
                     }
                 }
@@ -677,7 +701,7 @@ impl App {
                     Ok(songs) => p.songs = Some(songs),
                     Err(e) => {
                         p.view = View::Main;
-                        let text = Self::absage(&e);
+                        let text = Self::absage(AbsageWo::SucheTitel, &e);
                         self.toast(text);
                     }
                 }
@@ -717,7 +741,7 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        let text = Self::absage(&e);
+                        let text = Self::absage(AbsageWo::Wunsch, &e);
                         self.toast(text);
                         match self.search.pages.last_mut() {
                             Some((Page::Album(p), _)) if same => p.busy = false,
@@ -859,7 +883,7 @@ impl App {
                 let mut rows = Vec::new();
                 if s.info.create && q.is_empty() {
                     let left = s.info.left > 0;
-                    let tap = if left { Tap::NewPlaylist } else { Tap::Tell("Heute keine neue Playlist mehr.".into()) };
+                    let tap = if left { Tap::NewPlaylist } else { Tap::Tell(HEUTE_KEINE.into()) };
                     rows.push(Row::tile("Neue Playlist", Tile::theme(PLUS), tap).dimmed(!left));
                 }
                 let lists = s.pool.iter().filter(|p| p.ding.art == Art::Playlist && !p.ding.spotify_own_playlist() && (q.is_empty() || rank(&p.ding.name, q).is_some()));
@@ -1028,7 +1052,7 @@ impl App {
                 } else if s.wished.contains(&ident) {
                     grey("Gewünscht", Tile::new(STAR, WISH))
                 } else if p.explicit {
-                    Row { dim: true, ..Row::tile("Nicht für Kinder", Tile::new(CROSS, (0xff7a7a7a, 0xffffffff)), Tap::Tell(format!("{} ist nicht für Kinder.", d.name))) }
+                    Row { dim: true, ..Row::tile("Nicht für Kinder", Tile::new(CROSS, (0xff7a7a7a, 0xffffffff)), Tap::Tell(format!("{}{NICHT_FUER_KINDER}", d.name))) }
                 } else {
                     Row::tile("Wünschen", Tile::new(STAR, WISH), if track { Tap::Targets } else { Tap::Tabs })
                 });
@@ -1183,7 +1207,19 @@ impl App {
         let Some(tap) = self.search.taps.get(i).cloned() else { return };
         match tap {
             Tap::Nothing => {}
-            Tap::Tell(text) => self.toast(&text),
+            Tap::Tell(text) => {
+                let absage = |grund| diagnose::absage(AbsageWo::Suche, grund);
+                match text.as_str() {
+                    PAUSE => {
+                        crate::spotify_anfragen::abgewiesen();
+                        absage(AbsageGrund::SpotifyPause);
+                    }
+                    HEUTE_KEINE => absage(AbsageGrund::Grenze),
+                    t if t.ends_with(NICHT_FUER_KINDER) => absage(AbsageGrund::NichtFuerKinder),
+                    _ => {}
+                }
+                self.toast(&text);
+            }
             Tap::Mode(m) => {
                 self.search.start_at = i;
                 self.search.mode = Some(m);

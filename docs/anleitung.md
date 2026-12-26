@@ -267,6 +267,8 @@ danach etwas, liegt es unverändert auf der alten Karte.
 Hast du inzwischen auf der ZePoBox Hörspiele gesammelt, kannst du sie mitnehmen. Lade **vor** dem Tausch unter
 **Einstellungen › Backup & Zurücksetzen** das „Backup für eine MuPiBox“ herunter und spiele es auf der MuPiBox unter
 Einstellungen › Backup ein. Sieh dort danach kurz Passwort und Ton-Ausgabe nach.
+Einzelne Lieder gehen nicht mit, und Podcasts liegen dort nicht mehr in einem Ordner. Was das bei dir betrifft, sagt
+die Eltern-App vor dem Herunterladen.
 
 Hebe die ZePoBox-Karte auf: Sie merkt sich alles, falls ihr später wieder wechselt.
 
