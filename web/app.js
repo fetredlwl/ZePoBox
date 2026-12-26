@@ -158,7 +158,7 @@ const PAGES = {
   radiosuche: { parent: 'bibliothek', title: 'Radiosender suchen', icon: 'vol', render: bib.pageRadio },
   link: { parent: 'bibliothek', title: 'Link einfügen', icon: 'link', render: bib.pageLink },
   verwaltet: { parent: 'bibliothek', title: 'Abos & Alben', icon: 'lib', render: bib.pageManaged },
-  spotify: { parent: 'bibliothek', title: 'Spotify', icon: 'music', sub: 'Konto, Suche, automatisch holen', render: pageSpotify },
+  spotify: { parent: 'einstellungen', title: 'Spotify', icon: 'music', sub: 'Konto, Suche, automatisch holen', render: pageSpotify },
   wuensche: { parent: 'bibliothek', title: 'Wünsche', icon: 'bulb', sub: 'Was sich das Kind am Display wünscht', render: suche.pageWishes },
   freigaben: { parent: 'bibliothek', title: 'Freigaben', icon: 'search', sub: 'Was das Kind selbst holen darf', render: suche.pageReleases },
   inhalte: { parent: 'bibliothek', title: 'Ideen und Anleitung', icon: 'bulb', sub: 'So kommt etwas auf die Box', render: pageContent },

@@ -575,6 +575,24 @@ try {
   const ende = await inhalte()
   pruefe(!ende.some((i) => i.sync) && ende.some((i) => i.source.uri === 'spotify:album:Artist1Album2'), 'Abo beendet: seine Folgen gehen, das einzelne Album bleibt')
 
+  // Die Spotify-Seite steht unter Einstellungen › Verbindung und ist dort markiert; „Zurück“ führt, woher man kam
+  const reiter = () => page.getAttribute('#tabbar [aria-current="page"]', 'data-go')
+  for (const von of ['einstellungen', 'bibliothek']) {
+    await page.evaluate((v) => (location.hash = `#/${v}`), von)
+    await page.locator('#content [data-go="spotify"]').first().click({ timeout: 8000 })
+    await page.waitForFunction(() => location.hash === '#/spotify')
+    pruefe((await reiter()) === 'einstellungen', `Spotify aus ${von}: Einstellungen ist markiert (${await reiter()})`)
+    await page.click('#back')
+    await warte(300)
+    pruefe(page.url().endsWith(`#/${von}`), `Spotify: „Zurück“ führt nach ${von} (${page.url().split('#')[1]})`)
+  }
+  await page.goto('about:blank')
+  await page.goto(`${BASE}/#spotify-back?error=access_denied&state=erfunden`)
+  await page.waitForFunction(() => location.hash === '#/spotify' && document.querySelector('#back'), null, { timeout: 10000 })
+  await page.click('#back')
+  await warte(300)
+  pruefe(page.url().endsWith('#/einstellungen'), `nach dem Anmelden bei Spotify: „Zurück“ führt in die Einstellungen (${page.url().split('#')[1]})`)
+
   // Große Reihe, von der die Box erst zehn Alben kennt: Die Seite sagt, was noch nicht geht und wie lange es dauert
   const aendern = (pfad, method, body) =>
     page.evaluate(async ([p, m, b]) => {
