@@ -80,6 +80,22 @@ async fn ohne_ganze_liste_keine_gesamtzahl() {
     assert_eq!(p.app.titelliste(true).0.len(), 4);
 }
 
+/// Von einer langen Playlist fehlen noch Titel: Sie spielt, zeigt aber keine Gesamtzahl, auch nicht die alte
+#[tokio::test]
+async fn lange_playlist_zeigt_keine_falsche_gesamtzahl() {
+    let (mut p, _rx) = spielt("EigeneLang2").await;
+    assert!(p.app.suche.playlist_titel("EigeneLang2", None).await.is_none());
+    let uri = p.app.titel.uri.clone();
+    let alt = Playlist { lieder: (0..2).map(|n| crate::titel::Lied { name: format!("Lied {}", n + 1), platz: n }).collect(), eigen: true, ..Default::default() };
+    (p.app.now.tracks, p.app.titel.laedt) = (alt.namen(), false);
+    (p.app.titel.alle, p.app.titel.playlist) = (alt.namen(), Some(alt));
+    assert_ne!(p.app.sortieren_verboten(), Some(LAEDT));
+    p.app.playlist_geladen(&uri, None);
+    assert_eq!(p.app.sortieren_verboten(), Some(LAEDT), "erst sortieren, wenn die Liste stimmt");
+    assert!(p.app.titel.unklar && p.app.current.is_some());
+    assert!(!anzeige(&mut p.app).1, "keine Gesamtzahl");
+}
+
 /// Was am Display steht: „3 / 24“ oder nur „3“, und ob die Titelliste „von 24“ zeigt
 fn anzeige(app: &mut App) -> (String, bool) {
     app.push_now();

@@ -414,6 +414,8 @@ struct Data {
     ich: Option<(u64, String)>,
     /// Playlists, deren Bild bald neu zu lesen ist
     covers_due: HashMap<String, Instant>,
+    /// Lange eigene Playlists, deren Titel der Hintergrund noch zu Ende liest
+    playlists_offen: Vec<String>,
 }
 
 /// Was schon auf der Box ist
@@ -1586,7 +1588,8 @@ impl Suche {
     }
 
     /// Alle Titel einer Playlist für die Titelliste, in ihrer Reihenfolge. `alt`: die gemerkte; hat sie sich nicht
-    /// geändert, kostet das Nachsehen eine einzige Anfrage. Fremde Playlists kommen von der öffentlichen Seite.
+    /// geändert, kostet das Nachsehen eine einzige Anfrage, sonst höchstens drei. None auch, solange von einer langen
+    /// noch Titel fehlen ([`Suche::playlist_unfertig`]). Fremde Playlists kommen von der öffentlichen Seite.
     pub async fn playlist_titel(&self, id: &str, alt: Option<crate::titel::Playlist>) -> Option<crate::titel::Playlist> {
         let neu = match self.eigene_playlist(id, alt.as_ref()).await {
             Ok(Some(p)) => Some(p),
@@ -1613,18 +1616,78 @@ impl Suche {
         if let Some(a) = alt.filter(|a| a.eigen && !stand.is_empty() && a.stand == stand) {
             return Ok(Some(crate::titel::Playlist { geprueft, ..a.clone() }));
         }
-        let fields = spotify_api::query(&[("fields", "items(is_local,item(name,is_playable)),next")]);
-        let mut eintraege: Vec<Value> = Vec::new();
-        for _ in 0..40 {
-            let v = self.account(reqwest::Method::GET, &format!("/playlists/{id}/items?{fields}&market=DE&limit=50&offset={}", eintraege.len()), None).await?;
-            let seite = v["items"].as_array().cloned().unwrap_or_default();
-            let ende = seite.is_empty() || !v["next"].is_string();
-            eintraege.extend(seite);
-            if ende {
-                return Ok(Some(crate::titel::Playlist { lieder: crate::titel::lieder(&eintraege), eigen: true, stand, geprueft }));
+        // Wer tippt, holt eine Seite; bei mehr als 50 Titeln liest der Hintergrund den Rest
+        if crate::titel::teil_gemerkt(&self.config.cache_dir, id).is_none_or(|t| t.stand != stand) {
+            crate::titel::teil_merken(&self.config.cache_dir, id, Some(&crate::titel::Teil { stand, eintraege: Vec::new() }));
+        }
+        match self.playlist_seite(id).await? {
+            Some(p) => Ok(Some(crate::titel::Playlist { geprueft, ..p })),
+            None => {
+                let mut d = self.data();
+                if !d.playlists_offen.iter().any(|i| i == id) {
+                    d.playlists_offen.push(id.into());
+                }
+                Err(Fehler::Spaeter)
             }
         }
-        err("Die Playlist ist zu lang.")
+    }
+
+    /// Die nächste Seite einer angefangenen Playlist, eine Anfrage. Some: Das war die letzte
+    async fn playlist_seite(&self, id: &str) -> R<Option<crate::titel::Playlist>> {
+        let cache = &self.config.cache_dir;
+        let Some(mut teil) = crate::titel::teil_gemerkt(cache, id) else { return Ok(None) };
+        let fields = spotify_api::query(&[("fields", "items(is_local,item(name,is_playable)),next")]);
+        let da = teil.eintraege.len();
+        let v = self.account(reqwest::Method::GET, &format!("/playlists/{id}/items?{fields}&market=DE&limit=50&offset={da}"), None).await?;
+        // (Kind und Hintergrund lesen dieselbe: Der andere war schneller)
+        if crate::titel::teil_gemerkt(cache, id).is_none_or(|t| t.stand != teil.stand || t.eintraege.len() != da) {
+            return Ok(None);
+        }
+        let seite = v["items"].as_array().cloned().unwrap_or_default();
+        let ende = seite.is_empty() || !v["next"].is_string();
+        teil.eintraege.extend(seite);
+        if ende {
+            crate::titel::teil_merken(cache, id, None);
+            // (`geprueft` 0: Beim nächsten Antippen sieht die Box nach, ob sie sich inzwischen geändert hat)
+            return Ok(Some(crate::titel::Playlist { lieder: crate::titel::lieder(&teil.eintraege), eigen: true, stand: teil.stand, geprueft: 0 }));
+        }
+        if teil.eintraege.len() >= 2000 {
+            self.data().playlists_offen.retain(|i| i != id);
+            return err("Die Playlist ist zu lang.");
+        }
+        crate::titel::teil_merken(cache, id, Some(&teil));
+        Ok(None)
+    }
+
+    /// Fehlen von dieser Playlist noch Titel?
+    pub fn playlist_unfertig(&self, id: &str) -> bool {
+        self.data().playlists_offen.iter().any(|i| i == id)
+    }
+
+    /// Hintergrund: eine Seite der ersten angefangenen Playlist. false: Es gibt keine
+    async fn playlist_schritt(&self) -> bool {
+        let Some(id) = self.data().playlists_offen.first().cloned() else { return false };
+        if spotify_api::gesperrt(Bereich::Playlists).is_some() {
+            return false;
+        }
+        let fertig = match self.playlist_seite(&id).await {
+            Ok(Some(p)) => {
+                crate::titel::playlist_merken(&self.config.cache_dir, &id, &p);
+                true
+            }
+            // (inzwischen hat sie jemand beim Antippen zu Ende gelesen)
+            Ok(None) => crate::titel::teil_gemerkt(&self.config.cache_dir, &id).is_none(),
+            Err(Fehler::Gesperrt | Fehler::Spaeter) => false,
+            // (nicht immer wieder: beim nächsten Antippen weiter)
+            Err(e) => {
+                log::info!("Titel einer Playlist: {}", e.text());
+                true
+            }
+        };
+        if fertig {
+            self.data().playlists_offen.retain(|i| *i != id);
+        }
+        true
     }
 
     /// Einen Titel einer eigenen Playlist bei Spotify verschieben. Ergebnis: der neue Stand
@@ -1640,6 +1703,9 @@ impl Suche {
         let v = self.account(reqwest::Method::PUT, &format!("/playlists/{id}/items"), Some(body)).await?;
         let mut d = self.data();
         d.songs.remove(id);
+        // (was der Hintergrund gerade liest, ist jetzt veraltet und darf die neue Reihenfolge nicht ersetzen)
+        d.playlists_offen.retain(|i| i != id);
+        crate::titel::teil_merken(&self.config.cache_dir, id, None);
         // (das Bild einer Playlist entsteht aus ihren ersten Songs)
         d.covers_due.insert(id.into(), Instant::now() + Duration::from_secs(60));
         Ok(v["snapshot_id"].as_str().unwrap_or_default().to_string())
@@ -1923,7 +1989,7 @@ impl Suche {
                 None => {}
             }
         }
-        if !crate::spotify_anfragen::frei() {
+        if !crate::spotify_anfragen::frei() || self.playlist_schritt().await {
             return;
         }
         if spotify_api::gesperrt(Bereich::KuenstlerAlben).is_none()

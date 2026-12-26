@@ -285,6 +285,37 @@ async fn playlist_titel_und_umsortieren() {
     assert!(b.s.umsortieren("EigeneSuche", 0, 1, "").await.is_err());
 }
 
+/// Eine Playlist mit 400 Titeln: Antippen kostet höchstens drei Anfragen, den Rest liest der Hintergrund
+#[tokio::test]
+async fn lange_playlist_kostet_beim_antippen_wenig() {
+    let b = box_with("lange-reihe", all_on());
+    let gefragt = || spotify_api::gefragt("/playlists/EigeneLang1");
+    assert!(b.s.playlist_titel("EigeneLang1", None).await.is_none() && b.s.playlist_unfertig("EigeneLang1"));
+    assert_eq!((gefragt(), spotify_api::gefragt("/playlists/EigeneLang1/items")), (2, 1), "dazu einmal das Konto");
+    assert!(b.s.playlist_titel("EigeneLang1", None).await.is_none());
+    assert_eq!(gefragt(), 4);
+    // (ein Schritt des Hintergrunds je Seite, dann ist sie ganz da)
+    for _ in 0..6 {
+        assert!(b.s.playlist_unfertig("EigeneLang1"));
+        im_vorrat(b.s.vorrat_schritt(&mut HashSet::new())).await;
+    }
+    assert!(!b.s.playlist_unfertig("EigeneLang1") && gefragt() == 10);
+    let alt = crate::titel::playlist_gemerkt(&b.s.config.cache_dir, "EigeneLang1").unwrap();
+    assert_eq!((alt.lieder.len(), alt.lieder[399].name.as_str(), alt.lieder[399].platz), (400, "Lied 400", 399));
+    // beim nächsten Mal nur nachsehen
+    assert_eq!(b.s.playlist_titel("EigeneLang1", Some(alt)).await.unwrap().lieder.len(), 400);
+    assert_eq!(gefragt(), 11);
+    // „kommt noch“, nicht „gehört jemand anderem“: Sonst käme die öffentliche Seite, und die lässt sich nicht sortieren
+    assert!(matches!(b.s.eigene_playlist("EigeneLang4", None).await, Err(Fehler::Spaeter)));
+    // Budget aufgebraucht: Sie bleibt vorgemerkt
+    while im_vorrat(b.s.account(reqwest::Method::GET, "/me", None)).await.is_ok() {}
+    assert!(im_vorrat(b.s.playlist_schritt()).await && b.s.playlist_unfertig("EigeneLang4"));
+    // umsortiert, während der Hintergrund liest: Das Angefangene gilt nicht mehr
+    assert!(b.s.playlist_titel("EigeneLang3", None).await.is_none());
+    b.s.umsortieren("EigeneLang3", 0, 3, "").await.unwrap();
+    assert!(!b.s.playlist_unfertig("EigeneLang3") && crate::titel::teil_gemerkt(&b.s.config.cache_dir, "EigeneLang3").is_none());
+}
+
 /// Playlists des Kindes: einmal am Tag nachsehen, auch über das Ausschalten hinaus; nur was klappt, zählt
 #[tokio::test]
 async fn playlists_des_kindes_einmal_am_tag_pruefen() {

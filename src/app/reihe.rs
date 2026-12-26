@@ -60,6 +60,8 @@ impl App {
         }
         match &self.titel.playlist {
             None if self.titel.laedt => Some(LAEDT),
+            // (geändert und noch nicht ganz gelesen: Die gezeigten Titel stehen bei Spotify vielleicht anders)
+            Some(p) if p.eigen && self.titel.unklar => Some(LAEDT),
             Some(p) if p.eigen => {
                 if self.shuffle {
                     Some(GEMISCHT)
@@ -294,8 +296,11 @@ impl App {
                 self.titel.playlist = Some(p);
             }
             None => {
-                self.titel.unklar = self.titel.alle.is_empty() && !self.config.simulate;
-                if self.titel.unklar {
+                let leer = self.titel.alle.is_empty();
+                // (geändert und noch nicht ganz gelesen: Die gemerkten Titel zeigen, aber ihre Zahl stimmt nicht mehr)
+                let unfertig = crate::titel::playlist_id(uri).is_some_and(|id| self.suche.playlist_unfertig(id));
+                self.titel.unklar = unfertig || leer && !self.config.simulate;
+                if leer && self.titel.unklar && !self.config.simulate {
                     self.titel_nachholen();
                 }
             }

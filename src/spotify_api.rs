@@ -325,7 +325,7 @@ mod erfunden {
     /// Playlists, deren Nummer mit „Eigene“ beginnt, gehören dem erfundenen Konto und haben sechs Lieder
     fn eigene(lists: &mut Vec<Liste>, id: &str) {
         if id.starts_with("Eigene") && !lists.iter().any(|l| l.id == id) {
-            lists.push(Liste { id: id.into(), name: "Eigene Lieder".into(), songs: (1..=6).map(|n| format!("Artist2Album1Lied{n}")).collect() });
+            lists.push(Liste { id: id.into(), name: "Eigene Lieder".into(), songs: (1..=if id.starts_with("EigeneLang") { 400 } else { 6 }).map(|n| format!("Artist2Album1Lied{n}")).collect() });
         }
     }
 

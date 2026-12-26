@@ -131,6 +131,27 @@ pub fn lieder(eintraege: &[Value]) -> Vec<Lied> {
         .collect()
 }
 
+/// Eine lange eigene Playlist, von der noch Seiten fehlen
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Teil {
+    pub stand: String,
+    /// Die Einträge, wie Spotify sie nennt (nur Name und ob er spielbar ist)
+    pub eintraege: Vec<Value>,
+}
+
+pub fn teil_gemerkt(cache_dir: &Path, id: &str) -> Option<Teil> {
+    serde_json::from_slice(&std::fs::read(datei(cache_dir, &format!("teil-{id}"))).ok()?).ok()
+}
+
+pub fn teil_merken(cache_dir: &Path, id: &str, teil: Option<&Teil>) {
+    match teil {
+        Some(t) => schreiben(&datei(cache_dir, &format!("teil-{id}")), t),
+        None => {
+            let _ = std::fs::remove_file(datei(cache_dir, &format!("teil-{id}")));
+        }
+    }
+}
+
 /// Titel einer fremden Playlist: Die Schnittstelle verrät sie nur dem Besitzer, die öffentliche Seite jedem
 pub async fn fremde_playlist(http: &reqwest::Client, id: &str) -> Option<Playlist> {
     if crate::spotify_api::simulated() || cfg!(test) {
