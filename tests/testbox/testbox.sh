@@ -359,6 +359,14 @@ spotify_da() { # neu|alt|wieder wann
 	da=$(python3 "${HIER}/daten.py" spotify-da "$1" "${WURZEL}/var/lib/zepobox" "$(hol "${SEITE}/api/suche")" "$(hol "${SEITE}/api/spotify")" 2>&1) || schlecht "$2, Daten von Spotify: ${da}"
 	echo "$2: ${da}" | tee -a "${ARBEIT}/gemessen.txt"
 }
+# Spotify-Sperre: Das Update darf sie nicht vergessen, sonst fragt die Box zu früh und Spotify sperrt länger
+sperre_gilt() { # Ende wann
+	local bis
+	sitzung
+	bis=$(hol "${SEITE}/api/spotify" | feld blocked_until)
+	[ "${bis}" = "$1" ] || schlecht "$2: Spotify gesperrt bis „${bis}“ statt bis $1"
+	echo "$2: Die Spotify-Sperre gilt weiter, bis zur selben Sekunde" | tee -a "${ARBEIT}/gemessen.txt"
+}
 # Angefangene Listen im Zwischenspeicher: eine lange Playlist und ein großer Künstler (ohne Schlüssel liest die Box sie hier nicht weiter)
 angefangen() { sha256sum "${WURZEL}"/var/cache/zepobox/{titel/teil-*,kuenstler/*.teil}.json || { schlecht "Die angefangenen Listen fehlen" >&2; }; }
 merken() { rm -rf "${ARBEIT}/vorher" && cp -r "${WURZEL}/var/lib/zepobox" "${ARBEIT}/vorher"; }
@@ -457,10 +465,22 @@ case "${1:-}" in
 		sage "Ausgangslage: $4, darauf das Update"
 		aktualisieren "$3" "$4"
 		[ "$(wort VERSION)" = "${alt}" ] || schlecht "Ausgangslage: Es läuft $(wort VERSION) statt ${alt}"
+		# (geschrieben wie von der bisherigen Version, die nur eine Sperre für alles kennt)
+		gesperrt_bis=$(($(date +%s) + 6 * 3600))
+		drin systemctl stop zepobox.service
+		printf '{"until":%s}' "${gesperrt_bis}" > "${WURZEL}/var/lib/zepobox/spotify-sperre.json"
+		drin chown zepobox:zepobox /var/lib/zepobox/spotify-sperre.json
+		drin systemctl start zepobox.service
+		gesund || schlecht "Mit der Spotify-Sperre nicht gesund"
+		sperre_gilt "${gesperrt_bis}" "Vor dem Update"
 		aktualisieren "$2" dev-9.9.8
 		[ "$(wort update-ergebnis)" = ok ] || schlecht "Das Update ist nicht gelungen: $(wort update-ergebnis)"
 		[ "$(wort VERSION.vorher)" = "${alt}" ] || schlecht "Die Box merkt sich nicht, was davor lief: $(wort VERSION.vorher)"
 		gesund || schlecht "Nach dem Update nicht gesund"
+		sperre_gilt "${gesperrt_bis}" "Nach dem Update"
+		neu_starten
+		gesund || schlecht "Nach Update und Neustart nicht gesund"
+		sperre_gilt "${gesperrt_bis}" "Nach Update und Neustart"
 		sage "Die neue Version schreibt Daten"
 		neues_eintragen
 		merken
