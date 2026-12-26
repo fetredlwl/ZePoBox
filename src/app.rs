@@ -1355,11 +1355,39 @@ impl App {
 
     /// Weder Spotify noch Soloist sagen sicher, wie viele Titel es sind: Dann steht dort keine Zahl
     fn gesamtzahl_unklar(&self) -> bool {
-        self.titel.unklar && !self.now.tracks_ganz
+        let t = &self.titel;
+        let laenge = t.alle.len().max(self.now.tracks.len());
+        // (nie „22 / 21“)
+        if self.now.track_index.is_some_and(|i| i as usize >= laenge) {
+            return true;
+        }
+        match t.soloist {
+            Some(sicher) => !sicher && !self.now.tracks_ganz,
+            None => !self.now.tracks_ganz && (t.unklar || t.playlist.is_some() && !t.gemischt && self.now.tracks.len() > t.alle.len()),
+        }
     }
 
-    /// Titelliste und der laufende Titel darin
+    /// Titelliste und der laufende Titel darin. Kennt noch niemand so viele Titel, stehen die fehlenden ohne Namen da
     fn titelliste(&self, liste: bool) -> (Vec<String>, usize) {
+        let (mut l, mut bei) = self.titelliste_bekannt(liste);
+        let name = &self.now.title;
+        if l.is_empty() || self.titel.sortiert.is_some() {
+            return (l, bei);
+        }
+        // (die Playlist hat sich geändert: Markiert ist das laufende Lied, wenn es eindeutig ist)
+        if self.titel.playlist.is_some() && !self.titel.gemischt && !name.is_empty() && l.get(bei).is_some_and(|t| t != name) {
+            let mut stellen = l.iter().enumerate().filter(|(_, t)| *t == name).map(|(n, _)| n);
+            if let (Some(n), None) = (stellen.next(), stellen.next()) {
+                bei = n;
+            }
+        }
+        while l.len() <= bei {
+            l.push(if l.len() == bei && !name.is_empty() { name.clone() } else { format!("Titel {}", l.len() + 1) });
+        }
+        (l, bei)
+    }
+
+    fn titelliste_bekannt(&self, liste: bool) -> (Vec<String>, usize) {
         let index = self.now.track_index.unwrap_or(0) as usize;
         // (kennt Soloist schon das ganze Album, muss niemand auf die Antwort von Spotify warten)
         if !liste || self.titel.laedt && !self.now.tracks_ganz {
@@ -1379,6 +1407,33 @@ impl App {
         // (Spotify fehlt noch, und Soloist kennt alle: Das Gemerkte ist veraltet)
         let alle = if self.titel.unklar && self.now.tracks_ganz { &[][..] } else { alle };
         (crate::titel::zeigen(&self.now.tracks, alle, self.titel.gemischt), index)
+    }
+
+    /// Eine Playlist hat sich geändert, und Spotifys Liste weiß es noch nicht (am Handy, oder keine Verbindung): Für
+    /// dieses Abspielen gilt, was Soloist spielt. Das bleibt so, auch wenn er für einen Titel neu anfängt und dann erst
+    /// wieder wenige nennt
+    fn playlist_abgleichen(&mut self) {
+        let (t, da) = (&mut self.titel, &self.now.tracks);
+        if da.is_empty() || t.gemischt || t.sortiert.is_some() || !self.umzug.offen.is_empty() || crate::titel::playlist_id(&t.uri).is_none() {
+            return;
+        }
+        let passt = da.iter().zip(&t.alle).all(|(a, b)| a == b || a.is_empty() || b.is_empty());
+        let gleich = passt && da.len() == t.alle.len();
+        if self.now.tracks_ganz {
+            // (gleich viele, aber anders sortiert, und Spotify hat seine Liste bestätigt: Dann hängt Soloist nach)
+            if !gleich && (t.unklar || t.soloist.is_some() || da.len() != t.alle.len()) {
+                t.alle.clone_from(da);
+                t.soloist = Some(true);
+            } else if gleich && (t.unklar || t.soloist.is_some()) {
+                t.soloist = Some(true);
+            }
+        } else if gleich && t.unklar && t.soloist.is_none() && da.len() > crate::titel::ANFANGS_BEKANNT {
+            // (das Gemerkte und Soloist sagen unabhängig dasselbe)
+            t.soloist = Some(true);
+        } else if passt && da.len() > t.alle.len() && !t.alle.is_empty() {
+            t.alle.clone_from(da);
+            t.soloist = Some(false);
+        }
     }
 
     fn stop_playing(&mut self) {
@@ -1995,6 +2050,7 @@ impl App {
                     }
                     self.now = now;
                     self.now_at = Instant::now();
+                    self.playlist_abgleichen();
                     if stops && self.now.status == Status::Paused || track_changed {
                         self.save_progress(true);
                     }

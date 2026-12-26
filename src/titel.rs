@@ -29,6 +29,8 @@ const VORRAT_PAUSE: Duration = Duration::from_secs(15 * 60);
 const MAX_SEITEN: usize = 20;
 /// Mehr Titel nennt die öffentliche Seite nicht: So viele heißt „vielleicht noch mehr“
 const SEITE_HOECHSTENS: usize = 100;
+/// So viele Titel kennt Soloist gleich nach dem Start: Mehr sagt eine so kurze Liste nicht
+pub const ANFANGS_BEKANNT: usize = 4;
 
 #[derive(Serialize, Deserialize)]
 struct Gemerkt {
@@ -96,6 +98,33 @@ impl Playlist {
     }
 }
 
+impl Playlist {
+    /// Die Box hat hinten ein Lied angehängt. Der Stand bei Spotify ist danach unbekannt (vielleicht hat auch jemand am
+    /// Handy etwas geändert): Beim nächsten Nachsehen liest die Box sie neu
+    pub fn anhaengen(&mut self, name: &str) {
+        let platz = self.lieder.last().map_or(0, |l| l.platz + 1);
+        self.lieder.push(Lied { name: name.trim().chars().take(200).collect(), platz });
+        self.stand.clear();
+    }
+
+    /// Die Box hat ein Lied herausgenommen; steht es mehrfach darin, sind alle `anzahl` weg. false: Hier heißen nicht
+    /// genau so viele so, es ist also nicht zu erkennen, welche es waren
+    pub fn herausnehmen(&mut self, name: &str, anzahl: usize) -> bool {
+        let name: String = name.trim().chars().take(200).collect();
+        if anzahl == 0 || self.lieder.iter().filter(|l| l.name == name).count() != anzahl {
+            return false;
+        }
+        let mut weg = 0;
+        self.lieder.retain_mut(|l| {
+            l.platz -= weg;
+            weg += u32::from(l.name == name);
+            l.name != name
+        });
+        self.stand.clear();
+        true
+    }
+}
+
 /// So lange gilt eine gemerkte Playlist, ohne nachzusehen: eigene, fremde
 const FRISCH_EIGENE: u64 = 10 * 60;
 const FRISCH_FREMDE: u64 = 6 * 3600;
@@ -119,6 +148,10 @@ pub fn playlist_gemerkt(cache_dir: &Path, id: &str) -> Option<Playlist> {
 
 pub fn playlist_merken(cache_dir: &Path, id: &str, p: &Playlist) {
     schreiben(&datei(cache_dir, &format!("playlist-{id}")), p);
+}
+
+pub fn playlist_vergessen(cache_dir: &Path, id: &str) {
+    let _ = std::fs::remove_file(datei(cache_dir, &format!("playlist-{id}")));
 }
 
 /// Eine Playlist aus den Seiten der Schnittstelle: `items` mit allen Einträgen in ihrer Reihenfolge
@@ -203,6 +236,8 @@ pub struct Titel {
     /// Weitere Versuche im Hintergrund; enden mit dem Abspielen
     pub nachholen: Option<Nachholen>,
     pub uri: String,
+    /// `alle` kommt von Soloist, weil Spotifys Liste nicht zu dem passt, was läuft. Some(true): Es sind sicher alle
+    pub soloist: Option<bool>,
     /// Die Antwort steht noch aus: so lange keine Gesamtzahl zeigen (sie wäre zu klein)
     pub laedt: bool,
     pub alle: Vec<String>,

@@ -633,9 +633,9 @@ fn liste_uebernehmen(alt: &[String], neu: Vec<String>, zufall: bool) -> Option<V
     (nur_fuellen && alt != neu.as_slice()).then_some(neu)
 }
 
-/// So viele kommende und vorherige Titel nennt Spotify einem Player höchstens
+/// So viele kommende Titel nennt Spotify einem Player vermutlich höchstens (so steht es in librespot; vorherige nennt
+/// Soloist mehr als die dort genannten 10)
 const VORAUS_HOECHSTENS: usize = 80;
-const DAVOR_HOECHSTENS: usize = 10;
 /// Ungefragt gemeldete Listen kürzt Soloist auf so viele
 const UNGEFRAGT_HOECHSTENS: usize = 10;
 
@@ -677,8 +677,8 @@ impl Ganz {
             }
             return self.bestaetigt == Some(liste.len());
         }
-        let steckt = anzahl == self.erste && (anzahl <= UNGEFRAGT_HOECHSTENS || voraus == UNGEFRAGT_HOECHSTENS);
-        let abgeschnitten = voraus >= VORAUS_HOECHSTENS || davor == DAVOR_HOECHSTENS;
+        let steckt = anzahl == self.erste && (anzahl <= UNGEFRAGT_HOECHSTENS || [davor, voraus].contains(&UNGEFRAGT_HOECHSTENS));
+        let abgeschnitten = voraus >= VORAUS_HOECHSTENS;
         let sicher = gleich && anzahl == self.hoechste && self.antworten >= LISTE_FRAGEN_MS.len();
         if sicher && !steckt && !abgeschnitten && !doppelt {
             self.bestaetigt = Some(anzahl);
@@ -1856,7 +1856,7 @@ mod tests {
             s.on_message(&schlange(1, 81));
             assert_eq!(gezeigt(&s), Some(81));
         }
-        // … sie war abgeschnitten (90 Titel, immer 80 voraus): nie 81, erst die 90 (bei genau 10 vorherigen kann auch davor etwas fehlen)
+        // … sie war abgeschnitten (90 Titel, immer 80 voraus): nie 81, erst die 90
         let (mut s, _rx) = playlist(false);
         s.on_message(&schlange(0, 81));
         assert_eq!(immer(&mut s, &schlange(0, 81)), None);
@@ -1865,7 +1865,7 @@ mod tests {
             for _ in 0..2 {
                 s.queue_requested = true;
                 s.on_message(&schlange(bei, (bei + 81).min(90)));
-                assert_eq!(gezeigt(&s), (bei > 10).then_some(90), "bei Titel {bei}");
+                assert_eq!(gezeigt(&s), (bei >= 10).then_some(90), "bei Titel {bei}");
             }
         }
         // stecken geblieben oder ungefragt gekürzt (höchstens 10 je Seite): keine Zahl
