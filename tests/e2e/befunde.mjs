@@ -431,6 +431,41 @@ try {
     return [gleich === 1 && danach === 0, JSON.stringify({ gleich, danach })]
   })
 
+  await fall('Umschalten und gleich weitertippen: kein Fehler auf der nächsten Seite', async () => {
+    const vorher = fehler.length
+    const bt = { powered: true, paired: [{ name: 'Erfundener Kopfhörer', mac: '00:11:22:33:44:55', connected: true, battery: 80 }] }
+    // (die Box antwortet erst, wenn die nächste Seite schon da ist)
+    const spaet = async (r) => {
+      if (r.request().method() !== 'GET') await warte(1200)
+      await r.fulfill({ json: bt }).catch(() => {})
+    }
+    await page.route('**/api/bt', spaet)
+    await geh('bluetooth')
+    await page.locator('#bt-on').evaluate((e) => e.click())
+    await geh('rechtliches', 400)
+    const da = await text()
+    await warte(1500)
+    const btGut = da.length > 100 && (await text()) === da
+    await page.unroute('**/api/bt')
+    // Display: eine Rubrik ausblenden, die Antwort kommt nach dem Weitertippen
+    await page.route('**/api/settings', async (r) => {
+      if (r.request().method() !== 'GET') await warte(1200)
+      await r.continue().catch(() => {})
+    })
+    await geh('display')
+    const rubrik = page.locator('input[data-cat]').first()
+    const gefunden = await rubrik.count()
+    if (gefunden) await rubrik.evaluate((e) => e.click())
+    await geh('rechtliches', 400)
+    await warte(1800)
+    if (gefunden) {
+      await geh('display')
+      await rubrik.evaluate((e) => e.click())
+      await warte(1800)
+    }
+    await page.unroute('**/api/settings')
+    return [btGut && gefunden > 0 && fehler.length === vorher, JSON.stringify({ btGut, gefunden, neu: fehler.slice(vorher) })]
+  })
   await fall('Gast: Alltägliches geht, Heikles erst nach dem Anmelden', async () => {
     const aus = await api('/api/login-required', { method: 'POST', body: { required: false, confirmed: true } })
     const gastCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'de-DE' })
