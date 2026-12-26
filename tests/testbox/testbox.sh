@@ -458,7 +458,11 @@ case "${1:-}" in
 		echo '127.0.0.2 api.github.com' >> "${WURZEL}/etc/hosts"
 		cp "${ARBEIT}/github.pem" "${WURZEL}/usr/local/share/ca-certificates/testbox.crt"
 		drin update-ca-certificates > /dev/null
-		drin systemctl restart zepobox.service
+		# (ohne Spotify-Schlüssel fragt die Testbox dort nie an: eine erfundene Datei, wie die neue Version sie schreibt)
+		drin systemctl stop zepobox.service
+		python3 "${HIER}/daten.py" anfragen "${WURZEL}/var/lib/zepobox/spotify-anfragen.json"
+		drin chown zepobox:zepobox /var/lib/zepobox/spotify-anfragen.json
+		drin systemctl start zepobox.service
 		gesund || schlecht "Vor dem Rückweg nicht gesund"
 		rm -f "${WURZEL}/opt/zepobox/update-ergebnis"
 		(cd "${HIER}/../e2e" && BASE="${SEITE}" ANMELDUNG=$(cat "${ARBEIT}/anmeldung") ZURUECK="$4" node ../testbox/rueckweg.mjs) || schlecht "Eltern kommen über die Update-Seite nicht zurück"
