@@ -17,7 +17,12 @@ const CATS = [
   ['music', 'Musik', 'music'],
   ['other', 'Radio & Podcasts', 'wifi'],
 ]
-const KINDS = { spotify: 'Spotify', podcast: 'Podcast', ard: 'ARD Sounds', radio: 'Radio' }
+// Was ein Eintrag ist und woher er kommt: „Playlist · Spotify“
+const SP_ART = { album: 'Album', playlist: 'Playlist', show: 'Podcast', audiobook: 'Hörbuch', track: 'Titel', episode: 'Folge', artist: 'Künstler', search: 'Suche' }
+const artOf = (i) => (i.source.kind === 'spotify' ? SP_ART[i.source.uri?.split(':')[1]] || 'Eintrag' : i.source.kind === 'radio' ? 'Radio' : 'Podcast')
+const artText = (i) => artOf(i) + ({ spotify: ' · Spotify', ard: ' · ARD Sounds' }[i.source.kind] || '')
+// Liegt der Eintrag in einem Ordner? (ein Podcast steht unter seinem eigenen Namen)
+const inFolder = (i) => !!i.artist && i.artist !== i.title
 
 /* ---------- Aussehen: dunkel (Vorgabe) oder hell ---------- */
 
@@ -126,6 +131,7 @@ const mehr = mehrPages({
 })
 const pageHttps = httpsPage({ $, $$, esc, api, errText, toast, confirmSheet, every, card: (...a) => card(...a), note: (...a) => note(...a), currentId: () => currentId() })
 const bib = bibliothekPages({
+  artOf, artText, inFolder, spInfo: (i) => spInfo(i),
   nochNichtAlle: (...a) => nochNichtAlle(...a),
   $, $$, esc, api, errText, toast, openSheet, confirmSheet, go, every, app, loadMedia, itemForm, readForm, wireSeg, openItemSheet, spotifySearchSetup,
   catSeg: (v) => catSeg(v),
@@ -1476,7 +1482,24 @@ const coverField = (id, label, value) => `<div class="field"><label>${label}</la
     <button type="button" class="btn sm" data-cover-find="${id}">${icon('search', 16)}Cover suchen</button><label class="btn sm">${icon('image', 16)}Eigenes Bild<input type="file" accept="image/*" data-cover-file="${id}" hidden></label></div>
     <div data-cover-box="${id}" hidden></div></div>`
 const coverUrl = (id, label, hint, value) => `<div class="field"><label for="${id}">${label} <small>(${hint})</small></label><input class="input" id="${id}" maxlength="2000" value="${esc(value || '')}" placeholder="https://…"></div>`
-const SORTINGS = [['', 'Standard'], ['new', 'Neueste zuerst'], ['old', 'Älteste zuerst'], ['az', 'A–Z'], ['za', 'Z–A']]
+// Reihenfolge: zuerst, was ohne Einstellung gilt. `wie`: der gespeicherte Wert, der dasselbe bedeutet
+const SORT_FOLGEN = { wie: 'new', werte: [['', 'Neueste zuerst'], ['old', 'Älteste zuerst'], ['az', 'A–Z'], ['za', 'Z–A']] }
+const SORT_ALBEN = { wie: 'az', werte: [['', 'A–Z'], ['za', 'Z–A'], ['new', 'Neueste zuerst'], ['old', 'Älteste zuerst']] }
+const SORT_ORDNER = { wie: 'old', werte: [['', 'Wie hinzugefügt'], ['new', 'Zuletzt hinzugefügt zuerst'], ['az', 'A–Z'], ['za', 'Z–A']] }
+// ein Album, eine Playlist, ein Titel: Die Reihenfolge gilt nicht für ihn, sondern für den ganzen Ordner
+const isPlain = (i) => i.source.kind === 'spotify' && !hasEpisodes(i) && !artistIdOf(i) && !searchOf(i)
+const folderOf = (i) => (i.artist ? app.media.items.filter((x) => x.artist === i.artist && x.category === i.category) : [])
+function sortOf(i) {
+  if (i.source.kind === 'radio') return null
+  if (!isPlain(i)) return { ...(hasEpisodes(i) ? SORT_FOLGEN : SORT_ALBEN), label: hasEpisodes(i) ? 'Reihenfolge der Folgen' : artistIdOf(i) ? 'Reihenfolge der Alben dieses Künstlers' : 'Reihenfolge der Alben', value: i.options?.sorting || '' }
+  const all = folderOf(i)
+  if (all.length < 2 || !all.some((x) => x.id === i.id)) return null
+  // (am Display entscheidet der erste Eintrag, der etwas eingestellt hat)
+  const first = all.find((x) => x.options?.sorting)
+  if (first && !isPlain(first)) return null
+  return { ...SORT_ORDNER, folder: true, label: `Reihenfolge der Einträge im Ordner „${i.artist}“`, value: first?.options.sorting || '' }
+}
+const sortField = (s) => `<div class="field" id="f-sort-box"><label for="f-sort">${esc(s.label)}</label><select class="input" id="f-sort">${s.werte.map(([v, l]) => `<option value="${v}" ${v === (s.value === s.wie ? '' : s.value) ? 'selected' : ''}>${l}</option>`).join('')}</select>${s.folder ? '<small>Gilt für den ganzen Ordner.</small>' : ''}</div>`
 const PICKS = [['', 'Alle'], ['newest', 'Nur die neuesten …'], ['oldest', 'Nur die ältesten …'], ['span', 'Von … bis …']]
 const hasEpisodes = (i) => i.source.kind === 'podcast' || i.source.kind === 'ard' || !!showIdOf(i)
 // die Kachel eines Spotify-Künstlers: öffnet sich auf der Box und zeigt seine Alben
@@ -1491,7 +1514,8 @@ function pickFields(i) {
   const [a, b] = kind === 'span' ? rest.split('-').map((n) => Number(n) + 1) : [rest || 10, '']
   const albums = artistIdOf(i) || searchOf(i)
   const [what, newest] = albums ? ['Alben', 'vom neuesten Album an'] : ['Folgen', 'ab der neuesten Folge']
-  return `${i.source.kind === 'radio' ? '' : `<div class="field"><label for="f-sort">${hasEpisodes(i) ? 'Reihenfolge der Folgen' : searchOf(i) ? 'Reihenfolge der Alben' : 'Reihenfolge der Alben dieses Künstlers'}</label><select class="input" id="f-sort">${SORTINGS.map(([v, l]) => `<option value="${v}" ${v === (o.sorting || '') ? 'selected' : ''}>${l}</option>`).join('')}</select></div>`}
+  const sort = sortOf(i)
+  return `${sort ? sortField(sort) : ''}
     ${hasEpisodes(i) || albums ? `<div class="field"><label for="f-pick">Welche ${what} das Display zeigt</label><select class="input" id="f-pick">${(kind === 'range' ? [...PICKS, ['range', 'Von … bis … (gezählt ab der ältesten)']] : PICKS).map(([v, l]) => `<option value="${v}" ${v === kind ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <div class="rule-times" id="f-pick-nums" ${kind ? '' : 'hidden'}><input class="input" id="f-pick-a" type="number" min="1" max="9999" value="${esc(a)}" aria-label="Anzahl bzw. von"><input class="input" id="f-pick-b" type="number" min="1" max="9999" value="${esc(b)}" aria-label="bis" ${kind === 'span' || kind === 'range' ? '' : 'hidden'}></div>
       <small>Gezählt wird ${newest} (1 = ${what === 'Alben' ? 'das' : 'die'} neueste).</small></div>` : ''}
@@ -1565,18 +1589,19 @@ function optionFields(i) {
   return `${pickFields(i)}
     ${i.source.kind === 'spotify' && !hasEpisodes(i) ? mehr.sw('f-shuffle', 'Titel in zufälliger Reihenfolge', 'Für Musik; Hörspiele besser ohne.', !!o.shuffle) : ''}
     ${coverUrl('f-cover', 'Internet-Adresse des Covers', 'leer: von der Quelle', i.cover)}
-    ${coverField('f-artist-cover', 'Bild des Ordners', o.artist_cover)}
-    ${coverUrl('f-artist-cover', 'Internet-Adresse dieses Bildes', 'leer: das Cover des ersten Eintrags', o.artist_cover)}`
+    <div id="f-folder-cover" ${inFolder(i) ? '' : 'hidden'}>${coverField('f-artist-cover', 'Bild des Ordners', o.artist_cover)}
+    ${coverUrl('f-artist-cover', 'Internet-Adresse dieses Bildes', 'leer: das Cover des ersten Eintrags', o.artist_cover)}</div>`
 }
 function readOptions(s, i) {
   const o = { ...(i.options || {}) }
   const num = (id) => Math.min(9999, Math.max(1, Math.floor(Number($(id, s).value)) || 1))
-  if ($('#f-sort', s)) o.sorting = $('#f-sort', s).value
+  const sort = sortOf(i)
+  if ($('#f-sort', s) && !sort?.folder) o.sorting = $('#f-sort', s).value || (sort?.value === sort?.wie ? sort?.value || '' : '')
   if ($('#f-shuffle', s)) o.shuffle = $('#f-shuffle', s).checked
   const kind = $('#f-pick', s)?.value
   if (kind !== undefined) o.pick = !kind ? '' : kind === 'span' ? `span:${num('#f-pick-a') - 1}-${num('#f-pick-b') - 1}` : kind === 'range' ? `range:${num('#f-pick-a')}-${num('#f-pick-b')}` : `${kind}:${num('#f-pick-a')}`
   if ($('#f-offline', s)) o.offline = Number($('#f-offline', s).value) || 0
-  if ($('#f-artist-cover', s)) o.artist_cover = $('#f-artist-cover', s).value.trim()
+  if ($('#f-artist-cover', s)) o.artist_cover = $('#f-artist', s).value.trim() ? $('#f-artist-cover', s).value.trim() : ''
   return o
 }
 // Cover im Internet suchen, gleich im Formular; `done` bekommt das übernommene Bild
@@ -1630,6 +1655,17 @@ function readForm(s, i) {
   }
 }
 function wireSeg(s) {
+  const ordner = $('#f-artist', s)
+  if (ordner && $('#f-folder-cover', s)) {
+    const vorher = ordner.value.trim()
+    ordner.addEventListener('input', () => {
+      const name = ordner.value.trim()
+      $('#f-folder-cover', s).hidden = !name || name === $('#f-title', s)?.value.trim()
+      // (in einem anderen Ordner gilt dessen Reihenfolge)
+      const box = $('#f-sort-box', s)
+      if (box && s.querySelector('#f-sort-box small')) box.hidden = name !== vorher
+    })
+  }
   for (const f of $$('[data-cover-file]', s)) {
     const input = $(`#${f.dataset.coverFile}`, s)
     const show = () => {
@@ -1706,19 +1742,75 @@ async function loadArtistAlbums(id, box, s) {
   if (rest) for (const e of [pick, von]) e?.addEventListener('change', () => draw(shown))
 }
 
+// Der Link zu einem Eintrag: Spotify öffnet ihn, bei Podcast und Radio ist es die Adresse
+const spLink = (i) => {
+  const [, kind, id] = /^spotify:([a-z]+):([A-Za-z0-9]+)$/.exec(i.source.uri || '') || []
+  return id ? `https://open.spotify.com/${kind}/${id}` : ''
+}
+const linkOf = (i) => (i.source.kind === 'spotify' ? spLink(i) : i.source.feed || i.source.stream || '')
+// Name und Bild, wie Spotify sie öffentlich angibt (oEmbed, zählt nicht zu den Anfragen); null: keine Antwort
+const spInfos = new Map()
+function spInfo(i) {
+  const link = spLink(i)
+  if (!link) return Promise.resolve(null)
+  if (!spInfos.has(link)) {
+    const frage = api('/api/media/resolve', { method: 'POST', body: { link } }).then(
+      (r) => (r.ok && r.body?.title ? r.body : null),
+      () => null,
+    )
+    spInfos.set(link, frage)
+    frage.then((r) => r || spInfos.delete(link))
+  }
+  return spInfos.get(link)
+}
+async function showSpInfo(s, item) {
+  const info = await spInfo(item)
+  const name = $('#i-name', s)
+  if (!info || !name) return
+  if (info.title !== item.title) {
+    name.textContent = `Bei Spotify: „${info.title}“`
+    name.hidden = false
+  }
+  const show = $('[data-cover-show="f-cover"]', s)
+  if (!item.cover && info.cover && show && !$('img', show)) {
+    show.insertAdjacentHTML('beforeend', `<img src="${esc(info.cover)}" alt="" referrerpolicy="no-referrer">`)
+    $('img', show).addEventListener('error', (e) => e.target.remove(), { once: true })
+  }
+}
+// Die Reihenfolge des Ordners steht danach nur noch an diesem Eintrag
+function withFolderSort(items, item, s) {
+  const sort = sortOf(item)
+  const box = $('#f-sort-box', s)
+  if (!sort?.folder || !box || box.hidden) return items
+  const value = $('#f-sort', s).value
+  if (value === (sort.value === sort.wie ? '' : sort.value)) return items
+  const all = new Set(folderOf(item).map((x) => x.id))
+  return items.map((x) => (all.has(x.id) && isPlain(x) ? { ...x, options: { ...(x.options || {}), sorting: x.id === item.id ? value : '' } } : x))
+}
+
 // after: danach (Liste neu); back: { title, open } – die Gruppe, aus der er geöffnet wurde
 function openItemSheet(item, after, back = null) {
   if (!item) return
   const playable = !hasEpisodes(item)
   const artist = artistIdOf(item)
-  openSheet(`${back ? `<button class="sheet-back" id="i-back">${icon('back', 18)}${esc(back.title)}</button>` : ''}<h2>${esc(item.title)}</h2><p class="help tight">${esc(searchOf(item) ? 'Spotify-Suche' : KINDS[item.source.kind])}</p>
-    <div class="btns">${playable ? `<button class="btn" id="i-play">${icon('play', 18)}Abspielen</button>` : `<button class="btn" id="i-eps">${icon('text', 18)}Folgen ansehen</button>`}</div>
+  openSheet(`${back ? `<button class="sheet-back" id="i-back">${icon('back', 18)}${esc(back.title)}</button>` : ''}<h2>${esc(item.title)}</h2><p class="help tight" id="i-art">${esc([artText(item), item.sync ? 'automatisch geholt' : '', item.kid ? 'vom Kind geholt' : ''].filter(Boolean).join(' · '))}</p><p class="help tight" id="i-name" hidden></p>
+    <div class="btns">${playable ? `<button class="btn" id="i-play">${icon('play', 18)}Abspielen</button>` : `<button class="btn" id="i-eps">${icon('text', 18)}Folgen ansehen</button>`}${spLink(item) ? `<a class="btn" id="i-open" href="${esc(spLink(item))}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Bei Spotify öffnen</a>` : ''}${linkOf(item) ? '<button class="btn" id="i-copy">Link kopieren</button>' : ''}</div>
     ${searchOf(item) ? `<div class="field"><label for="f-query">Suchbegriff</label><input class="input" id="f-query" maxlength="200" value="${esc(searchOf(item))}"></div>` : ''}${itemForm(item)}
     ${artist ? '<h3 class="hits-title">Alben</h3><div id="i-albums"><p class="help">Alben werden geladen …</p></div>' : ''}
     <div class="btns"><button class="btn danger" id="i-del">Löschen</button></div>
     <div class="sheet-foot"><button class="btn primary block" id="i-save">Speichern</button></div>`, (s, close) => {
     wireSeg(s)
     if (artist) loadArtistAlbums(artist, $('#i-albums', s), s)
+    if (item.source.kind === 'spotify') showSpInfo(s, item)
+    $('#i-copy', s)?.addEventListener('click', () => copyText(linkOf(item)))
+    if (inFolder(item) && !item.sync) {
+      const edit = document.createElement('button')
+      edit.className = 'btn sm'
+      edit.id = 'i-folder'
+      edit.textContent = `Ordner „${item.artist}“ ändern`
+      edit.onclick = () => bib.openFolder(item.artist, item.category)
+      $('#f-folders', s).after(edit)
+    }
     $('#i-back', s)?.addEventListener('click', () => back.open())
     $('#i-save', s).onclick = async () => {
       const changed = readForm(s, item)
@@ -1730,7 +1822,7 @@ function openItemSheet(item, after, back = null) {
         if (!r.ok) return toast(errText(r), 'info')
         changed.source = r.body.source
       }
-      if (await saveMedia(app.media.items.map((x) => (x.id === item.id ? changed : x)), 'Gespeichert')) {
+      if (await saveMedia(withFolderSort(app.media.items.map((x) => (x.id === item.id ? changed : x)), item, s), 'Gespeichert')) {
         close()
         after()
       }
@@ -1875,7 +1967,7 @@ function spotifySearchSetup(el, redirect, done) {
 
 // Wie oft die Box bei Spotify fragt und was einer Pause vorausging (statt im Protokoll zu suchen)
 const SP_WAS = { kuenstler_alben: 'Alben von Künstlern', suche: 'Suche', playlists: 'Playlists', album: 'Einzelne Alben', konto: 'Konto', sonstiges: 'Sonstiges' }
-const SP_VON = { abgleich: 'von selbst geholt, für Playlists und Abos', vorrat: 'von selbst geholt, für freigegebene Künstler', wunsch: 'am Display oder Handy angetippt' }
+const SP_VON = { abgleich: 'von selbst geholt, für Playlists und Abos', vorrat: 'von selbst geholt, für Künstler', wunsch: 'am Display oder Handy angetippt' }
 const SP_GRUND = { kontingent: 'Kontingent aufgebraucht', anderer: 'ein anderer Grund', keiner: 'keiner genannt' }
 const spSumme = (liste) => liste.reduce((s, a) => s + a.n, 0)
 const spArt = (a) => `${SP_WAS[a.was] || SP_WAS.sonstiges} (${SP_VON[a.von] || SP_VON.wunsch})`
@@ -1918,7 +2010,7 @@ function spotifyAnfragenHtml(sp) {
   const jetzt = Date.now() / 1000
   // (Aufgeklapptes bleibt offen, wenn sich die Zahlen erneuern)
   const offen = (id) => ($(`#${id}`)?.open ? ' open' : '')
-  const seit = start ? `<p class="help"><b>Zuletzt eingeschaltet:</b> ${esc(spZeit(start.um))}. Freigegebene Künstler: ${start.kuenstler}, davon noch nicht ganz gelesen: ${start.offen}.</p>` : ''
+  const seit = start ? `<p class="help"><b>Zuletzt eingeschaltet:</b> ${esc(spZeit(start.um))}. Künstler, die du für die Suche freigegeben hast: ${start.kuenstler}, davon noch nicht ganz gelesen: ${start.offen}.</p>` : ''
   const rest = sp.anfragen?.listen ? `<p class="help">${sp.anfragen.listen === 1 ? 'Von einem Künstler' : `Von ${sp.anfragen.listen} Künstlern`} auf der Box holt sie noch die übrigen Alben, nach und nach. Das kann bei großen Reihen ein paar Tage dauern.</p>` : ''
   const mehr = pausen.length > 1 ? `<details class="fold" id="sp-pausen"${offen('sp-pausen')}><summary>Frühere Pausen (${pausen.length - 1})</summary>${pausen.slice(1).map((p) => spPause(p, jetzt)).join('')}</details>` : ''
   return card(
@@ -2675,6 +2767,8 @@ async function pageBt(main) {
 let btAuto = false
 let outPick = true
 function drawBt(main, bt, found, scanning = false) {
+  // (inzwischen auf einer anderen Seite: nichts mehr zeichnen)
+  if (!main.isConnected) return
   main.innerHTML = `${card('', `<div class="row"><span class="lbl"><b>Bluetooth</b><small>Für Kopfhörer und Lautsprecher</small></span>
       <label class="switch"><input type="checkbox" id="bt-on" ${bt.powered ? 'checked' : ''} aria-label="Bluetooth"><span></span></label></div>
       ${bt.powered ? mehr.sw('bt-auto', 'Automatisch verbinden', 'Gekoppelte Kopfhörer verbinden sich von selbst, wenn sie angehen.', btAuto) : ''}

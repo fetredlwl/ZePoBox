@@ -20,7 +20,7 @@ const COLORS = ['#F2B45A', '#7FC7F0', '#9ED8A6', '#F4A3B4', '#C9B6F2', '#8FD6C8'
 const POOL_HELP = '„Nur in der Suche“: nicht auf der Startseite. Das Kind findet es mit der Suche am Display, kann es abspielen und selbst in eine Rubrik holen.'
 const POOL_IN = 'In der Suche am Display. „Aus der Suche nehmen“: das Kind findet es nicht mehr – was es schon auf die Startseite geholt hat, bleibt dort.'
 
-export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, nochNichtAlle, openSheet, confirmSheet, go, every, app, currentId, loadMedia, newId, coverSrc, spotifyText, catSeg, itemForm, readForm, wireSeg, openItemSheet, spotifySearchSetup }) {
+export function bibliothekPages({ artOf, artText, inFolder, spInfo, $, $$, esc, api, errText, toast, card, note, nochNichtAlle, openSheet, confirmSheet, go, every, app, currentId, loadMedia, newId, coverSrc, spotifyText, catSeg, itemForm, readForm, wireSeg, openItemSheet, spotifySearchSetup }) {
   const norm = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   const byName = (a, b) => a.localeCompare(b, 'de', { numeric: true })
   const initials = (name) => {
@@ -383,7 +383,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, n
     const pool = abo && !know.pool.has(key) ? '' : poolButton(key)
     box.innerHTML = `<div class="btns"><button class="btn" id="s-back">${icon('back', 18)}Zurück zur Suche</button></div>
       <section class="card"><div class="ard-head">${img(a.cover)}<span class="lbl"><h2>${esc(a.title)}</h2><small>Künstler auf Spotify${abo ? ' · abonniert' : know.items.has(key) ? ' · als Kachel auf der Box' : ''}</small></span></div>
-        <p class="help tight">Abonnieren holt alle Folgen auf die Box und später auch neue. Bei Musik sind Singles und EPs dabei. Einzelne Alben fügst du unten hinzu.</p>
+        <p class="help tight">Abonnieren holt alle Alben und Folgen auf die Box und später auch neue. Bei Musik sind Singles und EPs dabei. Einzelne Alben fügst du unten hinzu.</p>
         <div class="btns"><button class="btn primary" id="s-sub">${icon(abo ? 'check' : 'plus', 18)}${abo ? 'Abonniert' : 'Ganzen Künstler abonnieren'}</button>${pool}</div>${pool ? poolHelp(key) : ''}</section>
       <section class="card"><h2>Alben</h2>
         <div class="search">${icon('search')}<input class="input" id="s-aq" type="search" placeholder="In den Alben suchen" aria-label="In den Alben suchen" autocomplete="off" value="${esc(view.q)}"></div>
@@ -702,23 +702,47 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, n
       }
     return [...all.values()].sort((a, b) => byName(a.artist, b.artist))
   }
-  const WHAT = { album: 'Album', playlist: 'Playlist', show: 'Podcast', audiobook: 'Hörbuch', track: 'Titel', episode: 'Folge', search: 'Suche' }
+  const isAlbum = (i) => ['album', 'audiobook'].includes(spotifyKey(i)?.[1])
+  // Ein Ordner der Eltern (gemischt, Playlists, Sender) – die Alben eines Künstlers sind keiner
+  const isFolder = (g) => !g.sync && g.items.some((i) => inFolder(i) && !isAlbum(i) && spotifyKey(i)?.[1] !== 'track')
+  // beim Suchen: ein einzelner Treffer steht für sich, nicht für seinen Ordner
+  const isHit = (g) => !!lib.q.trim() && g.items.length === 1
   // Nennt der Titel den Künstler schon („Ivo 1: Der Mondgarten“), steht er allein da
-  const rowTitle = (g) => (g.items.length === 1 && norm(g.items[0].title).includes(norm(g.artist)) ? g.items[0].title : g.artist)
+  const rowTitle = (g) => (g.items.length === 1 && (isHit(g) || (!isFolder(g) && norm(g.items[0].title).includes(norm(g.artist)))) ? g.items[0].title : g.artist)
+  const eintraege = (n) => (n === 1 ? '1 Eintrag' : `${n} Einträge`)
   function sub(g) {
-    if (!g.items.length) return 'Abo · noch keine Folgen · Spotify · automatisch'
+    if (!g.items.length) return `Abo · noch keine ${g.cat === 'music' ? 'Alben' : 'Folgen'} · Spotify · automatisch`
     const first = g.items[0]
-    const src = { spotify: g.sync ? 'Spotify · automatisch' : 'Spotify', podcast: 'Podcast', ard: 'Podcast · ARD Sounds', radio: 'Radio' }[first.source.kind]
-    if (g.items.length > 1) {
-      // (ein Ordner mit Verschiedenem, z. B. Radiosendern: keine „Folgen“)
-      const albums = g.items.every((i) => i.source.kind === 'spotify')
-      return albums ? `${g.items.length} ${g.cat === 'music' ? 'Alben' : 'Folgen'} · ${src}` : `${g.items.length} Einträge${g.items.every((i) => i.source.kind === first.source.kind) ? ` · ${src}` : ''}`
+    const auto = g.sync ? ' · automatisch' : ''
+    if (isHit(g)) return `${artText(first)}${auto}${inFolder(first) && isFolder(g) ? ` · im Ordner „${first.artist}“` : ''}`
+    const where = { spotify: 'Spotify', podcast: 'Podcast', ard: 'Podcast · ARD Sounds', radio: 'Radio' }[first.source.kind]
+    const src = g.items.every((i) => i.source.kind === first.source.kind) ? ` · ${where}${auto}` : ''
+    if (isFolder(g)) return `Ordner · ${eintraege(g.items.length)}`
+    if (g.items.length > 1) return `${g.items.every(isAlbum) ? `${g.items.length} ${g.cat === 'music' ? 'Alben' : 'Folgen'}` : eintraege(g.items.length)}${src}`
+    if (spotifyKey(first)?.[1] === 'artist') return `${g.cat === 'music' ? 'Alle Alben' : 'Alle Folgen'} · Spotify${auto}`
+    return `${first.title !== rowTitle(g) ? `${first.title} · ` : ''}${artText(first)}${auto}`
+  }
+
+  // Einträge ohne Bild: das Bild von Spotify, erst wenn die Zeile zu sehen ist und immer nur eins auf einmal
+  let bilder = Promise.resolve()
+  const sieht = new IntersectionObserver((zeilen) => {
+    for (const z of zeilen) {
+      if (!z.isIntersecting) continue
+      sieht.unobserve(z.target)
+      bilder = bilder.then(async () => {
+        const thumb = $('.lib-thumb', z.target)
+        if (!z.target.isConnected || !thumb) return
+        const cover = (await spInfo(z.target.ohneBild))?.cover
+        if (!cover || $('img', thumb)) return
+        thumb.insertAdjacentHTML('beforeend', img(cover))
+        wireImages(thumb)
+      })
     }
-    const kind = spotifyKey(first)?.[1]
-    if (kind === 'artist') return `${g.cat === 'music' ? 'Alle Alben' : 'Alle Folgen'} · ${src}`
-    if (first.title !== rowTitle(g)) return `${first.title} · ${src}`
-    if (first.title !== g.artist) return src
-    return kind ? `${WHAT[kind] ?? 'Eintrag'} · ${src}` : src
+  })
+  function bildNachladen(zeile, items) {
+    if (items.some((i) => i.cover || i.options?.artist_cover)) return
+    zeile.ohneBild = items.find((i) => spotifyKey(i) && spotifyKey(i)[1] !== 'search')
+    if (zeile.ohneBild) sieht.observe(zeile)
   }
 
   function drawTiles() {
@@ -751,7 +775,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, n
       shown
         .map(
           (g, i) => `<button class="entry lib-row" data-group="${i}"><span class="lib-thumb"><b>${esc(initials(g.artist))}</b>${img(g.cover)}</span>
-          <span class="lbl"><b>${esc(rowTitle(g))}</b><small>${esc(sub(g))}</small></span><span class="chip cat-${g.cat}">${esc(catShort(g.cat))}</span><span class="chev">${icon('chevron', 18)}</span></button>`,
+          <span class="lbl"><b>${isFolder(g) && !isHit(g) ? `<span class="lib-folder">${icon('folder', 16)}</span>` : ''}${esc(rowTitle(g))}</b><small>${esc(sub(g))}</small></span><span class="chip cat-${g.cat}">${esc(catShort(g.cat))}</span><span class="chev">${icon('chevron', 18)}</span></button>`,
         )
         .join('') || `<p class="help covers-empty">${lib.q ? 'Nichts gefunden.' : 'Hier ist noch nichts. Mit „Hinzufügen“ kommt etwas auf die Box.'}</p>`
     wireImages(list)
@@ -760,6 +784,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, n
       // (als Eigenschaft: `style="…"` im Text verbietet die Seite aus Sicherheitsgründen)
       $('.lib-thumb', b).style.background = color(g.artist)
       b.onclick = () => openGroup(g)
+      bildNachladen(b, g.items)
     }
   }
   async function reload() {
@@ -817,7 +842,7 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, n
     const auto = app.media.items.filter((i) => i.sync).length
     const list = app.media.items.filter((i) => !i.sync).sort((a, b) => (b.category === oldCat) - (a.category === oldCat) || byName(a.title, b.title))
     const inside = (i) => !!old && i.artist === old && i.category === oldCat
-    const kind = (i) => ({ podcast: 'Podcast', ard: 'ARD Sounds', radio: 'Radio' })[i.source.kind] ?? 'Spotify'
+    const kind = artText
     openSheet(
       `<h2>${old ? 'Ordner ändern' : 'Neuer Ordner'}</h2>
       <p class="help tight">Alles darin liegt am Display hinter einem Cover. Von einem Podcast stehen dort gleich seine Folgen.</p>
@@ -867,18 +892,19 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, n
     )
   }
 
-  // Eine Gruppe: ein einzelner Eintrag öffnet sich gleich, mehrere stehen erst in einer Liste
+  // Eine Gruppe: ein einzelner Eintrag öffnet sich gleich, mehrere stehen erst in einer Liste, ein Ordner immer
   function openGroup(g) {
     const again = () => openGroup({ ...g, items: app.media.items.filter((i) => g.items.some((x) => x.id === i.id)) })
     const items = [...g.items].sort((a, b) => byName(a.title, b.title))
     const abos = g.abo ? [g.abo] : g.sync ? abosOf(items, g.artist) : []
-    if (!abos.length && items.length === 1) return openItemSheet(items[0], reload)
+    const folder = isFolder(g)
+    if (!abos.length && items.length === 1 && (!folder || isHit(g))) return openItemSheet(items[0], reload)
     const abo = abos[0]
     openSheet(
       `<h2>${esc(g.artist)}</h2><p class="help tight">${esc(sub(g))}</p>
       ${abo ? `<div class="section-label">Abo</div><p class="help tight">${esc(aboSummary(abo))}</p>${aboControls(abo)}<div class="section-label">Auf der Box</div>` : ''}
-      ${items.length ? `<div class="rows">${items.map((i, n) => `<button class="entry lib-row" data-entry="${n}"><span class="lbl"><b>${esc(i.title)}</b></span><span class="chev">${icon('chevron', 18)}</span></button>`).join('')}</div>` : '<p class="help tight">Noch keine Folgen auf der Box. Was der Bereich und die Schalter zulassen, holt die Box beim nächsten Mal.</p>'}
-      <div class="btns">${abo ? '<button class="btn danger" data-end>Abo beenden</button>' : `${g.sync ? '' : `<button class="btn primary" data-folder>${icon('folder', 18)}Einträge hinzufügen oder herausnehmen</button>`}<button class="btn danger" data-all>Alle entfernen</button>`}<button class="btn" data-close>Schließen</button></div>`,
+      ${items.length ? `<div class="rows">${items.map((i, n) => `<button class="entry lib-row" data-entry="${n}"><span class="lbl"><b>${esc(i.title)}</b>${folder || !items.every(isAlbum) ? `<small>${esc(artOf(i))}</small>` : ''}</span><span class="chev">${icon('chevron', 18)}</span></button>`).join('')}</div>` : '<p class="help tight">Noch keine Folgen auf der Box. Was der Bereich und die Schalter zulassen, holt die Box beim nächsten Mal.</p>'}
+      <div class="btns">${abo ? '<button class="btn danger" data-end>Abo beenden</button>' : `${g.sync ? '' : `<button class="btn primary" data-folder>${icon('folder', 18)}${folder ? 'Ordner ändern' : 'Name und Einträge ändern'}</button>`}<button class="btn danger" data-all>${items.length === 1 ? 'Von der Box löschen' : 'Alle von der Box löschen'}</button>`}<button class="btn" data-close>Schließen</button></div>`,
       (s, close) => {
         $('[data-close]', s).onclick = close
         for (const b of $$('[data-entry]', s)) b.onclick = () => openItemSheet(items[Number(b.dataset.entry)], reload, { title: g.artist, open: again })
@@ -889,9 +915,9 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, n
           $('[data-end]', s).onclick = () => endAbo(abo)
         } else
           $('[data-all]', s).onclick = () =>
-            confirmSheet('Alle entfernen', `Alle ${items.length} Einträge von „${g.artist}“ aus der Bibliothek entfernen?`, 'Entfernen', async () => {
+            confirmSheet('Von der Box löschen', items.length === 1 ? `„${items[0].title}“ von der Box löschen?` : `Alle ${items.length} Einträge in „${g.artist}“ von der Box löschen?`, 'Löschen', async () => {
               const ids = new Set(items.map((i) => i.id))
-              if (await change((list) => list.filter((i) => !ids.has(i.id)))) toast(`${items.length} entfernt`)
+              if (await change((list) => list.filter((i) => !ids.has(i.id)))) toast(`${items.length} gelöscht`)
               reload()
             })
       },
@@ -995,5 +1021,5 @@ export function bibliothekPages({ $, $$, esc, api, errText, toast, card, note, n
       }
   }
 
-  return { pageLibrary, pageSpotifySearch, pagePodcasts: pageDirectory('podcast'), pageRadio: pageDirectory('radio'), pageLink, pageManaged }
+  return { openFolder, pageLibrary, pageSpotifySearch, pagePodcasts: pageDirectory('podcast'), pageRadio: pageDirectory('radio'), pageLink, pageManaged }
 }
