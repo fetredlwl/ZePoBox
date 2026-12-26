@@ -242,8 +242,8 @@ pub async fn call(http: &reqwest::Client, token: &str, method: reqwest::Method, 
     let frei = || gesperrt(bereich(was)).map_or(Ok(()), |left| Err(ApiError::Blocked(left)));
     frei()?;
     if simulated() {
-        // (am PC zählt nur der Hintergrund: Sein Budget gilt auch dort)
-        if crate::spotify_anfragen::im_hintergrund() && crate::spotify_anfragen::nehmen(was, &url).is_none() {
+        // (am PC zählt nur, wofür ein Budget gilt)
+        if crate::spotify_anfragen::mit_budget() && crate::spotify_anfragen::nehmen(was, &url).is_none() {
             return Err(ApiError::Spaeter);
         }
         #[cfg(test)]
@@ -416,6 +416,8 @@ mod erfunden {
                 limit.min(10),
             ),
             ("GET", ["artists", id]) => artist(id),
+            // (ein sehr großer Künstler)
+            ("GET", ["artists", id, "albums"]) if id.starts_with("Riese") => page((1..=400).rev().map(|n| album(id, n)).collect(), offset, limit),
             ("GET", ["artists", id, "albums"]) => {
                 let gruppen = q.get("include_groups").map_or("album,single", String::as_str);
                 // (eingebauter Fehler für die Gegenprobe des Selbsttests: als hätte die Box nur nach Alben gefragt)

@@ -517,11 +517,11 @@ try {
   await page.waitForFunction(() => document.querySelector('#sheet').hidden, null, { timeout: 8000 })
   neu = (await inhalte()).find((i) => i.source.uri === 'spotify:playlist:Autofahrt')
   pruefe(neu?.artist === 'Unterwegs' && neu.category === 'music', 'Playlist im Ordner hinzugefügt')
-  // Künstler: erste Seite, alle, filtern, zurück, abonnieren
+  // Künstler: erste Seite, die nächste, filtern, zurück, abonnieren
   await treffer('Künstler', 'Erfundene Bande').click()
   await page.waitForSelector('#s-alist .lib-row', { timeout: 8000 })
   pruefe((await page.locator('#s-alist .lib-row').count()) === 10 && (await text('#s-amore')).includes('10 von 14'), 'Künstler: die ersten zehn Alben')
-  await page.click('#s-all')
+  await page.click('#s-more')
   await page.waitForFunction(() => document.querySelectorAll('#s-alist .lib-row').length === 14, null, { timeout: 8000 })
   await page.click('#s-ak [data-v="EPs & Singles"]')
   pruefe((await page.locator('#s-alist .lib-row').count()) === 1, 'Künstler: nur EPs und Singles')
@@ -778,6 +778,17 @@ try {
   await page.locator('#pt-schaden-weg').click({ timeout: 3000 }).catch(() => {})
   await warte(400)
   pruefe(verloren.includes('Gerade gilt keine Begrenzung') && bleibt && gesehen?.was === 'spielzeit' && !(await page.locator('#pt-schaden').count()), 'Beschädigte Spielzeit-Regeln: Hinweis führt zur Spielzeit')
+
+  // Bei Spotify ruht nur ein Teil: „Start“ sagt, was, und dass alles andere geht
+  await page.unroute('**/api/state')
+  await page.route('**/api/state', async (r) => {
+    const antwort = await r.fetch()
+    return r.fulfill({ response: antwort, json: { ...(await antwort.json()), spotify_pausen: [{ was: 'kuenstler_alben', bis: Math.floor(Date.now() / 1000) + 7200 }] } })
+  })
+  await page.evaluate(() => (location.hash = '#/start'))
+  await page.waitForFunction(() => document.body.innerText.includes('Spotify macht zum Teil Pause'), null, { timeout: 8000 }).catch(() => {})
+  pruefe(/Spotify macht zum Teil Pause\s+Es ruht: .+ Alles andere geht\./.test(await text()), 'Spotify zum Teil in Pause: steht auf „Start“')
+  await page.unroute('**/api/state')
 
   // Karte voll oder defekt: Die Meldung bleibt stehen, und die Eingaben auch
   absicht = '/api/password'

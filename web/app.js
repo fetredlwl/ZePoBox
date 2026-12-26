@@ -1684,11 +1684,13 @@ async function loadArtistAlbums(id, box) {
   if (!box.isConnected) return
   if (!r.ok) return (box.innerHTML = note(esc(errText(r)), true))
   const albums = r.body.albums || []
+  const rest = r.body.complete === false ? ` Davon kennt die Box ${albums.length}, den Rest holt sie nach und nach.` : ''
+  const total = rest ? r.body.total : albums.length
   const draw = (n) => {
-    box.innerHTML = `<p class="help">${albums.length === 1 ? 'Ein Album' : `${albums.length} Alben`} bei Spotify.</p>${albums
+    box.innerHTML = `<p class="help">${total === 1 ? 'Ein Album' : `${total} Alben`} bei Spotify.${rest}</p>${albums
       .slice(0, n)
       .map((a) => `<div class="hit"><span class="hit-cover">${icon('music', 20)}${a.cover ? `<img src="${esc(a.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}</span><span class="lbl"><b>${esc(a.name)}</b><small>${esc((a.release || '').slice(0, 4))}</small></span></div>`)
-      .join('')}${albums.length > n ? `<div class="btns"><button type="button" class="btn" data-all>Alle ${albums.length} Alben zeigen</button></div>` : ''}`
+      .join('')}${albums.length > n ? `<div class="btns"><button type="button" class="btn" data-all>${rest ? `Diese ${albums.length}` : `Alle ${albums.length}`} Alben zeigen</button></div>` : ''}`
     const all = $('[data-all]', box)
     if (all) all.onclick = () => draw(albums.length)
   }
@@ -1908,11 +1910,12 @@ function spotifyAnfragenHtml(sp) {
   // (Aufgeklapptes bleibt offen, wenn sich die Zahlen erneuern)
   const offen = (id) => ($(`#${id}`)?.open ? ' open' : '')
   const seit = start ? `<p class="help"><b>Zuletzt eingeschaltet:</b> ${esc(spZeit(start.um))}. Freigegebene Künstler: ${start.kuenstler}, davon noch nicht ganz gelesen: ${start.offen}.</p>` : ''
+  const rest = sp.anfragen?.listen ? `<p class="help">${sp.anfragen.listen === 1 ? 'Von einem Künstler' : `Von ${sp.anfragen.listen} Künstlern`} auf der Box holt sie noch die übrigen Alben, nach und nach. Das kann bei großen Reihen ein paar Tage dauern.</p>` : ''
   const mehr = pausen.length > 1 ? `<details class="fold" id="sp-pausen"${offen('sp-pausen')}><summary>Frühere Pausen (${pausen.length - 1})</summary>${pausen.slice(1).map((p) => spPause(p, jetzt)).join('')}</details>` : ''
   return card(
     'Anfragen an Spotify',
     `<p class="help">Fragt die Box zu oft, verlangt Spotify eine Pause. Von selbst fragt sie darum höchstens 60-mal am Tag. Hier siehst du, wofür sie gefragt hat, nie wonach. „Künstler 1, 2, 3“ sind nur Nummern; nach dem Einschalten bekommt jeder eine neue.</p>
-    <p class="help"><b>Letzte 24 Stunden:</b> ${tag.length ? `${spSumme(tag)} Anfragen` : 'keine Anfragen'}</p>${spListe(tag)}${seit}
+    <p class="help"><b>Letzte 24 Stunden:</b> ${tag.length ? `${spSumme(tag)} Anfragen` : 'keine Anfragen'}</p>${spListe(tag)}${seit}${rest}
     ${pausen.length ? spPause(pausen[0], jetzt) + mehr : '<p class="help">Seit die Box mitzählt, hat Spotify noch keine Pause verlangt.</p>'}
     <details class="fold" id="sp-verlauf"${offen('sp-verlauf')}><summary>Die letzten Anfragen einzeln</summary>${spVerlauf(verlauf)}</details>`,
   )

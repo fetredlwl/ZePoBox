@@ -4,7 +4,7 @@
 //! Die Seiten sind die der MuPiBox: Startseite (Künstler je Kategorie auf der Bühne), Albumliste (die Einträge
 //! eines Künstlers, bei Podcasts die Folgen), „Weiterhören“ und der Player.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -84,7 +84,7 @@ enum Internal {
     /// Suche am Display
     Search(SearchMsg),
     ShowLoaded { item: String, result: Result<Show, String> },
-    AlbumsLoaded { item: String, result: Result<Vec<crate::suche::Album>, String> },
+    AlbumsLoaded { item: String, result: Result<crate::kuenstler::Liste, String> },
     /// Alle Titel des laufenden Albums (leer: ging nicht)
     TitelGeladen { uri: String, alle: Vec<String> },
     /// Alle Titel der laufenden Playlist (None: ging nicht)
@@ -152,6 +152,12 @@ pub struct App {
     shows: HashMap<String, Option<Show>>,
     /// Alben je Künstler-Kachel, neueste zuerst (None: ging nicht)
     artist_albums: HashMap<String, Option<Vec<crate::suche::Album>>>,
+    /// Kacheln, von deren Alben Spotify noch mehr hat
+    alben_unfertig: HashSet<String>,
+    /// … und die gerade eine weitere Seite holen
+    alben_laden: HashSet<String>,
+    /// Die offene Liste bekommt noch Alben dazu
+    liste_waechst: bool,
     titel: crate::titel::Titel,
     umzug: reihe::Umzug,
     category: usize,
@@ -314,6 +320,9 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         item_covers: HashMap::new(),
         shows: HashMap::new(),
         artist_albums: HashMap::new(),
+        alben_unfertig: HashSet::new(),
+        alben_laden: HashSet::new(),
+        liste_waechst: false,
         titel: Default::default(),
         umzug: Default::default(),
         category: 0,
@@ -663,6 +672,7 @@ impl App {
             }
         }
         let entries = self.build_entries(&artist);
+        self.liste_waechst = artist.items.iter().any(|id| self.alben_unfertig.contains(id));
         self.list = Some(OpenList { artist, entries });
         self.push_list(true);
         self.go(Screen::List);
@@ -867,7 +877,7 @@ impl App {
             self.set_display(true);
             return;
         }
-        if !matches!(cmd, Command::SortStart | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_)) {
+        if !matches!(cmd, Command::SortStart | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
             let sorting = self.search.sorting;
             self.sort_end();
             // („Zurück“ beim Sortieren: nur fertig)
@@ -883,6 +893,7 @@ impl App {
             Command::SearchTap(i) => self.search_tap(i),
             Command::SearchButton => self.search_button(),
             Command::SearchNearEnd(i) => self.search_near_end(i),
+            Command::ListNearEnd(i) => self.list_near_end(i),
             Command::SortStart => self.sort_start(),
             Command::SortMove(from, to) => self.sort_move(from, to),
             Command::SortDone => self.sort_end(),
@@ -1578,7 +1589,7 @@ impl App {
         };
         match artist {
             Some(artist) => {
-                let entries = self.build_entries(&artist);
+                let entries = self.anhaengen(self.build_entries(&artist));
                 self.list = Some(OpenList { artist, entries });
                 self.push_list(false);
             }
@@ -2082,7 +2093,8 @@ impl App {
     /// Folgen oder Alben eines Eintrags sind da (oder nicht zu haben): die offene Liste auffrischen
     fn list_arrived(&mut self, item: &str) {
         let Some(artist) = self.list.as_ref().map(|l| l.artist.clone()).filter(|a| a.items.iter().any(|i| i == item)) else { return };
-        let entries = self.build_entries(&artist);
+        self.liste_waechst |= artist.items.iter().any(|id| self.alben_unfertig.contains(id));
+        let entries = self.anhaengen(self.build_entries(&artist));
         let empty = entries.is_empty();
         let was_empty = self.list.as_mut().is_some_and(|l| std::mem::replace(&mut l.entries, entries).is_empty());
         self.push_list(was_empty);
@@ -2092,7 +2104,9 @@ impl App {
             let what = if self.media.item(item).is_some_and(|i| crate::kuenstler::Woher::von(&i.source).is_some()) { "Alben" } else { "Folgen" };
             // geladen, aber leer (keine Folgen oder alle ausgeblendet) ist kein WLAN-Problem
             let geladen = artist.items.iter().any(|id| matches!(self.shows.get(id), Some(Some(_))));
-            if geladen && what == "Folgen" {
+            if self.alben_unfertig.contains(item) {
+                self.popup("Die Box holt die Alben noch.\nDas dauert ein bisschen.");
+            } else if geladen && what == "Folgen" {
                 self.popup("Hier gibt es gerade keine Folgen.");
             } else {
                 self.popup(&format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"));

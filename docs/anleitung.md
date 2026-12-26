@@ -183,8 +183,8 @@ Nimm dir noch fünf Minuten, bevor du die Box übergibst. Das hier lohnt sich:
 ## Neue Hörspiele von selbst bekommen
 
 - **Podcasts und ARD-Sendungen** bringen neue Folgen immer von selbst mit.
-- **Künstler-Abo:** Suche eine Hörspielreihe, öffne sie und tippe auf „Ganzen Künstler abonnieren“. Neue Alben kommen
-  dann dazu.
+- **Künstler-Abo:** Suche eine Hörspielreihe, öffne sie und tippe auf „Ganzen Künstler abonnieren“. Die ersten Alben
+  sind gleich da, bei großen Reihen kommen die übrigen nach und nach. Neue Alben kommen von selbst dazu.
 - **Playlists aus Spotify:** Beginnt der Name einer Playlist mit dem Namen der Box, zum Beispiel „ZePoBox Hörspiele“,
   holt die Box sie einmal am Tag. So fügst du unterwegs in der Spotify-App etwas hinzu, und es ist
   später auf der Box. Verbinde dafür einmal das Konto unter **Einstellungen › Spotify**.

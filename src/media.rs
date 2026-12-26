@@ -111,6 +111,16 @@ impl Options {
         }
     }
 
+    /// So viele der neuesten sind gemeint (ohne Auswahl: alle). None: Sie zählt vom ältesten
+    pub fn pick_neueste(&self) -> Option<usize> {
+        match self.parse_pick() {
+            None => Some(usize::MAX),
+            Some(('n', n, _)) => Some(n),
+            Some(('s', 0, b)) => Some(b + 1),
+            _ => None,
+        }
+    }
+
     /// Von der Eltern-App: nur, was die Box versteht
     pub fn valid(&self) -> bool {
         ["", "new", "old", "az", "za"].contains(&self.sorting.as_str()) && (self.pick.is_empty() || self.parse_pick().is_some()) && usize::from(self.offline) <= crate::offline::MAX_BEHALTEN

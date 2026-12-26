@@ -937,10 +937,12 @@ mod tests {
             frames(&window, &mut buffer, 700);
             // Was ein Tipp an dieser Stelle tut
             let mut was = |x: i32, y: i32| {
+                // (die Stelle in der Liste ist kein Tipp)
+                let mut befehl = || std::iter::from_fn(|| rx.try_recv().ok()).find(|c| !matches!(c, Command::ListNearEnd(_)));
                 tipp(&window, x, y);
                 ui.set_simple_rest(false);
                 ui.set_out_pick_open(false);
-                let mut name = rx.try_recv().ok().map(|c| match c {
+                let mut name = befehl().map(|c| match c {
                     Command::Say(_) => "Say".to_string(),
                     c => format!("{c:?}"),
                 });
@@ -951,7 +953,7 @@ mod tests {
                     name = Some(format!("{}{}", if i > 2 { "mehr" } else { "weniger" }, if pfeil { "" } else { " (Cover)" }));
                     mitte(&ui);
                 }
-                assert!(rx.try_recv().is_err(), "{seite}: ein Tipp, zwei Befehle bei {x},{y}");
+                assert!(befehl().is_none(), "{seite}: ein Tipp, zwei Befehle bei {x},{y}");
                 name
             };
             // Erst grob, dann die Ränder jedes Knopfs auf den Pixel genau

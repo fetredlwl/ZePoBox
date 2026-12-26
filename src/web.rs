@@ -638,11 +638,12 @@ async fn resolve_query(web: &Web, query: &str) -> Result<Value, String> {
     let keys = crate::spotify_search::load(&web.config.spotify.search_file).ok_or("Die Spotify-Suche ist noch nicht eingerichtet (Einstellungen › Spotify).")?;
     let source = Source::Spotify { uri };
     let woher = crate::kuenstler::Woher::von(&source).ok_or("Der Suchbegriff passt nicht.")?;
-    let alben = crate::kuenstler::alben(&web.http, &keys, &web.config.cache_dir, &woher).await.map_err(|e| e.text())?;
+    let liste = crate::kuenstler::oeffnen(&web.http, &keys, &web.config.cache_dir, &woher).await.map_err(|e| e.text())?;
+    let alben = &liste.alben;
     if alben.is_empty() {
         return Err("Zu diesem Suchbegriff findet Spotify keine Alben.".into());
     }
-    Ok(json!({ "source": source, "count": alben.len(), "cover": alben.iter().map(|a| a.cover.as_str()).find(|c| !c.is_empty()).unwrap_or_default() }))
+    Ok(json!({ "source": source, "count": liste.gesamt.min(crate::kuenstler::MAX_TREFFER), "cover": alben.iter().map(|a| a.cover.as_str()).find(|c| !c.is_empty()).unwrap_or_default() }))
 }
 
 async fn resolve_link(web: &Web, link: &str) -> Result<Value, String> {
@@ -1084,13 +1085,15 @@ async fn spotify_artist(State(web): Ctx, headers: HeaderMap, Json(b): Json<Artis
         };
     }
     if b.tile {
-        return match crate::kuenstler::alben(&web.http, &keys, &web.config.cache_dir, &crate::kuenstler::Woher::Kuenstler(b.id.clone())).await {
-            Ok(list) => Json(json!({ "albums": list })).into_response(),
+        return match crate::kuenstler::oeffnen(&web.http, &keys, &web.config.cache_dir, &crate::kuenstler::Woher::Kuenstler(b.id.clone())).await {
+            Ok(l) => Json(json!({ "albums": l.alben, "total": l.gesamt, "complete": l.alle })).into_response(),
             Err(e) => bad(&e.text()),
         };
     }
     match crate::spotify_sync::artist_albums(&web.http, &keys, &web.config.cache_dir, &b.id, b.singles).await {
-        Ok(list) => Json(json!({ "albums": list })).into_response(),
+        Ok(Ok(list)) => Json(json!({ "albums": list, "complete": true })).into_response(),
+        // (die Nummern stimmen erst, wenn alle da sind)
+        Ok(Err((da, gesamt))) => Json(json!({ "albums": [], "complete": false, "loaded": da, "total": gesamt })).into_response(),
         Err(e) => bad(&e),
     }
 }

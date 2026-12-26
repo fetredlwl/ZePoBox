@@ -39,6 +39,8 @@ const BUDGET_TAG: u32 = 60;
 const BUDGET_STUNDE: u32 = 10;
 /// In der ersten Stunde nach einer Pause: Gleich wieder voll loszulegen brachte wohl die nächste
 const BUDGET_DANACH: u32 = 5;
+/// So lange ruht der Vorrat der Suche nach einer Pause ganz (wie im Fork); Playlists und Abos dürfen gleich wieder
+const VORRAT_RUHT: u64 = 6 * STUNDE;
 /// Davon höchstens für den Vorrat der Suche: Der Rest bleibt für Playlists und Abos
 const BUDGET_VORRAT: u32 = 40;
 /// So lange gilt das halbe Budget, nachdem Spotify ein Kontingent für aufgebraucht erklärt hat
@@ -46,13 +48,30 @@ const HALB: u64 = 7 * TAG;
 /// Davor geht die Uhr sicher falsch (24.09.2026): Der Hintergrund wartet, bis sie stimmt
 const UHR_AB: u64 = 1_790_208_000;
 
+/// So viele Anfragen darf ein Abgleich, auf den ein Mensch wartet, sofort stellen; der Rest geht vom Budget ab
+pub const GLEICH: u32 = 5;
+
 tokio::task_local! {
     static VON: SpotifyVon;
+    static NOCH: std::cell::Cell<u32>;
 }
 
 /// Wer fragt gerade?
 pub fn von() -> SpotifyVon {
-    VON.try_with(|v| *v).unwrap_or(SpotifyVon::Wunsch)
+    match NOCH.try_with(std::cell::Cell::get) {
+        Ok(0) => SpotifyVon::Abgleich,
+        _ => VON.try_with(|v| *v).unwrap_or(SpotifyVon::Wunsch),
+    }
+}
+
+/// Gilt ein Budget: der Hintergrund, oder ein verlangter Abgleich mit seinen ersten Anfragen
+pub fn mit_budget() -> bool {
+    von() != SpotifyVon::Wunsch || NOCH.try_with(|_| ()).is_ok()
+}
+
+/// Jemand hat den Abgleich verlangt: die ersten Anfragen sofort, was mehr ist, im Budget des Hintergrunds
+pub async fn gewuenschter_abgleich<T>(arbeit: impl Future<Output = T>) -> T {
+    NOCH.scope(std::cell::Cell::new(GLEICH), fuer(SpotifyVon::Wunsch, arbeit)).await
 }
 
 /// Hat das gerade niemand angetippt?
@@ -138,6 +157,9 @@ struct Start {
     /// Freigegebene Künstler, und wie viele davon noch nicht ganz gelesen sind
     kuenstler: usize,
     offen: usize,
+    /// Angefangene Listen (Kacheln, Abos), die der Hintergrund noch zu Ende liest
+    #[serde(default)]
+    listen: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -257,9 +279,9 @@ impl Buch {
         true
     }
 
-    /// Ging in der letzten Stunde eine Pause zu Ende?
-    fn gerade_pause(&self, jetzt: u64) -> bool {
-        self.pausen.iter().any(|p| p.bis <= jetzt && p.bis + STUNDE > jetzt)
+    /// Ging vor `ab` bis `bis` Sekunden eine Pause zu Ende?
+    fn pause_vor(&self, jetzt: u64, ab: u64, bis: u64) -> bool {
+        self.pausen.iter().any(|p| p.bis + ab <= jetzt && jetzt < p.bis + bis)
     }
 
     /// Ist seit der letzten Anfrage eine Pause zu Ende gegangen? Wie oft die Box deswegen ein Kind abwies
@@ -343,7 +365,11 @@ impl Stand {
             let laufend = self.laufend.iter().filter(|(t, v)| nur.is_none_or(|n| n == *v) && t.elapsed().as_secs() + in_sekunden < spanne).count() as u32;
             self.buch.hintergrund(dann, spanne, nur).max(laufend)
         };
-        let je_stunde = if self.buch.gerade_pause(dann) { BUDGET_DANACH } else { BUDGET_STUNDE };
+        let ruht = if von == SpotifyVon::Vorrat { VORRAT_RUHT } else { 0 };
+        if ruht > 0 && self.buch.pause_vor(dann, 0, ruht) {
+            return false;
+        }
+        let je_stunde = if self.buch.pause_vor(dann, ruht, ruht + STUNDE) { BUDGET_DANACH } else { BUDGET_STUNDE };
         gezaehlt(TAG, None) < BUDGET_TAG / teiler
             && gezaehlt(STUNDE, None) < je_stunde.min(BUDGET_STUNDE / teiler)
             && (von != SpotifyVon::Vorrat || gezaehlt(TAG, Some(SpotifyVon::Vorrat)) < BUDGET_VORRAT / teiler)
@@ -454,6 +480,7 @@ pub fn nehmen(was: SpotifyWas, url: &str) -> Option<u64> {
         // (gleich auf die Karte, höchstens 60-mal am Tag: Aus- und Einschalten bringt kein neues Budget)
         Some((nr, ende, true))
     })?;
+    let _ = NOCH.try_with(|n| n.set(n.get().saturating_sub(1)));
     if faellig {
         schreiben();
     }
@@ -528,7 +555,7 @@ pub fn abgewiesen() {
 /// Die Box ist seit `seit` an. `offen`: freigegebene Künstler, die sie noch nicht ganz gelesen hat
 pub fn eingeschaltet(seit: Duration, kuenstler: usize, offen: usize) {
     mit(|s| {
-        s.buch.starts.push(Start { um: now_secs().saturating_sub(seit.as_secs()), kuenstler, offen });
+        s.buch.starts.push(Start { um: now_secs().saturating_sub(seit.as_secs()), kuenstler, offen, listen: crate::kuenstler::offen() });
         if s.buch.starts.len() > MAX_STARTS {
             s.buch.starts.remove(0);
         }
@@ -543,6 +570,7 @@ pub fn uebersicht() -> Value {
             "tag": s.buch.tag(now_secs()),
             "pausen": s.buch.pausen.iter().rev().collect::<Vec<_>>(),
             "start": s.buch.starts.last(),
+            "listen": crate::kuenstler::offen(),
             "verlauf": s.buch.verlauf(),
         })
     })
@@ -728,10 +756,14 @@ mod tests {
         s.buch.uebernehmen(start);
         // (auch nach dem Ausschalten, und auch wenn nur das Ende bekannt ist)
         let mut s = Stand { buch: serde_json::from_slice(&serde_json::to_vec(&s.buch).unwrap()).unwrap(), ..Stand::default() };
-        assert_eq!(bis_schluss(&mut s, start, Vorrat), BUDGET_DANACH);
+        assert_eq!((bis_schluss(&mut s, start, Vorrat), bis_schluss(&mut s, start, Abgleich)), (0, BUDGET_DANACH));
         assert_eq!(bis_schluss(&mut s, start + STUNDE - 1, Abgleich), 0);
         assert!(s.frei(start, Wunsch, 0));
-        assert_eq!(bis_schluss(&mut s, start + 2 * STUNDE, Vorrat), BUDGET_STUNDE);
+        assert_eq!(bis_schluss(&mut s, start + 2 * STUNDE, Abgleich), BUDGET_STUNDE);
+        // der Vorrat der Suche ruht sechs Stunden und fängt dann ebenso langsam an
+        assert_eq!(bis_schluss(&mut s, start + VORRAT_RUHT - 1, Vorrat), 0);
+        assert_eq!(bis_schluss(&mut s, start + VORRAT_RUHT, Vorrat), BUDGET_DANACH);
+        assert_eq!(bis_schluss(&mut s, start + VORRAT_RUHT + 2 * STUNDE, Vorrat), BUDGET_STUNDE);
     }
 
     #[test]

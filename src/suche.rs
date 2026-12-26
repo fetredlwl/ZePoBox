@@ -22,7 +22,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::config::{Config, SearchConfig};
 use crate::media::{CATEGORIES, Kid, MediaItem, MediaList, Source};
 use crate::remote::Remote;
-use crate::diagnose::ereignis::SpotifyBereich as Bereich;
+use crate::diagnose::ereignis::{SpotifyBereich as Bereich, SpotifyVon};
 use crate::spotify_api::{self, ApiError, PAGE};
 use crate::spotify_search::{self, Keys};
 use crate::spotify_sync::{Abo, SyncSettings, Wanted, valid_spotify_id};
@@ -1892,16 +1892,44 @@ impl Suche {
     /// Ein Schritt des Vorrats: neue Alben eines freigegebenen Künstlers, sonst die Titelzahl eines Albums. Geht es gerade
     /// nicht (Budget, Pause), bleibt er still und beim nächsten Mal dran.
     async fn vorrat_schritt(&self, tried: &mut HashSet<String>) {
+        use crate::kuenstler::Woher;
         // (Playlists und Abos gehen vor)
-        if crate::spotify_anfragen::abgleich_wartet(None) || !crate::spotify_anfragen::frei() {
+        if crate::spotify_anfragen::abgleich_wartet(None) {
             return;
         }
         let Ok(keys) = self.keys() else { return };
+        // Was Kinder und Eltern geöffnet haben, zuerst; Abos auch, während der Vorrat nach einer Pause noch ruht
+        if crate::kuenstler::offen() > 0 {
+            let abos: HashSet<String> = self.library().1.abos.into_iter().map(|a| a.id).collect();
+            let abo = |w: &Woher| matches!(w, Woher::Kuenstler(id) if abos.contains(id));
+            let mut gelesen = None;
+            if crate::spotify_anfragen::frei_in(SpotifyVon::Abgleich) == 0 {
+                gelesen = crate::spotify_anfragen::fuer(SpotifyVon::Abgleich, crate::kuenstler::nachlesen(&self.http, &keys, &self.config.cache_dir, abo)).await;
+            }
+            if gelesen.is_none() && crate::spotify_anfragen::frei() {
+                gelesen = crate::kuenstler::nachlesen(&self.http, &keys, &self.config.cache_dir, |w| !abo(w)).await;
+            }
+            match gelesen {
+                Some(Ok(Some(woher))) => {
+                    if abo(&woher) {
+                        crate::spotify_sync::trigger_leise();
+                    }
+                    // (die Kachel zeigt jetzt alle)
+                    let _ = self.remote.send(Remote::Reload);
+                    return;
+                }
+                Some(Ok(None) | Err(ApiError::Blocked(_) | ApiError::Spaeter)) => return,
+                Some(Err(e)) => return log::info!("Alben eines Künstlers: {}", e.text()),
+                None => {}
+            }
+        }
+        if !crate::spotify_anfragen::frei() {
+            return;
+        }
         if spotify_api::gesperrt(Bereich::KuenstlerAlben).is_none()
             && let Some(artist) = self.next_artist()
         {
-            let pause = Duration::from_secs(u64::from(self.settings().background_seconds));
-            match crate::kuenstler::fuer_den_vorrat(&self.http, &keys, &self.config.cache_dir, &artist, pause).await {
+            match crate::kuenstler::fuer_den_vorrat(&self.http, &keys, &self.config.cache_dir, &artist).await {
                 Ok((albums, complete)) => self.keep_albums(&artist, albums, complete),
                 Err(ApiError::Blocked(_) | ApiError::Spaeter) => {}
                 Err(e) => {
@@ -1938,7 +1966,7 @@ impl Suche {
         let (kuenstler, offen) = {
             let d = self.data();
             let alle = || d.pool.iter().filter(|p| p.ding.art == Art::Artist);
-            (alle().count(), alle().filter(|p| !p.singles).count())
+            (alle().count(), alle().filter(|p| !p.singles || p.mehr).count())
         };
         crate::spotify_anfragen::eingeschaltet(start.elapsed(), kuenstler, offen);
         loop {
@@ -1951,7 +1979,7 @@ impl Suche {
             for id in due {
                 self.data().covers_due.remove(&id);
                 // (das Kind hat sie gerade geändert: kein Hintergrund)
-                if let Err(e) = crate::spotify_anfragen::fuer(crate::diagnose::ereignis::SpotifyVon::Wunsch, self.refresh_cover(&id)).await {
+                if let Err(e) = crate::spotify_anfragen::fuer(SpotifyVon::Wunsch, self.refresh_cover(&id)).await {
                     log::info!("Playlist-Bild: {}", e.text());
                 }
             }

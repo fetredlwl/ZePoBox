@@ -1230,9 +1230,9 @@ impl Pruefer {
         r
     }
 
-    /// Ein Künstler, der auch Singles hat: Nummer, Name, wie viele nur Alben sind, wie viel es insgesamt ist.
+    /// Ein Künstler, der auch Singles hat: Nummer und Name.
     /// Er hat mehr als eine Seite (10), aber nicht so viel, dass Spotify bremst
-    async fn kuenstler_mit_singles(&self) -> Result<(String, String, usize, usize), Aus> {
+    async fn kuenstler_mit_singles(&self) -> Result<(String, String), Aus> {
         let (status, v) = self.eltern.schicke("/api/media/search", &json!({ "kind": "spotify", "q": suchwort("spotify"), "only": "artist" })).await;
         soll!(status == 200);
         let alle = v["artists"].as_array().filter(|l| !l.is_empty()).ok_or(Aus::Fehler(line!()))?;
@@ -1250,11 +1250,11 @@ impl Pruefer {
                 continue;
             }
             angesehen += 1;
-            let (status, v) = self.eltern.schicke("/api/spotify/artist", &json!({ "id": id })).await;
+            // (Spotify nennt erst die Alben, dann die Singles: Sie stehen auf der letzten Seite)
+            let (status, v) = self.eltern.schicke("/api/spotify/artist", &json!({ "id": id, "from": (gesamt - 1) / 10 * 10 })).await;
             soll!(status == 200);
-            let alben = v["albums"].as_array().map_or(0, Vec::len);
-            if alben < gesamt {
-                return Ok((id.into(), name.into(), alben, gesamt));
+            if v["albums"].as_array().is_some_and(|l| l.iter().any(|a| a["single"] == true)) {
+                return Ok((id.into(), name.into()));
             }
         }
         // (Drei Kinderlieder-Künstler ganz ohne Single gibt es kaum: Dann fragt die Box nicht danach)
@@ -1262,17 +1262,17 @@ impl Pruefer {
     }
 
     async fn kuenstler_am_display(&self) -> Erg {
-        let (id, name, nur_alben, gesamt) = self.kuenstler_mit_singles().await?;
+        let (id, name) = self.kuenstler_mit_singles().await?;
         let frei = json!({ "action": "add", "title": name, "source": { "kind": "spotify", "uri": format!("spotify:artist:{id}") } });
         soll!(self.eltern.schicke("/api/suche/vorrat", &frei).await.0 == 200);
-        // Die Box liest seine Alben nebenher, je Seite eine Anfrage (und beginnt erst eine Weile nach dem Start)
+        // Die Box liest seine Alben nebenher, zuerst nur die erste Seite (und beginnt erst eine Weile nach dem Start)
         let ende = Instant::now() + Duration::from_secs(240);
         let zahl = loop {
             let (_, v) = self.eltern.hole("/api/suche").await;
             let da = v["pool"].as_array().into_iter().flatten().find(|p| p["ident"].as_str().is_some_and(|i| i.ends_with(&format!(":{id}"))));
             let zahl = da.and_then(|p| p["albums"].as_u64()).unwrap_or(0) as usize;
-            // (Spotify zählt manches doppelt: vier von fünf genügen)
-            if zahl > nur_alben && zahl * 5 >= gesamt * 4 {
+            // (Spotify nennt manches doppelt)
+            if zahl >= 8 {
                 break zahl;
             }
             soll!(Instant::now() < ende);
@@ -1307,7 +1307,7 @@ impl Pruefer {
         self.finger.vergessen();
         self.finger.tippe(x, 138.0).await;
         soll!(self.finger.kam(|c| matches!(c, Command::SearchTap(_))).await);
-        soll!(self.zeigt(5, |l| !l.tasten && l.treffer == zahl).await);
+        soll!(self.zeigt(5, |l| !l.tasten && l.treffer >= zahl).await);
         Ok(())
     }
 }

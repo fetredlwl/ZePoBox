@@ -102,6 +102,8 @@ pub enum Command {
     SearchButton,
     /// Dieses Cover ist jetzt zu sehen (nahe am Ende: mehr holen)
     SearchNearEnd(usize),
+    /// Dieselbe Stelle in der offenen Albumliste
+    ListNearEnd(usize),
     /// Cover lange gedrückt: sortieren
     SortStart,
     SortMove(usize, usize),
@@ -1357,6 +1359,7 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_search_open, |i| Command::SearchTap(i.max(0) as usize));
     on!(on_search_button, | | Command::SearchButton);
     on!(on_search_seen, |i| Command::SearchNearEnd(i.max(0) as usize));
+    on!(on_list_seen, |i| Command::ListNearEnd(i.max(0) as usize));
     on!(on_sort_start, | | Command::SortStart);
     on!(on_sort_move, |a, b| Command::SortMove(a.max(0) as usize, b.max(0) as usize));
     on!(on_sort_done, | | Command::SortDone);
