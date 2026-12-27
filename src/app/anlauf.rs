@@ -19,7 +19,7 @@ pub(super) struct Anlauf {
     seit: Instant,
     /// So oft hintereinander war der Ausgang nicht zu laut
     gut: u8,
-    /// Am lautesten gelesen, war es mehr als eingestellt
+    /// Höchstens so viele Prozentpunkte lauter als eingestellt gelesen
     zu_laut: Option<u8>,
     /// Die Frist ist um, der Ton ist frei
     abgelaufen: bool,
@@ -43,7 +43,7 @@ impl Anlauf {
         match laut {
             // (leiser schadet keinem Ohr: Darum kümmert sich die gewöhnliche Prüfung)
             Some(l) if l <= soll.saturating_add(1) => self.gut += 1,
-            Some(l) => (self.gut, self.zu_laut) = (0, self.zu_laut.max(Some(l))),
+            Some(l) => (self.gut, self.zu_laut) = (0, self.zu_laut.max(Some(l - soll))),
             None => self.gut = 0,
         }
         // (zweimal: Kurz nach dem Anlegen stellt WirePlumber noch selbst daran)
@@ -86,7 +86,7 @@ impl App {
                 system::TON.freigeben();
                 log::info!("Lautstärke am Ausgang nach {} ms bestätigt: {laut:?} %, eingestellt {soll} %", nach.as_millis());
                 if a.zu_laut.is_some() || a.abgelaufen {
-                    diagnose::ereignis(diagnose::ereignis::Ereignis::StartZuLaut { ist: a.zu_laut, soll, ms: nach.as_millis() as u64, hoerbar: a.abgelaufen });
+                    diagnose::ereignis(diagnose::ereignis::Ereignis::StartZuLaut { mehr: a.zu_laut, ms: nach.as_millis() as u64, hoerbar: a.abgelaufen });
                 }
                 self.anlauf = None;
             }
@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(a.gelesen(Some(40), 20, S(5)), Schritt::Weiter(Duration::from_millis(250)));
         assert!(matches!(a.gelesen(Some(20), 20, S(5)), Schritt::Weiter(_)), "einmal genügt nicht");
         assert_eq!(a.gelesen(Some(20), 20, S(6)), Schritt::Fertig);
-        assert_eq!((a.zu_laut, a.abgelaufen), (Some(40), false), "gemerkt, aber zu hören war nichts");
+        assert_eq!((a.zu_laut, a.abgelaufen), (Some(20), false), "gemerkt, aber zu hören war nichts");
     }
 
     /// WirePlumber stellt noch einmal selbst, nachdem die Box gestellt hat
@@ -132,7 +132,7 @@ mod tests {
             assert!(matches!(a.gelesen(Some(laut), 20, S(1)), Schritt::Weiter(_)));
         }
         assert_eq!(a.gelesen(Some(5), 20, S(2)), Schritt::Fertig, "leiser ist kein Grund zu warten");
-        assert_eq!(a.zu_laut, Some(60));
+        assert_eq!(a.zu_laut, Some(40));
     }
 
     #[test]

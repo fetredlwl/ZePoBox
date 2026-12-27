@@ -3251,7 +3251,7 @@ const DIAG_DETAIL = `
   <h2>Was wird gesendet?</h2>
   <p class="help">Geht etwas nicht (z. B. Spotify hört auf), merkt sich die Box, was davor passiert ist. Einmal am Tag sendet sie das verschlüsselt an die Entwickler der ZePoBox, damit die Box besser wird: die Diagnose-Datei des Vortags. Lesen kann sie nur, wer den privaten Schlüssel der Entwickler hat.</p>
   <p class="help"><b>Enthalten:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“), die Abläufe davor in Millisekunden seit dem Start, gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung), Bildmodus des Displays, Bauart des WLAN-Empfängers, welcher Dienst nicht antwortete und wie viele Anfragen einer Spotify-Pause vorausgingen (nie, wonach gesucht wurde), die Art des Gespielten (z. B. „Spotify-Album“, „Podcast“), Programmversion und Gerätetyp.</p>
-  <p class="help"><b>Nie enthalten:</b> Titel, Sender, Podcasts, Einträge, Suchbegriffe, Namen (auch nicht der Box), WLAN-Name, Adressen, Uhrzeiten, Datum, Spielzeit-Regeln, Lautstärke, Protokolle. Es gibt keine Kennung der Box und keine Seriennummer.</p>
+  <p class="help"><b>Nie enthalten:</b> Titel, Sender, Podcasts, Einträge, Suchbegriffe, Namen (auch nicht der Box), WLAN-Name, Adressen, Uhrzeiten, Datum, Spielzeit-Regeln, eingestellte Lautstärke, Protokolle. Es gibt keine Kennung der Box und keine Seriennummer.</p>
   <p class="help">Die Box nimmt über diesen Weg nichts an – keine Befehle, keinen Fernzugang. Ausschalten löscht noch nicht gesendete Berichte sofort.</p>
   <p class="help">Die Datei kannst du jederzeit selbst herunterladen und ansehen: genau so (unverschlüsselt) wird sie gesendet.</p>`
 const AMPEL = ['gruen', 'gelb', 'rot', 'grau']

@@ -583,10 +583,10 @@ fn kinder(berichte: &[Bericht]) -> String {
                     }
                     Inhalt::Ereignis(Ereignis::MehrfachGetippt { .. }) => *andere.entry(("Abspielen", "dreimal dieselbe Kachel getippt")).or_default() += 1,
                     Inhalt::Ereignis(Ereignis::VomKind { tipp_ms, tipps, .. }) if !(tipp_ms.is_some_and(|t| t < 1_500) || tipps.is_some_and(|n| n > 10)) => geholt += 1,
-                    Inhalt::Ereignis(Ereignis::StartZuLaut { ist, soll, ms, hoerbar }) => {
-                        let ist = ist.map_or("nicht lesbar".into(), |i| format!("{i} %"));
+                    Inhalt::Ereignis(Ereignis::StartZuLaut { mehr, ms, hoerbar }) => {
+                        let mehr = mehr.map_or("Ausgang nicht lesbar".into(), |m| format!("{m} Prozentpunkte zu laut"));
                         let ton = if *hoerbar { "**Ton war schon frei**" } else { "Ton zurückgehalten" };
-                        start_laut.push(format!("{ist} statt {soll} %, nach {} s richtig, {ton}", ms.div_ceil(1000)));
+                        start_laut.push(format!("{mehr}, nach {} s richtig, {ton}", ms.div_ceil(1000)));
                     }
                     // (bewusst geholt ist kein Fehler; ganz schnell oder wild getippt war wohl keine Absicht)
                     Inhalt::Ereignis(Ereignis::VomKind { .. }) => {
@@ -1182,10 +1182,10 @@ mod tests {
 
     #[test]
     fn start_zu_laut_im_bericht() {
-        let zeilen = [r#""ist":40,"soll":20,"ms":5300,"hoerbar":false"#, r#""soll":20,"ms":60000,"hoerbar":true"#]
+        let zeilen = [r#""mehr":20,"ms":5300,"hoerbar":false"#, r#""ms":60000,"hoerbar":true"#]
             .map(|m| pruefen(&format!(r#"{{"lauf":1,"t":1,"art":"ereignis","e":"START_ZU_LAUT",{m}}}"#)).unwrap());
         let text = kinder(&[Bericht { name: "l.age".into(), zeilen: zeilen.into(), verworfen: 0 }]);
-        assert!(text.contains("falsch: 2 mal. Zuletzt: 40 % statt 20 %, nach 6 s richtig, Ton zurückgehalten; nicht lesbar statt 20 %, nach 60 s richtig, **Ton war schon frei**"), "{text}");
+        assert!(text.contains("falsch: 2 mal. Zuletzt: 20 Prozentpunkte zu laut, nach 6 s richtig, Ton zurückgehalten; Ausgang nicht lesbar, nach 60 s richtig, **Ton war schon frei**"), "{text}");
     }
 
     /// Bewusst geholt steht nicht im Bericht, hastig oder wild getippt schon

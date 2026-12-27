@@ -749,10 +749,9 @@ pub enum Ereignis {
     LautstaerkeUnlesbar,
     /// Nach dem Start war der Ausgang lauter als eingestellt oder nicht rechtzeitig zu lesen (seit Format 12)
     StartZuLaut {
-        /// Am lautesten gelesen, in Prozent (fehlt: nie zu laut gelesen)
+        /// Um so viele Prozentpunkte zu laut, nie die Lautstärke selbst (fehlt: nie zu laut gelesen)
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        ist: Option<u8>,
-        soll: u8,
+        mehr: Option<u8>,
         /// Vom Start, bis es stimmte
         ms: u64,
         /// Der Ton war da schon frei; sonst hat die Box ihn so lange zurückgehalten
