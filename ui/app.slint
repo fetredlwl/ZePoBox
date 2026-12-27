@@ -629,6 +629,7 @@ component SearchCover inherits Rectangle {
 // Leiste beim Sortieren (sort-bar): über der Kopfzeile, „A–Z“ fragt noch einmal
 component SortBar inherits Rectangle {
     in-out property <bool> asking;
+    in property <bool> draggable: true;
     callback done;
     callback reset;
     Rectangle {
@@ -642,7 +643,7 @@ component SortBar inherits Rectangle {
             padding-left: 16px;
             padding-right: 16px;
             spacing: 16px;
-            PressButton {
+            if root.draggable: PressButton {
                 width: 110px;
                 height: 52px;
                 fill: T.cream;
@@ -660,7 +661,7 @@ component SortBar inherits Rectangle {
             }
             Text {
                 horizontal-stretch: 1;
-                text: "Cover an seinen Platz ziehen";
+                text: root.draggable ? "Cover an seinen Platz ziehen" : "Das Kreuz nimmt es weg";
                 font-size: 20px;
                 font-weight: 600;
                 color: T.on-pill;
@@ -756,11 +757,16 @@ component Stage inherits Rectangle {
     // lange drücken: sortieren. Die Cover wackeln und lassen sich an ihren Platz ziehen (swiper.component, dragStart)
     in property <bool> sortable;
     in property <bool> sorting;
+    // … aus: Beim langen Drücken erscheinen nur die Kreuze, nichts lässt sich ziehen
+    in property <bool> draggable: true;
+    // selbst Geholtes: rotes Kreuz zum Wegnehmen, solange die Cover wackeln
+    in property <[bool]> crosses;
+    callback cross(int);
     // wo die Bühne gerade steht (in Covern; für Tests und den Selbsttest)
     in-out property <float> at;
     callback open(int);
     callback say(string);
-    callback held;
+    callback held(int);
     callback shift(int, int);
     callback seen(int);
     init => {
@@ -884,7 +890,7 @@ component Stage inherits Rectangle {
     }
     swipe := SwipeGestureHandler {
         // (beim Sortieren gehört der Finger dem Cover; blättern mit der Leiste oder am Rand)
-        enabled: !root.sorting;
+        enabled: !root.sorting || !root.draggable;
         handle-swipe-left: true;
         handle-swipe-right: true;
         moved => {
@@ -910,6 +916,7 @@ component Stage inherits Rectangle {
         }
         for item[i] in root.items: cell := Rectangle {
             property <bool> carried: root.dragging && i == root.drag-index;
+            property <bool> mine: root.sorting && i < root.crosses.length && root.crosses[i];
             // die anderen rücken zur Seite
             property <float> room: !root.dragging || self.carried ? 0 : i > root.drag-index && i <= root.target ? -1 : i < root.drag-index && i >= root.target ? 1 : 0;
             animate room {
@@ -936,12 +943,12 @@ component Stage inherits Rectangle {
                 width: parent.width * self.size;
                 height: self.width;
                 // (mupi-wiggle: 1,4° hin und her, 0,28 s; nicht alle im Takt)
-                transform-rotation: root.sorting && !parent.carried ? 1.4deg * Math.sin(animation-tick() / 560ms * 360deg + i * 100deg) : 0deg;
+                transform-rotation: root.sorting && (root.draggable || parent.mine) && !parent.carried ? 1.4deg * Math.sin(animation-tick() / 560ms * 360deg + i * 100deg) : 0deg;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
             }
             // Zeichen zum Verschieben (mupi-move)
-            if root.sorting && root.last > 0: Rectangle {
+            if root.sorting && root.draggable && root.last > 0: Rectangle {
                 width: 56px;
                 height: 56px;
                 x: (parent.width - self.width) / 2;
@@ -1018,7 +1025,7 @@ component Stage inherits Rectangle {
                     }
                 }
                 moved => {
-                    if root.sorting && root.last > 0 {
+                    if root.sorting && root.draggable && root.last > 0 {
                         // (auch gleich nach dem langen Drücken, ohne den Finger zu heben)
                         if !root.dragging {
                             root.grab-x = self.mouse-x - cell.width / 2;
@@ -1050,7 +1057,29 @@ component Stage inherits Rectangle {
                 triggered => {
                     was-held = true;
                     root.go(i);
-                    root.held();
+                    root.held(i);
+                }
+            }
+            // (über der Fläche zum Ziehen; groß genug für kleine Finger)
+            if cell.mine && !root.dragging: PressButton {
+                width: 64px;
+                height: 64px;
+                x: parent.width - self.width - (item.round ? 2px : -10px);
+                y: item.round ? 2px : -10px;
+                radius: 32px;
+                fill: #d94848;
+                edge: white;
+                shadow: 4px;
+                clicked => {
+                    root.cross(i);
+                }
+                Glyph {
+                    d: Icons.close;
+                    ink: white;
+                    size: 34px;
+                    line: 3;
+                    x: 15px;
+                    y: 15px;
                 }
             }
         }
@@ -2278,7 +2307,9 @@ export component AppWindow inherits Window {
     callback list-seen(int);
     // eine andere Stelle einer Liste ist in der Mitte: Bilder nachladen
     callback cover-seen();
-    callback sort-start;
+    callback sort-start(int);
+    in property <[bool]> home-crosses;
+    callback home-cross(int);
     callback sort-move(int, int);
     callback sort-done;
     callback sort-reset;
@@ -2593,10 +2624,16 @@ export component AppWindow inherits Window {
             index <=> root.home-index;
             at <=> root.home-at;
             jump-count: root.home-jump;
-            sortable: root.sort-on;
+            // (auch ohne Sortieren: selbst Geholtes wegnehmen)
+            sortable: true;
             sorting: root.sorting;
-            held => {
-                root.sort-start();
+            draggable: root.sort-on;
+            crosses: root.home-crosses;
+            cross(i) => {
+                root.home-cross(i);
+            }
+            held(i) => {
+                root.sort-start(i);
             }
             shift(a, b) => {
                 root.sort-move(a, b);
@@ -2882,8 +2919,8 @@ export component AppWindow inherits Window {
             speaking: root.speaking;
             sortable: root.sort-on && root.search-sortable;
             sorting: root.sorting;
-            held => {
-                root.sort-start();
+            held(i) => {
+                root.sort-start(i);
             }
             shift(a, b) => {
                 root.sort-move(a, b);
@@ -5951,6 +5988,7 @@ export component AppWindow inherits Window {
 
     // ---------- Sortieren ----------
     if root.sorting && (root.screen == 0 || root.screen == 9): SortBar {
+        draggable: root.sort-on;
         done => {
             root.sort-done();
         }

@@ -130,7 +130,9 @@ export const KAPITEL = [
       h('Eigene Playlists sortieren') +
       li('<b>Kind darf eigene Playlists sortieren</b>: Das Kind öffnet im Player die Titelliste, drückt lange auf ein Lied und zieht es an seinen Platz. „Fertig“ beendet das Sortieren. Die neue Reihenfolge gilt auch bei Spotify, das laufende Lied spielt zu Ende.', 'Das geht nur mit Playlists, die dem Spotify-Konto der Box gehören. Bei Podcasts, Alben, fremden Playlists und bei „Zufall“ sagt die Box dem Kind freundlich, warum nicht.', 'Beim ersten Einschalten fragt die Eltern-App nach einer neuen Anmeldung bei Spotify: Die Box braucht das Recht, Playlists zu ändern.') +
       h('Startseite sortieren') +
-      p('Lange auf ein Cover drücken, dann an seinen Platz ziehen. „A–Z“ sortiert wieder alphabetisch. Neues kommt nach vorne.'),
+      p('Lange auf ein Cover drücken, dann an seinen Platz ziehen. „A–Z“ sortiert wieder alphabetisch. Neues kommt nach vorne.') +
+      h('Selbst Geholtes wegnehmen') +
+      p('Drückt dein Kind auf der Startseite lange auf etwas, das es sich selbst geholt hat, erscheint daran ein rotes Kreuz. Nach der Frage „Entfernen?“ ist es weg. Was du hinzugefügt hast, bekommt kein Kreuz. Liegt es in einem Ordner mit anderem, sucht das Kind erst aus, was weg soll. Das geht immer, nur nicht in der Einfachen Ansicht.'),
   ],
   [
     'ton',
@@ -165,7 +167,7 @@ export const KAPITEL = [
         '<b>Tageslimit erreicht</b>: Tippt dein Kind auf die Figur, liest die Box den Text vor.',
         '<b>Ohne Cover</b>: Die Box malt ein einfaches Bild, für jeden Eintrag immer dasselbe.',
       ) +
-      p('Suche, Sortieren, Titelliste und Spulen sind dann auf der Box ausgeblendet. In der Eltern-App fehlen solange die Einstellungen, die nicht wirken: die Schalter für Suche, Wünsche und Sortieren, „Cover im Bogen“ und die Scrollleiste. Offene Wünsche kannst du weiter freigeben.') +
+      p('Suche, Sortieren, Wegnehmen, Titelliste und Spulen sind dann auf der Box ausgeblendet. In der Eltern-App fehlen solange die Einstellungen, die nicht wirken: die Schalter für Suche, Wünsche und Sortieren, „Cover im Bogen“ und die Scrollleiste. Offene Wünsche kannst du weiter freigeben.') +
       p('Alles bleibt gespeichert und kommt zurück, sobald du die Einfache Ansicht ausschaltest.'),
   ],
   [

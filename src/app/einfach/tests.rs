@@ -75,14 +75,16 @@ async fn einfache_ansicht_ohne_suche_und_sortieren() {
     assert!(app.screen == Screen::Home, "die Suche ist zu");
     app.on_command(Command::Search).await;
     assert!(app.screen == Screen::Home, "und bleibt zu");
-    app.on_command(Command::SortStart).await;
+    app.on_command(Command::SortStart(0)).await;
     assert!(!app.search.sorting);
+    app.on_command(Command::Wegnehmen(0)).await;
+    assert!(app.screen == Screen::Home, "auch kein Kreuz");
     app.popups.lock().unwrap().clear();
     app.on_command(Command::ListHeld).await;
     app.on_command(Command::TrackHeld).await;
     assert!(app.popups.lock().unwrap().is_empty(), "langes Drücken tut nichts");
     schalten(app, false).await;
-    app.on_command(Command::SortStart).await;
+    app.on_command(Command::SortStart(0)).await;
     assert!(app.search.sorting, "wieder erlaubt");
     // beim Sortieren eingeschaltet: fertig
     schalten(app, true).await;

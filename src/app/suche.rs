@@ -315,6 +315,10 @@ pub(super) struct SearchUi {
     reihe: (String, i32),
     /// Seit wann die Seite zu sehen ist
     seite_seit: Option<Instant>,
+    /// Vom roten Kreuz der Startseite aus hier: nur entfernen, danach zurück dorthin
+    vom_kreuz: bool,
+    /// … bei mehreren im selben Ordner: nur diese
+    nur: Vec<String>,
     // Stand der Box
     pool: Vec<PoolEntry>,
     own: Vec<Own>,
@@ -401,10 +405,12 @@ impl App {
     pub(super) fn search_reload(&mut self) {
         self.ui.send(UiMsg::SearchOn { search: self.kind_darf(self.config.search.display), sort: self.kind_darf(self.config.search.sort_start) });
         self.ui.send(UiMsg::TrackSortable(self.kind_darf(self.config.search.playlist_sort)));
-        if self.search.sorting && !self.kind_darf(self.config.search.sort_start) {
+        if self.search.sorting && !self.kind_darf(true) {
             self.sort_end();
         }
-        if !self.kind_darf(self.config.search.display) {
+        // (das Kreuz geht auch ohne Suche am Display)
+        let kreuz = self.search.vom_kreuz && self.screen == Screen::Search;
+        if !self.kind_darf(self.config.search.display || kreuz) {
             self.search.pages.clear();
             self.search.page_nrs.clear();
             if self.screen == Screen::Search {
@@ -424,16 +430,29 @@ impl App {
         if !self.kind_darf(self.config.search.display) {
             return;
         }
+        self.search_neu();
+        self.push_search(Some(0));
+        self.go(Screen::Search);
+    }
+
+    fn search_neu(&mut self) {
         let toast_until = self.search.toast_until;
         self.search = SearchUi { toast_until, next_page_nr: self.search.next_page_nr, reihe: std::mem::take(&mut self.search.reihe), ..SearchUi::default() };
         self.search_read();
-        self.push_search(Some(0));
-        self.go(Screen::Search);
     }
 
     /// Ein Schritt zurück: genau dorthin, wo das Kind war
     pub(super) fn search_back(&mut self) {
         let s = &mut self.search;
+        if s.vom_kreuz {
+            // (Frage → Auswahl im Ordner → Startseite)
+            let at = s.pages.pop().map(|(_, at)| at);
+            s.page_nrs.pop();
+            return match at.filter(|_| s.mode.is_some()) {
+                Some(at) => self.push_search(Some(at)),
+                None => self.go(Screen::Home),
+            };
+        }
         if let Some((page, at)) = s.pages.last_mut() {
             let at = *at;
             match page {
@@ -761,7 +780,7 @@ impl App {
                                 self.search.text.clear();
                             }
                             if self.screen == Screen::Search {
-                                self.push_search(Some(at));
+                                if self.search.vom_kreuz { self.go(Screen::Home) } else { self.push_search(Some(at)) }
                             }
                             return;
                         }
@@ -901,7 +920,7 @@ impl App {
         }
         match s.mode {
             Some(Mode::Own) => {
-                let rows: Vec<Row> = s.own.iter().filter(|o| q.is_empty() || rank(&o.ding.name, q).is_some() || rank(&o.ding.artist, q).is_some()).map(|o| Row::ding(&o.ding, Tap::Own(o.clone()))).collect();
+                let rows: Vec<Row> = s.own.iter().filter(|o| s.nur.is_empty() || s.nur.contains(&o.ident)).filter(|o| q.is_empty() || rank(&o.ding.name, q).is_some() || rank(&o.ding.artist, q).is_some()).map(|o| Row::ding(&o.ding, Tap::Own(o.clone()))).collect();
                 let hint = if rows.is_empty() { "Nichts gefunden." } else { "" };
                 (rows, hint.into(), false)
             }
@@ -1142,7 +1161,11 @@ impl App {
             None => {
                 let (rows, hint, tips) = self.search_rows();
                 let s = &self.search;
-                v.field = true;
+                // (vom roten Kreuz aus: nur auswählen, nichts suchen)
+                v.field = !s.vom_kreuz;
+                if s.vom_kreuz {
+                    v.title = "Einträge verwalten".into();
+                }
                 v.hint = hint;
                 v.label = if tips && !rows.is_empty() && matches!(s.mode, Some(Mode::Podcasts | Mode::Radio)) {
                     "Tipps für Kinder".into()
@@ -1287,6 +1310,7 @@ impl App {
                     None => {}
                 }
             }
+            Tap::Own(o) if self.search.vom_kreuz => self.frage_entfernen(o, i),
             Tap::Own(o) => self.open_album(Subject::Own(o), i),
             Tap::PoolArtist(p) => self.open_artist(p.ding.clone(), Some(p), i),
             Tap::Pool(p, album) => self.open_album(Subject::Pool(p, album), i),
@@ -1484,12 +1508,68 @@ impl App {
         in_order(artists, self.suche.order().get(category), Artist::key)
     }
 
-    pub(super) fn sort_start(&mut self) {
-        let here = self.screen == Screen::Home || (self.screen == Screen::Search && self.search.at_start() && !self.search.keys);
-        if self.kind_darf(self.config.search.sort_start) && here && !self.search.sorting {
-            self.search.sorting = true;
-            self.ui.send(UiMsg::Sorting(true));
+    /// Lange auf ein Cover gedrückt: Die Cover wackeln und lassen sich ziehen (wenn die Eltern Sortieren erlauben), was
+    /// das Kind selbst geholt hat, bekommt ein rotes Kreuz
+    pub(super) fn sort_start(&mut self, i: usize) {
+        let sortieren = self.kind_darf(self.config.search.sort_start);
+        let suche = self.screen == Screen::Search && self.search.at_start() && !self.search.keys;
+        if self.search.sorting || !self.kind_darf(true) || !(self.screen == Screen::Home || suche && sortieren) {
+            return;
         }
+        if self.screen == Screen::Home && !sortieren {
+            let Some(a) = self.home.get(i) else { return };
+            if self.selbst_geholt(a, &self.suche.own()).is_empty() {
+                return self.toast("Das haben deine Eltern ausgesucht.");
+            }
+        }
+        self.search.sorting = true;
+        if self.screen == Screen::Home {
+            self.push_kreuze();
+        }
+        self.ui.send(UiMsg::Sorting(true));
+    }
+
+    // ---------- Wegnehmen auf der Startseite ----------
+
+    /// Was hinter diesem Cover vom Kind ist (auch ein ganzer Künstler)
+    fn selbst_geholt(&self, a: &Artist, own: &[Own]) -> Vec<Own> {
+        let tab = self.categories().get(self.category).copied().unwrap_or_default();
+        let darin: HashSet<String> = a.items.iter().filter_map(|id| self.media.item(id)).filter(|i| i.kid.is_some()).map(|i| i.source.ident()).collect();
+        own.iter().filter(|o| o.category == tab && (darin.contains(&o.ident) || !a.standalone && o.ding.art == Art::Artist && o.ding.name == a.name)).cloned().collect()
+    }
+
+    pub(super) fn push_kreuze(&self) {
+        let own = self.suche.own();
+        self.ui.send(UiMsg::Kreuze(self.home.iter().map(|a| !self.selbst_geholt(a, &own).is_empty()).collect()));
+    }
+
+    /// Rotes Kreuz: gleich die Frage „Entfernen?“. Liegt im Ordner noch anderes, zeigt „Einträge verwalten“ zuerst, was
+    /// davon dem Kind gehört; der ganze Ordner geht nie auf einmal weg
+    pub(super) fn wegnehmen(&mut self, i: usize) {
+        if self.screen != Screen::Home || !self.kind_darf(true) {
+            return;
+        }
+        let Some(a) = self.home.get(i).cloned() else { return };
+        let own = self.selbst_geholt(&a, &self.suche.own());
+        let Some(erster) = own.first().cloned() else { return };
+        self.search_neu();
+        self.search.vom_kreuz = true;
+        if own.len() == 1 && (a.items.len() == 1 || erster.ding.art == Art::Artist) {
+            self.frage_entfernen(erster, 0);
+        } else {
+            self.search.mode = Some(Mode::Own);
+            self.search.nur = own.into_iter().map(|o| o.ident).collect();
+            self.push_search(Some(0));
+        }
+        self.go(Screen::Search);
+    }
+
+    fn frage_entfernen(&mut self, o: Own, at: usize) {
+        self.open_album(Subject::Own(o), at);
+        if let Some((Page::Album(p), _)) = self.search.pages.last_mut() {
+            p.view = View::Remove;
+        }
+        self.push_search(Some(0));
     }
 
     pub(super) fn sort_end(&mut self) {
