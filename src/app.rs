@@ -187,6 +187,10 @@ pub struct App {
     speech: ansagen::Speech,
     /// Letzte Berührung (für Display aus)
     last_touch: Instant,
+    /// Die letzten Tipps am Display, höchstens 30 (Diagnose: bewusst oder wild getippt?)
+    tipps: std::collections::VecDeque<Instant>,
+    /// Eine Berührung hat das dunkle Display geweckt (seit)
+    geweckt: Option<Instant>,
     /// Gerade angetippt und noch kein Ton: So lange hält der große Knopf nicht an (`beginnt_noch`)
     beginnt: Option<Instant>,
     /// Angehalten hat ein Mensch, nicht das Ende des Albums
@@ -345,6 +349,8 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         speaking_until: None,
         speech: ansagen::Speech::default(),
         last_touch: Instant::now(),
+        tipps: Default::default(),
+        geweckt: None,
         beginnt: None,
         von_hand: false,
         am_schluss: None,
@@ -874,6 +880,13 @@ impl App {
         }
         diagnose::bedient(Grund::Display);
         self.last_touch = Instant::now();
+        // (nicht jede Meldung ist ein Tipp: Tasten der Tastatur, Vorlesen und Nachladen zählen nicht)
+        if !matches!(cmd, Command::PowerButton | Command::SearchKey(_) | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
+            if self.tipps.len() >= 30 {
+                self.tipps.pop_front();
+            }
+            self.tipps.push_back(self.last_touch);
+        }
         if matches!(cmd, Command::PowerButton) {
             // Der Taster schaltet immer aus, auch bei dunklem Display (wie die MuPiBox)
             self.set_display(true);
@@ -881,6 +894,7 @@ impl App {
         }
         if !self.display_on {
             // Die erste Berührung weckt nur das Display
+            self.geweckt = Some(self.last_touch);
             self.set_display(true);
             return;
         }
@@ -897,7 +911,7 @@ impl App {
             Command::Search => self.search_open_page(),
             Command::SearchField => self.search_field(),
             Command::SearchKey(k) => self.search_key(&k),
-            Command::SearchTap(i) => self.search_tap(i),
+            Command::SearchTap(i, nr) => self.search_tap(i, nr),
             Command::SearchButton => self.search_button(),
             Command::SearchNearEnd(i) => self.search_near_end(i),
             Command::ListNearEnd(i) => self.list_near_end(i),

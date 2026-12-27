@@ -139,6 +139,18 @@ pub struct Kid {
     pub own: bool,
 }
 
+impl Kid {
+    /// Wie es auf die Startseite kam: am Display geholt oder als Wunsch freigegeben (leer: unbekannt)
+    pub fn woher(&self) -> &'static str {
+        match self.pool.as_str() {
+            "kids" => "display",
+            p if p.starts_with("p_") => "display",
+            p if p.starts_with("w_") => "wunsch",
+            _ => "",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Source {

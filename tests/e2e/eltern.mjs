@@ -441,6 +441,7 @@ try {
   pruefe((await text()).includes('Abgelehnt') && !(await titel()).includes('Tilo 9: Nicht dieses'), 'Wunsch abgelehnt')
   await zeige('freigaben')
   pruefe((await text()).includes('Lumi 9: Der Wunsch') && (await text()).includes('Vom Kind auf die Startseite geholt'), 'Freigabe steht unter „Freigaben“ und unter „Vom Kind geholt“')
+  pruefe(/\d{1,2}:\d{2} Uhr/.test(await page.locator('#rows-kid').innerText()) && (await page.locator('#rows-kid').innerText()).includes('Wunsch, von dir freigegeben'), 'Freigaben: Uhrzeit und Herkunft')
   await zeige('wuensche')
   await page.locator('[data-w-revoke]').first().click()
   await page.click('#c-yes')

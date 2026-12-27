@@ -1766,6 +1766,7 @@ async fn import_mupibox(State(web): Ctx, headers: HeaderMap, Json(b): Json<Impor
         Ok(l) => l,
         Err(e) => return internal(e),
     };
+    let vorher = list.clone();
     let mut added = 0;
     let mut known = 0;
     for item in imported.items {
@@ -1787,6 +1788,7 @@ async fn import_mupibox(State(web): Ctx, headers: HeaderMap, Json(b): Json<Impor
         if let Err(e) = state::write_atomic(&web.config.media_file(), &text) {
             return internal(e);
         }
+        crate::diagnose::vom_kind_backup(&vorher, &list);
         let _ = web.remote.send(Remote::Reload);
     }
     let skipped: Vec<Value> = skipped.into_iter().map(|(what, n)| json!({ "what": what, "count": n })).collect();

@@ -109,6 +109,7 @@ pub async fn einspielen(
         }
     }
     let neu_abgleichen = sync.is_some();
+    let media_vorher = MediaList::load(&c.media_file()).unwrap_or_default();
     let geschrieben = serde_json::to_vec_pretty(media)
         .map_err(std::io::Error::other)
         .and_then(|b| state::write_atomic(&c.media_file(), &b))
@@ -134,6 +135,7 @@ pub async fn einspielen(
             _ => ohne_antwort = true,
         }
     }
+    crate::diagnose::vom_kind_backup(&media_vorher, media);
     if neu_abgleichen {
         crate::spotify_sync::trigger_leise();
     }

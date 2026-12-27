@@ -580,6 +580,10 @@ fn kinder(berichte: &[Bericht]) -> String {
                         }
                     }
                     Inhalt::Ereignis(Ereignis::MehrfachGetippt { .. }) => *andere.entry(("Abspielen", "dreimal dieselbe Kachel getippt")).or_default() += 1,
+                    // (bewusst geholt ist kein Fehler; ganz schnell oder wild getippt war wohl keine Absicht)
+                    Inhalt::Ereignis(Ereignis::VomKind { tipp_ms, tipps, .. }) if tipp_ms.is_some_and(|t| t < 1_500) || tipps.is_some_and(|n| n > 10) => {
+                        *andere.entry(("Auf die Startseite geholt", "schnell oder wild getippt, vielleicht keine Absicht")).or_default() += 1;
+                    }
                     Inhalt::Befund(x) => {
                         let was = match x.b {
                             Befund::StartOhneTon => "getippt, nach 15 Sekunden lief nichts",
@@ -1099,6 +1103,22 @@ mod tests {
         assert!(o.contains("| Abspielen | Spotify startet noch | 1 | 1 | – | – |") && o.contains("gewollt: Spielzeit ist um (5)") && !o.contains("| Wünschen"), "{o}");
         // nur die feste Auswahl, nie ein Wort des Kindes
         assert!(pruefen(&absage(1, "suche", "Lumi")).is_none() && pruefen(&absage(1, "Lumi", "leer")).is_none());
+    }
+
+    /// Bewusst geholt steht nicht im Bericht, hastig oder wild getippt schon
+    #[test]
+    fn hastig_auf_die_startseite_im_bericht() {
+        let zeile = |mehr: &str| format!(r#"{{"lauf":1,"t":1000,"art":"ereignis","e":"VOM_KIND","weg":"kinder_angebot","quelle":"podcast","rubrik":3{mehr}}}"#);
+        let o = |mehr: &[&str]| {
+            let zeilen: Vec<Zeile> = mehr.iter().map(|m| pruefen(&zeile(m)).unwrap_or_else(|| panic!("{m}"))).collect();
+            kinder(&[Bericht { name: "k.age".into(), zeilen, verworfen: 0 }])
+        };
+        let ruhig = r#","seite_ms":2500,"tipp_ms":2500,"tipps":4,"war_dunkel":false"#;
+        assert!(o(&[ruhig, ""]).contains("Nichts gemeldet."));
+        let hastig = r#","seite_ms":800,"tipp_ms":800,"tipps":4,"war_dunkel":true"#;
+        let wild = r#","seite_ms":2500,"tipp_ms":2500,"tipps":11,"war_dunkel":false"#;
+        let text = o(&[ruhig, hastig, wild]);
+        assert!(text.contains("| Auf die Startseite geholt | schnell oder wild getippt, vielleicht keine Absicht | 2 | 1 |"), "{text}");
     }
 
     #[test]

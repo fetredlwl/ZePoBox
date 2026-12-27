@@ -97,7 +97,9 @@ impl Play {
 
     async fn tap(&mut self, name: &str) {
         let at = self.names().iter().position(|n| n == name).unwrap_or_else(|| panic!("„{name}“ fehlt in {:?}", self.names()));
-        self.cmd(Command::SearchTap(at)).await;
+        // (ein Kind, das erst hinsieht)
+        self.app.search.seite_seit = None;
+        self.cmd(Command::SearchTap(at, self.app.search.reihe.1)).await;
     }
 
     /// Auf eine Antwort warten, die von selbst kommt
@@ -219,6 +221,7 @@ async fn whole_artist_from_the_pool() {
     p.app.search_near_end(9);
     p.cmd(Command::Wake).await;
     assert_eq!(p.names().len(), 14, "am Ende der Reihe die nächsten");
+    p.app.search.seite_seit = None;
     p.cmd(Command::SearchButton).await;
     p.tap("Hörspiele").await;
     assert_eq!(p.app.suche.own().len(), 1);
@@ -327,7 +330,8 @@ async fn b11_zurueck_waehrend_eine_aktion_laeuft() {
     p.tap("Wünschen").await;
     let at = p.names().iter().position(|n| n == "Hörspiele").unwrap();
     // antippen, aber die Antwort noch nicht abwarten
-    p.app.on_command(Command::SearchTap(at)).await;
+    p.app.search.seite_seit = None;
+    p.app.on_command(Command::SearchTap(at, p.app.search.reihe.1)).await;
     for _ in 0..3 {
         if !p.app.search.pages.is_empty() {
             p.app.on_command(Command::Back).await;
@@ -335,7 +339,8 @@ async fn b11_zurueck_waehrend_eine_aktion_laeuft() {
     }
     assert!(p.app.search.pages.is_empty(), "zurück bei den Treffern");
     let at = p.names().iter().position(|n| n == "Folge 4: Der Test").unwrap();
-    p.app.on_command(Command::SearchTap(at)).await;
+    p.app.search.seite_seit = None;
+    p.app.on_command(Command::SearchTap(at, p.app.search.reihe.1)).await;
     assert_eq!(p.app.search.pages.len(), 1, "Folge 4 ist offen");
     p.cmd(Command::Wake).await;
     p.cmd(Command::Wake).await;
@@ -436,4 +441,98 @@ async fn spotify_pause_zeigt_was_trotzdem_geht() {
     p.cmd(Command::SearchKey("OK".into())).await;
     assert!(!p.app.search.keys);
     assert_eq!(hinweise(&p), vorher + 1);
+}
+
+/// 26.12.2026: Auf der Startseite standen Podcasts, die niemand bewusst geholt hatte. Zwei schnelle Tipps auf „Auf die
+/// Startseite“ trafen mit dem zweiten schon einen Reiter
+#[tokio::test]
+async fn doppeltipp_holt_nichts_auf_die_startseite() {
+    let mut p = play("doppeltipp", all_on());
+    p.cmd(Command::Search).await;
+    p.tap("Podcasts").await;
+    p.tap("Forscherbande").await;
+    let at = p.names().iter().position(|n| n == "Auf die Startseite").unwrap();
+    p.tap("Auf die Startseite").await;
+    // (der zweite Tipp, bevor die neue Seite zu sehen ist: Er gehört noch zur alten Reihe)
+    p.cmd(Command::SearchTap(at, p.app.search.reihe.1 - 1)).await;
+    // (… und kurz danach)
+    for i in 0..3 {
+        p.cmd(Command::SearchTap(i, p.app.search.reihe.1)).await;
+    }
+    assert!(!p.on_box("Forscherbande"));
+    assert_eq!(p.names().len(), 3, "die Reiter stehen noch zur Wahl: {:?}", p.names());
+    // … und erst der bewusste Tipp danach. Die Diagnose sagt, wie getippt wurde
+    use crate::diagnose::{VOM_KIND, ereignis::{Ereignis, KindWeg, Quelle}};
+    let gemeldet = || VOM_KIND.with(|v| std::mem::take(&mut *v.borrow_mut()));
+    assert!(gemeldet().is_empty());
+    p.app.set_display(false);
+    p.cmd(Command::SearchTap(0, p.app.search.reihe.1)).await;
+    assert!(p.app.display_on && !p.on_box("Forscherbande"), "der Tipp weckt nur das Display");
+    p.tap("Radio & Podcasts").await;
+    assert!(p.on_box("Forscherbande"), "bewusst getippt");
+    let g = gemeldet();
+    let [Ereignis::VomKind { weg: KindWeg::KinderAngebot, quelle: Quelle::Podcast, rubrik: 3, tipp_ms: Some(ms), tipps: Some(n), war_dunkel: Some(true), .. }] = g[..] else { panic!("{g:?}") };
+    assert!(ms < 5_000 && n >= 8, "{g:?}");
+    // nur ein Reiter: Schon „Auf die Startseite“ stellt es hin, also zählt auch hier der zweite schnelle Tipp nicht
+    p.app.config.display.hidden = vec!["audiobook".into(), "music".into()];
+    p.tap("Gute-Nacht-Funk").await;
+    let at = p.names().iter().position(|n| n == "Auf die Startseite").unwrap();
+    p.cmd(Command::SearchTap(at, p.app.search.reihe.1)).await;
+    assert!(!p.on_box("Gute-Nacht-Funk"));
+    p.tap("Auf die Startseite").await;
+    assert!(p.on_box("Gute-Nacht-Funk"));
+}
+
+/// Dieselbe Reihe neu gezeichnet: Der Tipp zählt. Andere Cover an der Stelle: Er zählt nicht
+#[tokio::test]
+async fn tipp_gilt_der_gezeigten_reihe() {
+    let mut p = play("reihennummer", all_on());
+    p.cmd(Command::Search).await;
+    p.tap("Podcasts").await;
+    let nr = p.app.search.reihe.1;
+    p.app.push_search(None);
+    assert_eq!(p.app.search.reihe.1, nr);
+    p.app.search.found.get_mut("podcasts").unwrap().hits.remove(0);
+    p.app.push_search(None);
+    p.cmd(Command::SearchTap(0, nr)).await;
+    assert!(p.app.search.pages.is_empty(), "da stand vorher ein anderer Podcast");
+    p.cmd(Command::SearchTap(0, p.app.search.reihe.1)).await;
+    assert_eq!(p.app.search.pages.len(), 1);
+    // neu geöffnet: Die Nummern fangen nicht von vorn an
+    let nr = p.app.search.reihe.1;
+    p.app.search_open_page();
+    assert!(p.app.search.reihe.1 > nr);
+}
+
+/// Podcasts und Radio lassen sich gleich in der Suche hören, ohne sie auf die Startseite zu holen
+#[tokio::test]
+async fn podcast_und_radio_gleich_hoeren() {
+    let mut p = play("gleichhoeren", all_on());
+    let vorher = p.app.media.items.len();
+    p.cmd(Command::Search).await;
+    p.tap("Podcasts").await;
+    p.tap("Forscherbande").await;
+    assert_eq!(p.names(), ["Forscherbande", "Folgen", "Auf die Startseite"]);
+    p.tap("Folgen").await;
+    assert_eq!((p.app.screen, p.app.list.as_ref().unwrap().artist.name.as_str()), (Screen::List, "Forscherbande"));
+    // … eine Folge spielt, auch nachdem die Eltern etwas geändert haben
+    let id = p.app.list.as_ref().unwrap().artist.items[0].clone();
+    let folge = episodes::Episode { id: "f1".into(), title: "Folge 1".into(), url: "https://feed.example/1.mp3".into(), ..Default::default() };
+    p.app.shows.insert(id.clone(), Some(episodes::Show { episodes: vec![folge], ..Default::default() }));
+    p.app.on_remote(Remote::Reload).await;
+    assert_eq!((p.app.screen, p.app.list.as_ref().unwrap().entries.len()), (Screen::List, 1));
+    p.cmd(Command::OpenList(0)).await;
+    assert_eq!((p.app.screen, p.app.current.as_ref().unwrap().item.clone()), (Screen::Player, id));
+    p.cmd(Command::Back).await;
+    p.cmd(Command::Back).await;
+    assert_eq!((p.app.screen, p.names().len()), (Screen::Search, 3), "zurück auf der Seite des Podcasts");
+    p.cmd(Command::Back).await;
+    p.cmd(Command::Back).await;
+    p.tap("Radio").await;
+    let sender = p.names()[0].clone();
+    p.tap(&sender).await;
+    assert_eq!(p.names(), [sender.as_str(), "Abspielen", "Auf die Startseite"]);
+    p.tap("Abspielen").await;
+    assert!(p.app.screen == Screen::Player && p.app.current.as_ref().unwrap().live);
+    assert_eq!((p.app.media.items.len(), p.app.suche.own().len()), (vorher, 0));
 }

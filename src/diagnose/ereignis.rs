@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 11;
+pub const FORMAT: u32 = 12;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -623,6 +623,26 @@ pub enum Ereignis {
     MehrfachGetippt { quelle: Quelle },
     /// Am Display ging etwas nicht, und die Box hat es gesagt: wo und warum, nie was (seit Format 11)
     Absage { wo: AbsageWo, grund: AbsageGrund },
+    /// Ein Eintrag kam als „vom Kind“ auf die Startseite: auf welchem Weg und wie gerade getippt wurde, nie welcher
+    /// (seit Format 12). Ohne Tippen am Display (Wunsch, Backup) fehlen die Angaben zu den Tipps
+    VomKind {
+        weg: KindWeg,
+        quelle: Quelle,
+        /// 1 Hörspiele, 2 Musik, 3 Radio & Podcasts
+        rubrik: u8,
+        /// Seit dem Wechsel auf die Seite, auf der getippt wurde
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seite_ms: Option<u64>,
+        /// Seit dem Tipp davor
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tipp_ms: Option<u64>,
+        /// Tipps in den letzten 10 s, mit diesem (Tasten der Tastatur zählen nicht)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tipps: Option<u32>,
+        /// In den letzten 10 s hat eine Berührung das dunkle Display geweckt
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        war_dunkel: Option<bool>,
+    },
     /// Mitten im Titel war es still, danach ging es weiter oder jemand hat eingegriffen (seit Format 11)
     Stockung {
         quelle: Quelle,
@@ -896,6 +916,22 @@ pub enum TestErgebnis {
     Uebersprungen,
     /// Das Programm endete mitten im Test
     Abgebrochen,
+}
+
+/// Wie ein Eintrag „vom Kind“ auf die Startseite kam
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KindWeg {
+    /// Freigegebenes, am Display geholt
+    Vorrat,
+    /// Podcast oder Radio für Kinder, am Display geholt
+    KinderAngebot,
+    /// Am Display neu angelegt
+    EigenePlaylist,
+    /// Wunsch, von den Eltern freigegeben
+    Wunsch,
+    /// Mit einem Backup oder den Kacheln einer MuPiBox gekommen
+    Backup,
 }
 
 /// Was das Kind am Display gerade wollte

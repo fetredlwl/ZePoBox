@@ -97,7 +97,8 @@ pub enum Command {
     SearchField,
     /// Taste der Suche: ein Zeichen, oder BKSP, CLEAR, DIGITS, HIDE, OK
     SearchKey(String),
-    SearchTap(usize),
+    /// Stelle in der Reihe und welche Reihe das Kind dabei sah (`SearchView::nr`)
+    SearchTap(usize, i32),
     /// Knopf oben auf der Künstlerseite
     SearchButton,
     /// Dieses Cover ist jetzt zu sehen (nahe am Ende: mehr holen)
@@ -173,6 +174,8 @@ pub struct SearchView {
     pub sortable: bool,
     /// An diese Stelle springen (None: beim selben Cover bleiben)
     pub at: Option<usize>,
+    /// Zählt weiter, sobald andere Cover in der Reihe stehen
+    pub nr: i32,
 }
 
 /// Ein Cover auf der Bühne
@@ -1205,6 +1208,7 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
             w.set_search_button_text(v.button.into());
             w.set_search_button_on(v.button_on);
             w.set_search_sortable(v.sortable);
+            w.set_search_nr(v.nr);
             let bleibt = v.at.is_none() && !w.get_sorting() && gleiche_liste(Liste::Search, &w.get_search_items(), &v.items);
             if !bleibt {
                 w.set_search_items(stage(Liste::Search, v.items));
@@ -1356,7 +1360,7 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_search, | | Command::Search);
     on!(on_search_field, | | Command::SearchField);
     on!(on_search_key, |k| Command::SearchKey(k.to_string()));
-    on!(on_search_open, |i| Command::SearchTap(i.max(0) as usize));
+    on!(on_search_open, |i, nr| Command::SearchTap(i.max(0) as usize, nr));
     on!(on_search_button, | | Command::SearchButton);
     on!(on_search_seen, |i| Command::SearchNearEnd(i.max(0) as usize));
     on!(on_list_seen, |i| Command::ListNearEnd(i.max(0) as usize));

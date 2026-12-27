@@ -15,6 +15,8 @@ use crate::ui::{Mark, SearchView, Tile};
 
 const MAX_HITS: usize = 40;
 const TOAST: Duration = Duration::from_secs(4);
+/// So lange nach dem Wechsel der Seite ändert ein Tipp noch nichts: Er galt wohl der Seite davor
+const DOPPELTIPP: Duration = Duration::from_millis(700);
 
 /// Wo gesucht wird (Kacheln am Start der Suche)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -309,6 +311,10 @@ pub(super) struct SearchUi {
     /// … und die Stelle am Start der Suche, während ein Bereich gewählt ist
     start_at: usize,
     taps: Vec<Tap>,
+    /// Was die Reihe gerade zeigt, und ihre Nummer (`SearchView::nr`)
+    reihe: (String, i32),
+    /// Seit wann die Seite zu sehen ist
+    seite_seit: Option<Instant>,
     // Stand der Box
     pool: Vec<PoolEntry>,
     own: Vec<Own>,
@@ -339,6 +345,22 @@ impl App {
     pub(super) fn toast(&mut self, text: &str) {
         self.search.toast_until = Some(Instant::now() + TOAST);
         self.ui.send(UiMsg::Toast(text.to_string()));
+    }
+
+    /// Gerade erst auf dieser Seite?
+    fn eben_gewechselt(&self) -> bool {
+        self.search.seite_seit.is_some_and(|t| t.elapsed() < DOPPELTIPP)
+    }
+
+    /// Für die Diagnose: wie gerade getippt wurde
+    fn tipps_jetzt(&self) -> diagnose::Tipps {
+        let ms = |t: Instant| t.elapsed().as_millis() as u64;
+        diagnose::Tipps {
+            seite_ms: self.search.seite_seit.map(ms),
+            tipp_ms: self.tipps.iter().rev().nth(1).copied().map(ms),
+            zahl: self.tipps.iter().filter(|t| t.elapsed() < Duration::from_secs(10)).count() as u32,
+            war_dunkel: self.geweckt.is_some_and(|t| t.elapsed() < Duration::from_secs(10)),
+        }
     }
 
     fn search_msg(&self) -> impl Fn(SearchMsg) + Send + 'static {
@@ -399,7 +421,7 @@ impl App {
             return;
         }
         let toast_until = self.search.toast_until;
-        self.search = SearchUi { toast_until, next_page_nr: self.search.next_page_nr, ..SearchUi::default() };
+        self.search = SearchUi { toast_until, next_page_nr: self.search.next_page_nr, reihe: std::mem::take(&mut self.search.reihe), ..SearchUi::default() };
         self.search_read();
         self.push_search(Some(0));
         self.go(Screen::Search);
@@ -985,7 +1007,6 @@ impl App {
         let d = p.subject.ding();
         let ident = d.ident();
         let s = &self.search;
-        let playable = matches!(d.art, Art::Album | Art::Playlist);
         let mut rows: Vec<Row> = Vec::new();
         let mut hint = "";
         let title = match (&p.view, &p.subject) {
@@ -1066,11 +1087,10 @@ impl App {
                 d.name.clone()
             }
             (View::Main, _) => {
-                rows.push(Row::ding(&d, if playable { Tap::Play } else { Tap::Nothing }));
-                if playable {
-                    let off = self.spotify_problem().is_some();
-                    rows.push(Row::tile("Abspielen", Tile { solid: true, ..Tile::theme(PLAY) }, Tap::Play).dimmed(off));
-                }
+                rows.push(Row::ding(&d, Tap::Play));
+                let off = matches!(d.art, Art::Album | Art::Playlist | Art::Show) && self.spotify_problem().is_some();
+                let hoeren = if matches!(d.art, Art::Show | Art::Podcast | Art::Ard) { "Folgen" } else { "Abspielen" };
+                rows.push(Row::tile(hoeren, Tile { solid: true, ..Tile::theme(PLAY) }, Tap::Play).dimmed(off));
                 rows.push(Row::tile("Auf die Startseite", Tile::theme(PLUS), Tap::Tabs));
                 if d.art == Art::Album && d.is_song() {
                     if s.info.tracks {
@@ -1143,6 +1163,14 @@ impl App {
             }
         };
         self.search.taps = rows.iter().map(|r| r.tap.clone()).collect();
+        let zeigt = format!("{:?}|{}|{:?}", self.search.page_nrs.last(), v.title, rows.iter().map(|r| (&r.name, r.kind, &r.sub)).collect::<Vec<_>>());
+        if self.search.reihe.0 != zeigt {
+            self.search.reihe = (zeigt, self.search.reihe.1.wrapping_add(1));
+        }
+        v.nr = self.search.reihe.1;
+        if at.is_some() {
+            self.search.seite_seit = Some(Instant::now());
+        }
         v.items = rows
             .into_iter()
             .map(|r| StageData { cover: r.cover, name: r.name, sub: r.sub, kind: r.kind, round: r.round, mark: r.mark, dim: r.dim, tile: r.tile, ..StageData::default() })
@@ -1203,7 +1231,11 @@ impl App {
         if h.ding.art == Art::Artist { self.open_artist(h.ding, None, at) } else { self.open_album(Subject::Wish(h), at) }
     }
 
-    pub(super) fn search_tap(&mut self, i: usize) {
+    /// `nr`: die Reihe, die das Kind beim Antippen sah. Steht dort inzwischen etwas anderes, galt der Tipp nicht dem
+    pub(super) fn search_tap(&mut self, i: usize, nr: i32) {
+        if nr != self.search.reihe.1 {
+            return;
+        }
         let Some(tap) = self.search.taps.get(i).cloned() else { return };
         match tap {
             Tap::Nothing => {}
@@ -1267,17 +1299,25 @@ impl App {
 
     /// Knopf oben auf der Künstlerseite („Alles holen“, „Alles wünschen“)
     pub(super) fn search_button(&mut self) {
-        let tabs = self.visible_tabs();
+        let (tabs, eben) = (self.visible_tabs(), self.eben_gewechselt());
         let Some((Page::Artist(p), _)) = self.search.pages.last_mut() else { return };
-        if p.busy || p.choosing {
+        if p.busy || p.choosing || eben {
             return;
         }
         p.choosing = true;
-        if tabs.len() == 1 { self.page_tap(Tap::Tab(tabs[0])) } else { self.push_search(Some(0)) }
+        if tabs.len() == 1 { self.seiten_tipp(Tap::Tab(tabs[0])) } else { self.push_search(Some(0)) }
     }
 
     /// Kacheln der Künstler- und Eintragsseite
     fn page_tap(&mut self, tap: Tap) {
+        // (zwei schnelle Tipps auf „Auf die Startseite“ träfen sonst gleich einen Reiter)
+        if !matches!(tap, Tap::Play) && self.eben_gewechselt() {
+            return;
+        }
+        self.seiten_tipp(tap);
+    }
+
+    fn seiten_tipp(&mut self, tap: Tap) {
         let tabs = self.visible_tabs();
         let no_targets = self.search.info.targets.is_empty();
         let Some((page, _)) = self.search.pages.last_mut() else { return };
@@ -1307,7 +1347,7 @@ impl App {
                 p.view = View::Tabs;
                 // (nur ein Reiter: nicht erst fragen)
                 if tabs.len() == 1 && !matches!(p.subject, Subject::Own(_)) {
-                    return self.page_tap(Tap::Tab(tabs[0]));
+                    return self.seiten_tipp(Tap::Tab(tabs[0]));
                 }
             }
             Tap::Targets | Tap::OnlySong if no_targets => return self.toast("Hol dir zuerst eine Playlist auf die Startseite."),
@@ -1385,6 +1425,7 @@ impl App {
         F: FnOnce(Arc<Suche>) -> Fut,
         Fut: Future<Output = Result<String, Fehler>> + Send + 'static,
     {
+        *self.suche.tipps.lock().unwrap_or_else(|p| p.into_inner()) = Some(self.tipps_jetzt());
         let (send, job, page) = (self.search_msg(), f(self.suche.clone()), self.search.page_nrs.last().copied());
         tokio::spawn(async move { send(SearchMsg::Done { page, result: job.await }) });
         self.push_search(None);
@@ -1407,18 +1448,24 @@ impl App {
             None => {
                 let id = format!("v-{:012x}", episodes::fnv1a(&ident) & 0xffff_ffff_ffff);
                 self.media.extra.retain(|i| i.id != id);
-                self.media.extra.push(MediaItem {
+                let item = MediaItem {
                     id: id.clone(),
                     artist: d.artist.clone(),
                     title: d.name.clone(),
-                    category: "music".into(),
+                    category: if matches!(d.art, Art::Album | Art::Playlist) { "music" } else { "other" }.into(),
                     cover: d.cover.clone(),
                     source: d.source(),
                     sync: String::new(),
                     kid: None,
                     options: Default::default(),
-                });
-                self.play_item(&id, false, Screen::Search);
+                };
+                let opens = self.opens(&item);
+                self.media.extra.push(item);
+                if opens {
+                    self.open_list(Artist { name: d.name.clone(), items: vec![id], standalone: true }, Screen::Search);
+                } else {
+                    self.play_item(&id, false, Screen::Search);
+                }
             }
         }
     }
