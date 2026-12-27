@@ -752,7 +752,7 @@ pub enum Ereignis {
         /// Wie viel zu laut, nur grob: Sonst ließe sich die eingestellte Lautstärke errechnen (fehlt: nie zu laut gelesen)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mehr: Option<ZuLaut>,
-        /// Vom Start, bis es stimmte
+        /// Vom Start, bis es stimmte (ab 60 000: Es stimmte da immer noch nicht)
         ms: u64,
         /// Der Ton war da schon frei; sonst hat die Box ihn so lange zurückgehalten
         hoerbar: bool,
