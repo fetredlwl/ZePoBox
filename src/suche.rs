@@ -736,12 +736,13 @@ impl Suche {
     }
 
     /// Bibliothek und Abos ändern (eine Änderung zur Zeit), speichern, der Box melden
-    async fn change<T>(&self, f: impl FnOnce(&mut MediaList, &mut SyncSettings) -> R<T>) -> R<T> {
+    async fn change<T>(&self, wer: crate::diagnose::ereignis::Ausloeser, f: impl FnOnce(&mut MediaList, &mut SyncSettings) -> R<T>) -> R<T> {
         let _lock = self.media_lock.lock().await;
         let mut media = MediaList::load(&self.config.media_file()).map_err(|e| Fehler::Text(e.to_string()))?;
         let mut sync = SyncSettings::lesen(&self.config.spotify.sync_file).map_err(|e| Fehler::Text(format!("Die Abos lassen sich nicht lesen: {e}")))?;
         let (old_media, old_sync) = (serde_json::to_vec(&media).unwrap_or_default(), sync.clone());
         let out = f(&mut media, &mut sync)?;
+        let _schreibt = crate::diagnose::startseite::Schreibt::neu(&self.config, wer);
         let io = |e: std::io::Error| Fehler::Text(format!("Nicht gespeichert: {e}"));
         if sync != old_sync {
             sync.save(&self.config.spotify.sync_file).map_err(io)?;
@@ -842,7 +843,8 @@ impl Suche {
             return err("Unbekannte Rubrik");
         }
         let kid = Kid { at: now_secs(), pool: pool_id.into(), own };
-        let da = self.change(|media, sync| {
+        let wer = if pool_id.starts_with("w_") { crate::diagnose::ereignis::Ausloeser::Wunsch } else { crate::diagnose::ereignis::Ausloeser::Display };
+        let da = self.change(wer, |media, sync| {
             let ident = ding.ident();
             if OnBox::of(media, sync).has(&ident) {
                 return Ok(Put::Already);
@@ -968,7 +970,7 @@ impl Suche {
         if !CATEGORIES.contains(&category) {
             return err("Unbekannte Rubrik");
         }
-        self.change(|media, sync| {
+        self.change(crate::diagnose::ereignis::Ausloeser::Display, |media, sync| {
             if let Some(a) = sync.abos.iter_mut().find(|a| a.kid.is_some() && format!("artist:{}", a.id) == ident) {
                 a.category = category.into();
                 for i in media.items.iter_mut().filter(|i| i.sync == crate::spotify_sync::MARK && i.artist == a.name) {
@@ -986,7 +988,7 @@ impl Suche {
     /// Von der Startseite nehmen (nur, was das Kind selbst geholt hat). `tell`: Home Assistant erfährt es
     pub async fn remove_own(&self, ident: &str, tell: bool) -> R<bool> {
         let gone = self
-            .change(|media, sync| {
+            .change(if tell { crate::diagnose::ereignis::Ausloeser::Display } else { crate::diagnose::ereignis::Ausloeser::ElternApp }, |media, sync| {
                 if let Some(at) = sync.abos.iter().position(|a| a.kid.is_some() && format!("artist:{}", a.id) == ident) {
                     let abo = sync.abos.remove(at);
                     let keep: HashSet<String> = sync.from_playlists.iter().cloned().collect();
@@ -2033,7 +2035,7 @@ impl Suche {
             }
             self.save(&d, &[File::Pool], Grund::Freigabe);
         }
-        self.change(|media, _| {
+        self.change(crate::diagnose::ereignis::Ausloeser::Abgleich, |media, _| {
             for i in media.items.iter_mut().filter(|i| i.kid.is_some() && i.source.ident() == ident) {
                 i.cover = cover.clone();
             }

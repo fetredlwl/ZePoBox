@@ -468,6 +468,9 @@ async fn doppeltipp_holt_nichts_auf_die_startseite() {
     p.app.set_display(false);
     p.cmd(Command::SearchTap(0, p.app.search.reihe.1)).await;
     assert!(p.app.display_on && !p.on_box("Forscherbande"), "der Tipp weckt nur das Display");
+    // (zweimal getippt, um zu wecken: Auch der zweite holt nichts)
+    p.cmd(Command::SearchTap(0, p.app.search.reihe.1)).await;
+    assert!(!p.on_box("Forscherbande"), "gleich nach dem Wecken");
     p.tap("Radio & Podcasts").await;
     assert!(p.on_box("Forscherbande"), "bewusst getippt");
     let g = gemeldet();

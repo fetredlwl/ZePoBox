@@ -347,6 +347,10 @@ impl App {
         self.ui.send(UiMsg::Toast(text.to_string()));
     }
 
+    pub(super) fn seite_neu_zu_sehen(&mut self) {
+        self.search.seite_seit = Some(Instant::now());
+    }
+
     /// Gerade erst auf dieser Seite?
     fn eben_gewechselt(&self) -> bool {
         self.search.seite_seit.is_some_and(|t| t.elapsed() < DOPPELTIPP)

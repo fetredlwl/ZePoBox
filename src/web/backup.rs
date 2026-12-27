@@ -86,6 +86,7 @@ pub async fn einspielen(
     playtime: Option<crate::playtime::Rules>,
 ) -> Result<(), Response> {
     let _lock = web.media_lock.lock().await;
+    let _schreibt = crate::diagnose::startseite::Schreibt::neu(&web.config, crate::diagnose::ereignis::Ausloeser::Backup);
     let c = &web.config;
     if let Err(e) = vorher.merken([c.media_file(), c.parent_settings_file(), c.spotify.sync_file.clone(), c.state_file()].into_iter().chain(web.suche.dateien())) {
         return Err(vorher.abbrechen(web, e));

@@ -20,6 +20,7 @@ pub mod leistung;
 pub mod muster;
 pub mod regeln;
 pub mod senden;
+pub mod startseite;
 pub mod zustand;
 
 use std::collections::HashMap;

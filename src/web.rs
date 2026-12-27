@@ -500,6 +500,7 @@ async fn put_media(State(web): Ctx, headers: HeaderMap, Json(b): Json<PutMediaBo
         return bad(&e);
     }
     let _lock = web.media_lock.lock().await;
+    let _schreibt = crate::diagnose::startseite::Schreibt::neu(&web.config, crate::diagnose::ereignis::Ausloeser::ElternApp);
     let path = web.config.media_file();
     if b.version.is_some_and(|v| v != media_version(&path)) {
         return fail(StatusCode::CONFLICT, "Die Bibliothek hat sich gerade geändert (neu von Spotify). Bitte noch einmal versuchen.");
@@ -1123,6 +1124,7 @@ async fn spotify_sync_action(State(web): Ctx, headers: HeaderMap, Json(b): Json<
         Ok(s) => s,
         Err(e) => return nicht_gespeichert(e, ABOS_UNLESBAR),
     };
+    let _schreibt = crate::diagnose::startseite::Schreibt::neu(&web.config, crate::diagnose::ereignis::Ausloeser::ElternApp);
     let mut abo_id = String::new();
     match (b.action.as_str(), b.abo) {
         ("now", _) => {}
@@ -1762,6 +1764,7 @@ async fn import_mupibox(State(web): Ctx, headers: HeaderMap, Json(b): Json<Impor
         }
     };
     let _lock = web.media_lock.lock().await;
+    let _schreibt = crate::diagnose::startseite::Schreibt::neu(&web.config, crate::diagnose::ereignis::Ausloeser::MupiboxImport);
     let mut list = match MediaList::load(&web.config.media_file()) {
         Ok(l) => l,
         Err(e) => return internal(e),
@@ -2563,6 +2566,34 @@ mod tests {
         assert!(stand()[2].is_some());
         let reste: Vec<_> = std::fs::read_dir(&c.data_dir).unwrap().flatten().map(|d| d.file_name()).filter(|n| n.to_string_lossy().ends_with(".vorher")).collect();
         assert!(reste.is_empty(), "{reste:?}");
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Die Diagnose nennt bei jeder Änderung der Startseite, wer es war
+    #[tokio::test]
+    async fn startseite_nennt_den_ausloeser() {
+        use crate::diagnose::ereignis::{Ausloeser, Ereignis};
+        let wer = || -> Vec<(Ausloeser, bool)> {
+            crate::diagnose::startseite::tests::gemeldet().into_iter().map(|e| match e { Ereignis::Startseite { ausloeser, dazu, .. } => (ausloeser, dazu), e => panic!("{e:?}") }).collect()
+        };
+        let mut b = test_box("ausloeser");
+        let (session, csrf) = log_in(&b);
+        let c = b.web.config.clone();
+        std::fs::write(c.media_file(), r#"{"items":[]}"#).unwrap();
+        crate::diagnose::startseite::beim_start(&c, "a");
+        crate::diagnose::startseite::tests::gemeldet();
+        let eintrag = json!([{ "id": "neu", "artist": "", "title": "Neuer Sender", "category": "other", "cover": "", "source": { "kind": "radio", "stream": "https://radio.example/1" } }]);
+        let (status, _, text) = send(&b, req("PUT", "/api/media", Some(&session), Some(&csrf), Some(&json!({ "items": eintrag }).to_string()))).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(wer(), [(Ausloeser::ElternApp, true)]);
+        let (status, _, text) = send(&b, req("POST", "/api/reset", Some(&session), Some(&csrf), Some(r#"{"what":"library"}"#))).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(wer(), [(Ausloeser::Zuruecksetzen, false)]);
+        let backup = json!({ "format": "zepobox-backup-1", "media": { "items": eintrag }, "settings": {} }).to_string();
+        let (status, _, text) = send(&b, req("POST", "/api/restore", Some(&session), Some(&csrf), Some(&backup))).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(wer(), [(Ausloeser::Backup, true)]);
+        while b.remote.try_recv().is_ok() {}
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 
@@ -3661,6 +3692,7 @@ mod tests {
         let (status, v) = senden(data).await;
         assert_eq!((status, v["added"].as_u64(), v["known"].as_u64()), (StatusCode::OK, Some(2), Some(1)), "{v}");
         assert_eq!(v["skipped"].as_array().unwrap().iter().filter_map(|s| s["count"].as_u64()).sum::<u64>(), 1, "{v}");
+        assert_eq!(crate::diagnose::startseite::tests::zuletzt(), Some(crate::diagnose::ereignis::Ausloeser::MupiboxImport));
         // was schon da war, bleibt, wie die Eltern es benannt haben
         let l = MediaList::load(&liste).unwrap();
         assert_eq!((l.items.len(), l.items[0].title.as_str(), l.items[0].category.as_str()), (3, "Mein Name", "music"));

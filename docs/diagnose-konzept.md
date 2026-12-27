@@ -86,6 +86,7 @@ Beispiele für Ereignisse (Auswahl, vollständige Liste im Code):
 | Dienste | `DIENST_FEHLER` (welcher Dienst: Spotify, Google-Stimme, Apple, ARD, Radio-Verzeichnis, Podcast, Cover-Suche, GitHub; Art: kein Netz / Zeit / Status + Nummer / Antwort) – nie, wonach gefragt wurde |
 | Spotify bremst | `SPOTIFY_BREMST` (seit Format 7: Dauer der Pause in Minuten, dazu die Anfragen der 24 Stunden davor als Anzahl je Art – Künstler-Alben, Suche, Playlists, Album, Konto, Sonstiges – und Anlass – Abgleich, Vorrat, Wunsch; seit Format 9 auch `genau`: Art, Anlass und Seite der auslösenden Anfrage, Grund laut Spotify – Kontingent, anderer, keiner –, Anfragen in den 30 s, 5 min, 60 min und 24 h davor, Zahl der verschiedenen Künstler), `SPOTIFY_PAUSE_ENDE` (seit Format 9, mit der ersten Anfrage danach: wie oft das Display ein Kind deswegen abwies), `SPOTIFY_TROTZ_PAUSE` (seit Format 10, einmal je Pause: dieser Bereich ruht, jener antwortet) – nie, wonach gefragt wurde |
 | Absagen am Display | `ABSAGE` (seit Format 11): wo (Suche, Künstler in der Suche, Titel eines Treffers, Wunsch, Künstler-Kachel, Folgen, Abspielen, Weiterblättern, Sortieren, Kopfhörer, Ausschalten) und Grund (Spotify-Pause, Spotify startet noch, Spotify geht nicht, kein Konto, nicht eingerichtet, noch nicht da, ging nicht, leer, lädt noch, Update läuft; von den Eltern gewollt: Spielzeit, Grenze, nicht für Kinder). Nie, was das Kind wollte: kein Name, kein Suchwort |
+| Startseite geändert | `STARTSEITE`, `STARTSEITE_VIELE` (seit Format 12): Ein Eintrag oder Künstler-Abo kam dazu oder verschwand. Auslöser (Display, Eltern-App, Wunsch, Abgleich mit Spotify, Backup, Sicherungskopie eingesprungen, MuPiBox-Import, Zurücksetzen, erste Aufnahme, unbekannt), Art, Rubrik als Nummer, „vom Kind“, Alter des Datums (heute, 1–7 Tage, älter, unklar), war es schon einmal da und entfernt, erster Start nach einem Update. Die Zeit seit dem Programmstart steht wie bei jedem Ereignis dabei. Mehr als 8 auf einmal: eine Zeile mit Anzahl. Höchstens 40 am Tag, dazu 40 für Ungeklärtes. Nie welcher Eintrag |
 | Vom Kind geholt | `VOM_KIND` (seit Format 12): Ein Eintrag kam als „vom Kind“ auf die Startseite. Weg (Vorrat, Podcast oder Radio für Kinder, eigene Playlist, freigegebener Wunsch, Backup), Art der Quelle, Rubrik als Nummer; am Display dazu: Millisekunden seit dem Seitenwechsel und seit dem Tipp davor, Zahl der Tipps in 10 s, ob das Display kurz davor dunkel war. Aus einem Backup höchstens 20. Nie welcher Eintrag |
 | Stocken | `STOCKUNG` (seit Format 11): mitten im Titel war es mindestens eine halbe Sekunde still, ohne dass jemand angehalten hat (gleich nach einer Bedienung zählt es erst ab 3 s). Dauer, Art der Quelle, wer zuletzt bedient hat und wie viele Sekunden davor, ob das Netz weg war, ob der Ton den Ausgang wechselte, ob es von selbst weiterging. Höchstens 60 je Stunde. Nie der Titel |
 | Ansagen | `ANSAGE_STUMM` (der Ton ließ sich nicht abspielen) |
@@ -210,6 +211,12 @@ ebenso nichts gefunden, Tippen beim Laden und Ausschalten während eines Updates
 Die Auswertung beginnt mit „Was ging für die Kinder nicht?“: was, warum, wie oft, wie lange, das Häufigste zuerst.
 Seit Format 12 steht dort auch, was hastig (weniger als 1,5 s nach dem Tipp davor) oder wild (mehr als 10 Tipps in 10 s)
 auf die Startseite geholt wurde.
+
+**Startseite von selbst geändert** (seit Format 12): Die Box merkt sich in `startseite-stand.json`, was in Bibliothek und
+Abos steht. Die Datei enthält nur Prüfsummen und bleibt auf der Box. Verglichen wird beim Start, nach jedem Schreiben und
+nach jedem Neuladen; geschrieben nur, wenn sich etwas geändert hat. Wer schreibt, meldet sich vorher als Auslöser an; hat
+sich ohne ihn etwas geändert, heißt der Auslöser „unbekannt“. „Unbekannt“, „Sicherungskopie“ und „entfernt und ohne Tippen
+zurück“ stehen als Befund ganz oben in der Auswertung. „War schon einmal da“ weiß die Box nur, seit sie mitschreibt.
 
 Dazu `SPOTIFY_HAENGT` (Soloist antwortet nicht oder ein Titel steht; die Box startet ihn neu und spielt weiter) und die
 Ereignisse `wlanwaechter` (neu verbunden, geholfen ja/nein) und `systemupdate` (geklappt ja/nein).

@@ -424,6 +424,7 @@ pub async fn reset(State(web): Ctx, headers: HeaderMap, Json(b): Json<ResetBody>
         return r;
     }
     let _lock = web.media_lock.lock().await;
+    let _schreibt = crate::diagnose::startseite::Schreibt::neu(&web.config, crate::diagnose::ereignis::Ausloeser::Zuruecksetzen);
     let result = match b.what.as_str() {
         "settings" => {
             let mut config = web.config.clone();

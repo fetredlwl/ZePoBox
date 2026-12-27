@@ -643,6 +643,24 @@ pub enum Ereignis {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         war_dunkel: Option<bool>,
     },
+    /// Ein Eintrag kam auf die Startseite oder verschwand, auf welchem Weg auch immer (seit Format 12)
+    Startseite {
+        ausloeser: Ausloeser,
+        /// Nein: verschwunden
+        dazu: bool,
+        quelle: Quelle,
+        rubrik: u8,
+        vom_kind: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alter: Option<Alter>,
+        /// War schon einmal da und wurde entfernt (fehlt: unbekannt; nein: nicht, seit die Box mitschreibt)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schon_einmal: Option<bool>,
+        /// Erster Programmstart nach einem Update
+        nach_update: bool,
+    },
+    /// Dasselbe für viele Einträge auf einmal, nur als Anzahl (seit Format 12)
+    StartseiteViele { ausloeser: Ausloeser, dazu: u32, entfernt: u32, vom_kind: u32, wieder_da: u32, nach_update: bool },
     /// Mitten im Titel war es still, danach ging es weiter oder jemand hat eingegriffen (seit Format 11)
     Stockung {
         quelle: Quelle,
@@ -916,6 +934,46 @@ pub enum TestErgebnis {
     Uebersprungen,
     /// Das Programm endete mitten im Test
     Abgebrochen,
+}
+
+/// Wer Bibliothek oder Abos geändert hat
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ausloeser {
+    Display,
+    ElternApp,
+    /// Wunsch, von den Eltern freigegeben
+    Wunsch,
+    /// Abgleich mit Spotify
+    Abgleich,
+    Backup,
+    /// Eine Sicherungskopie ersetzt die beschädigte Datei
+    Kopie,
+    MupiboxImport,
+    /// „Zurücksetzen“, auch die Beispiele einer neuen Box
+    Zuruecksetzen,
+    /// Die Box schreibt zum ersten Mal mit
+    ErsteAufnahme,
+    Unbekannt,
+}
+
+impl Ausloeser {
+    /// Gehört in der Auswertung nach oben (`wieder`: war entfernt und ist wieder da)
+    pub fn ungeklaert(self, wieder: bool) -> bool {
+        matches!(self, Ausloeser::Unbekannt | Ausloeser::Kopie) || (wieder && self == Ausloeser::Abgleich)
+    }
+}
+
+/// Wann das Kind einen Eintrag geholt hat, laut gespeichertem Datum
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Alter {
+    Heute,
+    /// 1 bis 7 Tage
+    Woche,
+    Aelter,
+    /// Kein Datum, oder die Uhr der Box ging noch falsch
+    Unklar,
 }
 
 /// Wie ein Eintrag „vom Kind“ auf die Startseite kam

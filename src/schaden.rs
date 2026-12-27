@@ -132,6 +132,9 @@ fn mit_kopie(config: &Config, was: Was, bibliothek_aelter: bool) -> Option<Strin
     };
     if genommen {
         log::warn!("… es gilt die Kopie");
+        if matches!(was, Was::Bibliothek | Was::Abos) {
+            crate::diagnose::startseite::kopie_eingesprungen(config);
+        }
     }
     Some(if genommen { format!("{}-kopie", was.name()) } else { was.name().into() })
 }
@@ -309,6 +312,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&c.data_dir);
     }
 
+    /// Springt die Bibliothek auf ihre Kopie zurück, sagt die Diagnose, woher der Eintrag kommt
+    #[test]
+    fn kopie_ist_als_ausloeser_genannt() {
+        use crate::diagnose::startseite;
+        let c = leere_box("ausloeser");
+        std::fs::write(c.media_file(), bibliothek(&[("a", "")])).unwrap();
+        kopien::auffrischen(&c);
+        startseite::beim_start(&c, "a");
+        std::fs::write(c.media_file(), bibliothek(&[])).unwrap();
+        startseite::pruefen(&c);
+        std::fs::write(c.media_file(), "{").unwrap();
+        pruefen(&c);
+        startseite::beim_start(&c, "a");
+        assert_eq!(startseite::tests::zuletzt(), Some(crate::diagnose::ereignis::Ausloeser::Kopie));
+        let _ = std::fs::remove_dir_all(&c.data_dir);
+    }
+
     /// Abos beschädigt: Kein Eintrag geht verloren, auch keiner, den die Kopie noch nicht kennt
     #[test]
     fn beschaedigte_abos_nehmen_nichts_weg() {
@@ -381,7 +401,7 @@ mod tests {
         ];
         // holt oder bildet sich die Box neu
         const VERZICHTBAR: &[&str] = &[
-            "absturz", "schaden", "suche-seiten", "spotify-abgleich", "playlists-abgleich", "spotify-anfragen", "spotify-sperre", "teil", "stand", "setup", "poweruser-freigabe", "poweruser-stand", "settings-vorher",
+            "absturz", "schaden", "suche-seiten", "startseite-stand", "spotify-abgleich", "playlists-abgleich", "spotify-anfragen", "spotify-sperre", "teil", "stand", "setup", "poweruser-freigabe", "poweruser-stand", "settings-vorher",
         ];
         // im Backup der MuPiBox, nicht auf der Karte der Box
         const FREMD: &[&str] = &["data", "mupiboxconfig", "search-playlists", "search-pool", "start-order", "wishes", "wishes-archive"];

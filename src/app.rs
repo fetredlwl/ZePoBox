@@ -896,6 +896,8 @@ impl App {
             // Die erste Berührung weckt nur das Display
             self.geweckt = Some(self.last_touch);
             self.set_display(true);
+            // (wer zweimal tippt, um zu wecken, trifft mit dem zweiten Tipp eine Seite, die er noch nicht gesehen hat)
+            self.seite_neu_zu_sehen();
             return;
         }
         if !matches!(cmd, Command::SortStart | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
@@ -1662,6 +1664,7 @@ impl App {
             Ok(media) => self.media = MediaList { extra: std::mem::take(&mut self.media.extra), ..media },
             Err(e) => log::warn!("Medienliste: {e:#}"),
         }
+        diagnose::startseite::pruefen(&self.config);
         // Reiter, offene Liste und die Stelle darin bleiben, solange es sie noch gibt (auch das Kind selbst ändert
         // die Liste, wenn es in der Suche etwas holt)
         self.artist_tiles();

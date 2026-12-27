@@ -101,7 +101,9 @@ async fn child_takes_from_the_pool_and_gives_back() {
     b.s.move_own("artist:Artist1", "other").await.unwrap();
     assert_eq!(b.abos()[0].category, "other");
     // Weg damit: der Künstler samt abgeglichener Alben, das einzeln geholte bleibt – und nichts gilt als „ausgeblendet“
+    crate::diagnose::startseite::tests::zuletzt();
     assert!(b.s.remove_own("artist:Artist1", true).await.unwrap());
+    assert_eq!(crate::diagnose::startseite::tests::zuletzt(), Some(crate::diagnose::ereignis::Ausloeser::Display));
     assert_eq!((b.abos().len(), b.media().items.len()), (0, 1));
     let sync = b.s.library().1;
     assert!(sync.hidden.is_empty() && sync.known.is_empty());
@@ -157,6 +159,7 @@ async fn wishes_need_approval() {
     // Freigeben: auf die Startseite und in den Vorrat
     let id = b.s.wishes().0[0].id.clone();
     b.s.decide(&id, true).await.unwrap();
+    assert_eq!(crate::diagnose::startseite::tests::zuletzt(), Some(crate::diagnose::ereignis::Ausloeser::Wunsch));
     assert!(b.s.decide(&id, true).await.is_err(), "schon entschieden");
     assert_eq!((b.media().items.len(), b.s.pool().len()), (1, 1));
     assert!(b.media().items[0].kid.is_some());
