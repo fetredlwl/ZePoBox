@@ -295,6 +295,8 @@ impl Sortiert {
 pub struct Titel {
     /// Die Playlist dazu (None: ein Album, oder noch unbekannt)
     pub playlist: Option<Playlist>,
+    /// Gerade angetippt: Mit diesem Titel soll es beginnen (Nummer, seit wann)
+    pub anfang: Option<(usize, std::time::Instant)>,
     /// Umsortiert, während sie läuft
     pub sortiert: Option<Sortiert>,
     /// Die ganze Liste war nicht zu bekommen: Titel zeigen, aber keine Gesamtzahl (es ständen die ersten 4 da)

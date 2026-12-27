@@ -38,6 +38,9 @@ const UNFERTIG: &str = "Sortieren geht erst, wenn alle Lieder da sind.\nDas daue
 const RECHT: &str = "Das Sortieren ist noch nicht fertig eingerichtet.\nDas machen die Eltern.";
 const MISSLUNGEN: &str = "Das hat leider nicht geklappt.\nDie Lieder stehen wieder wie vorher.";
 
+/// Danach springt die Box nicht mehr von selbst: Das Kind hört schon zu
+const ANFANG_MAX: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl App {
     /// Hinweis, den die Box selbst vorliest (Kinder können ihn noch nicht lesen)
     fn hinweis(&mut self, text: &str) {
@@ -83,6 +86,30 @@ impl App {
     pub(super) fn soloist_haengt_nach(&self) -> bool {
         let (t, da) = (&self.titel, &self.now.tracks);
         t.playlist.as_ref().is_some_and(|p| p.eigen) && !t.gemischt && da.len() == t.alle.len() && !da.iter().any(String::is_empty) && *da != t.alle
+    }
+
+    /// Die eigene Playlist wurde gerade angetippt: Es beginnt mit dem Lied, das oben steht. Kennt Soloist noch die alte
+    /// Reihenfolge, fängt er mit deren erstem an; dann springt die Box
+    pub(super) fn anfang_pruefen(&mut self) {
+        let Some((n, seit)) = self.titel.anfang else { return };
+        let (t, now) = (&self.titel, &self.now);
+        if seit.elapsed() > ANFANG_MAX || t.sortiert.is_some() || t.gemischt {
+            self.titel.anfang = None;
+            return;
+        }
+        let sicher = !t.laedt && !t.unklar && t.playlist.as_ref().is_some_and(|p| p.eigen) && self.umzug.offen.is_empty();
+        if !sicher || now.status != Status::Playing || now.mischt_vielleicht || now.title.is_empty() {
+            return;
+        }
+        // (steht Soloist schon beim nächsten, hat er richtig begonnen oder jemand hat geblättert)
+        let Some(soll) = t.alle.get(n).filter(|_| now.track_index == Some(n as u32)) else { return };
+        if now.title == *soll {
+            self.titel.anfang = None;
+        } else if let Some(dort) = now.tracks.iter().position(|t| t == soll) {
+            log::info!("Spotify begann mit einem anderen Lied als dem gewählten, springe dorthin");
+            self.titel.anfang = None;
+            self.spotify.send(SpotifyCmd::Track(dort as u32));
+        }
     }
 
     /// Ein Titel lange gedrückt
@@ -265,6 +292,7 @@ impl App {
 
     /// Weiter (`true`) oder zurück, vom Display, der Eltern-App oder Home Assistant
     pub(super) fn blaettern(&mut self, weiter: bool) {
+        self.titel.anfang = None;
         if !self.current.as_ref().is_some_and(|c| c.engine == EngineKind::Spotify) {
             return;
         }

@@ -1352,6 +1352,7 @@ impl App {
         let Some(c) = self.current.clone().filter(|c| c.engine == EngineKind::Spotify && c.list) else { return };
         self.shuffle = !self.shuffle;
         self.titel.gemischt = true;
+        self.titel.anfang = None;
         (self.titel.sortiert, self.umzug.danach) = (None, None);
         self.spotify.send(SpotifyCmd::Shuffle(self.shuffle));
         self.push_now();
@@ -1366,6 +1367,7 @@ impl App {
     /// Ein Titel aus der Titelliste. War „Zufall“ an, steht der angetippte vielleicht noch gar nicht in der
     /// Warteschlange von Soloist: Dann hilft kein „so viele weiter“ (es lief ein anderer), nur sein Platz im Album
     fn titel_waehlen(&mut self, n: usize) {
+        self.titel.anfang = None;
         if let Some(s) = &self.titel.sortiert {
             // (der laufende noch einmal: von vorn, dafür muss nichts neu starten)
             return if s.stelle == n { self.spotify.send(SpotifyCmd::Seek(0)) } else { self.ab_titel(n) };
@@ -1929,6 +1931,8 @@ impl App {
                 self.shuffle = shuffle;
                 let (track, position_ms) = if shuffle { (0, 0) } else { (if list { r.track } else { 0 }, r.position_ms) };
                 self.titel_holen(uri, shuffle);
+                // (beim Weiterhören zählt die Stelle)
+                self.titel.anfang = (!shuffle && position_ms == 0).then(|| (track as usize, Instant::now()));
                 self.spotify.send(SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle });
                 self.begin(Current { item: item.id.clone(), engine: EngineKind::Spotify, episode: None, show_title: String::new(), live: false, list }, from);
             }
@@ -2144,6 +2148,7 @@ impl App {
                     self.now = now;
                     self.now_at = Instant::now();
                     self.playlist_abgleichen();
+                    self.anfang_pruefen();
                     if stops && self.now.status == Status::Paused || track_changed {
                         self.save_progress(true);
                     }

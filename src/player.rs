@@ -34,6 +34,8 @@ pub struct NowPlaying {
     pub tracks: Vec<String>,
     /// `tracks` ist das ganze Album: Seine Länge ist die Gesamtzahl
     pub tracks_ganz: bool,
+    /// Gerade gestartet, und Soloist hat noch nicht gesagt, ob er mischt
+    pub mischt_vielleicht: bool,
 }
 
 /// Wie weit Spotify bereit ist

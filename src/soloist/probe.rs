@@ -32,6 +32,10 @@ impl Probe {
         if let Some(r) = &mut s.resume {
             r.started_ms = r.started_ms.saturating_sub(ms);
         }
+        if let Some(a) = &mut s.anfang {
+            a.seit = a.seit.saturating_sub(ms);
+            a.gefragt = a.gefragt.map(|t| t.saturating_sub(ms));
+        }
         if let Some(j) = &mut s.sprung {
             j.seit = j.seit.saturating_sub(ms);
         }
