@@ -1003,6 +1003,56 @@ case "${1:-}" in
 		if gesund; then schlecht "Das kaputte Paket ist nicht aufgefallen"; fi
 		sage "Das kaputte Paket ist aufgefallen"
 		;;
+	laut) # true|false (misst der stumme Ausgang mit seiner Lautstärke?)
+		# Warum steht der Ausgang nach dem Einschalten auf 100 %, obwohl die Box stellt? Nur zeigen, nichts bewerten
+		sed -i "s/monitor.channel-volumes = .*/monitor.channel-volumes = $2/" "${WURZEL}/var/lib/zepobox/.config/pipewire/pipewire.conf.d/testton.conf"
+		python3 "${HIER}/radio.py" ton | lame --quiet -t -b 128 -r -s 44.1 --bitwidth 16 --signed --little-endian -m m - "${ARBEIT}/ton.mp3"
+		systemctl stop testbox-radio.service 2> /dev/null || true
+		systemd-run --unit=testbox-radio --quiet python3 "${HIER}/radio.py" senden "${ARBEIT}/ton.mp3" "${RADIO}"
+		: > "${ARBEIT}/laut.txt"
+		zeig() {
+			{ echo "$1: $(als_box wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>&1 | tr '\n' ' ')"
+			als_box pw-dump 2> /dev/null | python3 -c '
+import json, sys
+for o in json.load(sys.stdin):
+    i = o.get("info") or {}
+    p = i.get("props") or {}
+    if p.get("media.class") == "Audio/Sink":
+        r = [{k: x[k] for k in ("volume", "mute", "channelVolumes", "monitorVolumes", "softVolumes") if k in x} for x in i.get("params", {}).get("Props", [])]
+        print("  ", o["id"], p.get("node.name"), i.get("state"), "Anschluesse", i.get("n-input-ports"), r)'; } | tee -a "${ARBEIT}/laut.txt" || true
+		}
+		stelle_auf() { als_box wpctl set-volume @DEFAULT_AUDIO_SINK@ "$1" 2>&1 | tee -a "${ARBEIT}/laut.txt" || true; sleep 1; }
+		neu_starten
+		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Die Eltern-App antwortet nicht"
+		sleep 5
+		zeig "1 eingeschaltet, Programm stellt"
+		drin systemctl stop zepobox.service
+		sleep 2
+		zeig "2 Programm aus"
+		stelle_auf 0.30
+		zeig "3 von Hand 0.30"
+		stelle_auf 0.50
+		zeig "4 von Hand 0.50"
+		als_box pw-cli set-param testton Props '{ "channelVolumes": [ 0.027, 0.027 ] }' > /dev/null 2>&1 || echo "  pw-cli scheitert" | tee -a "${ARBEIT}/laut.txt"
+		sleep 1
+		zeig "5 direkt bei PipeWire 0.30"
+		neu_starten
+		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Die Eltern-App antwortet nicht"
+		sitzung
+		hol -d '{"action":"play","id":"testradio"}' "${SEITE}/api/control" > /dev/null || schlecht "Radio startet nicht"
+		zeig "6 eingeschaltet und gleich Radio angetippt"
+		warten_auf 40 zustand playing || schlecht "Radio spielt nicht"
+		echo "7 erster Ton: $(messen)" | tee -a "${ARBEIT}/laut.txt"
+		zeig "8 Radio läuft"
+		sleep 5
+		echo "9 später: $(messen)" | tee -a "${ARBEIT}/laut.txt"
+		hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
+		sleep 10
+		zeig "10 gestoppt, Ausgang schläft"
+		{ drin journalctl -b -u zepobox --no-pager -o cat | grep -E "Ausgang|wpctl|Lautst" | cut -c1-170 | head -12 || true
+		drin journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=wireplumber.service | cut -c1-200 | tail -8 || true; } | tee -a "${ARBEIT}/laut.txt"
+		hinweis "Lautstärke, Messung $2" < "${ARBEIT}/laut.txt"
+		;;
 	protokoll)
 		drin journalctl -b --no-pager -n 300 | tee "${ARBEIT}/protokoll.txt" || true
 		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
