@@ -38,6 +38,8 @@ impl Tor {
 
 /// Zählt die Wünsche nach einer Lautstärke: Nur der neueste gilt
 static WUNSCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Der neueste Wunsch in Prozent (255: noch keiner)
+static WERT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
 static STELLT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// `wpctl …` ausführen, höchstens `WPCTL_MAX` lang
@@ -59,15 +61,53 @@ pub fn set_volume(percent: u8, simulated: bool) {
         log::info!("Lautstärke {percent} % (Ersatz)");
         return;
     }
+    WERT.store(percent, SeqCst);
     let nr = WUNSCH.fetch_add(1, SeqCst) + 1;
     tokio::spawn(async move {
         let _nacheinander = STELLT.lock().await;
-        if WUNSCH.load(SeqCst) != nr {
-            return;
+        if WUNSCH.load(SeqCst) == nr {
+            stellen(percent).await;
         }
-        let value = format!("{:.2}", f32::from(percent.min(100)) / 100.0);
-        wpctl_setzen(&["set-volume", "@DEFAULT_AUDIO_SINK@", &value]).await;
     });
+}
+
+async fn stellen(percent: u8) {
+    let value = format!("{:.2}", f32::from(percent.min(100)) / 100.0);
+    wpctl_setzen(&["set-volume", "@DEFAULT_AUDIO_SINK@", &value]).await;
+}
+
+/// Wie ein Druck auf „leiser“, während etwas läuft: erst ein anderer Wert (0, nie ein lauterer), dann der richtige.
+/// Nach dem Einschalten war die Box laut, bis jemand drückte, obwohl der richtige Wert schon gestellt war (27.12.2026)
+pub async fn anstossen() {
+    // (eigene Aufgabe: Bricht der Anlauf ab, bleibt der Ausgang nicht bei 0 stehen)
+    let _ = tokio::spawn(async {
+        let _nacheinander = STELLT.lock().await;
+        stellen(0).await;
+        // (erst jetzt lesen: Drückt jemand in diesem Moment, gilt das Neue)
+        let wert = WERT.load(std::sync::atomic::Ordering::SeqCst);
+        if wert <= 100 {
+            stellen(wert).await;
+        }
+    })
+    .await;
+}
+
+/// Kommt an einer Tonkarte gerade etwas an? (auch Stille; Bluetooth steht hier nicht)
+pub fn karte_laeuft(asound: &std::path::Path) -> bool {
+    let ordner = |p: &std::path::Path, anfang: &str| -> Vec<PathBuf> {
+        std::fs::read_dir(p).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(anfang)).map(|e| e.path()).collect()
+    };
+    ordner(asound, "card")
+        .iter()
+        .flat_map(|k| ordner(k, "pcm"))
+        .filter(|p| p.to_string_lossy().ends_with('p'))
+        .flat_map(|p| ordner(&p, "sub"))
+        .any(|s| std::fs::read_to_string(s.join("status")).is_ok_and(|t| t.contains("RUNNING")))
+}
+
+/// Zuletzt gewünschte Lautstärke in Prozent (255: noch keine)
+pub fn gestellt() -> u8 {
+    WERT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Ton am Ausgang aus oder an (Home Assistant), die Lautstärke bleibt
@@ -325,6 +365,24 @@ mod tests {
         assert_eq!(parse_name("id 52, type PipeWire:Interface:Node\n  * node.name = \"bluez_output.00_11_22_33_44_55.1\"\n").as_deref(), Some("bluez_output.00_11_22_33_44_55.1"));
         assert_eq!(parse_name("id 9\n  * node.name = \"auto_null\"\n"), None);
         assert_eq!(parse_name("id 9\n"), None);
+    }
+
+    #[test]
+    fn karte_laeuft_nur_bei_wiedergabe() {
+        let dir = std::env::temp_dir().join(format!("zepobox-karte-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let datei = |pcm: &str, text: &str| {
+            let sub = dir.join("card1").join(pcm).join("sub0");
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join("status"), text).unwrap();
+        };
+        assert!(!karte_laeuft(&dir), "keine Karte");
+        datei("pcm0c", "state: RUNNING\n");
+        datei("pcm0p", "closed\n");
+        assert!(!karte_laeuft(&dir), "nur das Mikrofon");
+        datei("pcm0p", "state: RUNNING\nowner_pid   : 1\n");
+        assert!(karte_laeuft(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

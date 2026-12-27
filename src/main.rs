@@ -48,6 +48,7 @@ mod spotify_konto;
 mod spotify_search;
 mod spotify_sync;
 mod sprache;
+mod starts;
 mod state;
 mod mupibox;
 mod offline;

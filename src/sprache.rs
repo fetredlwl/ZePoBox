@@ -243,6 +243,7 @@ async fn sagen(http: &reqwest::Client, text: &str, gong: bool, simulated: bool, 
     }
     // (hört jemand eine Stimme, die er nicht zuordnen kann: Steht hier nichts, kam sie nicht von der Box)
     log::info!("Ansage ({}): {} Zeichen, {} ms nach dem Anlass", gilt.art, text.chars().count(), gilt.seit.elapsed().as_millis());
+    crate::starts::ton("Ansage");
     if gong {
         let file = std::env::temp_dir().join("zepobox-gong.wav");
         if tokio::fs::write(&file, gong_wav()).await.is_ok() {
@@ -272,6 +273,26 @@ async fn play(files: &[PathBuf], level: u8) {
     diagnose::ereignis(diagnose::ereignis::Ereignis::AnsageStumm);
 }
 
+/// Stille, am Tor vorbei, bis die Aufgabe abgebrochen wird (höchstens zwanzig Sekunden). Ein Ausgang, auf dem seit dem
+/// Einschalten noch nichts spielte, nimmt oder meldet die Lautstärke nicht zuverlässig (`app::anlauf`)
+pub fn stille() -> tokio::task::AbortHandle {
+    tokio::spawn(async {
+        let datei = std::env::temp_dir().join("zepobox-stille.wav");
+        if let Err(e) = tokio::fs::write(&datei, wav(&vec![0; 22_050 * 2 * 20], 22_050)).await {
+            return log::warn!("Ausgang wecken: {e}");
+        }
+        // (pw-play gehört zu PipeWire und ist viel schneller da als mpv)
+        for (programm, args) in [("pw-play", &[][..]), ("mpv", &["--no-config", "--really-quiet", "--no-terminal", "--ao=pipewire"][..])] {
+            match Command::new(programm).args(args).arg(&datei).stdin(std::process::Stdio::null()).kill_on_drop(true).status().await {
+                Ok(s) if s.success() => return,
+                Ok(s) => log::warn!("Ausgang wecken: {programm} {s}"),
+                Err(e) => log::warn!("Ausgang wecken: {programm} {e}"),
+            }
+        }
+    })
+    .abort_handle()
+}
+
 /// Zwei weiche Töne (E5, C5), die ausklingen: 16 Bit, eine Spur
 fn gong_wav() -> Vec<u8> {
     const RATE: u32 = 22_050;
@@ -289,6 +310,11 @@ fn gong_wav() -> Vec<u8> {
         let v = 0.42 * (tone(0, 659.3) + tone(second, 523.3));
         data.extend_from_slice(&((v.clamp(-1.0, 1.0) * 32_000.0) as i16).to_le_bytes());
     }
+    wav(&data, RATE)
+}
+
+/// 16 Bit, eine Spur
+fn wav(data: &[u8], rate: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(44 + data.len());
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
@@ -296,13 +322,13 @@ fn gong_wav() -> Vec<u8> {
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&RATE.to_le_bytes());
-    out.extend_from_slice(&(RATE * 2).to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
     out.extend_from_slice(&2u16.to_le_bytes());
     out.extend_from_slice(&16u16.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    out.extend(data);
+    out.extend_from_slice(data);
     out
 }
 
