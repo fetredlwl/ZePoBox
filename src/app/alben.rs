@@ -205,12 +205,18 @@ mod tests {
     /// Meldungen abarbeiten, bis eine Weile nichts mehr kommt
     async fn settle(p: &mut Play) {
         // (alle Tests teilen sich eine Schlange für Künstlerlisten: erst zu Ende, wenn die eigene Frage dran war)
+        // (… und die geöffnete Liste da ist: Auf einem beschäftigten Rechner dauert schon das Lesen der Datei)
+        let bis = Instant::now() + Duration::from_secs(15);
         let mut still = 0;
         loop {
             tokio::select! {
                 Some(m) = p.inbox.internal.recv() => p.app.on_internal(m),
                 Some(e) = p.inbox.events.recv() => p.app.on_event(e),
                 () = tokio::time::sleep(Duration::from_millis(800)) => {
+                    let laedt = p.app.list.iter().flat_map(|l| &l.artist.items).filter_map(|id| p.app.media.item(id)).any(|i| p.app.opens(i) && !p.app.list_loaded(i));
+                    if laedt && Instant::now() < bis {
+                        continue;
+                    }
                     still += 1;
                     if still > 1 {
                         break;
