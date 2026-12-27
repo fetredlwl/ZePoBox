@@ -2160,7 +2160,7 @@ const spotifySchritte = (sp, wer, knopf) => `${sp.redirectChanged ? note('Die Ad
         <li>Auf der Spotify-Seite deine App öffnen (z. B. „ZePoBox Suche“) und bei „App details“ auf „Edit“ tippen. Bei „Redirect URIs“ diese Adresse eintragen, „Add“ und dann „Save“ tippen. Steht sie schon dort: weiter mit Schritt 2.
           <div class="sp-copy"><div><button class="btn" data-copy="${esc(sp.redirect)}">${icon('copy', 16)}<span class="mono">${esc(sp.redirect)}</span></button></div></div>
           <div class="btns"><a class="btn" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a></div></li>
-        <li>„${knopf}“ antippen, ${wer} und „Zustimmen“ tippen. Danach kommst du von selbst hierher zurück.
+        <li>„${knopf}“ antippen, ${wer} und „Zustimmen“ tippen. Danach kommst du von selbst zurück.
           <div class="btns"><button class="btn primary" id="sp-connect">${knopf}</button></div></li>
       </ol>
       <details class="help"><summary>Nicht von selbst zurückgekommen?</summary>

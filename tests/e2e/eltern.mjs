@@ -652,7 +652,7 @@ try {
   await page.evaluate(() => (location.hash = '#/updates'))
   await page.waitForSelector('#upd-box .card', { timeout: 20000 })
   await warte(600)
-  pruefe(!/Betriebssystem/.test(await page.locator('main').innerText()), 'Updates: nur die ZePoBox, kein Betriebssystem')
+  pruefe(!/Betriebssystem/.test(await text()), 'Updates: nur die ZePoBox, kein Betriebssystem')
 
   // Start- und Wartungsbilder: alle Bilder laden, Auswahl bleibt, eigenes Foto hin und wieder weg
   await page.evaluate(() => (location.hash = '#/startbilder'))
