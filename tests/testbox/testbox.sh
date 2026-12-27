@@ -292,6 +292,18 @@ radio() {
 	erwarte still "Stopp"
 }
 
+# Nach dem Start: WirePlumber läuft (sonst wäre die Box stumm), kennt die leise Vorgabe für neue Ausgänge, und die Box hat ihre
+# Lautstärke am Ausgang zurückgelesen („Some“: Es war wirklich einer da)
+als_box() { drin --uid=zepobox --setenv=XDG_RUNTIME_DIR="/run/user/$(drin id -u zepobox)" "$@"; }
+laut_bestaetigt() { steht_in protokoll_seit_start 'Lautstärke am Ausgang nach [0-9]* ms bestätigt: Some'; }
+leise_vorgabe() { grep -qE '^ *Value: 0\.003375([^0-9]|$)' <<< "$(als_box wpctl settings device.routes.default-sink-volume)"; }
+leiser_start() { # wann
+	drin systemctl --user -M zepobox@ is-active wireplumber.service > /dev/null || schlecht "$1: WirePlumber läuft nicht, die Box wäre stumm"
+	leise_vorgabe || schlecht "$1: WirePlumber kennt die leise Vorgabe für neue Ausgänge nicht"
+	warten_auf 70 laut_bestaetigt || schlecht "$1: Die Box hat die Lautstärke am Ausgang nicht bestätigt"
+	echo "$1: $(protokoll_seit_start | grep -o 'Lautstärke am Ausgang nach.*' | tail -1)" | tee -a "${ARBEIT}/gemessen.txt"
+}
+
 # Schutz der Kinder: Was die Eltern eingestellt haben, muss wirken, nicht nur in der Datei stehen
 lauter_als_erlaubt() { # wann: 100 verlangt, am Ausgang höchstens die Grenze
 	local ist pegel
@@ -483,6 +495,8 @@ case "${1:-}" in
 		neu_starten
 		gesund || schlecht "Nach der Installation nicht gesund"
 		echo "Der Dienst läuft, die Eltern-App antwortet"
+		# (die vorige Version kennt das vielleicht noch nicht; nach dem Update gilt es ohne Wenn)
+		if grep -q default-sink-volume "${WURZEL}/root/neu/install.sh"; then leiser_start "Nach der Installation"; fi
 		sage "Radio"
 		radio
 		sage "Alles in Ordnung"
@@ -499,9 +513,11 @@ case "${1:-}" in
 		cmp -s "${ARBEIT}/neu/VERSION" "${WURZEL}/opt/zepobox/VERSION" || schlecht "Nach dem Update läuft nicht die neue Version"
 		gesund || schlecht "Nach dem Update nicht gesund"
 		behalten "Nach dem Update"
+		leiser_start "Nach dem Update"
 		neu_starten
 		gesund || schlecht "Nach Update und Neustart nicht gesund"
 		behalten "Nach Update und Neustart"
+		leiser_start "Nach Update und Neustart"
 		radio
 		diagnose "bis hierher"
 		startseite_ruhig "Nach Update und Neustart"
@@ -515,6 +531,7 @@ case "${1:-}" in
 		cmp -s "${ARBEIT}/neu/VERSION" "${WURZEL}/opt/zepobox/VERSION" || schlecht "Die vorige Version ist nicht zurück"
 		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Nach dem kaputten Update antwortet die Eltern-App nicht"
 		behalten "Nach dem kaputten Update"
+		leiser_start "Nach dem kaputten Update"
 		radio
 		diagnose "nach dem kaputten Update" UPDATE_FEHLER=1
 		startseite_ruhig "Nach dem kaputten Update"
