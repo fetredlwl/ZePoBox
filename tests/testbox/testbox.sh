@@ -361,6 +361,19 @@ spotify_da() { # neu|alt|wieder wann
 	da=$(python3 "${HIER}/daten.py" spotify-da "$1" "${WURZEL}/var/lib/zepobox" "$(hol "${SEITE}/api/suche")" "$(hol "${SEITE}/api/spotify")" 2>&1) || schlecht "$2, Daten von Spotify: ${da}"
 	echo "$2: ${da}" | tee -a "${ARBEIT}/gemessen.txt"
 }
+# Die Box schreibt mit, was auf die Startseite kommt und verschwindet. Hat niemand etwas geändert, darf sie auch nichts melden,
+# und ihre eigene Auswertung muss jede Zeile verstehen, auch die der vorigen Version
+erste_aufnahme() { [ "$(cat "${WURZEL}"/var/lib/zepobox/diagnose/tag-*.jsonl | grep -c '"erste_aufnahme"')" = 1 ]; }
+startseite_ruhig() { # wann
+	local b="${WURZEL}/root/startseite.md"
+	warten_auf 90 erste_aufnahme || schlecht "$1: Die Box hat die Startseite nicht genau einmal zum ersten Mal aufgenommen"
+	rm -f "${b}"
+	drin /opt/zepobox/zepobox --diagnose-auswerten /var/lib/zepobox/diagnose --ausgabe /root/startseite.md > /dev/null
+	grep -q ', 0 verworfen' "${b}" || schlecht "$1: Die Auswertung versteht Zeilen der Diagnose nicht: $(grep verworfen "${b}")"
+	! grep -q 'BEFUND: Startseite' "${b}" || schlecht "$1: Fehlalarm zur Startseite: $(grep -A5 'BEFUND: Startseite' "${b}" | tr '\n' ' ')"
+	echo "$1: Startseite aufgenommen, kein Fehlalarm" | tee -a "${ARBEIT}/gemessen.txt"
+}
+startseite_stand() { sha256sum < "${WURZEL}/var/lib/zepobox/startseite-stand.json"; }
 # Spotify-Sperre: Das Update darf sie nicht vergessen, sonst fragt die Box zu früh und Spotify sperrt länger
 sperre_gilt() { # Ende wann
 	local bis
@@ -491,6 +504,7 @@ case "${1:-}" in
 		behalten "Nach Update und Neustart"
 		radio
 		diagnose "bis hierher"
+		startseite_ruhig "Nach Update und Neustart"
 
 		sage "Update auf ein kaputtes Paket: Die vorige Version kommt zurück"
 		kaputt "$2"
@@ -503,6 +517,7 @@ case "${1:-}" in
 		behalten "Nach dem kaputten Update"
 		radio
 		diagnose "nach dem kaputten Update" UPDATE_FEHLER=1
+		startseite_ruhig "Nach dem kaputten Update"
 		hinweis "Update" < "${ARBEIT}/gemessen.txt"
 		;;
 	erstes) # Paket Name der installierten Version
@@ -578,6 +593,7 @@ case "${1:-}" in
 		gesund || schlecht "Vor dem Rückweg nicht gesund"
 		spotify_da neu "In der neuen Version"
 		teile=$(angefangen)
+		startseite=$(startseite_stand)
 		rm -f "${WURZEL}/opt/zepobox/update-ergebnis"
 		(cd "${HIER}/../e2e" && BASE="${SEITE}" ANMELDUNG=$(cat "${ARBEIT}/anmeldung") ZURUECK="$4" node ../testbox/rueckweg.mjs) || schlecht "Eltern kommen über die Update-Seite nicht zurück"
 		abwarten "$3" "$4"
@@ -586,6 +602,10 @@ case "${1:-}" in
 		gesund || schlecht "Nach dem Rückweg nicht gesund"
 		behalten "Nach dem Rückweg zu $4" geaendert
 		spotify_da alt "Nach dem Rückweg zu $4"
+		# (die vorige Version kennt die neuen Zeilen vielleicht nicht, stolpern darf sie darüber nicht)
+		drin /opt/zepobox/zepobox --diagnose-auswerten /var/lib/zepobox/diagnose --ausgabe /root/alt.md > /dev/null || schlecht "Nach dem Rückweg scheitert die Auswertung der Diagnose"
+		echo "Auswertung nach dem Rückweg: $(grep verworfen "${WURZEL}/root/alt.md")" | tee -a "${ARBEIT}/gemessen.txt"
+		[ "${startseite}" = "$(startseite_stand)" ] || schlecht "Nach dem Rückweg ist der Stand der Startseite weg oder anders"
 		radio
 		# Der Hörstand steht nicht nur in der Datei, die alte Version macht auch dort weiter
 		bis=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["resume"]["testpodcast"]["position_ms"])' "${ARBEIT}/vorher/state.json")
@@ -605,6 +625,7 @@ case "${1:-}" in
 		gesund || schlecht "Nach dem zweiten Update nicht gesund"
 		behalten "Nach Rückweg und neuem Update" geaendert
 		spotify_da wieder "Nach Rückweg und neuem Update"
+		startseite_ruhig "Nach Rückweg und neuem Update"
 		[ "${teile}" = "$(angefangen)" ] || schlecht "Die angefangenen Listen sind nicht mehr da oder verändert"
 		hinweis "Rückweg" < "${ARBEIT}/gemessen.txt"
 		;;

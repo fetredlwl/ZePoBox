@@ -122,6 +122,8 @@ in `tests/testbox/version-der-boxen.txt` und wird nach jedem Update der Boxen na
 - **Erstes Update nach der Installation:** startet die Box nicht neu und lässt die Boot-Einstellungen in Ruhe. Sonst prüfte niemand die
   neue Version, und eine kaputte bliebe drauf.
 - **Update während einer Spotify-Sperre:** Sie gilt danach weiter, bis zur selben Sekunde, auch nach einem Neustart.
+- **Startseite:** Nach Update, Neustart, kaputtem Update und Rückweg meldet die Diagnose keine Änderung „von selbst“. Die Auswertung
+  versteht jede Zeile, und die vorige Version scheitert nicht an den neuen.
 - **Zurück zur vorigen Version,** im Browser auf der Update-Seite angetippt: Alle Daten sind gleich, danach geht es wieder vor.
   Auch was sich die neue Version von Spotify merkt (Pausen, Anfragen, Vorrat der Suche, angefangene Playlist; erfunden), stört die alte nicht.
 - **Programme des Systems:** Ein Update lässt sie, wie sie sind, und gelingt ohne Paketquellen. Fehlt etwas Nötiges, bleibt die vorige.
