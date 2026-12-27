@@ -293,15 +293,25 @@ radio() {
 }
 
 # Nach dem Start: WirePlumber läuft (sonst wäre die Box stumm), kennt die leise Vorgabe für neue Ausgänge, und die Box hat ihre
-# Lautstärke am Ausgang zurückgelesen („Some“: Es war wirklich einer da)
+# Lautstärke am Ausgang zurückgelesen („Some“: Es war wirklich einer da). Das Wort „bestätigt“ genügt nicht: Am 27.12.2026 stand
+# dahinter 100 statt 30 %. Verglichen wird deshalb die Zahl, und der Ausgang wird noch einmal ohne die Box gelesen
 als_box() { drin --uid=zepobox --setenv=XDG_RUNTIME_DIR="/run/user/$(drin id -u zepobox)" "$@"; }
 laut_bestaetigt() { steht_in protokoll_seit_start 'Lautstärke am Ausgang nach [0-9]* ms bestätigt: Some'; }
 leise_vorgabe() { grep -qE '^ *Value: 0\.003375([^0-9]|$)' <<< "$(als_box wpctl settings device.routes.default-sink-volume)"; }
+steht_auf() { als_box wpctl get-volume @DEFAULT_AUDIO_SINK@ | sed -nE 's/^Volume: ([0-9]+)\.([0-9]{2}).*/\1\2/p' | sed 's/^0*\(.\)/\1/'; }
 leiser_start() { # wann
+	local zeile ist soll jetzt
 	drin systemctl --user -M zepobox@ is-active wireplumber.service > /dev/null || schlecht "$1: WirePlumber läuft nicht, die Box wäre stumm"
 	leise_vorgabe || schlecht "$1: WirePlumber kennt die leise Vorgabe für neue Ausgänge nicht"
 	warten_auf 70 laut_bestaetigt || schlecht "$1: Die Box hat die Lautstärke am Ausgang nicht bestätigt"
-	echo "$1: $(protokoll_seit_start | grep -o 'Lautstärke am Ausgang nach.*' | tail -1)" | tee -a "${ARBEIT}/gemessen.txt"
+	zeile=$(protokoll_seit_start | grep -o 'Lautstärke am Ausgang nach.*' | tail -1)
+	jetzt=$(steht_auf)
+	echo "$1: ${zeile}, jetzt ${jetzt} %" | tee -a "${ARBEIT}/gemessen.txt"
+	ist=$(sed -nE 's/.*Some\(([0-9]+)\).*/\1/p' <<< "${zeile}")
+	soll=$(sed -nE 's/.*eingestellt ([0-9]+) %.*/\1/p' <<< "${zeile}")
+	[ -n "${ist}" ] && [ -n "${soll}" ] && [ -n "${jetzt}" ] || schlecht "$1: Die Lautstärke ist nicht zu lesen"
+	[ "${ist}" -le $((soll + 1)) ] || schlecht "$1: Zu laut bestätigt, ${ist} statt ${soll} %"
+	[ "${jetzt}" -le $((soll + 1)) ] || schlecht "$1: Der Ausgang steht auf ${jetzt} statt ${soll} %"
 }
 
 # Schutz der Kinder: Was die Eltern eingestellt haben, muss wirken, nicht nur in der Datei stehen
