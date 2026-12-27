@@ -1,4 +1,4 @@
-//! Betriebssystem aktualisieren (Eltern-App › Updates), wie in der MuPiBox: `apt-get update` und `upgrade`.
+//! Betriebssystem aktualisieren (nur noch als Dienst, die Eltern-App zeigt es nicht mehr), wie in der MuPiBox: `apt-get update` und `upgrade`.
 //!
 //! Das macht der Dienst `zepobox-system-update.service` mit root-Rechten (packaging/system-update.sh); die Box darf
 //! ihn nur starten (polkit). Sie läuft dabei weiter. Solange er arbeitet, geht sie nicht aus.

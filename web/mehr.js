@@ -537,7 +537,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
     passwort: 'Passwort ändern|Anmeldung verlangen|Angemeldete Geräte|Alle anderen abmelden',
     zustand: 'Zustand der Box|Temperatur|Unterspannung|SD-Karte|Fehlerberichte|Problem melden|Diagnose-Datei',
     ueber: 'Über die Box|Name der Box|Version|Adresse der Box|Adresse ändern|Mehrere Boxen im selben WLAN|Speicherplatz',
-    updates: 'Neue Version|Update-Kanal|Stabile Version|Entwicklungsversion|Fester Entwicklungsstand|Betriebssystem aktualisieren|apt',
+    updates: 'Neue Version|Update-Kanal|Stabile Version|Entwicklungsversion|Fester Entwicklungsstand',
     backup: 'Sichern|Einspielen|Backup von einer MuPiBox|Backup für eine MuPiBox|Zurücksetzen auf Werkseinstellungen|Bibliothek leeren',
     protokolle: 'Log|Fehlersuche|Ausführliches Protokoll',
     rechtliches: 'Lizenzen|Datenschutz',
