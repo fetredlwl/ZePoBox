@@ -1,6 +1,6 @@
 # Konzept: „Was ist neu?“ in der Eltern-App
 
-Stand 27.12.2026, noch nicht gebaut. Pflicht vor v1.0.
+Stand 27.12.2026, mit DevOps und Performance abgestimmt, noch nicht gebaut. Pflicht vor v1.0.
 
 **In einem Satz:** Unter „Updates“ steht bei einer neuen Version eine zugeklappte Zeile „Was ist neu?“ mit höchstens fünf
 kurzen Sätzen für Eltern. Wer eine Version überspringt, sieht die Punkte beider.
@@ -53,7 +53,8 @@ Bei nur einer Version steht keine Überschrift darüber: Welche es ist, steht sc
 - Eine **stabile** Version fasst alles seit der letzten stabilen zusammen: Wer nur stabile nimmt, sieht die Texte
   dazwischen nie.
 
-Den Text schreibt der Usability-Experte vor jeder Marke, zusammen mit seinem Rundgang.
+Den Text schreibt der Usability-Experte zusammen mit seinem Rundgang, und zwar **auf dem Testzweig, vor dem Testlauf**. Käme er
+erst kurz vor der Marke dazu, wäre der markierte Stand nicht mehr der geprüfte.
 
 ## Woher der Text kommt
 
@@ -95,13 +96,20 @@ danach schon. Ältere Veröffentlichungen haben keinen Text und fallen weg.
 
 ## Was der Bau prüft
 
-Gleich am Anfang, nicht erst nach dem langen Bau: Für eine Marke und eine stabile Version gibt es in `docs/was-ist-neu.md` einen
-Abschnitt mit 1 bis 5 Punkten, keiner über 160 Zeichen, ohne Link und ohne `<`. Sonst bricht der Bau ab und sagt, was
-fehlt. Der laufende Stand `dev` braucht keinen Eintrag.
+- **Form, bei jedem Bau:** Jeder Abschnitt in `docs/was-ist-neu.md` hat 1 bis 5 Punkte, keiner über 160 Zeichen, ohne Link und
+  ohne `<`. So fällt ein Fehler früh auf und nicht erst an der Marke.
+- **Vorhanden, gleich nach „Welcher Kanal?“:** Marken wie `dev-0.0.22` (`^dev-[0-9]+(\.[0-9]+)+$`) und stabile Versionen
+  (`^v[0-9]`) brauchen ihren Abschnitt. Sonst bricht der Bau ab und sagt, was fehlt.
+- **Freiwillig** ist er bei von Hand gestarteten Ständen (`dev-<Datum>-<Name>`). `dev` und `poweruser` bekommen keinen.
 
-**Achtung:** Eine stabile Version entsteht oft aus einem älteren, bewährten Stand. Darin kann der Eintrag für `v1.0` noch
-gar nicht stehen. Fehlt er dort, nimmt der Bau darum die Fassung aus `main`. So lässt sich ein Text auch nachreichen, ohne
-das geprüfte Programm zu ändern.
+Der Bau sucht erst im eigenen Stand, dann in `main` (`git show origin/main:docs/was-ist-neu.md`). Das hilft bei stabilen
+Versionen, die aus einem älteren, bewährten Stand entstehen.
+
+**Grenze:** Der Ablauf stammt aus dem markierten Commit. Eine stabile Version aus einem Stand von **vor** dem Einbau bekommt
+keinen Text. v1.0 muss also aus einem Stand danach entstehen.
+
+**Aufteilung im Ablauf:** Der Job `box` (darf nur lesen) legt den Abschnitt als kleine Datei in ein eigenes Artefakt.
+„Veröffentlichen“ hängt sie nur an (`--notes-file`) und bekommt weiter keinen Checkout.
 
 ## Aufwand, grob geschätzt
 
@@ -109,7 +117,7 @@ das geprüfte Programm zu ändern.
 |---|---|---|
 | `src/kanal.rs`, `src/web.rs` | Text lesen, passende Versionen wählen, in `/api/update` mitgeben; Tests für jede Zeile der Tabelle. Etwa 100 Zeilen und Tests | Performance |
 | `web/app.js` | die eine Zeile; Browserprüfung mit einer, zwei und keiner Version | Usability |
-| `build.yml`, kleines Prüfskript | Eintrag prüfen und anhängen (über eine Datei, nicht über die Befehlszeile) | DevOps |
+| `build.yml`, kleines Prüfskript | Eintrag prüfen und anhängen, Skript mit Test; etwa 1–2 Stunden und ein Lauf auf dem Testzweig | DevOps |
 | `docs/was-ist-neu.md` | die Texte | Usability |
 
 ## Bewusst nicht
