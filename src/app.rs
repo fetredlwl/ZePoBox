@@ -424,7 +424,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
                 Internal::UpdateEnded(failed) => app.update_ended(failed),
                 Internal::Ausgang(a) => {
                     app.ausgang_lesbar(a.is_some());
-                    let laut = a.as_ref().map(|a| a.lautstaerke);
+                    let laut = a.as_ref().map(|a| (a.id, a.lautstaerke));
                     if let Some(a) = a {
                         app.on_ausgang(a).await;
                     }
@@ -516,9 +516,8 @@ fn category_icon(category: &str) -> i32 {
 
 impl App {
     async fn start(&mut self) {
+        // (stellt Lautstärke und „stumm“ erst, wenn festgehalten ist, was da war; bis dahin kommt kein Ton)
         self.anlauf_beginnt();
-        system::set_volume(self.volume, self.config.simulate);
-        system::set_muted(false, self.config.simulate).await;
         self.brightness = self.brightness_now();
         system::set_backlight(true, self.brightness, self.config.simulate);
         self.ui.send(UiMsg::Volume(self.volume));
@@ -1165,6 +1164,11 @@ impl App {
         });
     }
 
+    /// Die Musik wird gerade leiser (Schlaftimer, Spielzeit)
+    fn blendet(&self) -> bool {
+        self.pt_fade.is_some() || self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some())
+    }
+
     /// Ist die Lautstärke nicht zu lesen, kann der Hörschutz nicht nachsehen: vermerken, den Ton aber nicht sperren
     fn ausgang_lesbar(&mut self, lesbar: bool) {
         let hoerbar = self.now.status == Status::Playing || crate::sprache::speaking();
@@ -1182,14 +1186,14 @@ impl App {
     /// Ergebnis: was eingestellt wurde
     async fn on_ausgang(&mut self, a: system::Ausgang) -> Option<u8> {
         // (beim Leiserwerden stellt das Ausblenden jede Sekunde selbst; danach klingt es noch nach)
-        let blendet = self.pt_fade.is_some() || self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some());
-        if blendet || self.laut_wieder.is_some() {
+        if self.blendet() || self.laut_wieder.is_some() {
             return None;
         }
         let vorher = self.last_sink.replace(a.clone());
         if vorher.as_ref().is_none_or(|v| (v.id, &v.name) != (a.id, &a.name)) {
             self.abweichungen = 0;
             self.stumm_gestellt = None;
+            self.anlauf_neuer_ausgang();
             match &vorher {
                 Some(v) if v.bluetooth => self.kopfhoerer_war = Some((v.name.clone(), self.volume, Instant::now())),
                 Some(_) => self.lautsprecher_war = Some(self.volume),
@@ -2112,6 +2116,9 @@ impl App {
                     if was_playing != (now.status == Status::Playing) {
                         let quelle = self.current.as_ref().and_then(|c| self.diag_quelle(&c.item));
                         diagnose::wiedergabe_status(now.status == Status::Playing, quelle);
+                        if now.status == Status::Playing && !self.config.simulate {
+                            crate::starts::ton(if kind == EngineKind::Spotify { "Spotify" } else { "mpv" });
+                        }
                     }
                     let stops = was_playing && now.status != Status::Playing;
                     if stops {
@@ -2559,6 +2566,15 @@ impl App {
             }
         }
 
+        // (vor der Einrichtung und dem Update: Auch dabei darf nichts zu laut sein)
+        // (ist nichts zu hören, genügt es seltener: Jede Prüfung startet zwei Programme)
+        let hoerbar = playing || crate::sprache::speaking();
+        self.anlauf_frist();
+        // (im Anlauf sieht die Box von selbst laufend nach)
+        if self.anlauf.is_none() && self.last_volume_guard.elapsed() >= Duration::from_secs(if hoerbar { 2 } else { 10 }) {
+            self.ausgang_pruefen();
+        }
+
         // Während der Einrichtung und eines Updates bleibt die Box an (Display und Strom)
         if self.setup_active() || self.wizard.updating {
             self.setup_tick();
@@ -2588,13 +2604,6 @@ impl App {
         self.speech_tick();
         self.keep_volume();
         self.settings_tick();
-        // (ist nichts zu hören, genügt es seltener: Jede Prüfung startet zwei Programme)
-        let hoerbar = playing || crate::sprache::speaking();
-        self.anlauf_frist();
-        // (im Anlauf sieht die Box von selbst laufend nach)
-        if self.anlauf.is_none() && self.last_volume_guard.elapsed() >= Duration::from_secs(if hoerbar { 2 } else { 10 }) {
-            self.ausgang_pruefen();
-        }
         self.publish();
     }
 
@@ -2812,6 +2821,7 @@ impl App {
         diagnose::bedient(if why == "Schlaftimer" { Grund::Schlaftimer } else { Grund::Ausschalten });
         if self.config.power.kind != PowerKind::Simulated {
             diagnose::beenden(if reboot { Grund::Neustart } else { Grund::Ausschalten });
+            crate::starts::ende(reboot);
         }
         self.save_progress(true);
         self.save_playtime(true);

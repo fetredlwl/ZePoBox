@@ -293,15 +293,55 @@ radio() {
 }
 
 # Nach dem Start: WirePlumber läuft (sonst wäre die Box stumm), kennt die leise Vorgabe für neue Ausgänge, und die Box hat ihre
-# Lautstärke am Ausgang zurückgelesen („Some“: Es war wirklich einer da)
+# Lautstärke am Ausgang zurückgelesen („Some“: Es war wirklich einer da). Das Wort „bestätigt“ genügt nicht: Am 27.12.2026 stand
+# dahinter 100 statt 30 %. Verglichen wird deshalb die Zahl, und der Ausgang wird noch einmal ohne die Box gelesen
 als_box() { drin --uid=zepobox --setenv=XDG_RUNTIME_DIR="/run/user/$(drin id -u zepobox)" "$@"; }
 laut_bestaetigt() { steht_in protokoll_seit_start 'Lautstärke am Ausgang nach [0-9]* ms bestätigt: Some'; }
 leise_vorgabe() { grep -qE '^ *Value: 0\.003375([^0-9]|$)' <<< "$(als_box wpctl settings device.routes.default-sink-volume)"; }
+steht_auf() { als_box wpctl get-volume @DEFAULT_AUDIO_SINK@ | sed -nE 's/^Volume: ([0-9]+)\.([0-9]{2}).*/\1\2/p' | sed 's/^0*\(.\)/\1/'; }
 leiser_start() { # wann
+	local zeile ist soll jetzt
 	drin systemctl --user -M zepobox@ is-active wireplumber.service > /dev/null || schlecht "$1: WirePlumber läuft nicht, die Box wäre stumm"
 	leise_vorgabe || schlecht "$1: WirePlumber kennt die leise Vorgabe für neue Ausgänge nicht"
 	warten_auf 70 laut_bestaetigt || schlecht "$1: Die Box hat die Lautstärke am Ausgang nicht bestätigt"
-	echo "$1: $(protokoll_seit_start | grep -o 'Lautstärke am Ausgang nach.*' | tail -1)" | tee -a "${ARBEIT}/gemessen.txt"
+	zeile=$(protokoll_seit_start | grep -o 'Lautstärke am Ausgang nach.*' | tail -1)
+	jetzt=$(steht_auf)
+	echo "$1: ${zeile}, jetzt ${jetzt} %" | tee -a "${ARBEIT}/gemessen.txt"
+	ist=$(sed -nE 's/.*Some\(([0-9]+)\).*/\1/p' <<< "${zeile}")
+	soll=$(sed -nE 's/.*eingestellt ([0-9]+) %.*/\1/p' <<< "${zeile}")
+	[ -n "${ist}" ] && [ -n "${soll}" ] && [ -n "${jetzt}" ] || schlecht "$1: Die Lautstärke ist nicht zu lesen"
+	[ "${ist}" -le $((soll + 1)) ] || schlecht "$1: Zu laut bestätigt, ${ist} statt ${soll} %"
+	[ "${jetzt}" -le $((soll + 1)) ] || schlecht "$1: Der Ausgang steht auf ${jetzt} statt ${soll} %"
+	# (die Box stellt kurz 0: Dort darf er nicht stehen bleiben)
+	[ "${ist}" -ge $((soll - 1)) ] && [ "${jetzt}" -ge $((soll - 1)) ] || schlecht "$1: Zu leise, bestätigt ${ist}, jetzt ${jetzt} statt ${soll} %"
+	# (so lange wartet ein Kind auf den ersten Ton. Hier ist keine Tonkarte, das kostet zwei Sekunden mehr)
+	[ "$(sed -nE 's/.* nach ([0-9]+) ms .*/\1/p' <<< "${zeile}")" -le 6000 ] || schlecht "$1: Der erste Ton käme zu spät"
+	protokoll_seit_start | grep -oE 'Ausgang (vorgefunden|nach dem Stellen|bei früherem Start).*' | tail -4 | tee -a "${ARBEIT}/gemessen.txt"
+	! steht_in protokoll_seit_start 'Ausgang vorgefunden.*nicht zu lesen' || schlecht "$1: Der Ausgang lässt sich nicht lesen (pw-dump)"
+	! steht_in protokoll_seit_start 'Ausgang wecken: ' || schlecht "$1: Die Stille zum Wecken läuft nicht (pw-play)"
+}
+frueher() { steht_in protokoll_seit_start "Ausgang bei früherem Start: .*$1"; }
+# Der erste Ton nach dem Einschalten, sofort angetippt: Er kommt, und kein Stück davon ist lauter als eingestellt
+erster_ton() {
+	local ist soll laut hoechstens
+	neu_starten
+	warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Nach dem Neustart antwortet die Eltern-App nicht"
+	sitzung
+	rm -f "${WURZEL}/var/lib/zepobox/messung.wav"
+	als_box timeout --signal=INT 20 pw-record --target=testton -P '{ stream.capture.sink = true }' --rate=48000 --channels=2 --format=s16 /var/lib/zepobox/messung.wav &
+	local aufnahme=$!
+	hol -d '{"action":"play","id":"testradio"}' "${SEITE}/api/control" > /dev/null || schlecht "Radio startet nicht"
+	wait "${aufnahme}" || true
+	ist=$(python3 "${HIER}/verlauf.py" "${WURZEL}/var/lib/zepobox/messung.wav")
+	soll=$(protokoll_seit_start | sed -nE 's/.*Lautstärke am Ausgang nach .* eingestellt ([0-9]+) %.*/\1/p' | tail -1)
+	echo "Gleich nach dem Einschalten angetippt: ${ist}, eingestellt ${soll} %" | tee -a "${ARBEIT}/schutz.txt"
+	protokoll_seit_start | grep -oE 'Ausgang beim ersten Ton.*' | tee -a "${ARBEIT}/schutz.txt" || true
+	laut=$(sed -nE 's/.*lautestes Stück ([0-9]+),.*/\1/p' <<< "${ist}")
+	[ -n "${laut}" ] && [ -n "${soll}" ] || schlecht "Nach dem Einschalten kommt kein Ton: ${ist}"
+	# (voller Ton: rund 7600; PipeWire rechnet 30 % als 0,3 hoch 3)
+	hoechstens=$((7600 * soll * soll * soll / 1000000 * 13 / 10))
+	[ "${laut}" -le "${hoechstens}" ] || schlecht "Der erste Ton ist zu laut: ${laut}, höchstens ${hoechstens}"
+	hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
 }
 
 # Schutz der Kinder: Was die Eltern eingestellt haben, muss wirken, nicht nur in der Datei stehen
@@ -518,6 +558,7 @@ case "${1:-}" in
 		gesund || schlecht "Nach Update und Neustart nicht gesund"
 		behalten "Nach Update und Neustart"
 		leiser_start "Nach Update und Neustart"
+		frueher 'nach dem Stellen: bestätigt' || schlecht "Der vorige Start steht nicht im Protokoll"
 		radio
 		diagnose "bis hierher"
 		startseite_ruhig "Nach Update und Neustart"
@@ -532,6 +573,7 @@ case "${1:-}" in
 		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Nach dem kaputten Update antwortet die Eltern-App nicht"
 		behalten "Nach dem kaputten Update"
 		leiser_start "Nach dem kaputten Update"
+		frueher 'erster Ton: mpv, gestellt' || schlecht "Der erste Ton des vorigen Starts steht nicht im Protokoll"
 		radio
 		diagnose "nach dem kaputten Update" UPDATE_FEHLER=1
 		startseite_ruhig "Nach dem kaputten Update"
@@ -899,6 +941,8 @@ case "${1:-}" in
 		freigeben
 		spielen
 		! lauter_als_erlaubt "Nach dem Update" || schlecht "Nach dem Update geht die Lautstärke über die Grenze"
+		erster_ton
+		gesund || schlecht "Nach dem ersten Ton nicht gesund"
 
 		sperren ruhe
 		kaputt "$2"
@@ -1002,56 +1046,6 @@ case "${1:-}" in
 		fi
 		if gesund; then schlecht "Das kaputte Paket ist nicht aufgefallen"; fi
 		sage "Das kaputte Paket ist aufgefallen"
-		;;
-	laut) # true|false (misst der stumme Ausgang mit seiner Lautstärke?)
-		# Warum steht der Ausgang nach dem Einschalten auf 100 %, obwohl die Box stellt? Nur zeigen, nichts bewerten
-		sed -i "s/monitor.channel-volumes = .*/monitor.channel-volumes = $2/" "${WURZEL}/var/lib/zepobox/.config/pipewire/pipewire.conf.d/testton.conf"
-		python3 "${HIER}/radio.py" ton | lame --quiet -t -b 128 -r -s 44.1 --bitwidth 16 --signed --little-endian -m m - "${ARBEIT}/ton.mp3"
-		systemctl stop testbox-radio.service 2> /dev/null || true
-		systemd-run --unit=testbox-radio --quiet python3 "${HIER}/radio.py" senden "${ARBEIT}/ton.mp3" "${RADIO}"
-		: > "${ARBEIT}/laut.txt"
-		zeig() {
-			{ echo "$1: $(als_box wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>&1 | tr '\n' ' ')"
-			als_box pw-dump 2> /dev/null | python3 -c '
-import json, sys
-for o in json.load(sys.stdin):
-    i = o.get("info") or {}
-    p = i.get("props") or {}
-    if p.get("media.class") == "Audio/Sink":
-        r = [{k: x[k] for k in ("volume", "mute", "channelVolumes", "monitorVolumes", "softVolumes") if k in x} for x in i.get("params", {}).get("Props", [])]
-        print("  ", o["id"], p.get("node.name"), i.get("state"), "Anschluesse", i.get("n-input-ports"), r)'; } | tee -a "${ARBEIT}/laut.txt" || true
-		}
-		stelle_auf() { als_box wpctl set-volume @DEFAULT_AUDIO_SINK@ "$1" 2>&1 | tee -a "${ARBEIT}/laut.txt" || true; sleep 1; }
-		neu_starten
-		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Die Eltern-App antwortet nicht"
-		sleep 5
-		zeig "1 eingeschaltet, Programm stellt"
-		drin systemctl stop zepobox.service
-		sleep 2
-		zeig "2 Programm aus"
-		stelle_auf 0.30
-		zeig "3 von Hand 0.30"
-		stelle_auf 0.50
-		zeig "4 von Hand 0.50"
-		als_box pw-cli set-param testton Props '{ "channelVolumes": [ 0.027, 0.027 ] }' > /dev/null 2>&1 || echo "  pw-cli scheitert" | tee -a "${ARBEIT}/laut.txt"
-		sleep 1
-		zeig "5 direkt bei PipeWire 0.30"
-		neu_starten
-		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Die Eltern-App antwortet nicht"
-		sitzung
-		hol -d '{"action":"play","id":"testradio"}' "${SEITE}/api/control" > /dev/null || schlecht "Radio startet nicht"
-		zeig "6 eingeschaltet und gleich Radio angetippt"
-		warten_auf 40 zustand playing || schlecht "Radio spielt nicht"
-		echo "7 erster Ton: $(messen)" | tee -a "${ARBEIT}/laut.txt"
-		zeig "8 Radio läuft"
-		sleep 5
-		echo "9 später: $(messen)" | tee -a "${ARBEIT}/laut.txt"
-		hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
-		sleep 10
-		zeig "10 gestoppt, Ausgang schläft"
-		{ drin journalctl -b -u zepobox --no-pager -o cat | grep -E "Ausgang|wpctl|Lautst" | cut -c1-170 | head -12 || true
-		drin journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=wireplumber.service | cut -c1-200 | tail -8 || true; } | tee -a "${ARBEIT}/laut.txt"
-		hinweis "Lautstärke, Messung $2" < "${ARBEIT}/laut.txt"
 		;;
 	protokoll)
 		drin journalctl -b --no-pager -n 300 | tee "${ARBEIT}/protokoll.txt" || true

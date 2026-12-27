@@ -586,7 +586,8 @@ fn kinder(berichte: &[Bericht]) -> String {
                     Inhalt::Ereignis(Ereignis::StartZuLaut { mehr, ms, hoerbar }) => {
                         let mehr = mehr.map_or("Ausgang nicht lesbar".into(), |m| format!("{} zu laut", name(&m)));
                         let ton = if *hoerbar { "**Ton war schon frei**" } else { "Ton zurückgehalten" };
-                        start_laut.push(format!("{mehr}, nach {} s richtig, {ton}", ms.div_ceil(1000)));
+                        let bis = if *ms >= 60_000 { "immer noch nicht richtig" } else { "richtig" };
+                        start_laut.push(format!("{mehr}, nach {} s {bis}, {ton}", ms.div_ceil(1000)));
                     }
                     // (bewusst geholt ist kein Fehler; ganz schnell oder wild getippt war wohl keine Absicht)
                     Inhalt::Ereignis(Ereignis::VomKind { .. }) => {
@@ -1185,7 +1186,7 @@ mod tests {
         let zeilen = [r#""mehr":"deutlich","ms":5300,"hoerbar":false"#, r#""ms":60000,"hoerbar":true"#]
             .map(|m| pruefen(&format!(r#"{{"lauf":1,"t":1,"art":"ereignis","e":"START_ZU_LAUT",{m}}}"#)).unwrap());
         let text = kinder(&[Bericht { name: "l.age".into(), zeilen: zeilen.into(), verworfen: 0 }]);
-        assert!(text.contains("falsch: 2 mal. Zuletzt: deutlich zu laut, nach 6 s richtig, Ton zurückgehalten; Ausgang nicht lesbar, nach 60 s richtig, **Ton war schon frei**"), "{text}");
+        assert!(text.contains("falsch: 2 mal. Zuletzt: deutlich zu laut, nach 6 s richtig, Ton zurückgehalten; Ausgang nicht lesbar, nach 60 s immer noch nicht richtig, **Ton war schon frei**"), "{text}");
     }
 
     /// Bewusst geholt steht nicht im Bericht, hastig oder wild getippt schon

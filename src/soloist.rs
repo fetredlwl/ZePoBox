@@ -698,6 +698,9 @@ fn eindeutig(liste: &[String]) -> bool {
     namen.len() == liste.len()
 }
 
+/// Der eigene Regler von Soloist, wie zuletzt gemeldet (255: noch nie; nur fürs Protokoll)
+pub static REGLER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
+
 impl Session {
     fn new(events: Events) -> Session {
         Session {
@@ -756,6 +759,7 @@ impl Session {
 
     /// Spotify meldet seine Lautstärke
     fn laut_gemeldet(&mut self, v: u8) {
+        REGLER.store(v, std::sync::atomic::Ordering::Relaxed);
         let eigene = self.gestellt.iter().any(|(t, g)| now_ms().saturating_sub(*t) < EIGENE_MS && g.abs_diff(v) <= 1);
         if !self.stumm() && self.duck_from.is_none() && !eigene {
             self.volume = v;

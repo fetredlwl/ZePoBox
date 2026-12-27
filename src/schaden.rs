@@ -401,7 +401,7 @@ mod tests {
         ];
         // holt oder bildet sich die Box neu
         const VERZICHTBAR: &[&str] = &[
-            "absturz", "schaden", "suche-seiten", "startseite-stand", "spotify-abgleich", "playlists-abgleich", "spotify-anfragen", "spotify-sperre", "teil", "stand", "setup", "poweruser-freigabe", "poweruser-stand", "settings-vorher",
+            "absturz", "schaden", "suche-seiten", "startseite-stand", "spotify-abgleich", "playlists-abgleich", "spotify-anfragen", "spotify-sperre", "teil", "stand", "setup", "poweruser-freigabe", "poweruser-stand", "settings-vorher", "starts",
         ];
         // im Backup der MuPiBox, nicht auf der Karte der Box
         const FREMD: &[&str] = &["data", "mupiboxconfig", "search-playlists", "search-pool", "start-order", "wishes", "wishes-archive"];
