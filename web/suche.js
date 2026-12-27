@@ -20,6 +20,8 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
     return r
   }
   const date = (at) => (at ? new Date(at * 1000).toLocaleDateString('de-DE', { dateStyle: 'short' }) : '')
+  const wann = (at) => (at ? `${date(at)}, ${new Date(at * 1000).toLocaleTimeString('de-DE', { hour: 'numeric', minute: '2-digit' })} Uhr` : '')
+  const WOHER = { display: 'am Display geholt', wunsch: 'Wunsch, von dir freigegeben' }
   // (am Handy stehen die Knöpfe unter dem Namen: So ist er immer ganz zu lesen)
   // (eine Single ist bei Spotify ein „Album“ mit einem Titel: für alle ein Song)
   const kindOf = (e) => (e.art === 'album' && e.tracks === 1 ? 'Song' : KIND[e.art])
@@ -173,7 +175,7 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
     const draw = () => {
       const albums = (p) => (p.art !== 'artist' ? '' : p.albums == null ? 'Alben werden im Hintergrund geladen' : `${p.albums} Alben`)
       drawList(main, poolView, 'pool', pool, 'Noch leer.', (p) => row(p, [kindOf(p), p.artist, albums(p), p.there ? 'steht auf der Startseite' : ''], `<button class="btn" data-p-del="${esc(p.id)}">Entfernen</button>`), draw)
-      drawList(main, poolView, 'kid', d.kid, '', (o) => row(o, [kindOf(o), o.artist, TAB[o.category], date(o.at)], `<button class="btn" data-k-del="${esc(o.ident)}">Entfernen</button>`), draw)
+      drawList(main, poolView, 'kid', d.kid, '', (o) => row(o, [kindOf(o), o.artist, TAB[o.category], WOHER[o.woher], wann(o.at)], `<button class="btn" data-k-del="${esc(o.ident)}">Entfernen</button>`), draw)
       for (const b of $$('[data-p-del]', main))
         b.onclick = async () => {
           b.disabled = true

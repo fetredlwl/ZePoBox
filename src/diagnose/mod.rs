@@ -20,6 +20,7 @@ pub mod leistung;
 pub mod muster;
 pub mod regeln;
 pub mod senden;
+pub mod startseite;
 pub mod zustand;
 
 use std::collections::HashMap;
@@ -32,7 +33,7 @@ use crate::player::{EngineKind, SpotifyState};
 use crate::remote::Shared;
 use datei::Ablage;
 use ereignis::{
-    AbsageGrund, AbsageWo,
+    AbsageGrund, AbsageWo, KindWeg,
     Ausgang, Befund, BefundZeile, DateiArt, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Herkunft, Inhalt, Kopf, Muster, Quelle, SpotifyZ, Stillstand, UiArbeit, UiFaden, UiStelle, Vorher, Zaehler, Zeile, Zustand,
 };
 use regeln::{Beobachter, Ergebnis, Signal};
@@ -641,6 +642,43 @@ pub fn absage(wo: AbsageWo, grund: AbsageGrund) {
 #[cfg(test)]
 thread_local!(pub static ABSAGEN: std::cell::RefCell<Vec<(AbsageWo, AbsageGrund)>> = const { std::cell::RefCell::new(Vec::new()) });
 
+/// Wie zuletzt am Display getippt wurde (`Ereignis::VomKind`)
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Tipps {
+    pub seite_ms: Option<u64>,
+    pub tipp_ms: Option<u64>,
+    pub zahl: u32,
+    pub war_dunkel: bool,
+}
+
+/// Ein Eintrag kam als „vom Kind“ auf die Startseite
+pub fn vom_kind(weg: KindWeg, quelle: Quelle, rubrik: &str, tipps: Option<Tipps>) {
+    let rubrik = crate::media::CATEGORIES.iter().position(|c| *c == rubrik).map_or(0, |i| i as u8 + 1);
+    let e = Ereignis::VomKind {
+        weg,
+        quelle,
+        rubrik,
+        seite_ms: tipps.and_then(|t| t.seite_ms),
+        tipp_ms: tipps.and_then(|t| t.tipp_ms),
+        tipps: tipps.map(|t| t.zahl),
+        war_dunkel: tipps.map(|t| t.war_dunkel),
+    };
+    #[cfg(test)]
+    VOM_KIND.with(|v| v.borrow_mut().push(e.clone()));
+    ereignis(e);
+}
+
+#[cfg(test)]
+thread_local!(pub static VOM_KIND: std::cell::RefCell<Vec<Ereignis>> = const { std::cell::RefCell::new(Vec::new()) });
+
+/// Neue Einträge „vom Kind“ aus einem Backup (höchstens 20: Mehr sagt nichts Neues)
+pub fn vom_kind_backup(vorher: &crate::media::MediaList, neu: &crate::media::MediaList) {
+    let da = |i: &crate::media::MediaItem| vorher.items.iter().any(|v| v.kid.is_some() && v.source == i.source);
+    for i in neu.items.iter().filter(|i| i.kid.is_some() && !da(i)).take(20) {
+        vom_kind(KindWeg::Backup, quelle_von(&i.source), &i.category, None);
+    }
+}
+
 /// Etwas nur zählen (steht einmal am Tag in der Datei)
 pub fn zaehle(f: impl FnOnce(&mut Zaehler)) {
     if let Some(d) = D.get() {
@@ -959,6 +997,30 @@ mod tests {
 
     /// Lockvögel: erfundene Namen, Titel, WLAN, Adressen und Kennungen gehen durch alle Text-Eingänge der Diagnose.
     /// Nichts davon darf in der Diagnose-Datei (= das, was gesendet würde) wieder auftauchen.
+    #[test]
+    fn vom_kind_aus_backup() {
+        use crate::media::{Kid, MediaItem, MediaList};
+        let eintrag = |n: usize, kid: bool| MediaItem {
+            id: format!("i{n}"),
+            artist: String::new(),
+            title: format!("Erfunden {n}"),
+            category: "music".into(),
+            cover: String::new(),
+            source: crate::media::Source::Radio { stream: format!("https://radio.example/{n}") },
+            sync: String::new(),
+            kid: kid.then(Kid::default),
+            options: Default::default(),
+        };
+        let liste = |items| MediaList { items, ..Default::default() };
+        let vorher = liste(vec![eintrag(0, true)]);
+        vom_kind_backup(&vorher, &liste(vec![eintrag(0, true), eintrag(1, false), eintrag(2, true)]));
+        let holen = || VOM_KIND.with(|v| std::mem::take(&mut *v.borrow_mut()));
+        let e = holen();
+        assert!(matches!(e[..], [Ereignis::VomKind { weg: KindWeg::Backup, quelle: Quelle::Radio, rubrik: 2, tipps: None, .. }]), "{e:?}");
+        vom_kind_backup(&vorher, &liste((1..60).map(|n| eintrag(n, true)).collect()));
+        assert_eq!(holen().len(), 20);
+    }
+
     #[test]
     fn lockvoegel_kommen_nie_in_die_datei() {
         let dir = std::env::temp_dir().join(format!("zepobox-diag-lockvogel-{}", std::process::id()));

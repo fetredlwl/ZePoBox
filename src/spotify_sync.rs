@@ -777,6 +777,7 @@ async fn run_once(http: &reqwest::Client, files: &Files, media_lock: &tokio::syn
 
     // Anwenden (wie das Speichern der Eltern-App: eine Änderung zur Zeit)
     let _lock = media_lock.lock().await;
+    let _schreibt = crate::diagnose::startseite::Schreibt::neu(crate::diagnose::startseite::Orte::neu(&files.media, &files.settings), crate::diagnose::ereignis::Ausloeser::Abgleich);
     // (während des Lesens kann ein Abo oder eine Einstellung geändert worden sein: dann gilt das Gelesene nicht mehr)
     let fresh = abos_lesen(files)?;
     if (&fresh.abos, fresh.enabled, &fresh.prefix, &fresh.frueher, &fresh.playlists) != (&settings.abos, settings.enabled, &settings.prefix, &settings.frueher, &settings.playlists) {
@@ -1093,6 +1094,7 @@ mod tests {
         }
         assert!(run_once(&http, &files, &lock).await.is_ok());
         assert_eq!(folgen(), ["100", "200", "300"], "die ältesten nach dem Erscheinen; Folge 2 gehört nicht dazu");
+        assert_eq!(crate::diagnose::startseite::tests::zuletzt(), Some(crate::diagnose::ereignis::Ausloeser::Abgleich));
         let _ = std::fs::remove_dir_all(&files.cache);
     }
 

@@ -2260,6 +2260,7 @@ export component AppWindow inherits Window {
     in-out property <string> search-keys-kind;
     in property <[StageItem]> search-items;
     in-out property <int> search-index;
+    in property <int> search-nr;
     in-out property <int> search-jump;
     in-out property <length> search-row-x;
     in property <string> search-hint;
@@ -2271,7 +2272,7 @@ export component AppWindow inherits Window {
     callback search;
     callback search-field;
     callback search-key(string);
-    callback search-open(int);
+    callback search-open(int, int);
     callback search-button;
     callback search-seen(int);
     callback list-seen(int);
@@ -2868,7 +2869,7 @@ export component AppWindow inherits Window {
                 size: parent.size;
                 item: item;
                 clicked => {
-                    root.search-open(i);
+                    root.search-open(i, root.search-nr);
                 }
             }
         }
@@ -2892,7 +2893,7 @@ export component AppWindow inherits Window {
                 root.search-seen(i);
             }
             open(i) => {
-                root.search-open(i);
+                root.search-open(i, root.search-nr);
             }
             say(t) => {
                 root.say(t);

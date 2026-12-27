@@ -1306,7 +1306,7 @@ impl Pruefer {
         soll!(zu_sehen);
         self.finger.vergessen();
         self.finger.tippe(x, 138.0).await;
-        soll!(self.finger.kam(|c| matches!(c, Command::SearchTap(_))).await);
+        soll!(self.finger.kam(|c| matches!(c, Command::SearchTap(..))).await);
         soll!(self.zeigt(5, |l| !l.tasten && l.treffer >= zahl).await);
         Ok(())
     }

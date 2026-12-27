@@ -137,6 +137,8 @@ fn main() -> anyhow::Result<()> {
     schaden::pruefen(&config);
     // Diagnose: ab hier zeichnet die Box auf, wo es hakt (ohne Namen und Inhalte)
     diagnose::init(&config);
+    // (nach `schaden::pruefen`: Ist eine Kopie eingesprungen, steht das als Auslöser dabei)
+    diagnose::startseite::beim_start(&config, &web::installed_version());
 
     if headless {
         headless::install()?;

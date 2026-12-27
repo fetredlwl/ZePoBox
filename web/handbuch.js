@@ -126,7 +126,7 @@ export const KAPITEL = [
         '<b>Kind darf eigene Playlists löschen</b>: nur, was es am Display selbst angelegt hat. Unter „Einträge verwalten“ gibt es dann „Ganz löschen“, mit einer Nachfrage. Aus: Es kann sie nur von der Startseite nehmen.',
       ) +
       h('Podcasts und Radio für Kinder') +
-      li('<b>Podcasts</b>: Eine Kachel sucht nur in den Rubriken für Kinder (Apples Podcast-Verzeichnis und ARD Sounds).', '<b>Radio</b>: nur Sender, die als Kinderradio eingetragen sind (radio-browser.info).', 'Was das Kind hier findet, holt es <b>ohne deine Freigabe</b> selbst auf die Startseite.') +
+      li('<b>Podcasts</b>: Eine Kachel sucht nur in den Rubriken für Kinder (Apples Podcast-Verzeichnis und ARD Sounds).', '<b>Radio</b>: nur Sender, die als Kinderradio eingetragen sind (radio-browser.info).', 'Was das Kind hier findet, hört es gleich an oder holt es selbst auf die Startseite, beides <b>ohne deine Freigabe</b>.') +
       h('Eigene Playlists sortieren') +
       li('<b>Kind darf eigene Playlists sortieren</b>: Das Kind öffnet im Player die Titelliste, drückt lange auf ein Lied und zieht es an seinen Platz. „Fertig“ beendet das Sortieren. Die neue Reihenfolge gilt auch bei Spotify, das laufende Lied spielt zu Ende.', 'Das geht nur mit Playlists, die dem Spotify-Konto der Box gehören. Bei Podcasts, Alben, fremden Playlists und bei „Zufall“ sagt die Box dem Kind freundlich, warum nicht.', 'Beim ersten Einschalten fragt die Eltern-App nach einer neuen Anmeldung bei Spotify: Die Box braucht das Recht, Playlists zu ändern.') +
       h('Startseite sortieren') +

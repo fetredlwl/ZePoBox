@@ -10,6 +10,32 @@ use crate::config::{PowerConfig, PowerKind};
 /// Länger wartet die Box nie auf PipeWire (hinge es, ginge sonst die ganze Bedienung nicht mehr)
 const WPCTL_MAX: Duration = Duration::from_secs(3);
 
+/// Hält den Ton zurück, bis die Lautstärke nach dem Start am Ausgang bestätigt ist (`app::anlauf`)
+pub struct Tor(tokio::sync::watch::Sender<bool>);
+
+pub static TON: std::sync::LazyLock<Tor> = std::sync::LazyLock::new(|| Tor(tokio::sync::watch::Sender::new(true)));
+
+/// Was auch schiefgeht: Länger hält das Tor nie auf
+const TOR_MAX: Duration = Duration::from_secs(12);
+
+impl Tor {
+    pub fn sperren(&self) {
+        self.0.send_replace(false);
+    }
+
+    pub fn freigeben(&self) {
+        self.0.send_replace(true);
+    }
+
+    /// Vor jedem Ton: kehrt zurück, sobald er herausdarf
+    pub async fn warten(&self) {
+        let mut rx = self.0.subscribe();
+        if tokio::time::timeout(TOR_MAX, rx.wait_for(|frei| *frei)).await.is_err() {
+            log::warn!("Lautstärke nach dem Start nicht bestätigt, der Ton kommt trotzdem");
+        }
+    }
+}
+
 /// Zählt die Wünsche nach einer Lautstärke: Nur der neueste gilt
 static WUNSCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static STELLT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -306,6 +332,20 @@ mod tests {
         assert_eq!(parse_volume("Volume: 0.45\n"), Some(45));
         assert_eq!(parse_volume("Volume: 1.00 [MUTED]"), Some(100));
         assert_eq!(parse_volume(""), None);
+    }
+
+    /// Das Kind tippt sofort nach dem Start: Der Ton wartet, bis die Lautstärke stimmt, und kommt dann gleich
+    #[tokio::test]
+    async fn ton_wartet_auf_die_lautstaerke() {
+        let tor = std::sync::Arc::new(Tor(tokio::sync::watch::Sender::new(true)));
+        tor.warten().await;
+        tor.sperren();
+        let t = tor.clone();
+        let ton = tokio::spawn(async move { t.warten().await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!ton.is_finished());
+        tor.freigeben();
+        tokio::time::timeout(Duration::from_secs(2), ton).await.expect("hängt").unwrap();
     }
 
     #[test]

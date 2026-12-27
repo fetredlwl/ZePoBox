@@ -79,19 +79,24 @@ Beispiele für Ereignisse (Auswahl, vollständige Liste im Code):
 | Wiedergabe | `WIEDERGABE_ANGEFORDERT`, `WIEDERGABE_LAEUFT` (+ ms seit Anforderung), `WIEDERGABE_PAUSE`, `WIEDERGABE_ENDE` (Grund: Ende des Inhalts / Benutzer / Schlaftimer / Spielzeit / Ausschalten / anderes Gerät / Ansage der Box / **unerwartet**) |
 | Soloist | `SOLOIST_START`, `SOLOIST_WS_ADRESSE` (+ ms), `SOLOIST_WS_VERBUNDEN`, `SOLOIST_WS_GETRENNT` (Art: Close / Fehler / Ende), `SOLOIST_ANMELDUNG` (angemeldet ja/nein), `SOLOIST_MELDUNG` (Muster-Nummer, siehe 5), `SOLOIST_ENDE` (Exit-Code **oder Signal**, Laufzeit), `SOLOIST_LADEN` (Ergebnis), `SOLOIST_ABGELAUFEN`, `SOLOIST_STOPP` (Status aus fester Liste, beim letzten Titel ja/nein, höchstens 5 s vor dem Ende des Titels ja/nein), `SOLOIST_START_HAENGT` (14 s nach „play“ ist nichts zu hören: letzter Status aus fester Liste, Titelwechsel gekommen ja/nein, wartet auf Weiterhören ja/nein, Anzahl Titel, die beim Vorspulen fehlen) |
 | mpv | `MPV_START`, `MPV_BEREIT`, `MPV_ENDE` (Code/Signal), `STREAM_PUFFERT` (+ Dauer), `STREAM_FEHLER` (Art: Netz / HTTP-Status-Klasse / Format) |
-| Ton | `AUSGANG` (Lautsprecher/Bluetooth), `LAUTSTAERKE_UNLESBAR` (seit Format 8: 5-mal hintereinander nicht zu lesen, während Ton lief; der Ton wird nicht gesperrt), `PW_KNOTEN_FEHLT`, `TON_STILL` (Wiedergabe läuft, aber kein Signal) |
+| Ton | `AUSGANG` (Lautsprecher/Bluetooth), `LAUTSTAERKE_UNLESBAR` (seit Format 8: 5-mal hintereinander nicht zu lesen, während Ton lief; der Ton wird nicht gesperrt), `START_ZU_LAUT` (seit Format 12: Nach dem Start war der Ausgang lauter als eingestellt oder nicht rechtzeitig zu lesen; etwas (bis 10 Prozentpunkte), deutlich (bis 25) oder viel zu laut, nie die Lautstärke selbst; Millisekunden bis es stimmte, ob der Ton da schon frei war), `PW_KNOTEN_FEHLT`, `TON_STILL` (Wiedergabe läuft, aber kein Signal) |
 | Netz | `WLAN_WEG`, `WLAN_DA` (+ Signalstufe), `INTERNET_WEG`, `DNS_FEHLER`, `INTERNET_DA` |
 | System | `UNTERSPANNUNG`, `DROSSELUNG`, `SPEICHER_KNAPP`, `OOM_KILL` (welcher Prozess: ZePoBox/Soloist/mpv), `SD_FEHLER` (Datei-Art), `APP_START` (vorher sauber beendet; nach „unsauber“: `hochgefahren` ja/nein, also Strom weg oder nur das Programm), `APP_ABSTURZ` (Code-Stelle), `UI_HAENGT` (+ ms; `bei`: längste einzelne Arbeit der Oberfläche aus fester Liste, `bei_ms`: ihre Dauer; `stelle`: Meldung, Zeichnen, Ausgabe ans Display oder Sonstiges; `faden`: rechnet, wartet oder hängt im System; `nachgeladen`: Zahl der von der Karte nachgeladenen Speicherseiten; `system_ms`: so lange stand das ganze System); seit Format 8: `UI_STEHT` (steht seit 10 s und steht noch, sofort auf der Karte), `KERN_STEHT` (15 s ohne Lebenszeichen des Kerns), `KERN_HAENGT` (lebt wieder, + ms), `IM_STILLSTAND_AUS` (der Lauf davor endete, während Display, Kern oder beide standen) |
 | WLAN | `WLAN_VERBINDEN` (Ergebnis: ok / Passwort / nicht gefunden / Adresse / kein Empfänger / gesperrt / Zeit), `WPS` (Ergebnis) |
 | Dienste | `DIENST_FEHLER` (welcher Dienst: Spotify, Google-Stimme, Apple, ARD, Radio-Verzeichnis, Podcast, Cover-Suche, GitHub; Art: kein Netz / Zeit / Status + Nummer / Antwort) – nie, wonach gefragt wurde |
 | Spotify bremst | `SPOTIFY_BREMST` (seit Format 7: Dauer der Pause in Minuten, dazu die Anfragen der 24 Stunden davor als Anzahl je Art – Künstler-Alben, Suche, Playlists, Album, Konto, Sonstiges – und Anlass – Abgleich, Vorrat, Wunsch; seit Format 9 auch `genau`: Art, Anlass und Seite der auslösenden Anfrage, Grund laut Spotify – Kontingent, anderer, keiner –, Anfragen in den 30 s, 5 min, 60 min und 24 h davor, Zahl der verschiedenen Künstler), `SPOTIFY_PAUSE_ENDE` (seit Format 9, mit der ersten Anfrage danach: wie oft das Display ein Kind deswegen abwies), `SPOTIFY_TROTZ_PAUSE` (seit Format 10, einmal je Pause: dieser Bereich ruht, jener antwortet) – nie, wonach gefragt wurde |
 | Absagen am Display | `ABSAGE` (seit Format 11): wo (Suche, Künstler in der Suche, Titel eines Treffers, Wunsch, Künstler-Kachel, Folgen, Abspielen, Weiterblättern, Sortieren, Kopfhörer, Ausschalten) und Grund (Spotify-Pause, Spotify startet noch, Spotify geht nicht, kein Konto, nicht eingerichtet, noch nicht da, ging nicht, leer, lädt noch, Update läuft; von den Eltern gewollt: Spielzeit, Grenze, nicht für Kinder). Nie, was das Kind wollte: kein Name, kein Suchwort |
+| Startseite geändert | `STARTSEITE`, `STARTSEITE_VIELE` (seit Format 12): Ein Eintrag oder Künstler-Abo kam dazu oder verschwand. Auslöser (Display, Eltern-App, Wunsch, Abgleich mit Spotify, Backup, Sicherungskopie eingesprungen, MuPiBox-Import, Zurücksetzen, erste Aufnahme, unbekannt), Art, Rubrik als Nummer, „vom Kind“, Alter des Datums (heute, 1–7 Tage, älter, unklar), war es schon einmal da und entfernt, erster Start nach einem Update. Die Zeit seit dem Programmstart steht wie bei jedem Ereignis dabei. Mehr als 8 auf einmal: eine Zeile mit Anzahl. Höchstens 40 am Tag, dazu 40 für Ungeklärtes. Nie welcher Eintrag |
+| Vom Kind geholt | `VOM_KIND` (seit Format 12): Ein Eintrag kam als „vom Kind“ auf die Startseite. Weg (Vorrat, Podcast oder Radio für Kinder, eigene Playlist, freigegebener Wunsch, Backup), Art der Quelle, Rubrik als Nummer; am Display dazu: Millisekunden seit dem Seitenwechsel und seit dem Tipp davor, Zahl der Tipps in 10 s, ob das Display kurz davor dunkel war. Aus einem Backup höchstens 20. Nie welcher Eintrag |
 | Stocken | `STOCKUNG` (seit Format 11): mitten im Titel war es mindestens eine halbe Sekunde still, ohne dass jemand angehalten hat (gleich nach einer Bedienung zählt es erst ab 3 s). Dauer, Art der Quelle, wer zuletzt bedient hat und wie viele Sekunden davor, ob das Netz weg war, ob der Ton den Ausgang wechselte, ob es von selbst weiterging. Höchstens 60 je Stunde. Nie der Titel |
 | Ansagen | `ANSAGE_STUMM` (der Ton ließ sich nicht abspielen) |
 | Eltern-App | `SEITE_FEHLER` (Datei aus fester Liste, Zeile) – nie die Meldung selbst |
 | Wartung | `UPDATE_GESTARTET`, `UPDATE_ERGEBNIS` (ok / laden / einspielen / zurück zur vorigen Version) |
 
-**Nicht erfasst:** Uhrzeiten, Datum, Titel, Kachel-Nummer, Lautstärke, Spielzeit-Regeln, wer bedient hat.
+**Erfasst wird der Auslöser**, nie welche Person: Display, Eltern-App oder von selbst, bei Einträgen auf der Startseite auch
+„vom Kind geholt“ (am Display oder über einen Wunsch).
+
+**Nicht erfasst:** Uhrzeiten, genaues Datum, Titel, Kachel-Nummer, eingestellte Lautstärke, Spielzeit-Regeln.
 
 **Poweruser-Modus (seit Format 3, nur die Box des Entwicklers):** `TEST_START`, `TEST` (welcher Test aus fester Liste,
 Ergebnis, Zeile im Quellcode, Dauer), `TEST_TON` (Schritt und Ergebnis aus festen Listen, lautester Pegel in dB,
@@ -207,6 +212,14 @@ Seit Format 11: `KIND_KOMMT_NICHT_WEITER`, wenn ein Kind am Display dreimal in 6
 bekam. Tippen innerhalb von 10 s zählt als ein Versuch; Spielzeit, Grenzen der Eltern und „nicht für Kinder“ zählen nie,
 ebenso nichts gefunden, Tippen beim Laden und Ausschalten während eines Updates.
 Die Auswertung beginnt mit „Was ging für die Kinder nicht?“: was, warum, wie oft, wie lange, das Häufigste zuerst.
+Seit Format 12 steht dort auch, was hastig (weniger als 1,5 s nach dem Tipp davor) oder wild (mehr als 10 Tipps in 10 s)
+auf die Startseite geholt wurde.
+
+**Startseite von selbst geändert** (seit Format 12): Die Box merkt sich in `startseite-stand.json`, was in Bibliothek und
+Abos steht. Die Datei enthält nur Prüfsummen und bleibt auf der Box. Verglichen wird beim Start, nach jedem Schreiben und
+nach jedem Neuladen; geschrieben nur, wenn sich etwas geändert hat. Wer schreibt, meldet sich vorher als Auslöser an; hat
+sich ohne ihn etwas geändert, heißt der Auslöser „unbekannt“. „Unbekannt“, „Sicherungskopie“ und „entfernt und ohne Tippen
+zurück“ stehen als Befund ganz oben in der Auswertung. „War schon einmal da“ weiß die Box nur, seit sie mitschreibt.
 
 Dazu `SPOTIFY_HAENGT` (Soloist antwortet nicht oder ein Titel steht; die Box startet ihn neu und spielt weiter) und die
 Ereignisse `wlanwaechter` (neu verbunden, geholfen ja/nein) und `systemupdate` (geklappt ja/nein).

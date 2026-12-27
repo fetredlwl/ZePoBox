@@ -405,6 +405,9 @@ async fn run_once(
                         return Ok(Some(EXIT_GEWOLLT));
                     }
                     Some(cmd) => {
+                        if matches!(cmd, SpotifyCmd::Play { .. } | SpotifyCmd::Resume) {
+                            crate::system::TON.warten().await;
+                        }
                         for out in session.on_command(cmd) {
                             sink.send(Message::text(out.to_string())).await?;
                         }

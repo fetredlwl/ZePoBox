@@ -65,7 +65,10 @@ impl App {
             return;
         }
         log::info!("Neue Box: Einrichtung, Schritt {:?}", self.wizard.setup.step);
-        setup::drop_examples(&self.config.media_file());
+        {
+            let _schreibt = crate::diagnose::startseite::Schreibt::neu(&self.config, crate::diagnose::ereignis::Ausloeser::Zuruecksetzen);
+            setup::drop_examples(&self.config.media_file());
+        }
         if let Ok(media) = crate::media::MediaList::load(&self.config.media_file()) {
             self.media = media;
             self.build_home();

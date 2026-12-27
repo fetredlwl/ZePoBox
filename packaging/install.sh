@@ -154,6 +154,11 @@ wireplumber.profiles = {
 monitor.bluez.properties = {
   bluez5.enable-hw-volume = false
 }
+# Ein neuer Ausgang beginnt leise (15 %, als Zahl 0,15 hoch 3), bis die Box ihn stellt. Die Vorgabe sind 40 %
+# (Rückmeldung 27.12.2026: nach dem Neustart sehr laut)
+wireplumber.settings = {
+  device.routes.default-sink-volume = 0.003375
+}
 EOF
 chown zepobox:zepobox "${WP_CONF}"
 # (WirePlumber liest das nur beim Start; ein Update startet die Box nicht immer neu)

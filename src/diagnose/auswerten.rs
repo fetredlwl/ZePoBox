@@ -539,6 +539,8 @@ fn kinder(berichte: &[Bericht]) -> String {
     let mut faelle: BTreeMap<(String, String), Fall> = BTreeMap::new();
     let mut gewollt: BTreeMap<&str, usize> = BTreeMap::new();
     let mut alt = false;
+    let mut geholt = 0;
+    let mut start_laut: Vec<String> = Vec::new();
     let (mut allein, mut bedient) = (Stocken::default(), Stocken::default());
     let mut summe = Zaehler::default();
     for b in berichte {
@@ -580,6 +582,16 @@ fn kinder(berichte: &[Bericht]) -> String {
                         }
                     }
                     Inhalt::Ereignis(Ereignis::MehrfachGetippt { .. }) => *andere.entry(("Abspielen", "dreimal dieselbe Kachel getippt")).or_default() += 1,
+                    Inhalt::Ereignis(Ereignis::VomKind { tipp_ms, tipps, .. }) if !(tipp_ms.is_some_and(|t| t < 1_500) || tipps.is_some_and(|n| n > 10)) => geholt += 1,
+                    Inhalt::Ereignis(Ereignis::StartZuLaut { mehr, ms, hoerbar }) => {
+                        let mehr = mehr.map_or("Ausgang nicht lesbar".into(), |m| format!("{} zu laut", name(&m)));
+                        let ton = if *hoerbar { "**Ton war schon frei**" } else { "Ton zurückgehalten" };
+                        start_laut.push(format!("{mehr}, nach {} s richtig, {ton}", ms.div_ceil(1000)));
+                    }
+                    // (bewusst geholt ist kein Fehler; ganz schnell oder wild getippt war wohl keine Absicht)
+                    Inhalt::Ereignis(Ereignis::VomKind { .. }) => {
+                        *andere.entry(("Auf die Startseite geholt", "schnell oder wild getippt, vielleicht keine Absicht")).or_default() += 1;
+                    }
                     Inhalt::Befund(x) => {
                         let was = match x.b {
                             Befund::StartOhneTon => "getippt, nach 15 Sekunden lief nichts",
@@ -659,6 +671,12 @@ fn kinder(berichte: &[Bericht]) -> String {
             let _ = writeln!(o, "\n{was}: {} mal, längste Pause {} s (ohne Netz: {}, Tonausgang gewechselt: {}).", s.n, s.max.div_ceil(1000), s.ohne_netz, s.ausgang);
         }
     }
+    if !start_laut.is_empty() {
+        let _ = writeln!(o, "\nLautstärke nach dem Start falsch: {} mal. Zuletzt: {}.", start_laut.len(), start_laut[start_laut.len().saturating_sub(5)..].join("; "));
+    }
+    if geholt > 0 {
+        let _ = writeln!(o, "\nVom Kind auf die Startseite geholt: {geholt}.");
+    }
     if summe.bild_fehler > 0 {
         let _ = writeln!(o, "\nBilder nicht geladen: {} mal.", summe.bild_fehler);
     }
@@ -675,11 +693,57 @@ fn kinder(berichte: &[Bericht]) -> String {
     o
 }
 
+/// Einträge auf der Startseite, die niemand bewusst geholt hat: steht nur da, wenn es welche gibt
+fn startseite(berichte: &[Bericht]) -> String {
+    use super::ereignis::{Alter, Ausloeser};
+    let mut faelle: BTreeMap<String, u32> = BTreeMap::new();
+    for z in berichte.iter().flat_map(|b| &b.zeilen) {
+        let (ausloeser, wieder, nach_update, n, was) = match &z.inhalt {
+            Inhalt::Ereignis(Ereignis::Startseite { ausloeser, dazu, quelle, rubrik, vom_kind, alter, schon_einmal, nach_update }) => {
+                let kind = if *vom_kind { ", als „vom Kind“" } else { "" };
+                let datum = match alter {
+                    None => "",
+                    Some(Alter::Heute) => ", Datum von heute",
+                    Some(Alter::Woche) => ", Datum 1 bis 7 Tage alt",
+                    Some(Alter::Aelter) => ", Datum älter",
+                    Some(Alter::Unklar) => ", Datum unklar",
+                };
+                let da = if *dazu { "kam dazu" } else { "verschwand" };
+                (*ausloeser, *schon_einmal == Some(true), *nach_update, 1, format!("{da}: {}, Rubrik {rubrik}{kind}{datum}", name(quelle)))
+            }
+            Inhalt::Ereignis(Ereignis::StartseiteViele { ausloeser, dazu, entfernt, vom_kind, wieder_da, nach_update }) => {
+                (*ausloeser, *wieder_da > 0, *nach_update, 1, format!("viele auf einmal: {dazu} dazu ({vom_kind} als „vom Kind“), {entfernt} verschwunden"))
+            }
+            _ => continue,
+        };
+        if !ausloeser.ungeklaert(wieder) {
+            continue;
+        }
+        let wer = match ausloeser {
+            Ausloeser::Kopie => "Sicherungskopie eingesprungen",
+            Ausloeser::Abgleich => "entfernt und ohne Tippen zurück (Abgleich mit Spotify)",
+            _ => "Auslöser unbekannt",
+        };
+        let mehr = [(wieder && ausloeser != Ausloeser::Abgleich, "war schon einmal entfernt"), (nach_update, "nach einem Update")].iter().filter(|x| x.0).map(|x| format!(", {}", x.1)).collect::<String>();
+        *faelle.entry(format!("**{wer}**, {was}{mehr}")).or_default() += n;
+    }
+    if faelle.is_empty() {
+        return String::new();
+    }
+    let mut o = String::from("## BEFUND: Startseite änderte sich von selbst\n\n");
+    for (was, n) in faelle {
+        let _ = writeln!(o, "- {was}: {n} mal");
+    }
+    o.push('\n');
+    o
+}
+
 fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     let mut o = String::new();
     let zeilen: usize = berichte.iter().map(|b| b.zeilen.len()).sum();
     let verworfen: usize = berichte.iter().map(|b| b.verworfen).sum();
     let _ = writeln!(o, "# ZePoBox – Auswertung der Diagnose\n");
+    o.push_str(&startseite(berichte));
     o.push_str(&kinder(berichte));
     let _ = writeln!(o, "## Berichte\n");
     let _ = writeln!(o, "- Berichte: {} (nicht entschlüsselbar: {unlesbar})", berichte.len());
@@ -1099,6 +1163,45 @@ mod tests {
         assert!(o.contains("| Abspielen | Spotify startet noch | 1 | 1 | – | – |") && o.contains("gewollt: Spielzeit ist um (5)") && !o.contains("| Wünschen"), "{o}");
         // nur die feste Auswahl, nie ein Wort des Kindes
         assert!(pruefen(&absage(1, "suche", "Lumi")).is_none() && pruefen(&absage(1, "Lumi", "leer")).is_none());
+    }
+
+    /// Ungeklärtes steht ganz oben, Gewöhnliches gar nicht
+    #[test]
+    fn startseite_von_selbst_steht_oben() {
+        let zeile = |a: &str, mehr: &str| format!(r#"{{"lauf":1,"t":1000,"art":"ereignis","e":"STARTSEITE","ausloeser":"{a}","dazu":true,"quelle":"podcast","rubrik":3,"vom_kind":true,"alter":"heute","nach_update":false{mehr}}}"#);
+        let o = |z: &[String]| bericht(&[Bericht { name: "s.age".into(), zeilen: z.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect(), verworfen: 0 }], 0, &Alter::new());
+        let normal = [zeile("display", ""), zeile("abgleich", r#","schon_einmal":false"#), zeile("display", r#","schon_einmal":true"#), zeile("eltern_app", "")];
+        assert!(!o(&normal).contains("BEFUND: Startseite"));
+        let viele = r#"{"lauf":1,"t":1,"art":"ereignis","e":"STARTSEITE_VIELE","ausloeser":"unbekannt","dazu":12,"entfernt":0,"vom_kind":4,"wieder_da":0,"nach_update":true}"#.to_string();
+        let text = o(&[zeile("unbekannt", ""), zeile("kopie", ""), zeile("abgleich", r#","schon_einmal":true"#), viele]);
+        assert!(text.starts_with("# ZePoBox – Auswertung der Diagnose\n\n## BEFUND: Startseite änderte sich von selbst"), "{text}");
+        for da in ["**Auslöser unbekannt**, kam dazu", "**Sicherungskopie eingesprungen**", "**entfernt und ohne Tippen zurück", "12 dazu (4 als „vom Kind“), 0 verschwunden, nach einem Update: 1 mal"] {
+            assert!(text.contains(da), "{da} fehlt: {text}");
+        }
+    }
+
+    #[test]
+    fn start_zu_laut_im_bericht() {
+        let zeilen = [r#""mehr":"deutlich","ms":5300,"hoerbar":false"#, r#""ms":60000,"hoerbar":true"#]
+            .map(|m| pruefen(&format!(r#"{{"lauf":1,"t":1,"art":"ereignis","e":"START_ZU_LAUT",{m}}}"#)).unwrap());
+        let text = kinder(&[Bericht { name: "l.age".into(), zeilen: zeilen.into(), verworfen: 0 }]);
+        assert!(text.contains("falsch: 2 mal. Zuletzt: deutlich zu laut, nach 6 s richtig, Ton zurückgehalten; Ausgang nicht lesbar, nach 60 s richtig, **Ton war schon frei**"), "{text}");
+    }
+
+    /// Bewusst geholt steht nicht im Bericht, hastig oder wild getippt schon
+    #[test]
+    fn hastig_auf_die_startseite_im_bericht() {
+        let zeile = |mehr: &str| format!(r#"{{"lauf":1,"t":1000,"art":"ereignis","e":"VOM_KIND","weg":"kinder_angebot","quelle":"podcast","rubrik":3{mehr}}}"#);
+        let o = |mehr: &[&str]| {
+            let zeilen: Vec<Zeile> = mehr.iter().map(|m| pruefen(&zeile(m)).unwrap_or_else(|| panic!("{m}"))).collect();
+            kinder(&[Bericht { name: "k.age".into(), zeilen, verworfen: 0 }])
+        };
+        let ruhig = r#","seite_ms":2500,"tipp_ms":2500,"tipps":4,"war_dunkel":false"#;
+        assert!(o(&[ruhig, ""]).contains("Nichts gemeldet."));
+        let hastig = r#","seite_ms":800,"tipp_ms":800,"tipps":4,"war_dunkel":true"#;
+        let wild = r#","seite_ms":2500,"tipp_ms":2500,"tipps":11,"war_dunkel":false"#;
+        let text = o(&[ruhig, hastig, wild]);
+        assert!(text.contains("| Auf die Startseite geholt | schnell oder wild getippt, vielleicht keine Absicht | 2 | 1 |"), "{text}");
     }
 
     #[test]

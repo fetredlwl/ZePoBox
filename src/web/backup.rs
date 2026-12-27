@@ -86,6 +86,7 @@ pub async fn einspielen(
     playtime: Option<crate::playtime::Rules>,
 ) -> Result<(), Response> {
     let _lock = web.media_lock.lock().await;
+    let _schreibt = crate::diagnose::startseite::Schreibt::neu(&web.config, crate::diagnose::ereignis::Ausloeser::Backup);
     let c = &web.config;
     if let Err(e) = vorher.merken([c.media_file(), c.parent_settings_file(), c.spotify.sync_file.clone(), c.state_file()].into_iter().chain(web.suche.dateien())) {
         return Err(vorher.abbrechen(web, e));
@@ -109,6 +110,7 @@ pub async fn einspielen(
         }
     }
     let neu_abgleichen = sync.is_some();
+    let media_vorher = MediaList::load(&c.media_file()).unwrap_or_default();
     let geschrieben = serde_json::to_vec_pretty(media)
         .map_err(std::io::Error::other)
         .and_then(|b| state::write_atomic(&c.media_file(), &b))
@@ -134,6 +136,7 @@ pub async fn einspielen(
             _ => ohne_antwort = true,
         }
     }
+    crate::diagnose::vom_kind_backup(&media_vorher, media);
     if neu_abgleichen {
         crate::spotify_sync::trigger_leise();
     }

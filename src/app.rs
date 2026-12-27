@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 mod alben;
+mod anlauf;
 mod ansagen;
 mod einfach;
 mod folgen;
@@ -187,6 +188,10 @@ pub struct App {
     speech: ansagen::Speech,
     /// Letzte Berührung (für Display aus)
     last_touch: Instant,
+    /// Die letzten Tipps am Display, höchstens 30 (Diagnose: bewusst oder wild getippt?)
+    tipps: std::collections::VecDeque<Instant>,
+    /// Eine Berührung hat das dunkle Display geweckt (seit)
+    geweckt: Option<Instant>,
     /// Gerade angetippt und noch kein Ton: So lange hält der große Knopf nicht an (`beginnt_noch`)
     beginnt: Option<Instant>,
     /// Angehalten hat ein Mensch, nicht das Ende des Albums
@@ -225,6 +230,8 @@ pub struct App {
     unlesbar: u32,
     /// Nach dem Ausblenden: erst dann wieder laut (über Bluetooth klingt noch etwas nach)
     laut_wieder: Option<Instant>,
+    /// Nach dem Start: Die Lautstärke am Ausgang ist noch nicht bestätigt
+    anlauf: Option<anlauf::Anlauf>,
     ha: Arc<Ha>,
     https: Arc<crate::https::Https>,
     /// Von Home Assistant gewünscht: die Folgen werden noch geladen, dann die neueste spielen
@@ -345,6 +352,8 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         speaking_until: None,
         speech: ansagen::Speech::default(),
         last_touch: Instant::now(),
+        tipps: Default::default(),
+        geweckt: None,
         beginnt: None,
         von_hand: false,
         am_schluss: None,
@@ -368,6 +377,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         abweichungen: 0,
         unlesbar: 0,
         laut_wieder: None,
+        anlauf: None,
         ha,
         https,
         pending_play: None,
@@ -414,9 +424,11 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
                 Internal::UpdateEnded(failed) => app.update_ended(failed),
                 Internal::Ausgang(a) => {
                     app.ausgang_lesbar(a.is_some());
+                    let laut = a.as_ref().map(|a| a.lautstaerke);
                     if let Some(a) = a {
                         app.on_ausgang(a).await;
                     }
+                    app.anlauf_gelesen(laut);
                 }
                 other => app.on_internal(other),
             },
@@ -504,6 +516,7 @@ fn category_icon(category: &str) -> i32 {
 
 impl App {
     async fn start(&mut self) {
+        self.anlauf_beginnt();
         system::set_volume(self.volume, self.config.simulate);
         system::set_muted(false, self.config.simulate).await;
         self.brightness = self.brightness_now();
@@ -874,6 +887,13 @@ impl App {
         }
         diagnose::bedient(Grund::Display);
         self.last_touch = Instant::now();
+        // (nicht jede Meldung ist ein Tipp: Tasten der Tastatur, Vorlesen und Nachladen zählen nicht)
+        if !matches!(cmd, Command::PowerButton | Command::SearchKey(_) | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
+            if self.tipps.len() >= 30 {
+                self.tipps.pop_front();
+            }
+            self.tipps.push_back(self.last_touch);
+        }
         if matches!(cmd, Command::PowerButton) {
             // Der Taster schaltet immer aus, auch bei dunklem Display (wie die MuPiBox)
             self.set_display(true);
@@ -881,7 +901,10 @@ impl App {
         }
         if !self.display_on {
             // Die erste Berührung weckt nur das Display
+            self.geweckt = Some(self.last_touch);
             self.set_display(true);
+            // (wer zweimal tippt, um zu wecken, trifft mit dem zweiten Tipp eine Seite, die er noch nicht gesehen hat)
+            self.seite_neu_zu_sehen();
             return;
         }
         if !matches!(cmd, Command::SortStart | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
@@ -897,7 +920,7 @@ impl App {
             Command::Search => self.search_open_page(),
             Command::SearchField => self.search_field(),
             Command::SearchKey(k) => self.search_key(&k),
-            Command::SearchTap(i) => self.search_tap(i),
+            Command::SearchTap(i, nr) => self.search_tap(i, nr),
             Command::SearchButton => self.search_button(),
             Command::SearchNearEnd(i) => self.search_near_end(i),
             Command::ListNearEnd(i) => self.list_near_end(i),
@@ -1648,6 +1671,7 @@ impl App {
             Ok(media) => self.media = MediaList { extra: std::mem::take(&mut self.media.extra), ..media },
             Err(e) => log::warn!("Medienliste: {e:#}"),
         }
+        diagnose::startseite::pruefen(&self.config);
         // Reiter, offene Liste und die Stelle darin bleiben, solange es sie noch gibt (auch das Kind selbst ändert
         // die Liste, wenn es in der Suche etwas holt)
         self.artist_tiles();
@@ -2566,7 +2590,9 @@ impl App {
         self.settings_tick();
         // (ist nichts zu hören, genügt es seltener: Jede Prüfung startet zwei Programme)
         let hoerbar = playing || crate::sprache::speaking();
-        if self.last_volume_guard.elapsed() >= Duration::from_secs(if hoerbar { 2 } else { 10 }) {
+        self.anlauf_frist();
+        // (im Anlauf sieht die Box von selbst laufend nach)
+        if self.anlauf.is_none() && self.last_volume_guard.elapsed() >= Duration::from_secs(if hoerbar { 2 } else { 10 }) {
             self.ausgang_pruefen();
         }
         self.publish();

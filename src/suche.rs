@@ -304,6 +304,8 @@ pub struct Own {
     pub own: bool,
     /// wann geholt
     pub at: u64,
+    /// `Kid::woher`
+    pub woher: &'static str,
 }
 
 /// Playlist, in die Songs dürfen
@@ -445,6 +447,8 @@ pub struct Suche {
     wake: tokio::sync::Notify,
     /// Dateien, deren letztes Schreiben scheiterte
     nicht_geschrieben: Mutex<BTreeMap<PathBuf, BTreeSet<Grund>>>,
+    /// Diagnose: wie das Kind gerade tippte, als es etwas holte
+    pub tipps: Mutex<Option<crate::diagnose::Tipps>>,
     /// Podcast-Folgen auf der Karte
     pub offline: Arc<crate::offline::Offline>,
 }
@@ -632,7 +636,7 @@ impl Suche {
         };
         data.pages.retain(|_, p| p.at + WOCHE > now_secs());
         let offline = crate::offline::Offline::new(&config, http.clone());
-        let s = Suche { offline, config, http, remote, media_lock, data: Mutex::new(data), nicht_geschrieben: Default::default(), work: tokio::sync::Mutex::new(()), wake: tokio::sync::Notify::new() };
+        let s = Suche { offline, tipps: Mutex::default(), config, http, remote, media_lock, data: Mutex::new(data), nicht_geschrieben: Default::default(), work: tokio::sync::Mutex::new(()), wake: tokio::sync::Notify::new() };
         s.playlists_vormerken();
         s
     }
@@ -732,12 +736,13 @@ impl Suche {
     }
 
     /// Bibliothek und Abos ändern (eine Änderung zur Zeit), speichern, der Box melden
-    async fn change<T>(&self, f: impl FnOnce(&mut MediaList, &mut SyncSettings) -> R<T>) -> R<T> {
+    async fn change<T>(&self, wer: crate::diagnose::ereignis::Ausloeser, f: impl FnOnce(&mut MediaList, &mut SyncSettings) -> R<T>) -> R<T> {
         let _lock = self.media_lock.lock().await;
         let mut media = MediaList::load(&self.config.media_file()).map_err(|e| Fehler::Text(e.to_string()))?;
         let mut sync = SyncSettings::lesen(&self.config.spotify.sync_file).map_err(|e| Fehler::Text(format!("Die Abos lassen sich nicht lesen: {e}")))?;
         let (old_media, old_sync) = (serde_json::to_vec(&media).unwrap_or_default(), sync.clone());
         let out = f(&mut media, &mut sync)?;
+        let _schreibt = crate::diagnose::startseite::Schreibt::neu(&self.config, wer);
         let io = |e: std::io::Error| Fehler::Text(format!("Nicht gespeichert: {e}"));
         if sync != old_sync {
             sync.save(&self.config.spotify.sync_file).map_err(io)?;
@@ -833,11 +838,13 @@ impl Suche {
 
     /// In die Bibliothek stellen, als vom Kind geholt
     async fn put(&self, ding: &Ding, category: &str, pool_id: &str, own: bool, albums: &[Album]) -> R<Put> {
+        let neu = own && self.data().lists.created.iter().any(|c| c.id == ding.key && !c.gone && now_secs().saturating_sub(c.at) < 60);
         if !CATEGORIES.contains(&category) {
             return err("Unbekannte Rubrik");
         }
         let kid = Kid { at: now_secs(), pool: pool_id.into(), own };
-        self.change(|media, sync| {
+        let wer = if pool_id.starts_with("w_") { crate::diagnose::ereignis::Ausloeser::Wunsch } else { crate::diagnose::ereignis::Ausloeser::Display };
+        let da = self.change(wer, |media, sync| {
             let ident = ding.ident();
             if OnBox::of(media, sync).has(&ident) {
                 return Ok(Put::Already);
@@ -870,7 +877,19 @@ impl Suche {
             media.items.push(MediaItem { id, artist, title: ding.name.clone(), category: category.into(), cover: ding.cover.clone(), source: ding.source(), sync: String::new(), kid: Some(kid), options: Default::default() });
             Ok(Put::Added)
         })
-        .await
+        .await?;
+        if da == Put::Added {
+            use crate::diagnose::ereignis::KindWeg;
+            let weg = match pool_id {
+                "kids" => KindWeg::KinderAngebot,
+                w if w.starts_with("w_") => KindWeg::Wunsch,
+                _ if neu => KindWeg::EigenePlaylist,
+                _ => KindWeg::Vorrat,
+            };
+            let tipps = self.tipps.lock().unwrap_or_else(|p| p.into_inner()).take().filter(|_| weg != KindWeg::Wunsch);
+            crate::diagnose::vom_kind(weg, crate::diagnose::quelle_von(&ding.source()), category, tipps);
+        }
+        Ok(da)
     }
 
     /// Kind: etwas aus dem Vorrat auf die Startseite (album: nur dieses Album des Künstlers)
@@ -932,7 +951,7 @@ impl Suche {
                 if ding.art == Art::Album {
                     ding.tracks = self.counted(&d, &ding.key);
                 }
-                out.push((kid.at, Own { ident: ding.ident(), ding, category: i.category.clone(), own: kid.own, at: kid.at }));
+                out.push((kid.at, Own { ident: ding.ident(), ding, category: i.category.clone(), own: kid.own, at: kid.at, woher: kid.woher() }));
             }
         }
         for a in &sync.abos {
@@ -940,7 +959,7 @@ impl Suche {
                 let known = d.pool.iter().map(|p| &p.ding).chain(d.wishes.iter().map(|w| &w.ding)).find(|x| x.art == Art::Artist && x.key == a.id);
                 let cover = known.map(|x| x.cover.clone()).filter(|c| !c.is_empty()).or_else(|| media.items.iter().find(|i| i.artist == a.name).map(|i| i.cover.clone())).unwrap_or_default();
                 let ding = Ding::new(Art::Artist, &a.id, &a.name, "", &cover);
-                out.push((kid.at, Own { ident: ding.ident(), ding, category: a.category.clone(), own: false, at: kid.at }));
+                out.push((kid.at, Own { ident: ding.ident(), ding, category: a.category.clone(), own: false, at: kid.at, woher: kid.woher() }));
             }
         }
         out.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
@@ -951,7 +970,7 @@ impl Suche {
         if !CATEGORIES.contains(&category) {
             return err("Unbekannte Rubrik");
         }
-        self.change(|media, sync| {
+        self.change(crate::diagnose::ereignis::Ausloeser::Display, |media, sync| {
             if let Some(a) = sync.abos.iter_mut().find(|a| a.kid.is_some() && format!("artist:{}", a.id) == ident) {
                 a.category = category.into();
                 for i in media.items.iter_mut().filter(|i| i.sync == crate::spotify_sync::MARK && i.artist == a.name) {
@@ -969,7 +988,7 @@ impl Suche {
     /// Von der Startseite nehmen (nur, was das Kind selbst geholt hat). `tell`: Home Assistant erfährt es
     pub async fn remove_own(&self, ident: &str, tell: bool) -> R<bool> {
         let gone = self
-            .change(|media, sync| {
+            .change(if tell { crate::diagnose::ereignis::Ausloeser::Display } else { crate::diagnose::ereignis::Ausloeser::ElternApp }, |media, sync| {
                 if let Some(at) = sync.abos.iter().position(|a| a.kid.is_some() && format!("artist:{}", a.id) == ident) {
                     let abo = sync.abos.remove(at);
                     let keep: HashSet<String> = sync.from_playlists.iter().cloned().collect();
@@ -2016,7 +2035,7 @@ impl Suche {
             }
             self.save(&d, &[File::Pool], Grund::Freigabe);
         }
-        self.change(|media, _| {
+        self.change(crate::diagnose::ereignis::Ausloeser::Abgleich, |media, _| {
             for i in media.items.iter_mut().filter(|i| i.kid.is_some() && i.source.ident() == ident) {
                 i.cover = cover.clone();
             }
