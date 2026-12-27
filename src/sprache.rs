@@ -236,6 +236,7 @@ async fn sagen(http: &reqwest::Client, text: &str, gong: bool, simulated: bool, 
             return false;
         }
     };
+    crate::system::TON.warten().await;
     // (Google brauchte zu lange: gemerkt ist sie jetzt, gesagt wird sie beim nächsten Mal)
     if !gilt.noch() {
         return false;

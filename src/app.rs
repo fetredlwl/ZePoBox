@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 mod alben;
+mod anlauf;
 mod ansagen;
 mod einfach;
 mod folgen;
@@ -229,6 +230,8 @@ pub struct App {
     unlesbar: u32,
     /// Nach dem Ausblenden: erst dann wieder laut (über Bluetooth klingt noch etwas nach)
     laut_wieder: Option<Instant>,
+    /// Nach dem Start: Die Lautstärke am Ausgang ist noch nicht bestätigt
+    anlauf: Option<anlauf::Anlauf>,
     ha: Arc<Ha>,
     https: Arc<crate::https::Https>,
     /// Von Home Assistant gewünscht: die Folgen werden noch geladen, dann die neueste spielen
@@ -374,6 +377,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         abweichungen: 0,
         unlesbar: 0,
         laut_wieder: None,
+        anlauf: None,
         ha,
         https,
         pending_play: None,
@@ -420,9 +424,11 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
                 Internal::UpdateEnded(failed) => app.update_ended(failed),
                 Internal::Ausgang(a) => {
                     app.ausgang_lesbar(a.is_some());
+                    let laut = a.as_ref().map(|a| a.lautstaerke);
                     if let Some(a) = a {
                         app.on_ausgang(a).await;
                     }
+                    app.anlauf_gelesen(laut);
                 }
                 other => app.on_internal(other),
             },
@@ -510,6 +516,7 @@ fn category_icon(category: &str) -> i32 {
 
 impl App {
     async fn start(&mut self) {
+        self.anlauf_beginnt();
         system::set_volume(self.volume, self.config.simulate);
         system::set_muted(false, self.config.simulate).await;
         self.brightness = self.brightness_now();
@@ -2583,7 +2590,9 @@ impl App {
         self.settings_tick();
         // (ist nichts zu hören, genügt es seltener: Jede Prüfung startet zwei Programme)
         let hoerbar = playing || crate::sprache::speaking();
-        if self.last_volume_guard.elapsed() >= Duration::from_secs(if hoerbar { 2 } else { 10 }) {
+        self.anlauf_frist();
+        // (im Anlauf sieht die Box von selbst laufend nach)
+        if self.anlauf.is_none() && self.last_volume_guard.elapsed() >= Duration::from_secs(if hoerbar { 2 } else { 10 }) {
             self.ausgang_pruefen();
         }
         self.publish();

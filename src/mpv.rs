@@ -251,6 +251,7 @@ where
             cmd = async { if stand.zuerst.is_some() { stand.zuerst.take() } else { rx.recv().await } } => match cmd {
                 None => return Ok(()),
                 Some(MpvCmd::Play { url: u, title, subtitle, start_ms, live: l }) => {
+                    crate::system::TON.warten().await;
                     live = l;
                     url = u.clone();
                     (versuche, letztes_ende, neu_laden, pausiert) = (0, None, None, false);

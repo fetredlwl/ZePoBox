@@ -540,6 +540,7 @@ fn kinder(berichte: &[Bericht]) -> String {
     let mut gewollt: BTreeMap<&str, usize> = BTreeMap::new();
     let mut alt = false;
     let mut geholt = 0;
+    let mut start_laut: Vec<String> = Vec::new();
     let (mut allein, mut bedient) = (Stocken::default(), Stocken::default());
     let mut summe = Zaehler::default();
     for b in berichte {
@@ -582,6 +583,11 @@ fn kinder(berichte: &[Bericht]) -> String {
                     }
                     Inhalt::Ereignis(Ereignis::MehrfachGetippt { .. }) => *andere.entry(("Abspielen", "dreimal dieselbe Kachel getippt")).or_default() += 1,
                     Inhalt::Ereignis(Ereignis::VomKind { tipp_ms, tipps, .. }) if !(tipp_ms.is_some_and(|t| t < 1_500) || tipps.is_some_and(|n| n > 10)) => geholt += 1,
+                    Inhalt::Ereignis(Ereignis::StartZuLaut { ist, soll, ms, hoerbar }) => {
+                        let ist = ist.map_or("nicht lesbar".into(), |i| format!("{i} %"));
+                        let ton = if *hoerbar { "**Ton war schon frei**" } else { "Ton zurückgehalten" };
+                        start_laut.push(format!("{ist} statt {soll} %, nach {} s richtig, {ton}", ms.div_ceil(1000)));
+                    }
                     // (bewusst geholt ist kein Fehler; ganz schnell oder wild getippt war wohl keine Absicht)
                     Inhalt::Ereignis(Ereignis::VomKind { .. }) => {
                         *andere.entry(("Auf die Startseite geholt", "schnell oder wild getippt, vielleicht keine Absicht")).or_default() += 1;
@@ -664,6 +670,9 @@ fn kinder(berichte: &[Bericht]) -> String {
         if s.n > 0 {
             let _ = writeln!(o, "\n{was}: {} mal, längste Pause {} s (ohne Netz: {}, Tonausgang gewechselt: {}).", s.n, s.max.div_ceil(1000), s.ohne_netz, s.ausgang);
         }
+    }
+    if !start_laut.is_empty() {
+        let _ = writeln!(o, "\nLautstärke nach dem Start falsch: {} mal. Zuletzt: {}.", start_laut.len(), start_laut[start_laut.len().saturating_sub(5)..].join("; "));
     }
     if geholt > 0 {
         let _ = writeln!(o, "\nVom Kind auf die Startseite geholt: {geholt}.");
@@ -1169,6 +1178,14 @@ mod tests {
         for da in ["**Auslöser unbekannt**, kam dazu", "**Sicherungskopie eingesprungen**", "**entfernt und ohne Tippen zurück", "12 dazu (4 als „vom Kind“), 0 verschwunden, nach einem Update: 1 mal"] {
             assert!(text.contains(da), "{da} fehlt: {text}");
         }
+    }
+
+    #[test]
+    fn start_zu_laut_im_bericht() {
+        let zeilen = [r#""ist":40,"soll":20,"ms":5300,"hoerbar":false"#, r#""soll":20,"ms":60000,"hoerbar":true"#]
+            .map(|m| pruefen(&format!(r#"{{"lauf":1,"t":1,"art":"ereignis","e":"START_ZU_LAUT",{m}}}"#)).unwrap());
+        let text = kinder(&[Bericht { name: "l.age".into(), zeilen: zeilen.into(), verworfen: 0 }]);
+        assert!(text.contains("falsch: 2 mal. Zuletzt: 40 % statt 20 %, nach 6 s richtig, Ton zurückgehalten; nicht lesbar statt 20 %, nach 60 s richtig, **Ton war schon frei**"), "{text}");
     }
 
     /// Bewusst geholt steht nicht im Bericht, hastig oder wild getippt schon

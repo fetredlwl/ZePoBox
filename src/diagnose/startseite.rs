@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -72,11 +72,24 @@ struct Lauf {
     /// Ließ sich der Stand nicht speichern, gilt dieser (sonst käme jede Änderung immer wieder)
     stand: Option<Stand>,
     tag: Option<(Instant, u32, u32)>,
+    /// Bibliothek und Abos beim letzten Vergleich: Zeit und Größe der Dateien
+    dateien: Option<Dateien>,
 }
 
-fn laeufe() -> MutexGuard<'static, HashMap<PathBuf, Lauf>> {
-    static L: OnceLock<Mutex<HashMap<PathBuf, Lauf>>> = OnceLock::new();
+type Dateien = [Option<(SystemTime, u64)>; 2];
+
+/// Je Box eine eigene Sperre: Nur wer dieselben Dateien vergleicht, wartet aufeinander
+type Laeufe = Mutex<HashMap<PathBuf, Arc<Mutex<Lauf>>>>;
+
+fn laeufe() -> MutexGuard<'static, HashMap<PathBuf, Arc<Mutex<Lauf>>>> {
+    static L: OnceLock<Laeufe> = OnceLock::new();
     L.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn mit_lauf<T>(orte: &Orte, f: impl FnOnce(&mut Lauf) -> T) -> T {
+    let lauf = laeufe().entry(orte.stand.clone()).or_default().clone();
+    let mut l = lauf.lock().unwrap_or_else(PoisonError::into_inner);
+    f(&mut l)
 }
 
 /// Solange es lebt, gehören Änderungen zu diesem Auslöser. Danach vergleicht die Box
@@ -90,33 +103,35 @@ impl Schreibt {
         let orte = orte.into();
         // (was vorher schon anders war, gehört nicht zu diesem Auslöser)
         pruefen(orte.clone());
-        laeufe().entry(orte.stand.clone()).or_default().schreibt += 1;
+        mit_lauf(&orte, |l| l.schreibt += 1);
         Schreibt { orte, wer }
     }
 }
 
 impl Drop for Schreibt {
     fn drop(&mut self) {
-        let mut l = laeufe();
-        let lauf = l.entry(self.orte.stand.clone()).or_default();
-        lauf.schreibt = lauf.schreibt.saturating_sub(1);
-        vergleichen(&self.orte, lauf, self.wer);
+        mit_lauf(&self.orte, |lauf| {
+            lauf.schreibt = lauf.schreibt.saturating_sub(1);
+            vergleichen(&self.orte, lauf, self.wer);
+        });
     }
 }
 
 /// Beim Start ist eine Sicherungskopie eingesprungen (`schaden::pruefen`, noch vor `beim_start`)
 pub fn kopie_eingesprungen(orte: impl Into<Orte>) {
-    laeufe().entry(orte.into().stand).or_default().kopie = true;
+    mit_lauf(&orte.into(), |l| l.kopie = true);
 }
 
 pub fn beim_start(orte: impl Into<Orte>, version: &str) {
     let orte = orte.into();
-    let mut l = laeufe();
-    let lauf = l.entry(orte.stand.clone()).or_default();
+    mit_lauf(&orte, |lauf| start(&orte, lauf, version));
+}
+
+fn start(orte: &Orte, lauf: &mut Lauf, version: &str) {
     let wer = if std::mem::take(&mut lauf.kopie) { Ausloeser::Kopie } else { Ausloeser::Unbekannt };
     let alt = lesen(&orte.stand);
     lauf.nach_update = alt.as_ref().is_some_and(|s| s.version != version);
-    vergleichen(&orte, lauf, wer);
+    vergleichen(orte, lauf, wer);
     if let Some(mut s) = lauf.stand.clone().or_else(|| lesen(&orte.stand)).filter(|s| s.version != version) {
         s.version = version.into();
         speichern(&orte.stand, lauf, s);
@@ -126,11 +141,11 @@ pub fn beim_start(orte: impl Into<Orte>, version: &str) {
 /// Nach dem Neuladen: Schreibt gerade niemand, muss alles sein wie zuletzt
 pub fn pruefen(orte: impl Into<Orte>) {
     let orte = orte.into();
-    let mut l = laeufe();
-    let lauf = l.entry(orte.stand.clone()).or_default();
-    if lauf.schreibt == 0 {
-        vergleichen(&orte, lauf, Ausloeser::Unbekannt);
-    }
+    mit_lauf(&orte, |lauf| {
+        if lauf.schreibt == 0 {
+            vergleichen(&orte, lauf, Ausloeser::Unbekannt);
+        }
+    });
 }
 
 fn lesen(datei: &Path) -> Option<Stand> {
@@ -138,7 +153,8 @@ fn lesen(datei: &Path) -> Option<Stand> {
 }
 
 fn speichern(datei: &Path, lauf: &mut Lauf, s: Stand) {
-    let r = serde_json::to_vec(&s).map_err(std::io::Error::other).and_then(|b| crate::state::write_atomic(datei, &b));
+    // (ohne auf die Karte zu warten: Geht die Datei verloren, beginnt nur die Aufzeichnung neu)
+    let r = serde_json::to_vec(&s).map_err(std::io::Error::other).and_then(|b| std::fs::write(datei, b));
     lauf.stand = match r {
         Ok(()) => None,
         Err(e) => {
@@ -181,7 +197,13 @@ fn alter(at: u64, jetzt: u64) -> Alter {
 }
 
 fn vergleichen(orte: &Orte, lauf: &mut Lauf, wer: Ausloeser) {
+    // (unverändert seit dem letzten Mal: nichts zu lesen. So kostet ein Schreiben einen Vergleich, nicht drei)
+    let dateien = [&orte.media, &orte.abos].map(|d| std::fs::metadata(d).ok().and_then(|m| Some((m.modified().ok()?, m.len()))));
+    if lauf.dateien == Some(dateien) {
+        return;
+    }
     let Some((da, am)) = jetzt(orte) else { return };
+    lauf.dateien = Some(dateien);
     let uhr = chrono::Utc::now().timestamp().max(0) as u64;
     let Some(mut s) = lauf.stand.clone().or_else(|| lesen(&orte.stand)) else {
         let kind = da.values().filter(|k| k.k).count() as u32;
@@ -372,6 +394,38 @@ pub mod tests {
         setze(&c, &(10..199).collect::<Vec<_>>(), 5);
         pruefen(&c);
         assert_eq!(kurz(&gemeldet())[0].0, Ausloeser::Unbekannt);
+    }
+
+    /// Abgebrochen geschrieben (Strom weg): eine neue erste Aufnahme, kein Fehlalarm
+    #[test]
+    fn kaputter_stand_beginnt_neu() {
+        let c = box_("kaputt");
+        setze(&c, &[1, 2], 5);
+        neustart(&c, "a");
+        gemeldet();
+        std::fs::write(Orte::from(&c).stand, r#"{"version":"a","da":{"#).unwrap();
+        neustart(&c, "a");
+        assert_eq!(zuletzt(), Some(Ausloeser::ErsteAufnahme));
+        neustart(&c, "a");
+        assert_eq!(zuletzt(), None);
+    }
+
+    /// Zum Messen: cargo test --release vergleich_dauert -- --ignored --nocapture
+    #[test]
+    #[ignore = "misst nur"]
+    fn vergleich_dauert() {
+        let c = box_("dauer");
+        setze(&c, &(0..300).collect::<Vec<_>>(), 5);
+        neustart(&c, "a");
+        for n in 0..5 {
+            setze(&c, &(0..301 + n).collect::<Vec<_>>(), 5);
+            let t = Instant::now();
+            pruefen(&c);
+            let voll = t.elapsed();
+            let t = Instant::now();
+            pruefen(&c);
+            println!("300 Einträge: geändert {voll:?}, unverändert {:?}", t.elapsed());
+        }
     }
 
     /// Lässt sich der Stand nicht speichern, läuft alles weiter und dieselbe Änderung kommt nicht immer wieder

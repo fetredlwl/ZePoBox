@@ -747,6 +747,17 @@ pub enum Ereignis {
     /// Die Lautstärke am Ausgang war mehrmals hintereinander nicht zu lesen, während Ton lief: Der Hörschutz konnte
     /// nicht nachsehen (seit Format 8)
     LautstaerkeUnlesbar,
+    /// Nach dem Start war der Ausgang lauter als eingestellt oder nicht rechtzeitig zu lesen (seit Format 12)
+    StartZuLaut {
+        /// Am lautesten gelesen, in Prozent (fehlt: nie zu laut gelesen)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ist: Option<u8>,
+        soll: u8,
+        /// Vom Start, bis es stimmte
+        ms: u64,
+        /// Der Ton war da schon frei; sonst hat die Box ihn so lange zurückgehalten
+        hoerbar: bool,
+    },
     WlanVerbinden { ergebnis: WlanErgebnis, ms: u64 },
     Wps { ergebnis: WpsErgebnis },
     /// Der WLAN-Wächter hat neu verbunden (der Router antwortete nicht mehr)

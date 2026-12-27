@@ -198,6 +198,10 @@ async fn child_fetches_moves_and_removes() {
     p.tap("Regentage").await;
     p.tap("Entfernen").await;
     p.tap("Ja, entfernen").await;
+    // (erst die Datei: So zeigt ein roter Lauf, ob falsch gespeichert wurde oder nur die Anzeige noch fehlt)
+    let datei = MediaList::load(&p.app.config.media_file()).unwrap();
+    let mal = |titel: &str| datei.items.iter().filter(|i| i.title == titel).count();
+    assert_eq!((mal("Regentage"), mal("Mondgarten")), (0, 1), "gespeichert");
     assert!(!p.on_box("Regentage") && p.on_box("Mondgarten"));
 }
 
@@ -456,7 +460,9 @@ async fn doppeltipp_holt_nichts_auf_die_startseite() {
     // (der zweite Tipp, bevor die neue Seite zu sehen ist: Er gehört noch zur alten Reihe)
     p.cmd(Command::SearchTap(at, p.app.search.reihe.1 - 1)).await;
     // (… und kurz danach)
+    // (auf einem langsamen Rechner wäre die Sperre sonst schon vorbei: Jeder Tipp kommt gleich nach dem Seitenwechsel)
     for i in 0..3 {
+        p.app.seite_neu_zu_sehen();
         p.cmd(Command::SearchTap(i, p.app.search.reihe.1)).await;
     }
     assert!(!p.on_box("Forscherbande"));
@@ -466,9 +472,12 @@ async fn doppeltipp_holt_nichts_auf_die_startseite() {
     let gemeldet = || VOM_KIND.with(|v| std::mem::take(&mut *v.borrow_mut()));
     assert!(gemeldet().is_empty());
     p.app.set_display(false);
+    p.app.search.seite_seit = None;
     p.cmd(Command::SearchTap(0, p.app.search.reihe.1)).await;
+    assert!(p.app.search.seite_seit.is_some(), "nach dem Wecken gilt die Seite als neu");
     assert!(p.app.display_on && !p.on_box("Forscherbande"), "der Tipp weckt nur das Display");
     // (zweimal getippt, um zu wecken: Auch der zweite holt nichts)
+    p.app.seite_neu_zu_sehen();
     p.cmd(Command::SearchTap(0, p.app.search.reihe.1)).await;
     assert!(!p.on_box("Forscherbande"), "gleich nach dem Wecken");
     p.tap("Radio & Podcasts").await;
@@ -480,6 +489,7 @@ async fn doppeltipp_holt_nichts_auf_die_startseite() {
     p.app.config.display.hidden = vec!["audiobook".into(), "music".into()];
     p.tap("Gute-Nacht-Funk").await;
     let at = p.names().iter().position(|n| n == "Auf die Startseite").unwrap();
+    p.app.seite_neu_zu_sehen();
     p.cmd(Command::SearchTap(at, p.app.search.reihe.1)).await;
     assert!(!p.on_box("Gute-Nacht-Funk"));
     p.tap("Auf die Startseite").await;
