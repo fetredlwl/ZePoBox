@@ -749,9 +749,9 @@ pub enum Ereignis {
     LautstaerkeUnlesbar,
     /// Nach dem Start war der Ausgang lauter als eingestellt oder nicht rechtzeitig zu lesen (seit Format 12)
     StartZuLaut {
-        /// Um so viele Prozentpunkte zu laut, nie die Lautstärke selbst (fehlt: nie zu laut gelesen)
+        /// Wie viel zu laut, nur grob: Sonst ließe sich die eingestellte Lautstärke errechnen (fehlt: nie zu laut gelesen)
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        mehr: Option<u8>,
+        mehr: Option<ZuLaut>,
         /// Vom Start, bis es stimmte
         ms: u64,
         /// Der Ton war da schon frei; sonst hat die Box ihn so lange zurückgehalten
@@ -944,6 +944,27 @@ pub enum TestErgebnis {
     Uebersprungen,
     /// Das Programm endete mitten im Test
     Abgebrochen,
+}
+
+/// Wie viel lauter als eingestellt
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZuLaut {
+    /// Bis 10 Prozentpunkte
+    Etwas,
+    /// Bis 25
+    Deutlich,
+    Viel,
+}
+
+impl ZuLaut {
+    pub fn aus(prozentpunkte: u8) -> ZuLaut {
+        match prozentpunkte {
+            0..=10 => ZuLaut::Etwas,
+            11..=25 => ZuLaut::Deutlich,
+            _ => ZuLaut::Viel,
+        }
+    }
 }
 
 /// Wer Bibliothek oder Abos geändert hat

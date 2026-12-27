@@ -86,7 +86,7 @@ impl App {
                 system::TON.freigeben();
                 log::info!("Lautstärke am Ausgang nach {} ms bestätigt: {laut:?} %, eingestellt {soll} %", nach.as_millis());
                 if a.zu_laut.is_some() || a.abgelaufen {
-                    diagnose::ereignis(diagnose::ereignis::Ereignis::StartZuLaut { mehr: a.zu_laut, ms: nach.as_millis() as u64, hoerbar: a.abgelaufen });
+                    diagnose::ereignis(diagnose::ereignis::Ereignis::StartZuLaut { mehr: a.zu_laut.map(diagnose::ereignis::ZuLaut::aus), ms: nach.as_millis() as u64, hoerbar: a.abgelaufen });
                 }
                 self.anlauf = None;
             }
@@ -122,6 +122,12 @@ mod tests {
         assert!(matches!(a.gelesen(Some(20), 20, S(5)), Schritt::Weiter(_)), "einmal genügt nicht");
         assert_eq!(a.gelesen(Some(20), 20, S(6)), Schritt::Fertig);
         assert_eq!((a.zu_laut, a.abgelaufen), (Some(20), false), "gemerkt, aber zu hören war nichts");
+    }
+
+    #[test]
+    fn zu_laut_nur_in_stufen() {
+        use diagnose::ereignis::ZuLaut::{self, *};
+        assert_eq!([2, 10, 11, 25, 26, 100].map(ZuLaut::aus), [Etwas, Etwas, Deutlich, Deutlich, Viel, Viel]);
     }
 
     /// WirePlumber stellt noch einmal selbst, nachdem die Box gestellt hat
