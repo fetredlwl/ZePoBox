@@ -123,7 +123,9 @@ in `tests/testbox/version-der-boxen.txt` und wird nach jedem Update der Boxen na
   neue Version, und eine kaputte bliebe drauf.
 - **Update während einer Spotify-Sperre:** Sie gilt danach weiter, bis zur selben Sekunde, auch nach einem Neustart.
 - **Leiser Start** (`leiser_start`): Nach Installation, Update, Neustart und kaputtem Update läuft WirePlumber, kennt die leise
-  Vorgabe für neue Ausgänge, und die Box hat ihre Lautstärke am Ausgang bestätigt.
+  Vorgabe für neue Ausgänge, und der Ausgang steht nach höchstens sechs Sekunden auf dem eingestellten Wert, weder lauter noch
+  auf 0. Der vorige Start steht mit seinen Werten im Protokoll. `erster_ton` tippt gleich nach dem Einschalten das Radio an und
+  misst in Stücken von 50 ms (`verlauf.py`): Der Ton kommt, und kein Stück ist lauter als eingestellt.
 - **Startseite:** Nach Update, Neustart, kaputtem Update und Rückweg meldet die Diagnose keine Änderung „von selbst“. Die Auswertung
   versteht jede Zeile, und die vorige Version scheitert nicht an den neuen.
 - **Zurück zur vorigen Version,** im Browser auf der Update-Seite angetippt: Alle Daten sind gleich, danach geht es wieder vor.

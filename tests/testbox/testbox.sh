@@ -312,6 +312,36 @@ leiser_start() { # wann
 	[ -n "${ist}" ] && [ -n "${soll}" ] && [ -n "${jetzt}" ] || schlecht "$1: Die Lautstärke ist nicht zu lesen"
 	[ "${ist}" -le $((soll + 1)) ] || schlecht "$1: Zu laut bestätigt, ${ist} statt ${soll} %"
 	[ "${jetzt}" -le $((soll + 1)) ] || schlecht "$1: Der Ausgang steht auf ${jetzt} statt ${soll} %"
+	# (die Box stellt kurz 0: Dort darf er nicht stehen bleiben)
+	[ "${ist}" -ge $((soll - 1)) ] && [ "${jetzt}" -ge $((soll - 1)) ] || schlecht "$1: Zu leise, bestätigt ${ist}, jetzt ${jetzt} statt ${soll} %"
+	# (so lange wartet ein Kind auf den ersten Ton. Hier ist keine Tonkarte, das kostet zwei Sekunden mehr)
+	[ "$(sed -nE 's/.* nach ([0-9]+) ms .*/\1/p' <<< "${zeile}")" -le 6000 ] || schlecht "$1: Der erste Ton käme zu spät"
+	protokoll_seit_start | grep -oE 'Ausgang (vorgefunden|nach dem Stellen|bei früherem Start).*' | tail -4 | tee -a "${ARBEIT}/gemessen.txt"
+	! steht_in protokoll_seit_start 'Ausgang vorgefunden.*nicht zu lesen' || schlecht "$1: Der Ausgang lässt sich nicht lesen (pw-dump)"
+	! steht_in protokoll_seit_start 'Ausgang wecken: ' || schlecht "$1: Die Stille zum Wecken läuft nicht (pw-play)"
+}
+frueher() { steht_in protokoll_seit_start "Ausgang bei früherem Start: .*$1"; }
+# Der erste Ton nach dem Einschalten, sofort angetippt: Er kommt, und kein Stück davon ist lauter als eingestellt
+erster_ton() {
+	local ist soll laut hoechstens
+	neu_starten
+	warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Nach dem Neustart antwortet die Eltern-App nicht"
+	sitzung
+	rm -f "${WURZEL}/var/lib/zepobox/messung.wav"
+	als_box timeout --signal=INT 20 pw-record --target=testton -P '{ stream.capture.sink = true }' --rate=48000 --channels=2 --format=s16 /var/lib/zepobox/messung.wav &
+	local aufnahme=$!
+	hol -d '{"action":"play","id":"testradio"}' "${SEITE}/api/control" > /dev/null || schlecht "Radio startet nicht"
+	wait "${aufnahme}" || true
+	ist=$(python3 "${HIER}/verlauf.py" "${WURZEL}/var/lib/zepobox/messung.wav")
+	soll=$(protokoll_seit_start | sed -nE 's/.*Lautstärke am Ausgang nach .* eingestellt ([0-9]+) %.*/\1/p' | tail -1)
+	echo "Gleich nach dem Einschalten angetippt: ${ist}, eingestellt ${soll} %" | tee -a "${ARBEIT}/schutz.txt"
+	protokoll_seit_start | grep -oE 'Ausgang beim ersten Ton.*' | tee -a "${ARBEIT}/schutz.txt" || true
+	laut=$(sed -nE 's/.*lautestes Stück ([0-9]+),.*/\1/p' <<< "${ist}")
+	[ -n "${laut}" ] && [ -n "${soll}" ] || schlecht "Nach dem Einschalten kommt kein Ton: ${ist}"
+	# (voller Ton: rund 7600; PipeWire rechnet 30 % als 0,3 hoch 3)
+	hoechstens=$((7600 * soll * soll * soll / 1000000 * 13 / 10))
+	[ "${laut}" -le "${hoechstens}" ] || schlecht "Der erste Ton ist zu laut: ${laut}, höchstens ${hoechstens}"
+	hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
 }
 
 # Schutz der Kinder: Was die Eltern eingestellt haben, muss wirken, nicht nur in der Datei stehen
@@ -528,6 +558,7 @@ case "${1:-}" in
 		gesund || schlecht "Nach Update und Neustart nicht gesund"
 		behalten "Nach Update und Neustart"
 		leiser_start "Nach Update und Neustart"
+		frueher 'nach dem Stellen: bestätigt' || schlecht "Der vorige Start steht nicht im Protokoll"
 		radio
 		diagnose "bis hierher"
 		startseite_ruhig "Nach Update und Neustart"
@@ -542,6 +573,7 @@ case "${1:-}" in
 		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Nach dem kaputten Update antwortet die Eltern-App nicht"
 		behalten "Nach dem kaputten Update"
 		leiser_start "Nach dem kaputten Update"
+		frueher 'erster Ton: mpv, gestellt' || schlecht "Der erste Ton des vorigen Starts steht nicht im Protokoll"
 		radio
 		diagnose "nach dem kaputten Update" UPDATE_FEHLER=1
 		startseite_ruhig "Nach dem kaputten Update"
@@ -909,6 +941,8 @@ case "${1:-}" in
 		freigeben
 		spielen
 		! lauter_als_erlaubt "Nach dem Update" || schlecht "Nach dem Update geht die Lautstärke über die Grenze"
+		erster_ton
+		gesund || schlecht "Nach dem ersten Ton nicht gesund"
 
 		sperren ruhe
 		kaputt "$2"
