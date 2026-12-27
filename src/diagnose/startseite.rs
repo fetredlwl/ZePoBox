@@ -295,6 +295,8 @@ pub mod tests {
         setze(&c, &[1], heute);
         neustart(&c, "a");
         assert!(matches!(gemeldet()[..], [Ereignis::StartseiteViele { ausloeser: Ausloeser::ErsteAufnahme, dazu: 1, vom_kind: 1, .. }]));
+        // (erst jetzt geholt: Was älter ist als die Aufzeichnung, war vielleicht schon einmal da)
+        let heute = chrono::Utc::now().timestamp() as u64;
         // nichts geändert: kein Ereignis, und die Datei bleibt unberührt
         let datei = Orte::from(&c).stand;
         let zeit = || std::fs::metadata(&datei).unwrap().modified().unwrap();
