@@ -64,9 +64,11 @@ die alte Version die neuen Texte, und es braucht **keine zusätzliche Anfrage**.
 - Gepflegt wird `docs/was-ist-neu.md`: je Marke eine Überschrift (`## dev-0.0.22`), darunter die Punkte.
 - Beim Veröffentlichen hängt der Bau den passenden Abschnitt an den bisherigen Text, **hinter** Kennung und „Stand: …“,
   denn die liest die Box schon heute dort. Trenner ist die Zeile `## Was ist neu?`.
-- Die Box nimmt danach nur Zeilen, die mit `- ` beginnen, kürzt zu lange und lässt überzählige weg. Die Eltern-App zeigt
+- Die Box trennt den Abschnitt ab, bevor sie Kennung und Datum liest: Ein Satz mit „Stand: “ darf nichts verfälschen.
+- Die Box nimmt danach nur Zeilen, die mit `- ` beginnen, ohne Steuerzeichen, kürzt zu lange und lässt überzählige weg. Die Eltern-App zeigt
   sie nur als Text, nie als HTML.
 - Kein Netz, GitHub bremst oder kein Text: keine Zeile. Das Update geht trotzdem.
+- Im Speicher bleiben nur die Punkte der gezeigten Versionen, nicht die aller 100. Für Home Assistant ändert sich nichts.
 - Gespeichert wird nichts, also ist auch am Backup nichts zu ändern.
 
 ## Welche Versionen gezählt werden
@@ -81,10 +83,12 @@ die alte Version die neuen Texte, und es braucht **keine zusätzliche Anfrage**.
 | Stabil → Entwicklung oder fester Stand | nur feste Stände, die später gebaut sind als die installierte |
 | Kanal „Entwicklung“ (ohne Nummer) | die festen Stände, die seit der installierten dazugekommen sind. Gibt es keinen, keine Zeile: Dieser Stand ändert sich ständig und bekommt keinen eigenen Text |
 | Zurück zu einer älteren Version | keine Zeile, weder davor noch danach. Bei der nächsten neuen Version zählt wieder alles ab der installierten |
-| Version davor unbekannt (erstes Update, frisch geschriebene Karte) | nach dem Update nur der Text der installierten Version |
+| Version davor unbekannt (erstes Update, frische Karte, überschriebener Stand aus „Entwicklung“) | nach dem Update nur der Text der installierten Version; hat sie keinen, keine Zeile. Lieber nichts als etwas Falsches |
+| Die Box kehrte von selbst zurück | keine Zeile |
 | Neue Version lief nicht oder wurde verlassen | keine Zeile, es wird ja nichts angeboten |
 
-Was davor lief, steht schon auf der Box (`VERSION.vorher`); das Datum dazu kommt aus derselben Liste von GitHub.
+Was davor lief, steht schon auf der Box (`VERSION.vorher`, nur die Kennung); das Datum dazu kommt aus derselben Liste von
+GitHub. `update.sh` bleibt, wie es ist.
 
 **Beim ersten Mal:** Lesen kann das erst die Version, die es mitbringt. Bei diesem Update gibt es vorher noch keine Zeile,
 danach schon. Ältere Veröffentlichungen haben keinen Text und fallen weg.
@@ -103,7 +107,7 @@ das geprüfte Programm zu ändern.
 
 | Wo | Was | Wer |
 |---|---|---|
-| `src/kanal.rs`, `src/web.rs` | Text lesen, passende Versionen wählen, in `/api/update` mitgeben; Tests für jede Zeile der Tabelle. Etwa 80 Zeilen und Tests | Performance |
+| `src/kanal.rs`, `src/web.rs` | Text lesen, passende Versionen wählen, in `/api/update` mitgeben; Tests für jede Zeile der Tabelle. Etwa 100 Zeilen und Tests | Performance |
 | `web/app.js` | die eine Zeile; Browserprüfung mit einer, zwei und keiner Version | Usability |
 | `build.yml`, kleines Prüfskript | Eintrag prüfen und anhängen (über eine Datei, nicht über die Befehlszeile) | DevOps |
 | `docs/was-ist-neu.md` | die Texte | Usability |
