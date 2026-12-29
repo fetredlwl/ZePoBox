@@ -3,12 +3,12 @@
 # packaging/install.sh und einem Ersatz für Soloist. Der Ausgang ist stumm und wird abgehört: Podcast, Ansage und jedes Lied haben
 # einen eigenen Ton. Alles spielt in einem eigenen Ordner, an der Tonanlage des Rechners ändert sich nichts.
 #
-#   bash tests/ton.sh [PROGRAMM] [SZENE …]     (PROGRAMM: target/debug/zepobox; ohne SZENE alle, nebeneinander)
+#   bash tests/ton.sh [PROGRAMM] [SZENE …]     (PROGRAMM: target/debug/zepobox; ohne SZENE alle, je drei nebeneinander)
 #
 # Braucht pipewire, wireplumber, mpv, lame, dbus-run-session, curl, python3.
 set -euo pipefail
 HIER=$(cd "$(dirname "$0")/.." && pwd)
-SZENEN=(nacheinander abbruch stromlos heilen selbst leise)
+SZENEN=(nacheinander abbruch anfang stromlos heilen selbst leise)
 PROGRAMM="${HIER}/target/debug/zepobox"
 if [ -x "${1:-}" ] && [ -f "$1" ]; then PROGRAMM=$(realpath "$1"); shift; fi
 
@@ -22,6 +22,8 @@ if [ -z "${ZEPOBOX_TON:-}" ]; then
 	nr=0
 	for szene in "$@"; do
 		nr=$((nr + 1))
+		# (mehr auf einmal, und mpv stockt: Dann ist es aus dem falschen Grund still)
+		while [ "$(jobs -rp | wc -l)" -ge 3 ]; do sleep 0.5; done
 		mkdir -p "${W}/${szene}"
 		ZEPOBOX_TON="${W}/${szene}" ZEPOBOX_TON_TOENE="${W}/toene" \
 			dbus-run-session bash "$0" "${PROGRAMM}" "${szene}" > "${W}/${szene}.txt" 2>&1 &
@@ -154,7 +156,8 @@ vorbereiten() {
 		import json, sys
 		o = sys.argv[1]
 		m = json.load(open(f"{o}/media.json"))
-		m["items"].append({"id": "album2", "artist": "Die Erfundenen", "title": "Zweites Album", "category": "audiobook", "cover": "", "source": {"kind": "spotify", "uri": "spotify:album:abcdefghijkl0123456789"}})
+		for n, uri in ((2, "abcdefghijkl0123456789"), (3, "bcdefghijkl01234567890")):
+		    m["items"].append({"id": f"album{n}", "artist": "Die Erfundenen", "title": f"Album {n}", "category": "audiobook", "cover": "", "source": {"kind": "spotify", "uri": f"spotify:album:{uri}"}})
 		json.dump(m, open(f"{o}/media.json", "w"))
 		s = json.load(open(f"{o}/settings.json"))
 		s["speech"] = {"gong": False, "announce_pause": True}
@@ -216,6 +219,24 @@ abbruch() {
 	album album1; sleep 5
 	rm -f "${SOLOIST}/taub"
 	sleep 14; hoert "„lauter“ ging verloren, die Box stellt es nach" "lied[0-9]+"; stopp
+}
+# Am Anfang einer Liste ist es still, bis Soloist sagt, ob er mischt. Hier sagt er es nie, und dann kommt etwas dazwischen
+anfang() {
+	einrichten; alles_an
+	touch "${SOLOIST}/schweigt"
+	album album2; spielt Spotify; sleep 4; hoert "Er sagt nicht, ob er mischt" lied0
+	touch "${SOLOIST}/trennt"
+	album album3; spielt Spotify; sleep 5; hoert "Verbindung weg" lied0
+	touch "${SOLOIST}/handy"
+	album album2; sleep 1.5
+	podcast; spielt Podcast; sleep 1; hoert "das Handy übernimmt, danach Podcast" podcast; stopp
+	album album3; spielt Spotify; sleep 4; hoert "danach Spotify" lied0
+	# Strom weg, solange es still ist („taub“: damit es das lange genug bleibt)
+	touch "${SOLOIST}/taub"
+	album album2; strom_weg
+	rm -f "${SOLOIST}/taub"
+	alles_an
+	alle_drei "Strom weg am Anfang der Liste"
 }
 # Strom weg, während stumm vorgespult wird
 stromlos() {

@@ -5,7 +5,9 @@ Erfunden ist alles daran. Was er vom echten übernimmt: Er stellt die Lautstärk
 28.12.2026: Der Regler in der Spotify-App brachte auch die Podcasts zurück). Angenommen, nicht belegt: Jedes Lied bekommt einen
 neuen Stream, einen Augenblick nach der Meldung „neues Lied“, und ein neuer Stream beginnt so laut, wie PipeWire ihn anlegt.
 
-Datei „haengt“ im Datenordner: Er überhört skip_next. Datei „taub“: Er überhört set_volume über 0.
+Dateien im Datenordner: „haengt“: Er überhört skip_next. „taub“: Er überhört set_volume über 0. „schweigt“: Er beantwortet get_state
+nicht, die Box weiß also nicht, ob er mischt. „trennt“: Nach dem nächsten Start einer Liste reißt die Verbindung ab.
+„handy“: Ein anderes Gerät übernimmt gleich nach dem Start der Liste.
 """
 
 import base64
@@ -40,6 +42,14 @@ def mit_mir_enden():
 
 def gibt(datei):
     return os.path.exists(os.path.join(ordner, datei))
+
+
+def einmal(datei):
+    try:
+        os.remove(os.path.join(ordner, datei))
+        return True
+    except FileNotFoundError:
+        return False
 
 
 def senden(v):
@@ -108,6 +118,12 @@ def befehl(v):
         z["uri"], z["spielt"] = v["uri"], True
         neues_lied(0)
         stand()
+        if einmal("trennt"):
+            raise EOFError
+        if einmal("handy"):
+            z["spielt"] = False
+            verstummen()
+            senden({"type": "device_changed", "is_active": False})
     elif was in ("play", "pause"):
         z["spielt"] = was == "play"
         erklingen() if z["spielt"] else verstummen()
@@ -120,7 +136,7 @@ def befehl(v):
         z["laut"] = v["volume"]
         am_stream()
         senden({"type": "volume_changed", "volume": z["laut"]})
-    elif was == "get_state":
+    elif was == "get_state" and not gibt("schweigt"):
         stand()
     elif was == "get_queue":
         senden({"type": "queue_changed", "previous": [lied(n) for n in range(z["bei"] - 1, -1, -1)], "upcoming": [lied(n) for n in range(z["bei"] + 1, LIEDER)]})
@@ -174,3 +190,4 @@ while True:
         sitzung(s)
     except (EOFError, OSError):
         pass
+    s.close()

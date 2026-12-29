@@ -112,6 +112,8 @@ wird aufgenommen: Podcast, Ansage und jedes Lied haben einen eigenen Ton. Die To
 
 - **Nacheinander und Abbruch:** nach dem stummen Vorspulen, einem abgebrochenen Vorspulen, einem Absturz des Spotify-Players und
   einem verlorenen „lauter“ ist wieder jeder Abspieler zu hören.
+- **Anfang einer Liste:** Es ist still, bis Soloist sagt, ob er mischt. Sagt er es nie, reißt die Verbindung ab, übernimmt das Handy
+  oder ist der Strom weg, kommt der Ton trotzdem wieder.
 - **Strom weg** mitten im Vorspulen: nach dem Neustart ist alles zu hören.
 - **Schon stumme Box:** erst die Gegenprobe (sie ist stumm), nach dem Update ist alles zu hören.
 - **Selbst geheilt:** Steht ein Abspieler auf 0, dreht ihn die Box auf und schreibt es in die Diagnose.

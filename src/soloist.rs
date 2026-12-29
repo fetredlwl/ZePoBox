@@ -454,6 +454,7 @@ async fn run_once(
                 }
             }
         }
+        session.getrennt();
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
@@ -820,6 +821,12 @@ impl Session {
         self.laut_wieder()
     }
 
+    /// Die Verbindung zu Soloist war weg, er selbst lief weiter: Das letzte „lauter“ kann verloren sein, samt der Meldung, dass er
+    /// auf 0 steht. Also nachfragen (läuft gerade ein stummer Weg, fragt die Box nach dessen Ende ohnehin)
+    fn getrennt(&mut self) {
+        self.laut_fragen = Some(now_ms());
+    }
+
     /// Die Lautstärke stellen, die gelten soll (nicht, solange die Box mit Absicht stumm vorspult oder leiser ist)
     fn laut_wieder(&mut self) -> Vec<Value> {
         if self.stumm() || self.duck_from.is_some() {
@@ -834,7 +841,8 @@ impl Session {
         REGLER.store(v, std::sync::atomic::Ordering::Relaxed);
         self.gemeldet = Some(v);
         let eigene = self.gestellt.iter().any(|(t, g)| now_ms().saturating_sub(*t) < EIGENE_MS && g.abs_diff(v) <= 1);
-        if !self.stumm() && self.duck_from.is_none() && !eigene {
+        // (0 stammt von der Box selbst und kam nur spät: Danach gilt, was vorher eingestellt war)
+        if v > 0 && !self.stumm() && self.duck_from.is_none() && !eigene {
             self.volume = v;
         }
     }
