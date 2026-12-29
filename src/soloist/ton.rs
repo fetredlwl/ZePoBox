@@ -1,0 +1,301 @@
+//! Nach jedem stummen Vorspulen ist der Ton wieder an, wo es auch abbricht (28.12.2026: Nach einem Sprung in einer langen
+//! Playlist blieb alles still, bis jemand in der Spotify-App lauter stellte)
+
+use super::*;
+use crate::player::VORGESTELLT;
+
+/// Ein Soloist, der nur seine Lautstärke kennt. `verliert`: So viele „lauter“ kommen nicht an
+struct Regler {
+    s: Session,
+    _rx: UnboundedReceiver<EngineEvent>,
+    laut: u64,
+    spielt: bool,
+    verliert: u8,
+    /// Er sagt nicht, ob er mischt / die Verbindung ist weg: Nichts kommt an, in keiner Richtung
+    schweigt: bool,
+    getrennt: bool,
+}
+
+impl Regler {
+    fn neu(verliert: u8) -> Regler {
+        let (tx, rx) = unbounded_channel();
+        let mut r = Regler { s: Session::new(tx), _rx: rx, laut: 80, spielt: false, verliert, schweigt: false, getrennt: false };
+        r.meldung(json!({ "type": "auth_state", "logged_in": true, "is_active": false, "device_name": "Test" }));
+        r.befehl(play("anfang", 0, 0));
+        r.wechsel();
+        r.meldung(schlange(0, 143));
+        r.vergeht(20);
+        assert!((r.laut, r.s.stumm()) == (80, false), "am Anfang ist er zu hören");
+        r
+    }
+
+    fn stand(&self) -> Value {
+        json!({ "type": "playback_state", "status": if self.spielt { "playing" } else { "paused" }, "volume": self.laut,
+            "options": { "shuffle": self.s.shuffle }, "position": { "position_ms": 50_000, "timestamp_ms": 0, "speed": f64::from(u8::from(self.spielt)) } })
+    }
+
+    fn meldung(&mut self, v: Value) {
+        if self.getrennt {
+            return;
+        }
+        let out = self.s.on_message(&v.to_string());
+        self.ausfuehren(out);
+    }
+
+    fn befehl(&mut self, c: SpotifyCmd) {
+        let out = self.s.on_command(c);
+        self.ausfuehren(out);
+    }
+
+    fn ausfuehren(&mut self, out: Vec<Value>) {
+        for v in out {
+            if self.getrennt {
+                continue;
+            }
+            match v["command"].as_str().unwrap() {
+                "set_volume" => {
+                    let neu = v["volume"].as_u64().unwrap();
+                    if neu > 0 && self.verliert > 0 {
+                        self.verliert -= 1;
+                        continue;
+                    }
+                    self.laut = neu;
+                    self.meldung(json!({ "type": "volume_changed", "volume": neu }));
+                }
+                "play" => self.spielt = true,
+                "pause" => self.spielt = false,
+                "get_state" if !self.schweigt => self.meldung(self.stand()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Die Verbindung reißt ab, solange `tun` läuft, und ist dann wieder da. Soloist selbst läuft weiter
+    fn abriss(&mut self, tun: fn(&mut Regler)) {
+        self.getrennt = true;
+        tun(self);
+        VORGESTELLT.set(VORGESTELLT.get() + 1_000);
+        self.getrennt = false;
+        self.s.getrennt();
+    }
+
+    fn wechsel(&mut self) {
+        self.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": "Lied" } } } }));
+        self.meldung(json!({ "type": "playback_changed", "status": "playing" }));
+    }
+
+    fn vergeht(&mut self, sekunden: u32) {
+        for _ in 0..sekunden {
+            VORGESTELLT.set(VORGESTELLT.get() + 1_000);
+            if self.s.needs_tick() {
+                let out = self.s.on_tick();
+                self.ausfuehren(out);
+            }
+            // (wie im Betrieb: neu gestartet, mit voller Lautstärke)
+            if self.s.neustart.take().is_some() {
+                *self = Regler::neu(0);
+            }
+        }
+    }
+}
+
+fn play(name: &str, track: u32, position_ms: u64) -> SpotifyCmd {
+    SpotifyCmd::Play { uri: format!("spotify:playlist:{name}"), track, position_ms, shuffle: false }
+}
+
+fn schlange(bei: usize, alle: usize) -> Value {
+    let e = |n: usize| json!({ "source": "context", "item": { "decorations": { "identity": { "name": format!("Titel {n}") } } } });
+    json!({ "type": "queue_changed", "previous": (0..bei).rev().map(e).collect::<Vec<_>>(), "upcoming": (bei + 1..alle).take(80).map(e).collect::<Vec<_>>() })
+}
+
+/// Jeder Weg ins stumme Vorspulen, an jeder Stelle abgebrochen, auf jede Art
+#[test]
+fn kein_abbruch_laesst_die_box_stumm() {
+    type Tun = fn(&mut Regler);
+    let hinein: [(&str, Tun); 7] = [
+        ("Sprung zu Lied 78", |r| r.befehl(SpotifyCmd::Track(77))),
+        ("Weiterhören", |r| r.befehl(play("anfang", 5, 42_000))),
+        ("Titel in Album-Reihenfolge", |r| r.befehl(SpotifyCmd::AlbumTitel(5))),
+        ("andere Reihenfolge", |r| {
+            r.s.mischt = Some(true);
+            r.befehl(play("neu", 0, 0));
+        }),
+        ("Sprung zurück", |r| {
+            r.meldung(schlange(20, 143));
+            r.befehl(SpotifyCmd::Track(3));
+        }),
+        ("Listenanfang, er sagt nicht, ob er mischt", |r| {
+            (r.s.mischt, r.schweigt) = (None, true);
+            r.befehl(play("neu", 0, 0));
+        }),
+        ("Weiterhören, er sagt nicht, ob er mischt", |r| {
+            (r.s.mischt, r.schweigt) = (None, true);
+            r.befehl(play("neu", 2, 9_000));
+        }),
+    ];
+    let abbruch: [(&str, Tun); 16] = [
+        ("nichts kommt mehr", |_| {}),
+        ("falscher Titel", |r| r.meldung(schlange(40, 143))),
+        ("Spotify meldet einen Fehler", |r| r.meldung(json!({ "type": "error", "message": "skip failed" }))),
+        ("abgemeldet", |r| r.meldung(json!({ "type": "error", "message": "authentication failed" }))),
+        ("abgemeldet und wieder da", |r| {
+            r.meldung(json!({ "type": "auth_state", "logged_in": false }));
+            r.vergeht(30);
+            r.meldung(json!({ "type": "auth_state", "logged_in": true }));
+        }),
+        ("anderes Gerät", |r| r.meldung(json!({ "type": "device_changed", "is_active": false }))),
+        ("am Ende der Liste", |r| r.meldung(json!({ "type": "playback_changed", "status": "stopped" }))),
+        ("angehalten und weiter", |r| {
+            r.befehl(SpotifyCmd::Pause);
+            r.vergeht(1);
+            r.befehl(SpotifyCmd::Resume);
+        }),
+        ("weiter gedrückt", |r| r.befehl(SpotifyCmd::Next)),
+        ("zurück gedrückt", |r| r.befehl(SpotifyCmd::Prev)),
+        ("Zufall an", |r| r.befehl(SpotifyCmd::Shuffle(true))),
+        ("noch ein Titel", |r| r.befehl(SpotifyCmd::Track(9))),
+        ("anderes angetippt", |r| r.befehl(play("anderes", 0, 0))),
+        ("Verbindung weg", |r| r.abriss(|r| (0..4).for_each(|_| r.wechsel()))),
+        ("Soloist neu gestartet", |r| {
+            let wunsch = r.s.weiter();
+            *r = Regler::neu(r.verliert);
+            wunsch.into_iter().for_each(|w| r.befehl(w));
+        }),
+        ("Ansage dazwischen", |r| {
+            r.befehl(SpotifyCmd::Duck(true));
+            r.vergeht(1);
+            r.befehl(SpotifyCmd::Duck(false));
+        }),
+    ];
+    let mut stumm = Vec::new();
+    for (weg, hin) in &hinein {
+        for (art, ab) in &abbruch {
+            // (so viele Titelwechsel kommen noch, bevor es abbricht)
+            for wechsel in [0, 1, 3] {
+                for verliert in [0, 1, 2] {
+                    let mut r = Regler::neu(0);
+                    r.verliert = verliert;
+                    hin(&mut r);
+                    (0..wechsel).for_each(|_| r.wechsel());
+                    ab(&mut r);
+                    r.vergeht(60);
+                    let noch_stumm = r.s.stumm();
+                    // (abgemeldet spielt nichts. Es zählt, dass nach der nächsten Anmeldung alles zu hören ist)
+                    if !r.s.logged_in {
+                        r.meldung(json!({ "type": "auth_state", "logged_in": true }));
+                        r.befehl(play("danach", 0, 0));
+                        r.wechsel();
+                        r.vergeht(30);
+                    }
+                    // (es spielt nichts: das Handy hat übernommen, die Liste ist zu Ende. „Lauter“ träfe jetzt vielleicht das Handy.
+                    // Es zählt, dass es beim Weiterspielen zu hören ist, auch wenn das Handy es zurückgibt)
+                    match r.s.now.status {
+                        Status::Playing => {}
+                        Status::Paused => {
+                            r.spielt = true;
+                            r.meldung(json!({ "type": "playback_changed", "status": "playing" }));
+                            r.vergeht(30);
+                        }
+                        _ => {
+                            r.befehl(play("danach", 0, 0));
+                            r.wechsel();
+                            r.vergeht(30);
+                        }
+                    }
+                    if noch_stumm || r.laut == 0 || r.s.stumm() {
+                        stumm.push(format!("{weg}, {art} nach {wechsel} Wechseln, {verliert} verloren"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(stumm.is_empty(), "{} Fälle bleiben stumm:\n{}", stumm.len(), stumm.join("\n"));
+}
+
+/// Eine späte Meldung „0“ galt als Wunsch aus der Spotify-App: Früher blieb danach jedes Album still, das von vorn begann
+#[test]
+fn jedes_abspielen_stellt_die_lautstaerke() {
+    let mut r = Regler::neu(0);
+    r.laut = 0;
+    r.meldung(json!({ "type": "volume_changed", "volume": 0 }));
+    r.befehl(play("naechstes", 0, 0));
+    assert_eq!(r.laut, 80, "wie vorher eingestellt");
+    // Was jemand in der Spotify-App leiser gestellt hat, bleibt
+    r.laut = 40;
+    r.meldung(json!({ "type": "volume_changed", "volume": 40 }));
+    r.befehl(play("noch eins", 0, 0));
+    assert_eq!(r.laut, 40);
+}
+
+/// Meldet Soloist beim Spielen Lautstärke 0, stellt die Box sie zurück, aber nicht mitten im gewollten Vorspulen
+#[test]
+fn spielt_mit_lautstaerke_null() {
+    let mut r = Regler::neu(0);
+    r.laut = 0;
+    r.meldung(r.stand());
+    assert_eq!(r.laut, 0, "nicht sofort: Es kann eine alte Meldung sein");
+    r.vergeht(4);
+    assert!(r.laut > 0);
+    r.befehl(SpotifyCmd::Track(77));
+    r.vergeht(2);
+    assert_eq!(r.laut, 0, "unterwegs bleibt es still");
+}
+
+/// Listenanfang, Weiterhören und Sprung, in jeder Reihenfolge und unterschiedlich schnell hintereinander: Danach gilt wieder die
+/// Lautstärke von vorher. Eine 0 merkt sich die Box nie, auch nicht, wenn die Meldung darüber erst später kommt
+#[test]
+fn von_einem_stummen_weg_in_den_naechsten() {
+    type Tun = fn(&mut Regler);
+    let wege: [(&str, Tun); 5] = [
+        ("Listenanfang", |r| r.befehl(play("eins", 0, 0))),
+        ("Weiterhören", |r| r.befehl(play("zwei", 4, 7_000))),
+        ("Sprung", |r| r.befehl(SpotifyCmd::Track(9))),
+        ("Album-Reihenfolge", |r| r.befehl(SpotifyCmd::AlbumTitel(3))),
+        ("Ansage", |r| r.befehl(SpotifyCmd::Duck(true))),
+    ];
+    let mut falsch = Vec::new();
+    for (a, erst) in &wege {
+        for (b, dann) in &wege {
+            for (c, zuletzt) in &wege {
+                for pause in [0, 1, 4, 20] {
+                    for schweigt in [false, true] {
+                        for spaet in [false, true] {
+                            let mut r = Regler::neu(0);
+                            (r.s.mischt, r.schweigt) = (None, schweigt);
+                            for tun in [erst, dann, zuletzt] {
+                                tun(&mut r);
+                                r.wechsel();
+                                r.vergeht(pause);
+                                let gemerkt = [r.s.resume.as_ref().map(|x| x.restore_volume), r.s.sprung.as_ref().map(|x| x.restore_volume), r.s.anfang.as_ref().and_then(|x| x.stumm), r.s.duck_from];
+                                assert!(!gemerkt.contains(&Some(0)), "{a}, {b}, {c}: {gemerkt:?}");
+                            }
+                            r.vergeht(30);
+                            r.befehl(SpotifyCmd::Duck(false));
+                            if spaet {
+                                r.vergeht(6);
+                                r.meldung(json!({ "type": "volume_changed", "volume": 0 }));
+                                r.laut = 0;
+                            }
+                            r.vergeht(30);
+                            if r.laut != 80 || r.s.stumm() {
+                                falsch.push(format!("{a}, {b}, {c}, je {pause} s, schweigt {schweigt}, spät {spaet}: {}", r.laut));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(falsch.is_empty(), "{} Fälle:\n{}", falsch.len(), falsch[..falsch.len().min(12)].join("\n"));
+}
+
+/// Beim Abriss ging „lauter“ verloren, und keine Meldung sagt es: Danach fragt die Box nach
+#[test]
+fn nach_dem_abriss_fragt_sie_nach() {
+    let mut r = Regler::neu(0);
+    r.vergeht(10);
+    r.laut = 0;
+    r.abriss(|_| {});
+    r.vergeht(8);
+    assert_eq!(r.laut, 80);
+}

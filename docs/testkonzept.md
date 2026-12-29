@@ -104,6 +104,27 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 Minutenfeld, zwei Handys, „Zurück“, Hell/Dunkel, Link kopieren, Update-Seite, 320 px). `tests/e2e/lauf.sh` startet
 sie nacheinander, dazu `tests/e2e/usability.mjs` (Punkte aus dem Usability-Report); `NUR=befunde.mjs` nur eines.
 
+### Kommt wirklich Ton heraus? (Linux)
+
+`bash tests/ton.sh ./target/debug/zepobox` startet die Box ohne Display mit echtem PipeWire, WirePlumber und mpv, der
+WirePlumber-Einrichtung aus `packaging/install.sh` und einem Ersatz für Soloist (`tests/ton/ersatz.py`). Der Ausgang ist stumm und
+wird aufgenommen: Podcast, Ansage und jedes Lied haben einen eigenen Ton. Die Tonanlage des Rechners bleibt unberührt.
+
+- **Nacheinander und Abbruch:** nach dem stummen Vorspulen, einem abgebrochenen Vorspulen, einem Absturz des Spotify-Players und
+  einem verlorenen „lauter“ ist wieder jeder Abspieler zu hören.
+- **Anfang einer Liste:** Es ist still, bis Soloist sagt, ob er mischt. Sagt er es nie, reißt die Verbindung ab, übernimmt das Handy
+  oder ist der Strom weg, kommt der Ton trotzdem wieder.
+- **Strom weg** mitten im Vorspulen: nach dem Neustart ist alles zu hören.
+- **Schon stumme Box:** erst die Gegenprobe (sie ist stumm), nach dem Update ist alles zu hören.
+- **Selbst geheilt:** Steht ein Abspieler auf 0, dreht ihn die Box auf und schreibt es in die Diagnose.
+- **Leiser Start und Hörschutz:** Der Ausgang ist nach dem Neustart nicht lauter als vorher, und nie lauter als das Maximum.
+- **Messprobe:** Ein stumm geschalteter Ausgang muss still sein. Fehlt `monitor.channel-volumes = true`, hört der Test ihn trotzdem.
+
+Gegenprobe vom 29.12.2026 mit dem Stand vor der Reparatur: Alle Szenen sind rot, nur „leise“ ist grün. Nicht neben einem großen Bau
+laufen lassen: Auf einem ausgelasteten Rechner stockt mpv, und die Messung ist gestört.
+
+Der Ersatz verhält sich so, wie wir Soloist kennen. Wie der echte die Lautstärke eines neuen Liedes stellt, zeigt nur die Box.
+
 ### Digitale Testbox (GitHub, bei jedem Bau)
 
 `tests/testbox/testbox.sh` startet auf einem ARM-Rechner von GitHub ein ganzes Debian Trixie mit eigenem systemd und

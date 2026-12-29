@@ -3238,7 +3238,7 @@ const DIAG_DETAIL = `
     <li><b>Was schiefging:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“) und was am Display nicht geklappt hat und warum (z. B. „Podcast ließ sich nicht öffnen“).</li>
     <li><b>Was davor geschah:</b> die Abläufe in Millisekunden seit dem Start und die Art des Gespielten (z. B. „Spotify-Album“, „Podcast“).</li>
     <li><b>Startseite:</b> wie etwas dazukam oder verschwand (z. B. am Display oder über die Eltern-App), Art und Reiter (z. B. Musik), wie viele Einträge es waren, ob das Kind es geholt hat, wie schnell dabei getippt wurde, seit wann es da war (heute, bis 7 Tage, länger) und ob es schon einmal da war. Nie, welcher Eintrag.</li>
-    <li><b>Ton nach dem Start:</b> ob er zu laut war und wie sehr (etwas, deutlich, viel).</li>
+    <li><b>Ton:</b> ob er nach dem Start zu laut war und wie sehr (etwas, deutlich, viel) und ob ein Abspieler stumm war.</li>
     <li><b>Internet und Spotify:</b> welcher Dienst nicht antwortete und wie viele Anfragen einer Spotify-Pause vorausgingen. Nie, wonach gesucht wurde.</li>
     <li><b>Das Gerät:</b> Programmversion, Gerätetyp, Bildmodus des Displays, Bauart des WLAN-Empfängers und gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung).</li>
   </ul>

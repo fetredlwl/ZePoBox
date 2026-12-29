@@ -159,11 +159,25 @@ monitor.bluez.properties = {
 wireplumber.settings = {
   device.routes.default-sink-volume = 0.003375
 }
+# WirePlumber merkt sich keine Lautstärke der Abspieler. Es führt mpv und Soloist unter demselben Namen („Music“): Stand der eine
+# beim stummen Vorspulen auf 0, war danach auch der andere stumm, auch nach dem Neustart (Rückmeldung 28.12.2026). Nur für die
+# Abspieler, nicht für die Ausgänge: Ein Ausgang ohne Regler am Gerät käme sonst nach jedem Neustart mit 100 % wieder
+stream.rules = [
+  {
+    matches = [ { media.class = "~Stream/.*" } ]
+    actions = { update-props = { state.restore-props = false } }
+  }
+]
 EOF
 chown zepobox:zepobox "${WP_CONF}"
 # (WirePlumber liest das nur beim Start; ein Update startet die Box nicht immer neu)
 if [ "${ABBILD}" != 1 ] && [ "${WP_VORHER}" != "$(cat "${WP_CONF}")" ]; then
-	systemctl --user -M zepobox@ try-restart wireplumber.service 2>/dev/null \
+	# (die schon gemerkte 0 der Abspieler auch löschen, sonst wäre eine ältere Version gleich wieder stumm. Dabei muss WirePlumber
+	# stehen, es schreibt die Datei beim Beenden)
+	WP_GEMERKT=/var/lib/zepobox/.local/state/wireplumber/stream-properties
+	systemctl --user -M zepobox@ stop wireplumber.service 2>/dev/null || true
+	[ ! -f "${WP_GEMERKT}" ] || sed -i '/^Output\/Audio:/d' "${WP_GEMERKT}" || true
+	systemctl --user -M zepobox@ start wireplumber.service 2>/dev/null \
 		|| warnung "WirePlumber nicht neu gestartet: Die Bluetooth-Lautstärke stimmt erst nach dem nächsten Einschalten"
 fi
 # BlueZ einstellen (/etc/bluetooth/main.conf; gilt nach dem nächsten Start von bluetoothd):
