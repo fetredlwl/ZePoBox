@@ -56,7 +56,8 @@ fn all_on() -> SearchConfig {
 impl Play {
     async fn cmd(&mut self, c: Command) {
         self.app.on_command(c).await;
-        // warten, bis nichts mehr nachkommt (eine laufende Aktion schreibt Dateien, das darf dauern)
+        // warten, bis nichts mehr nachkommt (eine laufende Aktion schreibt Dateien, und alle Tests teilen sich den Abstand zwischen
+        // zwei Anfragen: Auf einem vollen Rechner reichten 10 s nicht, 29.12.2026)
         let start = Instant::now();
         loop {
             tokio::select! {
@@ -68,7 +69,7 @@ impl Play {
                         Some((Page::Artist(p), _)) => p.busy || p.loading,
                         None => false,
                     };
-                    if !(page || self.app.search.found.values().any(|f| f.busy)) || start.elapsed() > Duration::from_secs(10) {
+                    if !(page || self.app.search.found.values().any(|f| f.busy)) || start.elapsed() > Duration::from_secs(90) {
                         break;
                     }
                 }
