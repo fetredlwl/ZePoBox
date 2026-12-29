@@ -1016,5 +1016,50 @@ async fn stummer_abspieler_wird_aufgedreht() {
     assert!(p.app.stumme_abspieler(vec![]).is_empty());
     assert!(p.app.stumme_abspieler(vec![42]).is_empty(), "dazwischen war Ton");
     assert_eq!(p.app.stumme_abspieler(vec![42, 43]), [42]);
+    // Hilft es nicht, versucht sie es noch zweimal, dann bis zum nächsten Anlass nicht mehr
+    for noch_einmal in [true, false] {
+        assert!(p.app.abspieler_ab.is_some(), "nachsehen, ob es geholfen hat");
+        assert!(p.app.stumme_abspieler(vec![42]).is_empty());
+        assert_eq!(p.app.stumme_abspieler(vec![42]), [42]);
+        assert_eq!(p.app.abspieler_ab.is_some(), noch_einmal);
+    }
     p.app.stop_playing();
+}
+
+/// So oft sieht die Box in den nächsten fünf Minuten nach
+fn nachgesehen(app: &mut App) -> usize {
+    let ab = Instant::now();
+    (0..300).filter(|s| app.abspieler_faellig(ab + Duration::from_secs(*s))).count()
+}
+
+/// Nach den Abspielern sieht die Box nur, wenn einer stumm geblieben sein kann: Beginn (auch der erste nach dem Einschalten, einem
+/// Update oder Neustart), Weiter nach Pause, Sprung, Titelwechsel, Ansage, neuer Ausgang. Sonst nie, auch nicht ab und zu
+#[tokio::test]
+async fn abspieler_nur_bei_einem_anlass_pruefen() {
+    let mut p = play("abspieler_anlass", SearchConfig::default());
+    let _rx = abhoeren(&mut p.app);
+    let app = &mut p.app;
+    let stand = |status, titel| EngineEvent::Now(EngineKind::Spotify, NowPlaying { status, duration_ms: 180_000, track_index: Some(titel), ..NowPlaying::default() });
+    assert_eq!(nachgesehen(app), 0, "es spielt nichts");
+    app.play_item("a1", false, Screen::Home);
+    app.on_event(stand(Status::Loading, 0));
+    assert_eq!(nachgesehen(app), 0, "stummes Vorspulen ist Absicht");
+    app.on_event(stand(Status::Playing, 0));
+    assert_eq!(nachgesehen(app), 2, "Beginn");
+    app.on_event(stand(Status::Playing, 0));
+    assert_eq!(nachgesehen(app), 0, "mitten im Lied");
+    app.on_event(stand(Status::Playing, 1));
+    assert_eq!(nachgesehen(app), 2, "Titelwechsel");
+    app.on_event(stand(Status::Loading, 7));
+    app.on_event(stand(Status::Playing, 7));
+    assert_eq!(nachgesehen(app), 2, "Sprung");
+    app.on_event(stand(Status::Paused, 7));
+    assert_eq!(nachgesehen(app), 0, "Pause");
+    app.on_event(stand(Status::Playing, 7));
+    assert_eq!(nachgesehen(app), 2, "weiter");
+    app.spoken();
+    assert_eq!(nachgesehen(app), 2, "Ansage zu Ende");
+    app.on_ausgang(crate::system::Ausgang { id: 77, name: "neu".into(), lautstaerke: 20, stumm: false, bluetooth: false }).await;
+    assert_eq!(nachgesehen(app), 2, "neuer Ausgang, auch nach einem Neustart des Tonsystems");
+    app.stop_playing();
 }
