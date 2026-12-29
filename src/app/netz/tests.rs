@@ -160,9 +160,21 @@ async fn satz_wird_vorab_geholt() {
     assert_eq!(p.app.netz.satz_da, "Ruf bitte Oma.");
 }
 
+/// Der Sender, um den es geht, zählt mit: Antwortet er, ist das Internet da
+#[tokio::test(start_paused = true)]
+async fn der_langsame_sender_zaehlt_mit() {
+    let mut p = app("netz-ziele", true);
+    p.app.play_item("r1", false, Screen::Home);
+    assert_eq!(p.app.netz_ziele(), ["radio.example:443", ZIELE[0], ZIELE[1]]);
+    p.app.play_item("a1", false, Screen::Home);
+    assert_eq!(p.app.netz_ziele(), ZIELE);
+    assert_eq!(ziel("http://sender.example:8000/live").as_deref(), Some("sender.example:8000"));
+    assert_eq!((ziel("spotify:album:beispiel"), ziel("/daten/folge.mp3")), (None, None));
+}
+
 /// Die Frage selbst: Ein Ziel genügt, ein gesperrtes (0.0.0.0) zählt nicht
 #[tokio::test]
 async fn erreichbar_oder_nicht() {
-    assert!(!erreichbar(&["0.0.0.0:443", "127.0.0.1:443"]).await);
-    assert!(!erreichbar(&["gibt-es-nicht.invalid:443"]).await);
+    assert!(!erreichbar(vec!["0.0.0.0:443".into(), "127.0.0.1:443".into()]).await);
+    assert!(!erreichbar(vec!["gibt-es-nicht.invalid:443".into()]).await);
 }

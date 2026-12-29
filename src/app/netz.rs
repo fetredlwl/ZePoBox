@@ -4,13 +4,15 @@
 //! Nie im Takt, und nie bei etwas, das auf der Karte liegt. Spielt es schon, ist die Frage überflüssig: Ein kurzer
 //! Aussetzer stört also nichts.
 //!
-//! „Kein Internet“ heißt: Weder Spotify noch GitHub nimmt eine Verbindung an (beide kennt die Box ohnehin, gesendet
-//! wird nichts). Ist nur einer von beiden gestört oder im Heimnetz gesperrt, bleibt es bei dem Satz wie bisher.
+//! „Kein Internet“ heißt: Weder der Sender oder Podcast, um den es geht, noch Spotify noch GitHub nimmt eine Verbindung
+//! an (alle kennt die Box ohnehin, gesendet wird nichts). Antwortet einer, ist das Internet da, und es bleibt bei dem
+//! Satz wie bisher: Ein langsamer Sender ist kein Ausfall, auch wenn die anderen beiden im Heimnetz gesperrt sind.
 
 use std::time::Duration;
 
 use super::{App, Internal, Screen};
 use crate::diagnose::{self, ereignis::{AbsageGrund, AbsageWo}};
+use crate::media::{MediaItem, Source};
 use crate::player::Status;
 
 pub(super) const KEIN_INTERNET: &str = "Das geht gerade nicht.\nDie Box hat kein Internet.";
@@ -36,10 +38,9 @@ fn vorgabe() -> Option<bool> {
 }
 
 /// Nimmt eines der Ziele eine Verbindung an?
-async fn erreichbar(ziele: &[&str]) -> bool {
+async fn erreichbar(ziele: Vec<String>) -> bool {
     let mut offen = tokio::task::JoinSet::new();
     for ziel in ziele {
-        let ziel = ziel.to_string();
         offen.spawn(async move {
             let Ok(adressen) = tokio::net::lookup_host(ziel).await else { return false };
             // (ein Werbeblocker im Heimnetz nennt für Gesperrtes 0.0.0.0: Das wäre die Box selbst)
@@ -56,6 +57,21 @@ async fn erreichbar(ziele: &[&str]) -> bool {
         false
     };
     tokio::time::timeout(FRAGE, eines).await.unwrap_or(false)
+}
+
+/// Rechner und Anschluss einer Adresse (keine: `spotify:…`, eine Datei)
+fn ziel(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    Some(format!("{}:{}", url.host_str()?, url.port_or_known_default()?))
+}
+
+fn quelle(i: &MediaItem) -> Option<&str> {
+    match &i.source {
+        Source::Radio { stream } => Some(stream),
+        Source::Podcast { feed } => Some(feed),
+        Source::Ard { .. } => Some(crate::episodes::ARD_ENDPOINT),
+        _ => None,
+    }
 }
 
 /// Worum es dem Kind ging
@@ -91,16 +107,30 @@ impl App {
             return;
         }
         let warten = if self.netz.weg || matches!(dann, Dann::Satz(_)) { Duration::ZERO } else { GEDULD };
-        let (nr, tx) = (self.netz.nr, self.internal.clone());
+        let (nr, tx, ziele) = (self.netz.nr, self.internal.clone(), self.netz_ziele());
         let frage = tokio::spawn(async move {
             tokio::time::sleep(warten).await;
             let da = match vorgabe {
                 Some(da) => da,
-                None => erreichbar(&ZIELE).await,
+                None => erreichbar(ziele).await,
             };
             let _ = tx.send(Internal::Netz { nr, dann, da });
         });
         self.netz.frage = Some(crate::titel::Nachholen(frage.abort_handle()));
+    }
+
+    fn netz_ziele(&self) -> Vec<String> {
+        let mut urls: Vec<&str> = Vec::new();
+        if let Some(c) = &self.current {
+            urls.extend(c.episode.as_ref().map(|e| e.url.as_str()));
+            urls.extend(self.media.item(&c.item).and_then(quelle));
+        }
+        if self.screen == Screen::List
+            && let Some(l) = &self.list
+        {
+            urls.extend(l.artist.items.iter().filter_map(|id| self.media.item(id)).filter_map(quelle));
+        }
+        urls.into_iter().filter_map(ziel).take(3).chain(ZIELE.map(String::from)).collect()
     }
 
     /// Es spielt, oder das Kind wollte etwas anderes: Eine offene Frage gilt nicht mehr
