@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 12;
+pub const FORMAT: u32 = 14;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -259,7 +259,33 @@ pub enum Massnahme {
     BefehlWiederholt,
     SoloistNeustart,
     Neuverbinden,
+    /// Den stummen Abspieler wieder aufgedreht (seit Format 13)
+    Aufgedreht,
     Keine,
+}
+
+/// Hat die Suche das zuletzt entfernte Bluetooth-Gerät wieder gesehen?
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Wiedergefunden {
+    Nein,
+    /// Gesehen, aber nicht als Tongerät erkannt
+    Aussortiert,
+    /// Gezeigt, der Name fehlt
+    OhneNamen,
+    Ja,
+}
+
+/// Wo die 0 stand
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StummWo {
+    /// Soloist meldet Lautstärke 0
+    Soloist,
+    /// Der Stream bei PipeWire, während Spotify spielt
+    StreamSpotify,
+    /// Der Stream bei PipeWire, während ein Podcast oder Radio spielt
+    StreamMpv,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -579,6 +605,25 @@ pub enum Ereignis {
         hochgefahren: Option<bool>,
     },
     AppEnde { grund: Grund },
+    /// Einmal nach dem Hochfahren: wann was so weit war, in Millisekunden seit dem Einschalten des Systems (seit Format 14;
+    /// was fehlt, war nach zwei Minuten noch nicht so weit)
+    StartZeiten {
+        programm: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fenster: Option<u64>,
+        /// Das erste Bild mit der Startseite
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bild: Option<u64>,
+        /// Die Lautstärke stimmt, Ton darf kommen
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ton: Option<u64>,
+        /// Soloist ist angemeldet
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spotify: Option<u64>,
+        /// Alles zusammen: voll nutzbar
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alles: Option<u64>,
+    },
     Panik {
         /// Stelle im Quellcode, z. B. "src/soloist.rs" (Code außerhalb: "extern")
         datei: String, // geprüft: nur "src/….rs" oder "extern" (siehe panik_datei)
@@ -756,6 +801,23 @@ pub enum Ereignis {
         ms: u64,
         /// Der Ton war da schon frei; sonst hat die Box ihn so lange zurückgehalten
         hoerbar: bool,
+    },
+    /// Die Box zeigte „spielt“, aber der Abspieler stand auf 0. Sie hat ihn selbst wieder aufgedreht (seit Format 13)
+    AbspielerStumm { wo: StummWo },
+    /// Spotify spielt etwas, das am Handy gestartet wurde (seit Format 14). `adresse`: Soloist nennt, was es ist; `eintrag`:
+    /// Es gehört zu einem Eintrag der Box
+    VomHandy { adresse: bool, eintrag: bool },
+    /// Suche nach Kopfhörern, nur Anzahlen (seit Format 14)
+    BtSuche {
+        /// Die Suche ließ sich nicht starten
+        gescheitert: bool,
+        /// Nicht gekoppelte Geräte in der Nähe, davon aussortiert (kein Ton), davon gezeigt, aber ohne Namen
+        gesamt: u32,
+        kein_ton: u32,
+        ohne_namen: u32,
+        /// Das zuletzt entfernte Gerät (fehlt: Seit dem Start wurde keines entfernt)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entferntes: Option<Wiedergefunden>,
     },
     WlanVerbinden { ergebnis: WlanErgebnis, ms: u64 },
     Wps { ergebnis: WpsErgebnis },

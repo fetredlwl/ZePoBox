@@ -95,7 +95,7 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
    Spotify-Einrichtung sichtbar, **Hinzufügen über Spotify** mit erfundenen Antworten (Suche einrichten, Album, Playlist im Ordner,
    Künstler öffnen, filtern, abonnieren, Bereich ändern, Abo beenden, „Nur in der Suche“), Wünsche freigeben/ablehnen/widerrufen, Ansicht, Displaytexte, Sprachausgabe, Verschlüsselung (unpassendes Zertifikat, Adresse für Links),
    eigenes Cover, Auswahl der Folgen, Suche in den Einstellungen, Geräteliste, „Startet mit“, Startbilder (Auswahl, Foto),
-   Spotify neu starten, Betriebssystem aktualisieren, Hinweis auf eine neue Version, Lampe im Schalter, verstecktes WLAN,
+   Spotify neu starten, Hinweis auf eine neue Version, Lampe im Schalter, verstecktes WLAN,
    Handbuch (auch ohne Anmeldung), Backup für die MuPiBox laden und wieder einspielen;
 5. Schutz: ohne CSRF 403, zu groß abgewiesen, ohne Anmeldung 401, fremder Host 421;
 6. Abmelden, danach gilt die Sitzung nicht mehr.
@@ -103,6 +103,29 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
 `tests/e2e/befunde.mjs` prüft gegen eine zweite, frische Box die behobenen Fehler der Eltern-App (Lautstärkeregler,
 Minutenfeld, zwei Handys, „Zurück“, Hell/Dunkel, Link kopieren, Update-Seite, 320 px). `tests/e2e/lauf.sh` startet
 sie nacheinander, dazu `tests/e2e/usability.mjs` (Punkte aus dem Usability-Report); `NUR=befunde.mjs` nur eines.
+
+### Kommt wirklich Ton heraus? (Linux)
+
+`bash tests/ton.sh ./target/debug/zepobox` startet die Box ohne Display mit echtem PipeWire, WirePlumber und mpv, der
+WirePlumber-Einrichtung aus `packaging/install.sh` und einem Ersatz für Soloist (`tests/ton/ersatz.py`). Der Ausgang ist stumm und
+wird aufgenommen: Podcast, Ansage und jedes Lied haben einen eigenen Ton. Die Tonanlage des Rechners bleibt unberührt.
+
+- **Nacheinander und Abbruch:** nach dem stummen Vorspulen, einem abgebrochenen Vorspulen, einem Absturz des Spotify-Players und
+  einem verlorenen „lauter“ ist wieder jeder Abspieler zu hören.
+- **Anfang einer Liste:** Es ist still, bis Soloist sagt, ob er mischt. Sagt er es nie, reißt die Verbindung ab, übernimmt das Handy
+  oder ist der Strom weg, kommt der Ton trotzdem wieder.
+- **Strom weg** mitten im Vorspulen: nach dem Neustart ist alles zu hören.
+- **Schon stumme Box:** erst die Gegenprobe (sie ist stumm), nach dem Update ist alles zu hören.
+- **Selbst geheilt:** Steht ein Abspieler auf 0, dreht ihn die Box beim nächsten Anlass auf (Beginn, Weiter nach Pause, Sprung,
+  Titelwechsel, Ansage, neuer Ausgang) und schreibt es in die Diagnose. Sie sieht nicht im Takt nach: Eine 0 mitten im Lied fällt
+  erst beim nächsten Anlass auf. Ein Auslöser dafür ist auf der Box nicht bekannt, der Test stellt sie von Hand.
+- **Leiser Start und Hörschutz:** Der Ausgang ist nach dem Neustart nicht lauter als vorher, und nie lauter als das Maximum.
+- **Messprobe:** Ein stumm geschalteter Ausgang muss still sein. Fehlt `monitor.channel-volumes = true`, hört der Test ihn trotzdem.
+
+Gegenprobe vom 29.12.2026 mit dem Stand vor der Reparatur: Alle Szenen sind rot, nur „leise“ ist grün. Nicht neben einem großen Bau
+laufen lassen: Auf einem ausgelasteten Rechner stockt mpv, und die Messung ist gestört.
+
+Der Ersatz verhält sich so, wie wir Soloist kennen. Wie der echte die Lautstärke eines neuen Liedes stellt, zeigt nur die Box.
 
 ### Digitale Testbox (GitHub, bei jedem Bau)
 
@@ -195,7 +218,7 @@ Eltern-App 15 Minuten freigeben.
 | D5 | Diagnose | Zustand-Seite grün, „Problem jetzt melden“ kommt an (nur auf der echten Box) |
 | | **System** | |
 | E1 | WLAN | Netz wählen mit Passwort, WPS-Taste, eingebautes WLAN aus mit USB-Stick, Adresse auf dem Display |
-| E2 | Update | Update in der Eltern-App (Wartungsbild bleibt bis zum Neustart stehen), Betriebssystem aktualisieren (nur auf einer eigenen Test-Karte, es gibt keinen Weg zurück), danach läuft die neue Version, Box startet bei geänderten Boot-Einstellungen selbst neu |
+| E2 | Update | Update in der Eltern-App (Wartungsbild bleibt bis zum Neustart stehen), Betriebssystem aktualisieren (`sudo systemctl start zepobox-system-update.service`, nur auf einer eigenen Test-Karte, es gibt keinen Weg zurück), danach läuft die neue Version, Box startet bei geänderten Boot-Einstellungen selbst neu |
 | E3 | Update-Kanäle | Von Entwicklung zu einem benannten Stand und zurück; zu einer stabilen Version; danach kommt der Hinweis nur für den gewählten Kanal. Karte „nur stabil“: Seite zeigt nur Stabil |
 | E4 | Selbsthilfe | Router kurz aus: WLAN kommt von selbst wieder; „Spotify neu starten“ während ein Album läuft |
 | E5 | Strom | Tschüss-Bild; Ausschalten am MupiHAT-Taster, automatisch aus ohne Wiedergabe |

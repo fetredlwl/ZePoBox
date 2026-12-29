@@ -787,6 +787,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     let mut soloist_ende: BTreeMap<String, usize> = BTreeMap::new();
     let mut start_ms: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut ws_ms = Vec::new();
+    let mut messungen: BTreeMap<String, u32> = BTreeMap::new();
     let mut meldungen: BTreeMap<String, usize> = BTreeMap::new();
     let mut geraete: BTreeMap<String, usize> = BTreeMap::new();
     let mut stoerungen: BTreeMap<String, usize> = BTreeMap::new();
@@ -828,6 +829,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
                         Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::WlanWaechter { .. } | Ereignis::SystemUpdate { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } | Ereignis::LautstaerkeUnlesbar | Ereignis::KernHaengt { .. } | Ereignis::ImStillstandAus { .. } => {
                             *stoerungen.entry(kurz(e)).or_default() += 1;
                         }
+                        Ereignis::StartZeiten { .. } | Ereignis::BtSuche { .. } | Ereignis::VomHandy { .. } => *messungen.entry(kurz(e)).or_default() += 1,
                         Ereignis::SpotifyBremst { minuten, davor, genau } => bremsen.push((version.clone(), *minuten, davor.clone(), genau.clone())),
                         Ereignis::SpotifyPauseEnde { abgewiesen } => nach_pausen.push(*abgewiesen),
                         Ereignis::SpotifyTrotzPause { ruht, geht } => *trotz_pause.entry(format!("{} ruht, {} geht", name(ruht), name(geht))).or_default() += 1,
@@ -960,6 +962,13 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     if !trotz_pause.is_empty() {
         let _ = writeln!(o, "\nGetrennte Kontingente, Anzahl der Pausen:\n");
         for (was, n) in &trotz_pause {
+            let _ = writeln!(o, "- {n} × {was}");
+        }
+    }
+
+    if !messungen.is_empty() {
+        let _ = writeln!(o, "\nGemessen (Startzeiten in Millisekunden, Bluetooth-Suche, vom Handy gestartet):\n");
+        for (was, n) in &messungen {
             let _ = writeln!(o, "- {n} × {was}");
         }
     }

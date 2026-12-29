@@ -80,6 +80,9 @@ pub fn spawn_spotify(events: Events) -> SpotifyHandle {
                             track_index: Some(track),
                             tracks: (1..=SIM_TRACKS).map(|n| format!("{n:02} Kapitel {n}")).collect(),
                             tracks_ganz: true,
+                            mischt_vielleicht: false,
+                            fremd: None,
+                            zufall: None,
                         };
                     }
                     Some(SpotifyCmd::Pause) if now.status == Status::Playing => now.status = Status::Paused,

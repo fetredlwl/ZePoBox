@@ -14,7 +14,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::diagnose::{self, ereignis::{Ereignis as D, Haengt, SoloistStatus}};
+use crate::diagnose::{self, ereignis::{Ereignis as D, Haengt, SoloistStatus, StummWo}};
 use crate::player::{EngineEvent, EngineKind, Events, NowPlaying, SpotifyCmd, SpotifyState, Status, now_ms};
 
 /// Exit-Code von Soloist, wenn der Build abgelaufen ist
@@ -454,6 +454,7 @@ async fn run_once(
                 }
             }
         }
+        session.getrennt();
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 }
@@ -510,6 +511,8 @@ const WEITER_FRAGEN: u8 = 3;
 #[derive(Debug)]
 struct Sprung {
     ziel: u32,
+    /// Das Lied, das dort stehen soll (None: Name unbekannt)
+    name: Option<String>,
     restore_volume: u8,
     seit: u64,
     /// Nach der Warteschlange ist gefragt; ihre Antwort entscheidet
@@ -517,6 +520,24 @@ struct Sprung {
     /// Schon einmal nachgebessert
     zweiter: bool,
 }
+
+/// Gerade gestartet: Mischt Soloist wirklich so, wie die Box es will? „set_shuffle“ kommt vor „play“; hat er noch nichts
+/// geladen (nach dem Einschalten), geht es vielleicht verloren (eine Playlist begann mit Titel 21 von 22, 27.12.2026)
+#[derive(Debug)]
+struct Anfang {
+    seit: u64,
+    befehl: SpotifyCmd,
+    /// Seit wann die Frage offen ist
+    gefragt: Option<u64>,
+    /// Schon einmal neu gestartet
+    zweiter: bool,
+    /// Solange niemand weiß, ob das richtige Lied kommt, ist es still. Diese Lautstärke gilt danach
+    stumm: Option<u8>,
+}
+
+/// Länger wartet die Box nicht auf diese Auskunft (ohne Frage: Es kam noch gar nichts von Soloist)
+const ANFANG_ANTWORT_MS: u64 = 2_000;
+const ANFANG_MAX_MS: u64 = 15_000;
 
 /// So lange nach dem Sprung fragt die Box nach, ob er angekommen ist; ohne Antwort startet sie das Album neu
 const SPRUNG_FRAGEN_MS: u64 = 3_000;
@@ -558,6 +579,55 @@ struct Startet {
 
 /// So lange kann eine selbst gestellte Lautstärke noch als Meldung zurückkommen
 const EIGENE_MS: u64 = 5_000;
+/// So lange nach „lauter“ fragt die Box nach, ob es angekommen ist. So lange darf Soloist auch „spielt, Lautstärke 0“ melden
+/// (es kann eine alte Meldung sein), bevor sie ihn wieder laut stellt, und so oft versucht sie es
+const NULL_MS: u64 = 2_000;
+const NULL_WIEDER_MS: u64 = 10_000;
+/// So oft stellt sie ihn beim selben stummen Vorspulen noch einmal stumm
+const WIEDER_STILL: u8 = 3;
+
+/// So lange nach einem Start durch die Box gehört, was Soloist als laufend nennt, zu diesem Start; so lange kann nach dem
+/// Umstellen auch noch der alte Stand von „Zufall“ kommen
+const EIGEN_MS: u64 = 5_000;
+const ZUFALL_MS: u64 = 3_000;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pause {
+    Nein,
+    /// Die Box hat „pause“ geschickt
+    Gesendet,
+    /// Soloist steht seitdem
+    Steht,
+}
+
+/// Was Soloist als laufend nennt. Wie genau es in der Meldung steht, ist nicht belegt; deshalb an den üblichen Stellen
+/// suchen, und was nicht wie eine Adresse aussieht, zählt nicht (dann bleibt alles, wie es ohne diese Angabe war)
+fn kontext_aus(v: &Value) -> Option<&str> {
+    let k = &v["context"];
+    [k, &k["uri"], &k["entity"]["uri"], &k["item"]["uri"], &v["context_uri"], &v["uri"]].into_iter().filter_map(Value::as_str).find(|u| u.starts_with("spotify:"))
+}
+
+/// Art und Kennung einer Adresse („spotify:user:…:playlist:…“ ist dasselbe wie „spotify:playlist:…“). None: nichts, was
+/// jemand am Handy startet (z. B. was Spotify am Ende einer Playlist von selbst weiterspielt)
+fn art_und_kennung(uri: &str) -> Option<(&str, &str)> {
+    let teile: Vec<&str> = uri.split(':').collect();
+    match teile[..] {
+        ["spotify", art @ ("album" | "playlist" | "artist" | "show" | "episode" | "track"), id] => Some((art, id)),
+        ["spotify", "user", _, "playlist", id] => Some(("playlist", id)),
+        ["spotify", "user", id, "collection", ..] => Some(("collection", id)),
+        ["spotify", "collection", ..] => Some(("collection", "")),
+        _ => None,
+    }
+}
+
+pub fn gleiche_adresse(a: &str, b: &str) -> bool {
+    a == b || art_und_kennung(a).is_some() && art_und_kennung(a) == art_und_kennung(b)
+}
+
+/// Läuft darin eines nach dem anderen (nicht nur eine Folge)?
+pub fn ist_liste(uri: &str) -> bool {
+    !matches!(art_und_kennung(uri), Some(("episode" | "show" | "track", _)))
+}
 
 /// Der Zustand einer Verbindung zu Soloist. Reine Logik ohne Netz, damit sie sich testen lässt.
 struct Session {
@@ -570,6 +640,14 @@ struct Session {
     gestellt: Vec<(u64, u8)>,
     /// Diese Verbindung kennt schon die Lautstärke bei Spotify
     laut_bekannt: bool,
+    /// Was Soloist zuletzt als Lautstärke gemeldet hat
+    gemeldet: Option<u8>,
+    /// Er spielt und meldet 0, obwohl die Box ihn nicht stumm gestellt hat: Dann (ms) stellt sie ihn wieder laut
+    null_faellig: Option<u64>,
+    /// Dieses Mal steht es schon in der Diagnose
+    null_gemeldet: bool,
+    /// Wieder laut gestellt: Dann (ms) nachfragen, ob es angekommen ist
+    laut_fragen: Option<u64>,
     /// Leiser wegen einer Ansage: Lautstärke davor
     duck_from: Option<u8>,
     /// Zufällige Reihenfolge (Eintrag mit „Zufall“)
@@ -587,13 +665,29 @@ struct Session {
     /// Wieder nach der ganzen Titelliste fragen: (abgespielt seit, wie oft schon)
     liste_fragen: Option<(u64, usize)>,
     ganz: Ganz,
-    /// Was zuletzt gestartet wurde (Album / Playlist), für „Titel n“
+    /// Was läuft (Album / Playlist), für „Titel n“: zuletzt von der Box gestartet, oder am Handy
     context_uri: Option<String>,
+    /// Was Soloist zuletzt als laufend genannt hat
+    kontext: Option<String>,
+    /// So nennt Soloist, was die Box selbst gestartet hat (bei einer Folge vielleicht die Sendung)
+    kontext_eigen: Option<String>,
+    /// Zuletzt hat die Box selbst etwas gestartet, und zuletzt „Zufall“ gestellt (ms)
+    eigen_seit: u64,
+    /// Diesen Start hat Soloist noch nicht unter seiner Adresse genannt: Das kann im langsamen Netz lange dauern
+    eigen_offen: bool,
+    /// So oft hat die Box ihn beim selben Vorspulen schon wieder stumm gestellt
+    wieder_still: u8,
+    zufall_seit: u64,
+    /// Die Box hat angehalten, und Soloist steht seitdem: Spielt er wieder, war es jemand am Handy
+    pause: Pause,
     /// „play“ gesendet, Antwort steht aus: (seit, Befehl, Versuch)
     warte: Option<(u64, SpotifyCmd, u8)>,
     /// Soloist antwortet nicht: neu starten, danach diesen Befehl nachholen
     neustart: Option<SpotifyCmd>,
     startet: Option<Startet>,
+    anfang: Option<Anfang>,
+    /// So mischt Soloist, seit er spielt (None: Das hat er noch nicht gesagt)
+    mischt: Option<bool>,
     /// Nach dem Anmelden nachholen (aus einem Neustart wegen „keine Antwort“)
     nachholen: Option<SpotifyCmd>,
     haenger: Option<Haenger>,
@@ -709,10 +803,16 @@ impl Session {
             volume: 100,
             gestellt: Vec::new(),
             laut_bekannt: false,
+            gemeldet: None,
+            null_faellig: None,
+            null_gemeldet: false,
+            laut_fragen: None,
             duck_from: None,
             shuffle: false,
             danach_mischen: false,
             tipp: None,
+            anfang: None,
+            mischt: None,
             now: NowPlaying::default(),
             position_anchor: (0, 0, 0.0),
             resume: None,
@@ -721,6 +821,13 @@ impl Session {
             liste_fragen: None,
             ganz: Ganz::default(),
             context_uri: None,
+            kontext: None,
+            kontext_eigen: None,
+            eigen_seit: 0,
+            eigen_offen: false,
+            wieder_still: 0,
+            zufall_seit: 0,
+            pause: Pause::Nein,
             warte: None,
             neustart: None,
             startet: None,
@@ -747,28 +854,72 @@ impl Session {
 
     /// Die Box hat Spotify gerade selbst stumm gestellt (Vorspulen zum gewünschten Titel)
     fn stumm(&self) -> bool {
-        self.resume.is_some() || self.sprung.is_some()
+        self.resume.is_some() || self.sprung.is_some() || self.anfang.as_ref().is_some_and(|a| a.stumm.is_some())
     }
 
     /// Lautstärke bei Spotify stellen
     fn laut(&mut self, v: u8) -> Value {
         self.gestellt.retain(|(t, _)| now_ms().saturating_sub(*t) < EIGENE_MS);
         self.gestellt.push((now_ms(), v));
+        self.laut_fragen = (v > 0).then(|| now_ms() + NULL_MS);
+        if v > 0 {
+            self.wieder_still = 0;
+        }
         cmd_with("set_volume", "volume", json!(v))
+    }
+
+    /// Steht Soloist auf 0, obwohl er zu hören sein soll? Dann stellt ihn die Box selbst wieder laut. Ein „lauter“ kann
+    /// verloren gehen, und bei 0 bliebe alles still, bis jemand in der Spotify-App den Regler bewegt (28.12.2026)
+    fn null_tick(&mut self) -> Vec<Value> {
+        let jetzt = now_ms();
+        if self.stumm() || self.gemeldet != Some(0) || self.now.status != Status::Playing {
+            self.null_faellig = None;
+            self.null_gemeldet &= self.gemeldet == Some(0);
+            return match self.laut_fragen.take_if(|t| jetzt >= *t) {
+                Some(_) if !self.stumm() => vec![cmd("get_state")],
+                _ => vec![],
+            };
+        }
+        if jetzt < *self.null_faellig.get_or_insert(jetzt + NULL_MS) {
+            return vec![];
+        }
+        self.null_faellig = Some(jetzt + NULL_WIEDER_MS);
+        log::warn!("Spotify spielt mit Lautstärke 0: wieder laut gestellt");
+        if !std::mem::replace(&mut self.null_gemeldet, true) {
+            diagnose::ereignis(D::AbspielerStumm { wo: StummWo::Soloist });
+        }
+        self.laut_wieder()
+    }
+
+    /// Die Verbindung zu Soloist war weg, er selbst lief weiter: Das letzte „lauter“ kann verloren sein, samt der Meldung, dass er
+    /// auf 0 steht. Also nachfragen (läuft gerade ein stummer Weg, fragt die Box nach dessen Ende ohnehin)
+    fn getrennt(&mut self) {
+        self.laut_fragen = Some(now_ms());
+    }
+
+    /// Die Lautstärke stellen, die gelten soll (nicht, solange die Box mit Absicht stumm vorspult oder leiser ist)
+    fn laut_wieder(&mut self) -> Vec<Value> {
+        if self.stumm() || self.duck_from.is_some() {
+            return vec![];
+        }
+        let v = self.eigentliche_lautstaerke();
+        vec![self.laut(v)]
     }
 
     /// Spotify meldet seine Lautstärke
     fn laut_gemeldet(&mut self, v: u8) {
         REGLER.store(v, std::sync::atomic::Ordering::Relaxed);
+        self.gemeldet = Some(v);
         let eigene = self.gestellt.iter().any(|(t, g)| now_ms().saturating_sub(*t) < EIGENE_MS && g.abs_diff(v) <= 1);
-        if !self.stumm() && self.duck_from.is_none() && !eigene {
+        // (0 stammt von der Box selbst und kam nur spät: Danach gilt, was vorher eingestellt war)
+        if v > 0 && !self.stumm() && self.duck_from.is_none() && !eigene {
             self.volume = v;
         }
     }
 
     /// Die Lautstärke, die nach dem Vorspulen oder einer Ansage wieder gelten soll
     fn eigentliche_lautstaerke(&self) -> u8 {
-        let v = self.resume.as_ref().map(|r| r.restore_volume).or(self.sprung.as_ref().map(|s| s.restore_volume)).or(self.duck_from).unwrap_or(self.volume);
+        let v = self.resume.as_ref().map(|r| r.restore_volume).or(self.sprung.as_ref().map(|s| s.restore_volume)).or(self.anfang.as_ref().and_then(|a| a.stumm)).or(self.duck_from).unwrap_or(self.volume);
         if v == 0 { 100 } else { v }
     }
 
@@ -788,15 +939,17 @@ impl Session {
 
     /// Der Sprung klappt nicht: das Album neu starten und Titel für Titel vorspulen
     fn sprung_aufgeben(&mut self) -> Vec<Value> {
-        let (Some(s), Some(uri)) = (&self.sprung, self.context_uri.clone()) else { return vec![] };
-        log::warn!("Spotify: Sprung zum Titel kam nicht an, starte das Album neu");
+        let Some(s) = &self.sprung else { return vec![] };
         let (track, laut) = (s.ziel, s.restore_volume);
-        if self.shuffle {
-            // (die gemischte Reihenfolge gibt es nach einem Neustart nicht mehr: weiter, wo es gerade ist)
+        let Some(uri) = self.context_uri.clone().filter(|_| !self.shuffle && self.logged_in) else {
+            // (die gemischte Reihenfolge gibt es nach einem Neustart nicht mehr, und ohne Anmeldung startet nichts: weiter, wo es
+            // gerade ist, aber nicht länger stumm)
+            log::warn!("Spotify: Sprung zum Titel kam nicht an");
             self.sprung = None;
             self.emit();
             return vec![self.laut(laut)];
-        }
+        };
+        log::warn!("Spotify: Sprung zum Titel kam nicht an, starte das Album neu");
         self.on_command(SpotifyCmd::Play { uri, track, position_ms: 0, shuffle: false })
     }
 
@@ -806,6 +959,140 @@ impl Session {
             return vec![];
         }
         self.on_command(SpotifyCmd::Shuffle(true))
+    }
+
+    /// Sobald nach dem Start etwas von Soloist kommt: Mischt er so, wie es sein soll?
+    fn mischen_fragen(&mut self) -> Option<Value> {
+        let a = self.anfang.as_mut().filter(|a| a.gefragt.is_none())?;
+        a.gefragt = Some(now_ms());
+        Some(cmd("get_state"))
+    }
+
+    /// Soloist sagt, ob er mischt. Anders als gewollt: Jetzt ist die Liste geladen, und das Umstellen wirkt. Also noch
+    /// einmal von vorn. Ergebnis: Befehle, und ob die Liste neu beginnt
+    fn mischt_gemeldet(&mut self, optionen: &Value) -> (Vec<Value>, bool) {
+        let Some(mischt) = optionen["shuffle"].as_bool() else { return (vec![], false) };
+        // (vor der eigenen Frage kann es noch eine Meldung von vorher sein)
+        let Some((a, zweiter)) = self.anfang.as_ref().filter(|a| a.gefragt.is_some()).map(|a| (a.befehl.clone(), a.zweiter)) else { return (vec![], false) };
+        self.mischt = Some(mischt);
+        if mischt == self.shuffle {
+            return (self.anfang_ende(), false);
+        }
+        log::warn!("Spotify: Zufall steht bei Soloist auf {mischt} statt {}{}", self.shuffle, if zweiter { ", auch nach dem zweiten Start" } else { ", starte die Liste noch einmal" });
+        let danach_mischen = self.danach_mischen;
+        if zweiter {
+            let mut out = self.anfang_ende();
+            out.extend(self.on_command(SpotifyCmd::Shuffle(self.shuffle)));
+            self.danach_mischen = danach_mischen;
+            return (out, false);
+        }
+        let out = self.on_command(a);
+        self.danach_mischen = danach_mischen;
+        if let Some(a) = &mut self.anfang {
+            a.zweiter = true;
+        }
+        (out, true)
+    }
+
+    /// Geklärt, zu lange gewartet oder etwas anderes gedrückt: wieder zu hören (beim Vorspulen erst am Ziel)
+    fn anfang_ende(&mut self) -> Vec<Value> {
+        self.now.mischt_vielleicht = false;
+        let laut = self.anfang.take().and_then(|a| a.stumm).filter(|_| !self.stumm());
+        laut.map(|v| self.laut(v)).into_iter().collect()
+    }
+
+    /// Soloist nennt, was läuft. Ist es etwas anderes, als die Box gestartet hat, kam es vom Handy: Ab jetzt zählt das, auch
+    /// für Sprünge und beim Neuladen
+    fn kontext_gemeldet(&mut self, uri: &str) -> Vec<Value> {
+        // (nur ein Wechsel sagt etwas: Gleich nach einem Start kann noch das Vorige kommen)
+        if self.kontext.replace(uri.to_string()).as_deref() == Some(uri) {
+            return vec![];
+        }
+        let gleich = |x: &Option<String>| x.as_deref().is_some_and(|x| gleiche_adresse(x, uri));
+        if gleich(&self.context_uri) {
+            // (was davor kam, war noch das Vorige; ab jetzt startet es nur noch das Handy)
+            (self.eigen_offen, self.kontext_eigen) = (false, None);
+            return vec![];
+        }
+        if gleich(&self.kontext_eigen) {
+            return vec![];
+        }
+        if art_und_kennung(uri).is_none() {
+            log::info!("Spotify spielt von selbst etwas anderes");
+            return vec![];
+        }
+        // (die erste Adresse nach einem eigenen Start gehört dazu, auch wenn sie spät kommt und anders lautet: Lieber einmal
+        // das Handy nicht erkennen als dem Kind „Vom Handy gestartet“ zeigen und seine Stelle vergessen)
+        let erste = self.eigen_offen && self.kontext_eigen.is_none();
+        if erste || self.warte.is_some() || self.startet.is_some() || now_ms().saturating_sub(self.eigen_seit) < EIGEN_MS {
+            self.kontext_eigen = Some(uri.to_string());
+            return vec![];
+        }
+        self.vom_handy(Some(uri.to_string()))
+    }
+
+    /// Jemand hat am Handy etwas gestartet (`uri`, wenn Soloist es nennt)
+    fn vom_handy(&mut self, uri: Option<String>) -> Vec<Value> {
+        log::info!("Spotify: am Handy gestartet");
+        let mut out = Vec::new();
+        let anderes = uri.is_some() && uri != self.context_uri;
+        if self.stumm() {
+            let laut = self.eigentliche_lautstaerke();
+            (self.resume, self.sprung, self.anfang) = (None, None, None);
+            out.push(self.laut(laut));
+        }
+        (self.anfang, self.tipp, self.danach_mischen, self.pause, self.kontext_eigen) = (None, None, false, Pause::Nein, None);
+        self.eigen_offen = false;
+        self.now.mischt_vielleicht = false;
+        self.now.fremd = Some(uri.clone().or(self.context_uri.clone()).unwrap_or_default());
+        if anderes || self.context_uri.is_none() {
+            self.context_uri = uri;
+            self.shuffle = self.mischt.unwrap_or(false);
+            self.now.zufall = Some(self.shuffle);
+            (self.now.tracks_ganz, self.now.track_index, self.ganz) = (false, None, Ganz::default());
+            self.now.tracks.clear();
+            self.liste_fragen = self.context_uri.as_deref().is_some_and(ist_liste).then(|| (now_ms(), 0));
+            // (die Reihenfolge und ob gemischt wird; beides weiß Soloist selbst, Spotify wird dafür nicht gefragt)
+            self.queue_requested = true;
+            out.extend([cmd("get_state"), cmd_with("get_queue", "limit", json!(0))]);
+        }
+        self.emit();
+        out
+    }
+
+    /// Nach jedem gemeldeten Stand: Spielt Soloist, ohne dass die Box ihn gestartet oder nachdem sie ihn angehalten hat?
+    fn handy_pruefen(&mut self) -> Vec<Value> {
+        if self.now.status != Status::Playing {
+            if self.pause == Pause::Gesendet && self.now.status != Status::Loading {
+                self.pause = Pause::Steht;
+            }
+            return vec![];
+        }
+        if self.now.fremd.is_none() && (self.context_uri.is_none() || self.pause == Pause::Steht) && self.warte.is_none() {
+            // (nur ein Name, der wie eine Playlist aussieht: Von selbst Gespieltes hat keinen)
+            let uri = self.kontext.clone().filter(|k| art_und_kennung(k).is_some() && self.kontext_eigen.as_ref() != Some(k));
+            return self.vom_handy(uri);
+        }
+        vec![]
+    }
+
+    /// Soloist sagt, ob er mischt. Anders als die Box es zuletzt gestellt hat: Das war jemand am Handy
+    fn zufall_gemeldet(&mut self, optionen: &Value) -> Vec<Value> {
+        let Some(mischt) = optionen["shuffle"].as_bool() else { return vec![] };
+        self.mischt = Some(mischt);
+        let eben = now_ms().saturating_sub(self.zufall_seit) < ZUFALL_MS;
+        if mischt == self.shuffle || eben || self.stumm() || self.anfang.is_some() || self.warte.is_some() || self.danach_mischen || !self.context_uri.as_deref().is_some_and(ist_liste) {
+            return vec![];
+        }
+        log::info!("Spotify: „Zufall“ am Handy {}", if mischt { "eingeschaltet" } else { "ausgeschaltet" });
+        self.shuffle = mischt;
+        self.ganz.gesprungen = true;
+        self.now.tracks_ganz = false;
+        self.now.tracks.clear();
+        self.now.zufall = Some(mischt);
+        self.emit();
+        self.queue_requested = true;
+        vec![cmd_with("get_queue", "limit", json!(0))]
     }
 
     /// Der letzte Sprung ist zu Ende: Weiter zu dem Titel, den das Kind inzwischen angetippt hat
@@ -863,9 +1150,26 @@ impl Session {
     /// Die Warteschlange sagt, bei welchem Titel Soloist ist
     fn sprung_pruefen(&mut self, bei: u32) -> Vec<Value> {
         let Some(s) = self.sprung.as_mut() else { return vec![] };
+        // (die Nummer stimmt auch dann, wenn am Handy umgestellt wurde und ein anderes Lied läuft: Der Name entscheidet)
+        let falsch = s.name.as_ref().is_some_and(|n| !self.now.title.is_empty() && *n != self.now.title);
+        if bei == s.ziel && falsch {
+            // (der neue Name kann nach der Warteschlange kommen: erst glauben, wenn danach gefragt ist)
+            if !s.gefragt {
+                return vec![];
+            }
+            log::warn!("Spotify: der Sprung kam bei einem anderen Lied an");
+            let dort = self.now.tracks.iter().position(|t| Some(t) == s.name.as_ref()).map(|n| n as u32);
+            if let Some(dort) = dort.filter(|d| *d != bei && !s.zweiter) {
+                (s.ziel, s.zweiter, s.gefragt, s.seit) = (dort, true, false, now_ms());
+                return self.schritte(bei, dort);
+            }
+            return self.sprung_aufgeben();
+        }
         if bei == s.ziel {
             let laut = s.restore_volume;
             self.sprung = None;
+            // (danach kommt vielleicht nichts mehr, und die Box zeigte weiter „lädt“)
+            self.emit();
             return vec![self.laut(laut)];
         }
         if !s.gefragt {
@@ -1063,7 +1367,24 @@ impl Session {
             self.tipp = None;
         }
         match command {
+            SpotifyCmd::Pause => self.pause = if self.spielt() { Pause::Gesendet } else { Pause::Steht },
+            SpotifyCmd::Play { .. } | SpotifyCmd::Resume | SpotifyCmd::Track(_) | SpotifyCmd::AlbumTitel(_) | SpotifyCmd::Next | SpotifyCmd::Prev => self.pause = Pause::Nein,
+            _ => {}
+        }
+        // (ein neuer Start und ein Tipp auf einen Titel klären es selbst)
+        if self.anfang.is_some() && matches!(command, SpotifyCmd::Pause | SpotifyCmd::Next | SpotifyCmd::Prev | SpotifyCmd::Shuffle(_)) {
+            let mut out = self.anfang_ende();
+            out.extend(self.on_command(command));
+            return out;
+        }
+        match command {
             SpotifyCmd::Play { uri, track, position_ms, shuffle } => {
+                (self.eigen_seit, self.zufall_seit) = (now_ms(), now_ms());
+                // (dieselbe Liste noch einmal: Was Soloist dazu schon genannt hat, gilt weiter)
+                let gleich = |x: &Option<String>| x.as_deref().is_some_and(|x| gleiche_adresse(x, &uri));
+                if !gleich(&self.context_uri) {
+                    (self.kontext_eigen, self.eigen_offen) = (None, !gleich(&self.kontext));
+                }
                 self.warte = Some((now_ms(), SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle }, 0));
                 self.startet = Some(Startet { seit: now_ms(), status: SoloistStatus::Keiner, titel_gewechselt: false });
                 self.shuffle = shuffle;
@@ -1074,9 +1395,12 @@ impl Session {
                     cmd_with("set_repeat_context", "enabled", json!(false)),
                 ];
                 let is_list = uri.starts_with("spotify:album:") || uri.starts_with("spotify:playlist:");
-                let war_stumm = self.stumm();
                 let restore = self.eigentliche_lautstaerke();
                 self.sprung = None;
+                // (mischte er zuletzt schon so, muss es dafür nicht still sein)
+                let still = is_list && self.mischt != Some(shuffle);
+                let befehl = SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle };
+                self.anfang = is_list.then(|| Anfang { seit: now_ms(), befehl, gefragt: None, zweiter: false, stumm: still.then_some(restore) });
                 if (track > 0 && is_list) || position_ms > 0 {
                     self.duck_from = None;
                     self.resume = Some(PendingResume {
@@ -1091,24 +1415,35 @@ impl Session {
                     out.push(self.laut(0));
                 } else {
                     self.resume = None;
-                    // (mitten im stummen Vorspulen etwas anderes angetippt: Der Ton muss trotzdem wieder an)
-                    if war_stumm {
-                        out.push(self.laut(restore));
+                    // (jedes Mal: Die Box weiß nicht sicher, wo Soloist steht. Mitten im stummen Vorspulen etwas anderes angetippt,
+                    // oder die 0 galt als Wunsch aus der Spotify-App: Danach blieb alles still, 28.12.2026)
+                    if still {
+                        self.duck_from = None;
+                        out.push(self.laut(0));
+                    } else {
+                        out.extend(self.laut_wieder());
                     }
                 }
                 self.context_uri = Some(uri.clone());
                 self.liste_fragen = is_list.then(|| (now_ms(), 0));
                 self.ganz = Ganz::default();
-                self.now = NowPlaying { status: Status::Loading, track_index: Some(0), ..NowPlaying::default() };
+                self.now = NowPlaying { status: Status::Loading, track_index: Some(0), mischt_vielleicht: is_list, ..NowPlaying::default() };
                 self.emit();
                 out.push(cmd_with("play", "uri", json!(uri)));
                 out
             }
             SpotifyCmd::Pause => {
                 self.startet = None;
+                // (ab hier bestimmt wieder die Box)
+                self.now.fremd = None;
                 vec![cmd("pause")]
             }
-            SpotifyCmd::Resume => vec![cmd("play")],
+            SpotifyCmd::Resume => {
+                let mut out = if self.gemeldet == Some(0) { self.laut_wieder() } else { vec![] };
+                out.push(cmd("play"));
+                out
+            }
+            SpotifyCmd::LautNeu => self.laut_wieder(),
             SpotifyCmd::Next => vec![cmd("skip_next")],
             SpotifyCmd::Prev => {
                 self.ganz.gesprungen = true;
@@ -1143,7 +1478,8 @@ impl Session {
                     let restore_volume = self.eigentliche_lautstaerke();
                     self.duck_from = None;
                     self.ganz.gesprungen = true;
-                    self.sprung = Some(Sprung { ziel: n, restore_volume, seit: now_ms(), gefragt: false, zweiter: false });
+                    let name = self.now.tracks.get(n as usize).filter(|t| !t.is_empty()).cloned();
+                    self.sprung = Some(Sprung { ziel: n, name, restore_volume, seit: now_ms(), gefragt: false, zweiter: false });
                     self.emit();
                     out.push(self.laut(0));
                     out.extend(self.schritte(bei, n));
@@ -1158,6 +1494,7 @@ impl Session {
                 self.on_command(SpotifyCmd::Play { uri, track: n, position_ms: 0, shuffle: false })
             }
             SpotifyCmd::Shuffle(on) => {
+                self.zufall_seit = now_ms();
                 self.shuffle = on;
                 self.ganz.gesprungen = true;
                 self.now.tracks_ganz = false;
@@ -1198,8 +1535,15 @@ impl Session {
             }
             _ => vec![],
         };
+        let her = |t: u64| now_ms().saturating_sub(t);
+        if self.anfang.as_ref().is_some_and(|a| her(a.seit) >= ANFANG_MAX_MS || a.gefragt.is_some_and(|t| her(t) >= ANFANG_ANTWORT_MS)) {
+            log::warn!("Spotify: Soloist sagt nicht, ob er mischt");
+            out.extend(self.anfang_ende());
+            self.emit();
+        }
         out.extend(self.weiter_tick());
         out.extend(self.sprung_tick());
+        out.extend(self.null_tick());
         out.extend(self.liste_tick());
         // Selbstheilung: „play“ ohne Antwort → einmal wiederholen, dann Soloist neu starten
         if let Some((seit, befehl, versuch)) = self.warte.take() {
@@ -1241,6 +1585,7 @@ impl Session {
                 let s = if self.logged_in { SpotifyState::Ready } else { SpotifyState::NotPaired };
                 let _ = self.events.send(EngineEvent::Spotify(s));
                 if self.logged_in {
+                    crate::startzeiten::marke(crate::startzeiten::Marke::Spotify);
                     out.push(cmd("get_state"));
                     if let Some(wunsch) = self.nachholen.take() {
                         log::info!("Spotify: Wunsch nach dem Neustart nachgeholt");
@@ -1265,6 +1610,22 @@ impl Session {
                 }
                 self.now.status = status_of(v["status"].as_str());
                 self.start_status(v["status"].as_str());
+                let (befehle, von_vorn) = self.mischt_gemeldet(&v["options"]);
+                out.extend(befehle);
+                if von_vorn {
+                    return out;
+                }
+                if let Some(uri) = kontext_aus(&json!({ "context": v["context"], "context_uri": v["context_uri"] })) {
+                    out.extend(self.kontext_gemeldet(uri));
+                }
+                out.extend(self.handy_pruefen());
+                // (beim Start klärt es `mischt_gemeldet`)
+                if self.anfang.is_none() {
+                    out.extend(self.zufall_gemeldet(&v["options"]));
+                }
+                if self.now.status == Status::Playing {
+                    out.extend(self.mischen_fragen());
+                }
                 self.emit();
                 self.haenger_pruefen();
                 out.extend(self.haenger_antwort());
@@ -1283,6 +1644,7 @@ impl Session {
                 self.now.position_ms = 0;
                 self.position_anchor = (0, now_ms(), self.position_anchor.2);
                 out.extend(self.advance_resume());
+                out.extend(self.mischen_fragen());
                 out.push(cmd_with("get_queue", "limit", json!(0)));
                 self.queue_requested = true;
                 self.emit();
@@ -1292,6 +1654,7 @@ impl Session {
                 self.antwort();
                 self.now.status = status_of(v["status"].as_str());
                 self.start_status(v["status"].as_str());
+                out.extend(self.handy_pruefen());
                 self.emit();
                 self.haenger_pruefen();
             }
@@ -1305,6 +1668,13 @@ impl Session {
             "volume_changed" => {
                 if let Some(vol) = v["volume"].as_u64() {
                     self.laut_gemeldet(vol.min(100) as u8);
+                    // (kurz nach dem ersten „spielt“ übernimmt Soloist die 100 % seines neuen Streams, github.com/spotify/soloist,
+                    // Fehler 23: Das Vorspulen wäre zu hören. Nur ein paar Mal, damit sich die beiden nicht im Kreis drehen;
+                    // „lauter“ am Ziel kommt immer danach)
+                    if vol > 0 && self.stumm() && self.wieder_still < WIEDER_STILL {
+                        self.wieder_still += 1;
+                        out.push(self.laut(0));
+                    }
                 }
             }
             "device_changed" => {
@@ -1367,6 +1737,13 @@ impl Session {
                     self.emit();
                 }
             }
+            // (umgeschaltet, auch am Handy)
+            "options_changed" if !self.now.title.is_empty() => out.extend(self.zufall_gemeldet(&v["options"])),
+            "context_changed" => {
+                if let Some(uri) = kontext_aus(&v) {
+                    out.extend(self.kontext_gemeldet(uri));
+                }
+            }
             "error" => {
                 let message = v["message"].as_str().unwrap_or("Fehler").to_string();
                 log::warn!("Soloist meldet: {message}");
@@ -1400,7 +1777,10 @@ impl Session {
             out.push(cmd_with("seek", "position_ms", json!(r.position_ms)));
             self.now.position_ms = r.position_ms;
         }
-        out.push(self.laut(r.restore_volume));
+        // (ist noch offen, ob Soloist mischt, bleibt es bis dahin still)
+        if !self.stumm() {
+            out.push(self.laut(r.restore_volume));
+        }
         out
     }
 
@@ -1453,6 +1833,11 @@ impl Session {
     }
 
     fn emit(&mut self) {
+        self.senden();
+        self.now.zufall = None;
+    }
+
+    fn senden(&mut self) {
         if let Some(r) = &self.resume {
             // Während des leisen Vorspulens nichts zeigen, außer „lädt“ und dem Titel, zu dem es geht
             let loading = if r.ziel > 0 { self.unterwegs(r.ziel) } else { NowPlaying { status: Status::Loading, ..self.now.clone() } };
@@ -1462,6 +1847,11 @@ impl Session {
         if let Some(s) = &self.sprung {
             let loading = self.unterwegs(s.ziel);
             let _ = self.events.send(EngineEvent::Now(EngineKind::Spotify, loading));
+            return;
+        }
+        if self.stumm() {
+            // (vielleicht ist es das falsche Lied)
+            let _ = self.events.send(EngineEvent::Now(EngineKind::Spotify, NowPlaying { status: Status::Loading, title: String::new(), ..self.now.clone() }));
             return;
         }
         let (pos, stamp, speed) = self.position_anchor;
@@ -1497,6 +1887,8 @@ fn best_cover(covers: &Value) -> Option<String> {
 
 #[cfg(test)]
 pub(crate) mod probe;
+#[cfg(test)]
+mod ton;
 
 #[cfg(test)]
 mod tests {
@@ -1532,6 +1924,8 @@ mod tests {
         let (tx, rx) = unbounded_channel();
         let mut s = Session::new(tx);
         s.on_message(r#"{"type":"auth_state","logged_in":true,"is_active":false,"device_name":"Test"}"#);
+        // (hat schon einmal gespielt, und zwar der Reihe nach)
+        s.mischt = Some(false);
         (s, rx)
     }
 
@@ -1548,7 +1942,7 @@ mod tests {
                     "position": { "position_ms": pos, "timestamp_ms": now_ms(), "speed": speed } })
             .to_string()
         };
-        assert!(s.on_message(&state(0, 0.0)).is_empty());
+        assert_eq!(names(&s.on_message(&state(0, 0.0))), ["get_state"], "mischt er?");
         assert!(s.on_tick().is_empty(), "nicht sofort");
         for versuch in 1..=3 {
             s.haenger.as_mut().unwrap().seit = now_ms() - HAENGT_MS;
@@ -1577,7 +1971,7 @@ mod tests {
         assert_eq!(names(&out), ["set_shuffle", "set_repeat_track", "set_repeat_context", "set_volume", "play"]);
         assert_eq!(out[3]["volume"], 0);
         let track = r#"{"type":"track_changed","item":{"uri":"spotify:track:t","entity_type":"track","decorations":{"identity":{"name":"Titel"}}}}"#;
-        assert_eq!(names(&s.on_message(track)), ["skip_next", "get_queue"]);
+        assert_eq!(names(&s.on_message(track)), ["skip_next", "get_state", "get_queue"]);
         assert_eq!(names(&s.on_message(track)), ["skip_next", "get_queue"]);
         let out = s.on_message(track);
         assert_eq!(names(&out), ["seek", "set_volume", "get_queue"]);
@@ -1763,7 +2157,7 @@ mod tests {
         s.on_tick();
         assert_eq!(names(&s.on_message(&schlange(0, 6))), ["skip_next"]);
         let wechsel = r#"{"type":"track_changed"}"#;
-        assert_eq!(names(&s.on_message(wechsel)), ["skip_next", "get_queue"]);
+        assert_eq!(names(&s.on_message(wechsel)), ["skip_next", "get_state", "get_queue"]);
         // (die Warteschlange, die jeder Wechsel mitbringt, zählt nicht als Antwort)
         assert!(s.on_message(&schlange(1, 6)).is_empty());
         assert_eq!(names(&s.on_message(wechsel)), ["seek", "set_volume", "get_queue"]);
@@ -1861,6 +2255,7 @@ mod tests {
         let (mut s, rx) = album(0);
         s.on_command(SpotifyCmd::Play { uri: "spotify:playlist:beispiel".into(), track: 0, position_ms: 0, shuffle });
         s.on_message(r#"{"type":"playback_state","status":"playing","volume":80,"position":{"position_ms":0,"timestamp_ms":0,"speed":1.0}}"#);
+        s.on_message(&json!({ "type": "playback_state", "status": "playing", "options": { "shuffle": shuffle } }).to_string());
         s.warte = None;
         s.now.title = "Titel 0".into();
         (s, rx)
@@ -2132,6 +2527,65 @@ mod tests {
         s.on_message(r#"{"type":"track_changed","item":{"decorations":{"identity":{"name":"Titel 0"}}}}"#);
         s.on_message(&schlange(0, 5));
         assert_eq!((s.now.tracks.len(), s.now.track_index), (5, Some(0)));
+    }
+
+    /// Soloist mischt noch vom letzten Mal, obwohl „Zufall“ aus ist: noch einmal beginnen, jetzt mit geladener Liste.
+    /// Bis das geklärt ist, ist nichts zu hören
+    #[test]
+    fn mischt_soloist_noch_beginnt_die_liste_neu() {
+        let titel = r#"{"type":"track_changed","item":{"decorations":{"identity":{"name":"Titel 5"}}}}"#;
+        let stand = |mischt: bool| json!({ "type": "playback_state", "status": "playing", "options": { "shuffle": mischt } }).to_string();
+        let laut = |out: &[Value]| out.iter().filter_map(|v| v["volume"].as_u64()).next_back();
+        let frisch = |track, shuffle| {
+            let (mut s, rx) = session();
+            s.mischt = None;
+            let out = s.on_command(SpotifyCmd::Play { uri: "spotify:playlist:beispiel".into(), track, position_ms: 0, shuffle });
+            assert_eq!(laut(&out), Some(0));
+            (s, rx)
+        };
+        for (track, soll) in [(0, false), (3, false), (0, true)] {
+            let (mut s, mut rx) = frisch(track, soll);
+            assert!(names(&s.on_message(titel)).contains(&"get_state".into()));
+            let out = s.on_message(&stand(!soll));
+            assert!(names(&out).contains(&"play".into()) && out.iter().any(|v| v["command"] == "set_shuffle" && v["enabled"] == json!(soll)), "{out:?}");
+            assert_eq!(laut(&out), Some(0), "noch still");
+            assert_eq!(s.resume.as_ref().map_or(0, |r| r.ziel), track);
+            for _ in 0..track {
+                s.on_message(titel);
+            }
+            s.on_message(titel);
+            assert!(s.stumm());
+            while let Ok(EngineEvent::Now(_, n)) = rx.try_recv() {
+                assert_eq!((n.status, n.title.as_str()), (Status::Loading, ""), "das falsche Lied zeigt sie auch nicht");
+            }
+            let out = s.on_message(&stand(soll));
+            assert_eq!((laut(&out), s.stumm(), s.now.mischt_vielleicht), (Some(100), false, false));
+            // beim nächsten Mal ist es bekannt: gleich zu hören
+            let out = s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: soll });
+            assert_eq!(laut(&out), Some(100));
+        }
+        // es hilft auch beim zweiten Mal nicht: im Lauf umstellen, und wieder zu hören
+        let (mut s, _rx) = frisch(0, false);
+        s.on_message(titel);
+        s.on_message(&stand(true));
+        s.on_message(titel);
+        let out = s.on_message(&stand(true));
+        assert_eq!((names(&out).contains(&"play".into()), laut(&out), s.stumm()), (false, Some(100), false));
+        assert!(out.iter().any(|v| v["command"] == "set_shuffle" && v["enabled"] == json!(false)));
+        // keine Antwort, oder das Kind drückt etwas: nicht stumm bleiben
+        let (mut s, _rx) = frisch(0, false);
+        s.on_message(titel);
+        s.anfang.as_mut().unwrap().gefragt = Some(now_ms() - ANFANG_ANTWORT_MS);
+        assert_eq!((laut(&s.on_tick()), s.stumm()), (Some(100), false));
+        for c in [SpotifyCmd::Pause, SpotifyCmd::Next, SpotifyCmd::Shuffle(true)] {
+            let (mut s, _rx) = frisch(0, false);
+            assert_eq!((laut(&s.on_command(c)), s.stumm()), (Some(100), false));
+        }
+        // später am Handy umgestellt: das gilt
+        let (mut s, _rx) = frisch(0, false);
+        s.on_message(titel);
+        s.on_message(&stand(false));
+        assert!(!names(&s.on_message(&stand(true))).contains(&"play".into()));
     }
 
     /// Ein Titel, den Soloist bei Zufall noch nicht eingereiht hat: genau der läuft, danach geht es gemischt weiter

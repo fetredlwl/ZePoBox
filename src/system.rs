@@ -119,6 +119,35 @@ pub async fn set_muted(muted: bool, simulated: bool) {
     wpctl_setzen(&["set-mute", "@DEFAULT_AUDIO_SINK@", if muted { "1" } else { "0" }]).await;
 }
 
+/// Die Nummern der Abspieler, die gerade auf 0 oder stumm stehen (None: nicht zu lesen). Der Ausgang selbst zeigt das nicht:
+/// Er steht richtig, und trotzdem kommt nichts heraus (28.12.2026)
+pub async fn stumme_abspieler() -> Option<Vec<u32>> {
+    let out = tokio::time::timeout(WPCTL_MAX, Command::new("pw-dump").stdin(std::process::Stdio::null()).kill_on_drop(true).output()).await.ok()?.ok()?;
+    abspieler_auf_null(&out.stdout)
+}
+
+fn abspieler_auf_null(dump: &[u8]) -> Option<Vec<u32>> {
+    let alle: serde_json::Value = serde_json::from_slice(dump).ok()?;
+    let auf_null = |o: &serde_json::Value| {
+        let i = &o["info"];
+        if i["props"]["media.class"] != "Stream/Output/Audio" {
+            return None;
+        }
+        // (nur ein laufender: Einer, der gerade entsteht oder wartet, ist nicht zu hören)
+        let p = i["params"]["Props"].as_array().filter(|_| i["state"] == "running")?.iter().find(|p| p["channelVolumes"].is_array())?;
+        let leise = p["channelVolumes"].as_array().is_some_and(|k| !k.is_empty() && k.iter().all(|v| v.as_f64().is_some_and(|v| v < 1e-6)));
+        (leise || p["mute"] == true).then(|| o["id"].as_u64().and_then(|n| u32::try_from(n).ok()))?
+    };
+    Some(alle.as_array()?.iter().filter_map(auf_null).collect())
+}
+
+/// Einen Abspieler wieder aufdrehen. Wie laut es wird, bestimmt der Ausgang
+pub async fn abspieler_aufdrehen(nr: u32) {
+    let nr = nr.to_string();
+    wpctl_setzen(&["set-volume", &nr, "1.0"]).await;
+    wpctl_setzen(&["set-mute", &nr, "0"]).await;
+}
+
 async fn wpctl_lesen(args: &[&str]) -> Option<String> {
     let out = tokio::time::timeout(WPCTL_MAX, Command::new("wpctl").args(args).kill_on_drop(true).output()).await.ok()?.ok()?;
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -365,6 +394,26 @@ mod tests {
         assert_eq!(parse_name("id 52, type PipeWire:Interface:Node\n  * node.name = \"bluez_output.00_11_22_33_44_55.1\"\n").as_deref(), Some("bluez_output.00_11_22_33_44_55.1"));
         assert_eq!(parse_name("id 9\n  * node.name = \"auto_null\"\n"), None);
         assert_eq!(parse_name("id 9\n"), None);
+    }
+
+    #[test]
+    fn nur_laufende_abspieler_auf_null() {
+        let s = |id: u32, klasse: &str, zustand: &str, laut: [f64; 2], stumm: bool| {
+            serde_json::json!({ "id": id, "info": { "state": zustand, "props": { "media.class": klasse }, "params": { "Props": [{ "params": [] }, { "channelVolumes": laut, "mute": stumm }] } } })
+        };
+        let a = "Stream/Output/Audio";
+        let dump = serde_json::json!([
+            { "id": 1, "type": "PipeWire:Interface:Core" },
+            s(30, "Audio/Sink", "running", [0.0, 0.0], false),
+            s(40, a, "running", [1.0, 1.0], false),
+            s(41, a, "running", [0.0, 0.0], false),
+            s(42, a, "running", [1.0, 1.0], true),
+            s(43, a, "idle", [0.0, 0.0], false),
+            s(44, a, "running", [0.0, 0.5], false),
+            s(45, "Stream/Input/Audio", "running", [0.0, 0.0], true),
+        ]);
+        assert_eq!(abspieler_auf_null(dump.to_string().as_bytes()), Some(vec![41, 42]));
+        assert_eq!(abspieler_auf_null(b"kaputt"), None);
     }
 
     #[test]

@@ -215,6 +215,31 @@ jobs:
           (cd tests/e2e && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
           bash tests/e2e/lauf.sh ./paket/zepobox
 
+  testbox:
+    name: Digitale Testbox
+    # Genau dieses Paket auf einem ganzen Linux: installieren, Radio hören, aktualisieren, abstürzen (tests/testbox/).
+    # Ist sie rot, wird nichts veröffentlicht, in keinem Kanal.
+    needs: [box]
+    uses: ./.github/workflows/testbox.yml
+    with:
+      paket: zepobox-aarch64
+      laeufe: '[{"nr": 1, "von": ""}, {"nr": 2, "von": ""}]'
+
+  pruefen:
+    name: Bibliotheken (RustSec)
+    # Eigener Job: Eine neue Meldung macht ihn rot, hält aber das Paket für die Boxen nicht auf. Jede bewusste
+    # Ausnahme steht mit Grund in .cargo/audit.toml; alles andere (auch „nicht mehr gepflegt“) lässt ihn scheitern.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-audit
+
+      - name: cargo audit
+        run: cargo audit --deny warnings
+
   poweruser:
     name: Testpaket (nur für die Box des Entwicklers)
     # Dasselbe Programm mit eingebautem Selbsttest (docs/poweruser-konzept.md). Es liegt in einer eigenen
@@ -273,10 +298,9 @@ jobs:
             echo "::notice title=Testpaket::Noch kein Entwickler-Schlüssel eingetragen, nichts veröffentlicht"
           fi
 
-  testbox:
-    name: Digitale Testbox
-    needs: [box]
-    uses: ./.github/workflows/testbox.yml
-    with:
-      paket: zepobox-aarch64
-      laeufe: '[{"nr": 1, "von": ""}, {"nr": 2, "von": ""}]'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.paket.outputs.schluessel == 'ja'
+        with:
+          name: zepobox-poweruser-aarch64
+          path: zepobox-poweruser-aarch64.tar.gz
+          retention-days: 1

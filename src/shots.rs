@@ -51,7 +51,7 @@ pub fn run(dir: &Path, only: &[String]) -> anyhow::Result<()> {
             }
             ui.set_track_list_open(name.ends_with("titelliste"));
             // (Fenster über den Seiten: nur in ihrer Szene)
-            ui.set_power_dialog(name == "ausschalten");
+            ui.set_power_dialog(name.ends_with("ausschalten"));
             ui.set_confirm_kind(if name == "wlan-loeschen" { 1 } else { 0 });
             ui.set_confirm_text(if name == "wlan-loeschen" { "„Nachbar-WLAN“ löschen?".into() } else { "".into() });
             ui.set_form_password(if name == "wlan-passwort" { "geheim12".into() } else { "".into() });
@@ -146,6 +146,7 @@ fn base() -> Vec<UiMsg> {
         look(|_| {}),
         UiMsg::SearchOn { search: false, sort: false },
         UiMsg::Sorting(false),
+        UiMsg::Kreuze(Vec::new()),
         UiMsg::Toast(String::new()),
         UiMsg::Categories { icons: vec![0, 1, 2], active: 0 },
         UiMsg::Home { items: home(), reset: true },
@@ -265,10 +266,27 @@ fn search_scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
     entry[0].kind = "Album";
     entry.push(action("Wünschen", Some((0xfff5b301, 0xff2a1d00)), false));
     entry.push(action("Songs", None, true));
+    let mut ja = action("Ja, entfernen", Some((0xffd94848, 0xffffffff)), false);
+    ja.tile = Some(Tile { icon: "M6 6l12 12M18 6 6 18", colors: Some((0xffd94848, 0xffffffff)), solid: false });
+    let mut eigene = hits[1..].to_vec();
+    eigene.iter_mut().for_each(|e| (e.mark, e.dim) = (Default::default(), false));
     let show = |v: SearchView| vec![UiMsg::SearchOn { search: true, sort: true }, UiMsg::Search(Box::new(v)), UiMsg::Screen(Screen::Search)];
     vec![
         ("start-mit-lupe", vec![UiMsg::SearchOn { search: true, sort: true }]),
         ("start-mit-lupe-laeuft", vec![UiMsg::SearchOn { search: true, sort: true }, UiMsg::Now(now("spotify"))]),
+        ("wegnehmen", vec![UiMsg::Kreuze(vec![true, false, true]), UiMsg::Sorting(true)]),
+        (
+            "wegnehmen-eltern",
+            vec![UiMsg::Kreuze(vec![true, false, true]), UiMsg::Sorting(true), UiMsg::Toast("Das haben deine Eltern ausgesucht.\nFrag sie, wenn es weg soll.".into())],
+        ),
+        (
+            "wegnehmen-auswahl",
+            show(SearchView { title: "Was soll weg?".into(), label: "Das andere haben deine Eltern ausgesucht.".into(), items: eigene, at: Some(0), ..SearchView::default() }),
+        ),
+        (
+            "wegnehmen-frage",
+            show(SearchView { title: "Entfernen?".into(), items: vec![entry[0].clone(), ja], at: Some(0), ..SearchView::default() }),
+        ),
         ("sortieren", vec![UiMsg::SearchOn { search: true, sort: true }, UiMsg::Sorting(true)]),
         ("suche", show(start)),
         ("suche-tippen", show(typing.clone())),
@@ -324,6 +342,9 @@ fn einfach_scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("sperre", vec![an(), UiMsg::Playtime(LockView { locked: true, heading: "Heute war genug Musik".into(), sub: "Morgen geht's weiter".into(), clock: "18:42".into(), ..LockView::default() })]),
     ];
     list.push(("rest-gleich", vec![an(), rest(3)]));
+    // (die Einstellungen sehen aus wie sonst)
+    list.push(("einstellungen", vec![an(), UiMsg::Screen(Screen::Settings)]));
+    list.push(("ausschalten", vec![an(), UiMsg::Screen(Screen::Settings)]));
     let mut alle: Vec<(String, Vec<UiMsg>)> = list.into_iter().map(|(n, m)| (format!("einfach-{n}"), m)).collect();
     for t in &crate::themes::THEMES[1..] {
         alle.push((format!("einfach-design-{}-start", t.id), vec![an(), UiMsg::Theme(t.id), UiMsg::Now(now("spotify")), rest(8)]));
@@ -558,28 +579,44 @@ mod tests {
             names.insert(to as usize, item);
             apply_now(&weak.unwrap(), UiMsg::Home { items: names.clone(), reset: false });
         });
+        let ohne: Rc<RefCell<Vec<i32>>> = Rc::default();
+        let gemeldet = ohne.clone();
+        ui.on_home_no_cross(move |i| gemeldet.borrow_mut().push(i));
         let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
         frames(&window, &mut buffer, 700);
         let button = PointerEventButton::Left;
-        let mut drag = |from: f32, to: f32, wait: u64| {
+        // `bis`: so weit muss die Liste gelaufen sein, bevor der Finger loslässt. Gewartet wird auf die Liste und nicht eine
+        // feste Zeit: Ein Bild bringt sie höchstens 0,4 Cover weiter, und auf einem beschäftigten Rechner sind es wenige
+        let stelle = ui.as_weak();
+        let mut drag = |from: f32, to: f32, bis: Option<f32>| {
             window.dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(from, 230.0), button });
             for step in 1..=10 {
                 window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(from + (to - from) * step as f32 / 10.0, 235.0) });
                 frames(&window, &mut buffer, 16);
             }
-            frames(&window, &mut buffer, wait);
+            if let Some(bis) = bis {
+                let start = Instant::now();
+                while stelle.unwrap().get_home_at() < bis {
+                    assert!(start.elapsed() < Duration::from_secs(120), "die Liste läuft am Rand nicht mit: {}", stelle.unwrap().get_home_at());
+                    frames(&window, &mut buffer, 16);
+                }
+            }
             window.dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(to, 235.0), button });
             frames(&window, &mut buffer, 500);
         };
         // (drei Cover in der Mitte: 138, 400 und 662; das mittlere ist das zweite)
-        drag(400.0, 662.0, 0);
+        drag(400.0, 662.0, None);
         assert_eq!(moves.borrow().as_slice(), [(1, 2)], "ein Platz nach rechts");
-        drag(400.0, 420.0, 0);
+        drag(400.0, 420.0, None);
         assert_eq!(moves.borrow().len(), 1, "kaum bewegt: bleibt");
-        // (reichlich Zeit: auf einem beschäftigten Rechner läuft die Liste langsamer)
-        drag(400.0, 790.0, 5000);
+        // (sechs Cover, das letzte steht rechts: weiter als 4,2 läuft die Mitte nicht)
+        drag(400.0, 790.0, Some(4.19));
         let last = moves.borrow().last().copied().unwrap();
         assert_eq!(last.1, 5, "am Rand läuft die Liste bis zum Ende: {last:?}");
+        // Ziehen ist kein Tipp auf ein Cover ohne Kreuz, ein Tipp schon
+        assert!(ohne.borrow().is_empty(), "{:?}", ohne.borrow());
+        tipp(&window, 400, 235);
+        assert_eq!(ohne.borrow().len(), 1);
     }
 
     /// Titelliste: lange drücken, dann ohne abzusetzen an den neuen Platz ziehen; am Rand läuft die Liste mit. Ein
@@ -1063,6 +1100,90 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Command::TogglePlay)));
     }
 
+    /// Langes Drücken auf ein Cover meldet, welches, auch wenn die Eltern das Sortieren nicht erlauben. Ein Kreuz hat nur,
+    /// was das Kind selbst geholt hat; es öffnet nichts und verschiebt nichts
+    #[test]
+    fn kreuz_nach_langem_druecken() {
+        use crate::ui::Command;
+        let (window, ui, mut rx) = fenster();
+        for sort in [false, true] {
+            for m in base().into_iter().chain([UiMsg::SearchOn { search: false, sort }]) {
+                apply_now(&ui, m);
+            }
+            let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+            frames(&window, &mut buffer, 200);
+            halten(&window, 400.0, 242.0, 1300);
+            let b: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).filter(|c| !matches!(c, Command::Say(_))).collect();
+            assert!(matches!(b[..], [Command::SortStart(0)]), "{b:?}");
+            for kreuze in [vec![true, false, false], vec![false, true, false]] {
+                let wo = kreuze.iter().position(|k| *k).unwrap();
+                apply_now(&ui, UiMsg::Kreuze(kreuze));
+                apply_now(&ui, UiMsg::Sorting(true));
+                frames(&window, &mut buffer, 700);
+                let mut treffer = Vec::new();
+                let mut ohne = std::collections::BTreeSet::new();
+                for y in (100..400).step_by(16) {
+                    for x in (8..800).step_by(16) {
+                        tipp(&window, x, y);
+                        while let Ok(c) = rx.try_recv() {
+                            match c {
+                                Command::Wegnehmen(i) => treffer.push((i, x, y)),
+                                Command::KeinKreuz(i) => _ = ohne.insert(i),
+                                Command::OpenHome(_) | Command::SortMove(..) => panic!("{c:?} bei {x}, {y}"),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                assert!(!ohne.contains(&wo) && !ohne.is_empty(), "Antwort nur auf Covern ohne Kreuz: {ohne:?}");
+                assert!(treffer.iter().all(|t| t.0 == wo) && treffer.len() >= 9, "Kreuz nur am eigenen Cover, groß genug: {treffer:?}");
+                apply_now(&ui, UiMsg::Sorting(false));
+                frames(&window, &mut buffer, 700);
+            }
+        }
+    }
+
+    /// „Neustart / Ausschalten“ und „Eltern-App“ sind Seiten mit „Zurück“ wie WLAN und Bluetooth; ein doppelter Tipp auf
+    /// die Kachel schaltet nichts aus
+    #[test]
+    fn einstellungen_als_seiten() {
+        use crate::ui::Command;
+        let (window, ui, mut rx) = fenster();
+        for m in base().into_iter().chain([UiMsg::Screen(Screen::Settings)]) {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 700);
+        let mut tippe = |x, y| {
+            tipp(&window, x, y);
+            frames(&window, &mut buffer, 60);
+            std::iter::from_fn(|| rx.try_recv().ok()).filter(|c| !matches!(c, Command::Wake)).collect::<Vec<Command>>()
+        };
+        // die Kachel, noch einmal an derselben Stelle, dann „Zurück“: nichts geht aus
+        for (x, y) in [(200, 336), (200, 336), (32, 35)] {
+            let b = tippe(x, y);
+            assert!(b.is_empty(), "{b:?}");
+        }
+        assert!(!ui.get_power_dialog());
+        for (x, neu) in [(200, true), (600, false)] {
+            tippe(200, 336);
+            assert!(ui.get_power_dialog());
+            let b = tippe(x, 160);
+            assert!(matches!(b[..], [Command::Power(r)] if r == neu), "{b:?}");
+        }
+        // offen gelassen und woanders hin: beim nächsten Mal wieder die vier Kacheln
+        tippe(200, 336);
+        apply_now(&ui, UiMsg::Screen(Screen::Home));
+        assert!(!ui.get_power_dialog());
+        // Eltern-App: „Zurück“ oben links und „Schließen“, daneben bleibt sie offen
+        let link = crate::ui::LoginLink { url: "http://192.0.2.7/#login=0".into(), address: "192.0.2.7".into(), code: "482 913".into() };
+        apply_now(&ui, UiMsg::Screen(Screen::Settings));
+        apply_now(&ui, UiMsg::Parents(Some(link)));
+        assert!(tippe(790, 470).is_empty());
+        assert!(matches!(tippe(32, 35)[..], [Command::ParentsClose]));
+        assert!(matches!(tippe(600, 415)[..], [Command::ParentsClose]));
+    }
+
     /// Langes Drücken sortiert nichts und öffnet keine Titelliste, auch wenn die Eltern beides erlaubt haben; lange auf
     /// das WLAN-Zeichen führt weiter in die Einstellungen
     #[test]
@@ -1431,6 +1552,7 @@ mod tests {
                     zeigen();
                 }
                 ui.set_confirm_kind(0);
+                ui.set_power_dialog(false);
             }
         }
         alle
@@ -1484,6 +1606,7 @@ mod tests {
             ("einrichtung-handy-verbunden", vec![("neuer QR-Code", |c| matches!(c, Command::SetupQr))]),
             ("einrichtung-fertig", vec![("fertig", |c| matches!(c, Command::SetupNext))]),
             ("sortieren", vec![("Fertig", |c| matches!(c, Command::SortDone))]),
+            ("wegnehmen", vec![("Kreuz", |c| matches!(c, Command::Wegnehmen(0))), ("Fertig", |c| matches!(c, Command::SortDone))]),
         ];
         // (jede Seite in ihrem eigenen Faden, höchstens vier zugleich)
         let mut fehlt = Vec::new();

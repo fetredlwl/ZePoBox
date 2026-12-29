@@ -162,7 +162,7 @@ impl App {
             }
             3 => match self.login_link() {
                 Some(link) => self.ui.send(UiMsg::Parents(Some(link))),
-                None => self.popup("Die Box ist nicht mit dem WLAN verbunden.\nErst unter „Netzwerk“ ein WLAN wählen."),
+                None => self.popup("Die Box ist nicht mit dem WLAN verbunden.\nErst unter „WLAN“ ein Netz wählen."),
             },
             _ => {}
         }
@@ -651,7 +651,7 @@ impl App {
         self.spawn_settings(async move {
             // (das zuletzt gekoppelte zuerst; ist keins an, ist das kein Fehler)
             for d in paired.iter().rev() {
-                let ok = bt.connect(&d.mac).await.is_ok();
+                let Some(ok) = bt.von_selbst(&d.mac).await else { break };
                 diagnose::zaehle(|z| {
                     z.bt_versucht += 1;
                     if ok { z.bt_verbunden += 1 } else { z.bt_vergeblich += 1 }

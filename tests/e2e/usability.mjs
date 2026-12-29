@@ -421,12 +421,19 @@ try {
     await geh('start', 300)
     await geh('display', 900)
     const zu = !(await page.locator('#night-from').isVisible()) && !(await page.locator('[data-key="listHold"]').isVisible())
+    // (warten, bis es so ist, statt eine feste Zeit: Unter Last speichert die Box später)
+    const bis = async (soll) => {
+      for (let i = 0; i < 100; i++) {
+        if ((await page.locator('#night-from').isVisible()) === soll && (await api('/api/settings')).b.display.night_dim === soll) return
+        await warte(100)
+      }
+    }
     await page.locator('[data-card="night"] .switch').click()
-    await warte(700)
+    await bis(true)
     const offen = await page.locator('#night-from').isVisible()
     const an = (await api('/api/settings')).b.display.night_dim
     await page.locator('[data-card="night"] .switch').click()
-    await warte(700)
+    await bis(false)
     const wieder = !(await page.locator('#night-from').isVisible())
     await page.click('[data-fold="haltezeit"] summary')
     const halten = (await page.locator('[data-key="listHold"]').isVisible()) && (await page.locator('[data-key="setHold"]').isVisible())

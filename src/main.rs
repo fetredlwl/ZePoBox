@@ -49,6 +49,7 @@ mod spotify_search;
 mod spotify_sync;
 mod sprache;
 mod starts;
+mod startzeiten;
 mod state;
 mod mupibox;
 mod offline;
@@ -135,6 +136,9 @@ fn main() -> anyhow::Result<()> {
         config = config::Config::load(&config_path)?;
         poweruser::nur_testordner(&mut config);
     }
+    if !config.simulate {
+        startzeiten::marke(startzeiten::Marke::Programm);
+    }
     schaden::pruefen(&config);
     // Diagnose: ab hier zeichnet die Box auf, wo es hakt (ohne Namen und Inhalte)
     diagnose::init(&config);
@@ -145,6 +149,7 @@ fn main() -> anyhow::Result<()> {
         headless::install()?;
     }
     let window = AppWindow::new()?;
+    startzeiten::marke(startzeiten::Marke::Fenster);
     let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
     #[cfg(feature = "poweruser")]
     if testet {

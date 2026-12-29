@@ -105,8 +105,14 @@ pub enum Command {
     SearchNearEnd(usize),
     /// Dieselbe Stelle in der offenen Albumliste
     ListNearEnd(usize),
-    /// Cover lange gedrückt: sortieren
-    SortStart,
+    /// Lange auf ein Cover gedrückt (welches): sortieren und wegnehmen
+    SortStart(usize),
+    /// Rotes Kreuz an einem Cover der Startseite
+    Wegnehmen(usize),
+    /// Beim Wackeln auf ein Cover ohne Kreuz getippt
+    KeinKreuz(usize),
+    /// Beim Wackeln gewischt
+    SortSeen,
     SortMove(usize, usize),
     SortDone,
     SortReset,
@@ -398,6 +404,8 @@ pub enum UiMsg {
     Search(Box<SearchView>),
     /// Sortieren: Leiste über der Kopfzeile, Pfeile am Cover
     Sorting(bool),
+    /// Welche Cover der Startseite dabei ein rotes Kreuz haben
+    Kreuze(Vec<bool>),
     /// Darf das Kind Titel einer eigenen Playlist umsortieren? (sonst tut langes Drücken nichts)
     TrackSortable(bool),
     /// Titelliste: Die Titel lassen sich jetzt ziehen
@@ -909,11 +917,19 @@ fn gemessen(art: UiArbeit, tun: impl FnOnce()) {
     crate::diagnose::ui_arbeit(art, seit.elapsed());
 }
 
+/// Die Kacheln der Startseite sind eingesetzt: Das nächste Bild zeigt sie
+static STARTSEITE_DA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Für die Diagnose: Wann wird gezeichnet, wann geht das Bild an das Display? (Ohne Grafikeinheit meldet Slint das nicht)
 pub fn zeichnen_melden(w: &AppWindow) {
     let ergebnis = w.window().set_rendering_notifier(|wann, _| match wann {
         slint::RenderingState::BeforeRendering => crate::diagnose::ui_stelle(UiStelle::Zeichnen),
-        slint::RenderingState::AfterRendering => crate::diagnose::ui_stelle(UiStelle::Ausgabe),
+        slint::RenderingState::AfterRendering => {
+            if STARTSEITE_DA.load(std::sync::atomic::Ordering::Relaxed) {
+                crate::startzeiten::marke(crate::startzeiten::Marke::Bild);
+            }
+            crate::diagnose::ui_stelle(UiStelle::Ausgabe);
+        }
         _ => {}
     });
     if let Err(e) = ergebnis {
@@ -949,6 +965,7 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
         }
         UiMsg::Cover(source, punkte) => bild_da(w, source, punkte),
         UiMsg::Home { items, reset } => {
+            STARTSEITE_DA.store(true, std::sync::atomic::Ordering::Relaxed);
             if reset || w.get_sorting() || !gleiche_liste(Liste::Home, &w.get_home_items(), &items) {
                 let index = if reset { 0 } else { keep_index(&w.get_home_items(), w.get_home_index(), &items) };
                 w.set_home_items(stage(Liste::Home, items));
@@ -1025,6 +1042,7 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
             w.set_track_list_open(false);
             w.set_track_sorting(false);
             w.set_out_pick_open(false);
+            w.set_power_dialog(false);
             w.set_screen(s as i32);
             bilder_nachladen(w);
         }
@@ -1185,6 +1203,7 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
             w.set_sort_on(sort);
         }
         UiMsg::Sorting(on) => w.set_sorting(on),
+        UiMsg::Kreuze(da) => w.set_home_crosses(model(da)),
         UiMsg::Toast(text) => w.set_toast_text(text.into()),
         UiMsg::Search(v) => {
             let index = match v.at {
@@ -1364,7 +1383,10 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_search_button, | | Command::SearchButton);
     on!(on_search_seen, |i| Command::SearchNearEnd(i.max(0) as usize));
     on!(on_list_seen, |i| Command::ListNearEnd(i.max(0) as usize));
-    on!(on_sort_start, | | Command::SortStart);
+    on!(on_sort_start, |i| Command::SortStart(i.max(0) as usize));
+    on!(on_home_cross, |i| Command::Wegnehmen(i.max(0) as usize));
+    on!(on_home_no_cross, |i| Command::KeinKreuz(i.max(0) as usize));
+    on!(on_sort_seen, | | Command::SortSeen);
     on!(on_sort_move, |a, b| Command::SortMove(a.max(0) as usize, b.max(0) as usize));
     on!(on_sort_done, | | Command::SortDone);
     on!(on_sort_reset, | | Command::SortReset);

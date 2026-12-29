@@ -83,6 +83,7 @@ impl App {
         if self.speech.pending > 0 {
             return;
         }
+        self.abspieler_nachsehen();
         match self.speech.music.take() {
             Some(Music::Ducked) => self.duck(false),
             Some(Music::Paused) if self.now.status == Status::Paused && !self.playtime_refuses() => match self.current.as_ref().map(|c| c.engine) {

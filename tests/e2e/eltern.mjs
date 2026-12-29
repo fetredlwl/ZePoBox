@@ -323,6 +323,8 @@ try {
   await page.selectOption('#ep-days', '0')
   await warte(700)
   await oeffne('lautstaerke')
+  // (auf einem vollen Rechner steht nach der festen Zeit manchmal noch die Seite davor)
+  await page.waitForSelector('#vol-fixed', { state: 'attached', timeout: 8000 }).catch(() => {})
   pruefe((await text()).includes('Damit startet auch jeder neu verbundene Kopfhörer'), 'Lautstärke: sagt, womit Kopfhörer starten')
   await umschalten('vol-fixed')
   await oeffne('bluetooth')
@@ -643,20 +645,16 @@ try {
   const startet = await page.evaluate(async () => (await (await fetch('/api/settings')).json()).display?.start_category)
   pruefe(startet === 'music', `Startet mit: gespeichert (${startet})`)
 
-  // Spotify neu starten, Betriebssystem aktualisieren
+  // Spotify neu starten
   await page.evaluate(() => (location.hash = '#/neustart'))
   await warte(900)
   await page.click('#re-spotify')
   await warte(600)
   pruefe((await meldung('Spotify startet neu')), 'Spotify neu starten')
   await page.evaluate(() => (location.hash = '#/updates'))
-  await page.waitForSelector('#sys-go', { timeout: 20000 })
-  await page.click('#sys-go')
-  await page.locator('#sheet button', { hasText: 'Aktualisieren' }).click()
-  await warte(700)
-  pruefe((await page.locator('#sys-box').innerText()).includes('nicht vom Strom'), 'Betriebssystem: läuft')
-  await page.waitForSelector('#sys-reboot', { timeout: 15000 })
-  pruefe((await page.locator('#sys-box').innerText()).includes('aktualisiert'), 'Betriebssystem: fertig, neu starten angeboten')
+  await page.waitForSelector('#upd-box .card', { timeout: 20000 })
+  await warte(600)
+  pruefe(!/Betriebssystem/.test(await text()), 'Updates: nur die ZePoBox, kein Betriebssystem')
 
   // Start- und Wartungsbilder: alle Bilder laden, Auswahl bleibt, eigenes Foto hin und wieder weg
   await page.evaluate(() => (location.hash = '#/startbilder'))
@@ -790,6 +788,30 @@ try {
   await page.click('#c-no')
   pruefe(frage19.includes('Die nächste neue Version wird dir wieder angeboten') && !frage19.includes('warte damit'), 'Updates: Rückfrage passt zur Version, zu der es geht')
   if (!(await page.locator('#chk').isVisible())) await page.click('[data-fold="versionen"] summary')
+  // Eine späte Antwort für eine schon verlassene Seite darf der neuen nicht den Knopf wegnehmen
+  // (so am 28.12. auf GitHub: GitHub antwortete spät, danach tat „Nochmal prüfen“ nichts mehr)
+  let spaet = null
+  const halten = (r) => (spaet ? r.fallback() : void (spaet = r))
+  await page.route('**/api/update', halten)
+  await page.evaluate(() => (location.hash = '#/start'))
+  await warte(500)
+  await page.evaluate(() => (location.hash = '#/updates'))
+  for (let i = 0; i < 100 && !spaet; i++) await warte(100)
+  await page.evaluate(() => (location.hash = '#/start'))
+  await warte(500)
+  await page.evaluate(() => (location.hash = '#/updates'))
+  await page.waitForSelector('[data-kanal-go]', { timeout: 15000 })
+  const fertig = page.waitForResponse((r) => r.url().endsWith('/api/update'))
+  await spaet.fallback()
+  await fertig
+  await warte(500)
+  await page.unroute('**/api/update', halten)
+  if (!(await page.locator('#chk').isVisible())) await page.click('[data-fold="versionen"] summary')
+  ergebnis = 'laden'
+  await page.click('#chk')
+  await warte(500)
+  pruefe((await page.locator('#upd-box').innerText()).includes('An deiner Box hat sich nichts geändert'), 'Updates: „Nochmal prüfen“ wirkt auch nach einer späten Antwort')
+  ergebnis = 'ok'
   // GitHub bremst: das ist etwas anderes als „nicht erreichbar“
   for (const [bis, soll, nicht] of [[Math.floor(Date.now() / 1000) + 600, /Ab \d\d:\d\d Uhr geht es wieder/, 'nicht erreichbar'], [0, /GitHub ist gerade nicht erreichbar/, 'geht es wieder']]) {
     gebremst = bis
@@ -948,6 +970,56 @@ try {
   }
   pruefe(fein[0] === 45 && fein[1] === false, `Spotify: Abstand der Anfragen und „Hängenden Titel neu laden“ gespeichert (${fein})`)
   await page.unroute('**/api/spotify')
+
+  // Die Box hat eine neue Adresse, und dem Kind fehlt ein Recht: erst eintragen, nicht gleich zum Fehler bei Spotify
+  let gestartet = null
+  const spNeu = (geaendert) => ({ state: 'ready', detail: '', hasKey: true, search: true, deviceName: 'Wolkenschloss', konto: { name: '', since: 1, login: { state: 'ok', until: 4e9 } }, redirect: 'https://neue-box.local/spotify-callback', redirectChanged: geaendert, sync: { enabled: true, prefix: 'Wolkenschloss', earlier: '', interval: 1440, abos: [], hidden: 0, items: 0 }, status: {}, conflicts: [], blocked_until: 0 })
+  let geaendert = true
+  await page.route('**/api/spotify', (r) => r.fulfill({ json: spNeu(geaendert) }))
+  await page.route('**/api/spotify/konto/start', (r) => ((gestartet = r.request().postDataJSON()), r.fulfill({ status: 400, json: { error: 'Nur ein Test' } })))
+  await page.route('**/api/suche', async (r) => {
+    const antwort = await r.fetch()
+    const d = await antwort.json()
+    return r.fulfill({ json: { ...d, keys: true, konto: true, missing: true } })
+  })
+  await page.evaluate(() => (location.hash = '#/suche'))
+  await page.locator('#s-connect').click({ timeout: 5000 })
+  await page.waitForSelector('#sp-neu', { timeout: 5000 }).catch(() => {})
+  await warte(400)
+  const neuText = await page.locator('#sp-neu').innerText().catch(() => '')
+  const neuSicht = await page.locator('#sp-neu').evaluate((el) => { const k = el.getBoundingClientRect(); return k.top < innerHeight && k.bottom > 0 }).catch(() => false)
+  pruefe(gestartet === null && neuText.includes('Die Adresse der Box hat sich geändert') && neuText.includes('neue-box.local') && neuSicht, 'Spotify neu verbinden: bei neuer Adresse zuerst zur Anleitung')
+  // (schmale Handys: die lange Adresse bricht um, nichts läuft über den Rand)
+  const davor = page.viewportSize()
+  const zuBreit = []
+  for (const width of [320, 360, 390]) {
+    await page.setViewportSize({ width, height: 700 })
+    await warte(200)
+    const mass = await page.evaluate(() => {
+      const el = document.querySelector('#sp-neu')
+      const drueber = el ? [...el.querySelectorAll('*')].filter((x) => x.getBoundingClientRect().right > innerWidth + 1 || (x.matches('.btn') && x.scrollWidth > x.clientWidth + 1)).length : -1
+      return [document.documentElement.scrollWidth - innerWidth, drueber]
+    })
+    if (mass[0] > 0 || mass[1] !== 0) zuBreit.push(`${width}: ${mass}`)
+    if (process.env.BILDER) await page.locator('#sp-neu').screenshot({ path: `${process.env.BILDER}/spotify-neu-${width}.png` })
+  }
+  if (davor) await page.setViewportSize(davor)
+  pruefe(!zuBreit.length, `Spotify neu verbinden: passt auf schmale Handys ${zuBreit.join(' | ')}`)
+  await page.locator('#sp-connect').click()
+  await warte(400)
+  pruefe(gestartet?.suche === true, 'Spotify neu verbinden: danach weiter zu Spotify und zurück zu „Suche & Wünsche“')
+  // (ohne neue Adresse wie bisher gleich zu Spotify, und die Spotify-Seite bleibt ruhig)
+  geaendert = false
+  gestartet = null
+  await page.evaluate(() => (location.hash = '#/suche'))
+  await page.locator('#s-connect').click({ timeout: 5000 })
+  await warte(400)
+  pruefe(gestartet?.suche === true && (await page.evaluate(() => location.hash)) === '#/suche', 'Spotify neu verbinden: ohne neue Adresse gleich zu Spotify')
+  geaendert = true
+  await page.evaluate(() => (location.hash = '#/spotify'))
+  await page.waitForSelector('#sync-status', { timeout: 5000 }).catch(() => {})
+  pruefe((await page.locator('#sync-status').count()) === 1 && (await page.locator('#sp-neu').count()) === 0, 'Spotify-Seite: ohne Anlass keine Anleitung zum Neuverbinden')
+  for (const u of ['**/api/spotify', '**/api/spotify/konto/start', '**/api/suche']) await page.unroute(u)
 
   // Reinhören vor dem Hinzufügen: Link prüfen, Folgen zeigen, am Handy abspielen (Ton und Feed erfunden)
   await page.route('**/api/media/resolve', (r) => r.fulfill({ json: { title: 'Probe-Podcast', cover: '', category: 'other', source: { kind: 'podcast', feed: 'https://example.org/probe.xml' } } }))

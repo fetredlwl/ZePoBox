@@ -56,7 +56,8 @@ fn all_on() -> SearchConfig {
 impl Play {
     async fn cmd(&mut self, c: Command) {
         self.app.on_command(c).await;
-        // warten, bis nichts mehr nachkommt (eine laufende Aktion schreibt Dateien, das darf dauern)
+        // warten, bis nichts mehr nachkommt (eine laufende Aktion schreibt Dateien, und alle Tests teilen sich den Abstand zwischen
+        // zwei Anfragen: Auf einem vollen Rechner reichten 10 s nicht, 29.12.2026)
         let start = Instant::now();
         loop {
             tokio::select! {
@@ -68,7 +69,7 @@ impl Play {
                         Some((Page::Artist(p), _)) => p.busy || p.loading,
                         None => false,
                     };
-                    if !(page || self.app.search.found.values().any(|f| f.busy)) || start.elapsed() > Duration::from_secs(10) {
+                    if !(page || self.app.search.found.values().any(|f| f.busy)) || start.elapsed() > Duration::from_secs(90) {
                         break;
                     }
                 }
@@ -123,7 +124,7 @@ async fn off_means_no_search() {
     let mut p = play("aus", SearchConfig::default());
     p.cmd(Command::Search).await;
     assert_eq!(p.app.screen, Screen::Home);
-    p.cmd(Command::SortStart).await;
+    p.cmd(Command::SortStart(0)).await;
     assert!(!p.app.search.sorting);
 }
 
@@ -305,7 +306,7 @@ async fn child_sorts_the_start_page() {
     assert_eq!(home(&p), ["Lumi", "Tilo"]);
     p.cmd(Command::SortMove(1, 0)).await;
     assert_eq!(home(&p), ["Lumi", "Tilo"], "nur beim Sortieren");
-    p.cmd(Command::SortStart).await;
+    p.cmd(Command::SortStart(0)).await;
     p.cmd(Command::SortMove(1, 0)).await;
     assert_eq!(home(&p), ["Tilo", "Lumi"]);
     p.cmd(Command::Back).await;
@@ -317,7 +318,7 @@ async fn child_sorts_the_start_page() {
     p.app.build_home();
     assert_eq!(home(&p), ["Lumi", "Tilo"]);
     p.app.config.search.sort_start = true;
-    p.cmd(Command::SortStart).await;
+    p.cmd(Command::SortStart(0)).await;
     p.cmd(Command::SortReset).await;
     assert_eq!(home(&p), ["Lumi", "Tilo"]);
 }
@@ -548,4 +549,188 @@ async fn podcast_und_radio_gleich_hoeren() {
     p.tap("Abspielen").await;
     assert!(p.app.screen == Screen::Player && p.app.current.as_ref().unwrap().live);
     assert_eq!((p.app.media.items.len(), p.app.suche.own().len()), (vorher, 0));
+}
+
+// ---------- Rotes Kreuz auf der Startseite ----------
+
+/// Eigenes des Kindes neben dem der Eltern: Lumi (zwei Alben der Eltern) bekommt ein drittes, „Mira“ ist ganz vom Kind
+async fn mit_eigenem(name: &str, search: SearchConfig) -> Play {
+    let mut p = play(name, search);
+    for (artist, id, album) in [("Lumi", "KindLumi1", "Regentage"), ("Mira", "KindMira1", "Seifenblasen")] {
+        let ding = Ding::new(Art::Album, id, album, artist, "");
+        p.app.suche.pool_add(ding).unwrap();
+        let pool = p.app.suche.pool().iter().find(|e| e.ding.key == id).unwrap().id.clone();
+        p.app.suche.add_from_pool(&pool, None, "audiobook").await.unwrap();
+    }
+    p.app.on_remote(Remote::Reload).await;
+    assert_eq!(start(&p), ["Lumi", "Mira", "Tilo"].iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>());
+    p
+}
+
+fn start(p: &Play) -> std::collections::BTreeSet<String> {
+    p.app.home.iter().map(|a| a.name.clone()).collect()
+}
+
+impl Play {
+    fn cover(&self, name: &str) -> usize {
+        self.app.home.iter().position(|a| a.name == name).unwrap_or_else(|| panic!("„{name}“ fehlt auf der Startseite"))
+    }
+
+    async fn kreuz(&mut self, name: &str) {
+        let i = self.cover(name);
+        self.cmd(Command::SortStart(i)).await;
+        assert!(self.app.search.sorting, "die Cover wackeln");
+        self.cmd(Command::Wegnehmen(i)).await;
+        assert!(!self.app.search.sorting);
+    }
+}
+
+/// Lange drücken → Kreuz → „Entfernen?“ → Startseite; ohne Suche am Display, mit und ohne Sortieren
+#[tokio::test]
+async fn kreuz_nimmt_selbst_geholtes_weg() {
+    for sort_start in [false, true] {
+        let mut p = mit_eigenem(&format!("kreuz-{sort_start}"), SearchConfig { sort_start, ..SearchConfig::default() }).await;
+        p.kreuz("Mira").await;
+        assert_eq!((p.app.screen, p.names()), (Screen::Search, vec!["Seifenblasen".to_string(), "Ja, entfernen".into()]));
+        // Zurück: nichts passiert
+        p.cmd(Command::Back).await;
+        assert!(p.app.screen == Screen::Home && p.on_box("Seifenblasen"));
+        p.kreuz("Mira").await;
+        // (ändern die Eltern währenddessen etwas, bleibt die Frage stehen)
+        p.app.on_remote(Remote::Reload).await;
+        assert!(p.app.screen == Screen::Search);
+        p.tap("Ja, entfernen").await;
+        assert_eq!(p.app.screen, Screen::Home);
+        assert!(!p.on_box("Seifenblasen") && !start(&p).contains("Mira"));
+        assert!(p.on_box("Regentage") && p.on_box("Mondgarten") && p.on_box("Der Drache"));
+    }
+}
+
+/// Was die Eltern ausgesucht haben, bekommt kein Kreuz: ein kurzer Satz, und auch ein Befehl nimmt nichts weg
+#[tokio::test]
+async fn kreuz_nie_bei_eintraegen_der_eltern() {
+    let mut p = mit_eigenem("kreuz-eltern", SearchConfig::default()).await;
+    let tilo = p.cover("Tilo");
+    p.cmd(Command::SortStart(tilo)).await;
+    assert!(!p.app.search.sorting && p.app.search.toast_until.is_some());
+    p.cmd(Command::KeinKreuz(tilo)).await;
+    assert!(!p.app.search.sorting);
+    p.cmd(Command::Wegnehmen(tilo)).await;
+    assert!(p.app.screen == Screen::Home && p.on_box("Der Drache"));
+    // mit Sortieren wackeln alle, das Kreuz fehlt hier trotzdem
+    p.app.config.search.sort_start = true;
+    p.cmd(Command::SortStart(tilo)).await;
+    assert!(p.app.search.sorting);
+    let own = p.app.suche.own();
+    let mit: Vec<&str> = p.app.home.iter().filter(|a| !p.app.selbst_geholt(a, &own).is_empty()).map(|a| a.name.as_str()).collect();
+    assert_eq!(mit.iter().copied().collect::<std::collections::BTreeSet<_>>(), ["Lumi", "Mira"].into());
+}
+
+/// Beim Wackeln auf ein Cover ohne Kreuz getippt: ein Satz, einmal vorgelesen; am eigenen Cover nichts. Es wackelt weiter
+#[tokio::test]
+async fn wackeln_antwortet_auf_covern_der_eltern() {
+    let mut p = mit_eigenem("kreuz-antwort", SearchConfig::default()).await;
+    (p.app.config.speech.on, p.app.config.speech.hint) = (true, true);
+    let (mira, tilo) = (p.cover("Mira"), p.cover("Tilo"));
+    p.cmd(Command::SortStart(mira)).await;
+    p.cmd(Command::KeinKreuz(mira)).await;
+    assert!(p.app.search.toast_until.is_none() && p.app.speech.pending == 0);
+    p.cmd(Command::KeinKreuz(tilo)).await;
+    p.cmd(Command::KeinKreuz(tilo)).await;
+    assert!(p.app.search.toast_until.is_some() && p.app.search.sorting);
+    assert_eq!(p.app.speech.pending, 1, "zweimal getippt: ein Satz");
+    assert_eq!(p.app.screen, Screen::Home);
+    // Hinweise nicht vorlesen: nur der Satz auf dem Display
+    p.app.search.toast_until = None;
+    p.app.config.speech.hint = false;
+    p.cmd(Command::KeinKreuz(tilo)).await;
+    assert!(p.app.search.toast_until.is_some() && p.app.speech.pending == 1);
+}
+
+/// Das Wackeln hört ohne Bedienung von selbst auf; wer wischt, ist noch dabei
+#[tokio::test]
+async fn wackeln_endet_von_selbst() {
+    let mut p = mit_eigenem("kreuz-ende", SearchConfig::default()).await;
+    let mira = p.cover("Mira");
+    p.cmd(Command::SortStart(mira)).await;
+    let vor = |s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+    p.app.last_touch = vor(29);
+    p.app.search_tick();
+    assert!(p.app.search.sorting);
+    p.cmd(Command::SortSeen).await;
+    p.app.search_tick();
+    assert!(p.app.search.sorting && p.app.last_touch.elapsed() < Duration::from_secs(5));
+    p.app.last_touch = vor(31);
+    p.app.search_tick();
+    assert!(!p.app.search.sorting);
+}
+
+/// Ordner mit Einträgen der Eltern: erst auswählen, zu sehen ist nur das Eigene, und nur das geht weg
+#[tokio::test]
+async fn kreuz_am_ordner_zeigt_nur_eigenes() {
+    let mut p = mit_eigenem("kreuz-ordner", SearchConfig::default()).await;
+    (p.app.config.speech.on, p.app.config.speech.hint) = (true, true);
+    p.kreuz("Lumi").await;
+    assert_eq!((p.app.screen, p.names()), (Screen::Search, vec!["Regentage".to_string()]));
+    assert!(p.app.search.nur_teil && p.app.speech.pending == 1, "„Das andere haben deine Eltern ausgesucht.“");
+    p.tap("Regentage").await;
+    assert_eq!(p.names(), ["Regentage", "Ja, entfernen"]);
+    // ein Schritt zurück: wieder die Auswahl, dann die Startseite
+    p.cmd(Command::Back).await;
+    assert_eq!((p.app.screen, p.names()), (Screen::Search, vec!["Regentage".to_string()]));
+    p.cmd(Command::Back).await;
+    assert_eq!(p.app.screen, Screen::Home);
+    p.kreuz("Lumi").await;
+    p.tap("Regentage").await;
+    p.tap("Ja, entfernen").await;
+    assert_eq!(p.app.screen, Screen::Home);
+    assert!(!p.on_box("Regentage") && p.on_box("Mondgarten") && p.on_box("Sternschnuppen"));
+    assert!(start(&p).contains("Lumi"));
+}
+
+/// Der Eintrag läuft gerade: Er spielt mit seinem Namen weiter. Holt das Kind ihn wieder, ist seine Hörstelle noch da
+#[tokio::test]
+async fn kreuz_waehrend_der_eintrag_laeuft() {
+    let mut p = mit_eigenem("kreuz-laeuft", SearchConfig::default()).await;
+    let id = p.app.media.items.iter().find(|i| i.title == "Seifenblasen").unwrap().id.clone();
+    let mira = p.cover("Mira");
+    p.app.play_item(&id, false, Screen::Home);
+    p.app.state.set_resume(&id, crate::state::Resume { track: 2, position_ms: 61_000, ..Default::default() });
+    p.app.go(Screen::Home);
+    assert_eq!(mira, p.cover("Mira"));
+    p.kreuz("Mira").await;
+    p.tap("Ja, entfernen").await;
+    assert!(!p.on_box("Seifenblasen"));
+    assert_eq!(p.app.current.as_ref().map(|c| c.item.as_str()), Some(id.as_str()), "spielt weiter");
+    assert_eq!(p.app.media.item(&id).map(|i| i.title.as_str()), Some("Seifenblasen"), "mit Namen");
+    p.app.build_resume_page();
+    assert!(!p.app.resume_page.contains(&id), "aber nicht mehr unter Weiterhören");
+    // wieder geholt
+    let pool = p.app.suche.pool().iter().find(|e| e.ding.key == "KindMira1").unwrap().id.clone();
+    p.app.suche.add_from_pool(&pool, None, "audiobook").await.unwrap();
+    p.app.on_remote(Remote::Reload).await;
+    assert_eq!(p.app.media.items.iter().find(|i| i.title == "Seifenblasen").unwrap().id, id);
+    p.app.build_resume_page();
+    assert!(p.app.resume_page.contains(&id));
+    let r = &p.app.state.resume[&id];
+    assert_eq!((r.track, r.position_ms), (2, 61_000));
+}
+
+/// Nehmen die Eltern weg, was gerade läuft, spielt es mit Namen weiter, steht aber nicht mehr unter „Weiterhören“
+#[tokio::test]
+async fn von_den_eltern_weggenommen_nicht_mehr_unter_weiterhoeren() {
+    let mut p = play("eltern-weg", SearchConfig::default());
+    let id = p.app.media.items.iter().find(|i| i.title == "Der Drache").unwrap().id.clone();
+    p.app.play_item(&id, false, Screen::Home);
+    p.app.state.set_resume(&id, crate::state::Resume { track: 2, position_ms: 61_000, ..Default::default() });
+    p.app.build_resume_page();
+    assert!(p.app.resume_page.contains(&id));
+    let mut media: serde_json::Value = serde_json::from_str(MEDIA).unwrap();
+    media["items"].as_array_mut().unwrap().retain(|i| i["id"] != id.as_str());
+    std::fs::write(p.app.config.media_file(), media.to_string()).unwrap();
+    p.app.on_remote(Remote::Reload).await;
+    assert!(!p.on_box("Der Drache"));
+    assert_eq!(p.app.media.item(&id).map(|i| i.title.as_str()), Some("Der Drache"), "spielt mit Namen weiter");
+    p.app.build_resume_page();
+    assert!(!p.app.resume_page.contains(&id), "steht noch unter Weiterhören");
 }

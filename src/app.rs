@@ -15,6 +15,7 @@ mod anlauf;
 mod ansagen;
 mod einfach;
 mod folgen;
+mod handy;
 mod reihe;
 mod settings;
 mod suche;
@@ -56,6 +57,11 @@ const SAVE_EVERY: Duration = Duration::from_secs(30);
 const SPEAKING: Duration = Duration::from_millis(1800);
 /// Vor- und zurückspulen im Player
 const SEEK_SECONDS: i64 = 30;
+
+/// Ein Lied, dessen Namen noch niemand genannt hat
+fn ohne_namen(n: usize) -> String {
+    format!("Lied {} (Name kommt noch)", n + 1)
+}
 
 /// Was die Box gerade spielt
 #[derive(Debug, Clone)]
@@ -105,6 +111,8 @@ enum Internal {
     /// Hörschutz: So steht der Ausgang gerade
     /// None: nicht zu lesen
     Ausgang(Option<system::Ausgang>),
+    /// Diese Abspieler stehen bei PipeWire gerade auf 0
+    StummeAbspieler(Vec<u32>),
 }
 
 struct Sleep {
@@ -224,6 +232,12 @@ pub struct App {
     lautsprecher_war: Option<u8>,
     /// Stumm oder nicht: zuletzt so gestellt (None: am neuen Ausgang noch nicht)
     stumm_gestellt: Option<bool>,
+    /// Abspieler, die beim letzten Nachsehen auf 0 standen, und wann die Box wieder nachsieht (None: Es spielt nichts)
+    stumme: Vec<u32>,
+    abspieler_ab: Option<Instant>,
+    /// Danach noch einmal nachsehen, und so oft hat sie seit dem letzten Anlass aufgedreht
+    abspieler_noch: bool,
+    aufgedreht: u8,
     /// So oft hintereinander wich der Ausgang schon von der Box ab
     abweichungen: u32,
     /// So oft hintereinander war der Ausgang nicht zu lesen, während Ton lief
@@ -255,6 +269,12 @@ pub struct App {
     last_history_save: Instant,
     /// Diagnose: zuletzt angetippter Eintrag, seit, wie oft (dreimal kurz hintereinander = „es passiert nichts“)
     diag_tipp: Option<(String, Instant, u32)>,
+    /// Vom Handy gestartet: was dort läuft (die Adresse der Playlist, nie im Protokoll)
+    fremd: Option<String>,
+    /// Zuletzt hier auf der Box etwas gestartet oder beendet: Meldungen vom Handy können dann noch von vorher sein
+    selbst: Option<Instant>,
+    /// Die gemerkte Stelle vor dem letzten Titelwechsel: Gehörte er schon zu etwas vom Handy, gilt sie wieder
+    stelle_davor: Option<(Instant, String, Option<Resume>)>,
 }
 
 /// Verbindung zur Eltern-App
@@ -374,6 +394,10 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         kopfhoerer_war: None,
         lautsprecher_war: None,
         stumm_gestellt: None,
+        stumme: Vec::new(),
+        abspieler_ab: None,
+        abspieler_noch: false,
+        aufgedreht: 0,
         abweichungen: 0,
         unlesbar: 0,
         laut_wieder: None,
@@ -392,6 +416,9 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         history: crate::history::History::load(&history_file),
         last_history_save: Instant::now(),
         diag_tipp: None,
+        fremd: None,
+        selbst: None,
+        stelle_davor: None,
     };
     (app, Inbox { events, internal, remote })
 }
@@ -430,6 +457,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
                     }
                     app.anlauf_gelesen(laut);
                 }
+                Internal::StummeAbspieler(neu) => drop(app.stumme_abspieler(neu)),
                 other => app.on_internal(other),
             },
             Some(r) = remote_rx.recv() => app.on_remote(r).await,
@@ -648,6 +676,9 @@ impl App {
             })
             .collect();
         self.covers.vorrat(items.iter().map(|i| i.cover.as_str()));
+        if self.search.sorting {
+            self.push_kreuze();
+        }
         self.ui.send(UiMsg::Home { items, reset });
     }
 
@@ -749,9 +780,15 @@ impl App {
 
     // ---------- Weiterhören ----------
 
+    /// Steht auf der Box (bei einem Album „Künstler~Album“: der Künstler) oder kam aus der Suche („v-“). Nein: Es wurde weggenommen
+    /// und behält nur noch Namen und Bild, solange es läuft
+    fn noch_da(&self, id: &str) -> bool {
+        id.starts_with("v-") || self.media.items.iter().any(|i| i.id == id.split('~').next().unwrap_or(id))
+    }
+
     fn build_resume_page(&mut self) {
         let mut entries: Vec<(&String, &Resume)> =
-            self.state.resume.iter().filter(|(id, _)| self.media.item(id).is_some_and(|i| !matches!(i.source, Source::Radio { .. }))).collect();
+            self.state.resume.iter().filter(|(id, _)| self.media.item(id).is_some_and(|i| !matches!(i.source, Source::Radio { .. })) && self.noch_da(id)).collect();
         entries.sort_by_key(|a| std::cmp::Reverse(a.1.updated));
         self.resume_page = entries.into_iter().take(usize::from(self.config.display.resume_count)).map(|(id, _)| id.clone()).collect();
     }
@@ -818,7 +855,7 @@ impl App {
         let (tracks, index) = self.titelliste(current.list);
         let (album, mut track) = match &current.episode {
             Some(e) => (if current.show_title.is_empty() { item_title } else { current.show_title.clone() }, e.title.clone()),
-            None => (item_title, self.track_name(&current)),
+            None => (if item.is_none() { current.show_title.clone() } else { item_title }, self.track_name(&current)),
         };
         let kind = match item.as_ref().map(|i| &i.source) {
             Some(Source::Radio { .. }) => NowKind::Radio,
@@ -887,7 +924,7 @@ impl App {
         diagnose::bedient(Grund::Display);
         self.last_touch = Instant::now();
         // (nicht jede Meldung ist ein Tipp: Tasten der Tastatur, Vorlesen und Nachladen zählen nicht)
-        if !matches!(cmd, Command::PowerButton | Command::SearchKey(_) | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
+        if !matches!(cmd, Command::PowerButton | Command::SearchKey(_) | Command::SortSeen | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
             if self.tipps.len() >= 30 {
                 self.tipps.pop_front();
             }
@@ -906,7 +943,7 @@ impl App {
             self.seite_neu_zu_sehen();
             return;
         }
-        if !matches!(cmd, Command::SortStart | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
+        if !matches!(cmd, Command::SortStart(_) | Command::KeinKreuz(_) | Command::SortSeen | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
             let sorting = self.search.sorting;
             self.sort_end();
             // („Zurück“ beim Sortieren: nur fertig)
@@ -923,7 +960,10 @@ impl App {
             Command::SearchButton => self.search_button(),
             Command::SearchNearEnd(i) => self.search_near_end(i),
             Command::ListNearEnd(i) => self.list_near_end(i),
-            Command::SortStart => self.sort_start(),
+            Command::SortStart(i) => self.sort_start(i),
+            Command::Wegnehmen(i) => self.wegnehmen(i),
+            Command::KeinKreuz(i) => self.kein_kreuz(i),
+            Command::SortSeen => {}
             Command::SortMove(from, to) => self.sort_move(from, to),
             Command::SortDone => self.sort_end(),
             Command::SortReset => self.sort_reset(),
@@ -1164,6 +1204,72 @@ impl App {
         });
     }
 
+    /// Beginn, Sprung, Titelwechsel, Ende einer Ansage oder ein neuer Ausgang: Nur dabei kann ein Abspieler auf 0 stehen bleiben.
+    /// Bald danach nachsehen, und einmal später (der Ton kommt auf einer langsamen Box vielleicht erst dann)
+    fn abspieler_nachsehen(&mut self) {
+        (self.abspieler_ab, self.abspieler_noch, self.aufgedreht) = (Some(Instant::now() + Duration::from_secs(2)), true, 0);
+    }
+
+    /// Ist es jetzt so weit? Nie im Takt: Jedes Nachsehen startet ein Programm (Vorgabe 29.12.2026)
+    fn abspieler_faellig(&mut self, jetzt: Instant) -> bool {
+        if self.now.status != Status::Playing {
+            (self.stumme, self.abspieler_ab) = (Vec::new(), None);
+            return false;
+        }
+        if self.abspieler_ab.is_none_or(|ab| jetzt < ab) {
+            return false;
+        }
+        self.abspieler_ab = std::mem::take(&mut self.abspieler_noch).then(|| jetzt + Duration::from_secs(6));
+        true
+    }
+
+    /// Steht ein Abspieler auf 0, obwohl die Box „spielt“ zeigt? (Beim stummen Vorspulen zeigt sie „lädt“)
+    fn abspieler_pruefen(&mut self) {
+        if !self.abspieler_faellig(Instant::now()) || self.config.simulate {
+            return;
+        }
+        let tx = self.internal.clone();
+        tokio::spawn(async move {
+            if let Some(stumme) = system::stumme_abspieler().await {
+                let _ = tx.send(Internal::StummeAbspieler(stumme));
+            }
+        });
+    }
+
+    /// Zweimal hintereinander auf 0 (einmal kann ein Lied sein, das gerade beginnt): Die Box dreht ihn selbst wieder auf.
+    /// Ergebnis: welche
+    fn stumme_abspieler(&mut self, neu: Vec<u32>) -> Vec<u32> {
+        use diagnose::ereignis::{Ereignis, StummWo};
+        let vorher = std::mem::take(&mut self.stumme);
+        let Some(engine) = self.current.as_ref().map(|c| c.engine).filter(|_| self.now.status == Status::Playing) else { return vec![] };
+        let auf: Vec<u32> = neu.iter().copied().filter(|n| vorher.contains(n)).collect();
+        if auf.is_empty() {
+            if !neu.is_empty() {
+                self.abspieler_ab = Some(Instant::now() + Duration::from_secs(1));
+            }
+            self.stumme = neu;
+            return auf;
+        }
+        // (nachsehen, ob es geholfen hat, aber nicht ohne Ende)
+        self.aufgedreht += 1;
+        self.abspieler_ab = (self.aufgedreht < 3).then(|| Instant::now() + Duration::from_secs(2));
+        log::warn!("Die Box spielt, aber {} Abspieler steht auf 0: wieder aufgedreht", auf.len());
+        diagnose::ereignis(Ereignis::AbspielerStumm { wo: if engine == EngineKind::Spotify { StummWo::StreamSpotify } else { StummWo::StreamMpv } });
+        if !self.config.simulate {
+            let (stumme, spotify) = (auf.clone(), self.spotify.clone());
+            tokio::spawn(async move {
+                for nr in stumme {
+                    system::abspieler_aufdrehen(nr).await;
+                }
+                // (hat jemand in der Spotify-App leiser gestellt, gilt das weiter)
+                if engine == EngineKind::Spotify {
+                    spotify.send(SpotifyCmd::LautNeu);
+                }
+            });
+        }
+        auf
+    }
+
     /// Die Musik wird gerade leiser (Schlaftimer, Spielzeit)
     fn blendet(&self) -> bool {
         self.pt_fade.is_some() || self.sleep.as_ref().is_some_and(|s| s.fade_from.is_some())
@@ -1194,6 +1300,7 @@ impl App {
             self.abweichungen = 0;
             self.stumm_gestellt = None;
             self.anlauf_neuer_ausgang();
+            self.abspieler_nachsehen();
             match &vorher {
                 Some(v) if v.bluetooth => self.kopfhoerer_war = Some((v.name.clone(), self.volume, Instant::now())),
                 Some(_) => self.lautsprecher_war = Some(self.volume),
@@ -1352,6 +1459,7 @@ impl App {
         let Some(c) = self.current.clone().filter(|c| c.engine == EngineKind::Spotify && c.list) else { return };
         self.shuffle = !self.shuffle;
         self.titel.gemischt = true;
+        self.titel.anfang = None;
         (self.titel.sortiert, self.umzug.danach) = (None, None);
         self.spotify.send(SpotifyCmd::Shuffle(self.shuffle));
         self.push_now();
@@ -1366,6 +1474,7 @@ impl App {
     /// Ein Titel aus der Titelliste. War „Zufall“ an, steht der angetippte vielleicht noch gar nicht in der
     /// Warteschlange von Soloist: Dann hilft kein „so viele weiter“ (es lief ein anderer), nur sein Platz im Album
     fn titel_waehlen(&mut self, n: usize) {
+        self.titel.anfang = None;
         if let Some(s) = &self.titel.sortiert {
             // (der laufende noch einmal: von vorn, dafür muss nichts neu starten)
             return if s.stelle == n { self.spotify.send(SpotifyCmd::Seek(0)) } else { self.ab_titel(n) };
@@ -1438,7 +1547,13 @@ impl App {
             }
         }
         while l.len() <= bei {
-            l.push(if l.len() == bei && !name.is_empty() { name.clone() } else { format!("Titel {}", l.len() + 1) });
+            l.push(if l.len() == bei && !name.is_empty() { name.clone() } else { ohne_namen(l.len()) });
+        }
+        // (die Liste ist so lang wie die Zahl unter dem Cover; die übrigen nennt Soloist beim Hören)
+        if self.titel.playlist.is_none() && !self.titel.gemischt && !self.titel.laedt {
+            for n in l.len()..self.titel.gesamt.unwrap_or(0) {
+                l.push(ohne_namen(n));
+            }
         }
         (l, bei)
     }
@@ -1462,6 +1577,8 @@ impl App {
         }
         // (Spotify fehlt noch, und Soloist kennt alle: Das Gemerkte ist veraltet)
         let alle = if self.titel.unklar && self.now.tracks_ganz { &[][..] } else { alle };
+        // (eine lange fremde Playlist: Nach einem Neustart nennt Soloist erst wieder wenige)
+        let alle = if alle.is_empty() && !self.titel.gemischt { &self.titel.namen[..] } else { alle };
         (crate::titel::zeigen(&self.now.tracks, alle, self.titel.gemischt), index)
     }
 
@@ -1470,6 +1587,7 @@ impl App {
     /// wieder wenige nennt
     fn playlist_abgleichen(&mut self) {
         let (t, da) = (&mut self.titel, &self.now.tracks);
+        t.namen_merken(da);
         if da.is_empty() || t.gemischt || t.sortiert.is_some() || !self.umzug.offen.is_empty() || crate::titel::playlist_id(&t.uri).is_none() {
             return;
         }
@@ -1500,6 +1618,7 @@ impl App {
             None => {}
         }
         self.current = None;
+        self.selbst = Some(Instant::now());
         self.titel.nachholen = None;
         self.now = NowPlaying::default();
         self.push_now();
@@ -1671,14 +1790,27 @@ impl App {
         self.push_output();
         self.mpv.send(MpvCmd::Loudness(self.config.volume.loudness.clone()));
         self.apply_volume().await;
-        match MediaList::load(&self.config.media_file()) {
-            Ok(media) => self.media = MediaList { extra: std::mem::take(&mut self.media.extra), ..media },
-            Err(e) => log::warn!("Medienliste: {e:#}"),
-        }
+        let laeuft = match MediaList::load(&self.config.media_file()) {
+            Ok(media) => {
+                // (läuft gerade etwas, das es nicht mehr gibt: Es spielt mit Namen und Bild weiter, bis etwas anderes kommt)
+                let laeuft = self.current.as_ref().and_then(|c| self.media.item(&c.item)).filter(|i| media.item(&i.id).is_none()).cloned();
+                let mut extra = std::mem::take(&mut self.media.extra);
+                extra.retain(|i| media.item(&i.id).is_none() && laeuft.as_ref().is_none_or(|l| l.id != i.id));
+                extra.extend(laeuft.clone());
+                self.media = MediaList { extra, ..media };
+                laeuft
+            }
+            Err(e) => {
+                log::warn!("Medienliste: {e:#}");
+                None
+            }
+        };
         diagnose::startseite::pruefen(&self.config);
         // Reiter, offene Liste und die Stelle darin bleiben, solange es sie noch gibt (auch das Kind selbst ändert
         // die Liste, wenn es in der Suche etwas holt)
         self.artist_tiles();
+        // (ein Album eines Künstlers, der eben wegkam: ebenso)
+        self.media.extra.extend(laeuft.filter(|l| self.media.item(&l.id).is_none()));
         self.category = tab.and_then(|t| self.categories().iter().position(|c| *c == t)).unwrap_or(0);
         self.build_home();
         self.push_categories();
@@ -1725,7 +1857,7 @@ impl App {
         let (album, track, cover) = match &self.current {
             Some(c) => {
                 let item = self.media.item(&c.item);
-                let title = item.map(|i| i.title.clone()).unwrap_or_default();
+                let title = item.map(|i| i.title.clone()).unwrap_or_else(|| c.show_title.clone());
                 let cover = [
                     item.map(|i| i.cover.clone()).unwrap_or_default(),
                     item.map(|i| self.item_cover(i)).unwrap_or_default(),
@@ -1929,6 +2061,8 @@ impl App {
                 self.shuffle = shuffle;
                 let (track, position_ms) = if shuffle { (0, 0) } else { (if list { r.track } else { 0 }, r.position_ms) };
                 self.titel_holen(uri, shuffle);
+                // (beim Weiterhören zählt die Stelle)
+                self.titel.anfang = (!shuffle && position_ms == 0).then(|| (track as usize, Instant::now()));
                 self.spotify.send(SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle });
                 self.begin(Current { item: item.id.clone(), engine: EngineKind::Spotify, episode: None, show_title: String::new(), live: false, list }, from);
             }
@@ -2007,6 +2141,7 @@ impl App {
         }
         self.speech_leaves_music();
         self.current = Some(current);
+        (self.selbst, self.stelle_davor) = (Some(Instant::now()), None);
         self.now = NowPlaying { status: Status::Loading, ..NowPlaying::default() };
         self.now_at = Instant::now();
         self.last_save = Instant::now();
@@ -2106,6 +2241,12 @@ impl App {
                 self.publish();
             }
             EngineEvent::Now(kind, now) => {
+                if kind == EngineKind::Spotify && self.vom_handy(&now) {
+                    return;
+                }
+                if let Some(an) = now.zufall {
+                    self.zufall_vom_handy(an);
+                }
                 if self.current.as_ref().is_some_and(|c| c.engine == kind) {
                     if self.nach_sortieren(&now) {
                         return;
@@ -2144,6 +2285,13 @@ impl App {
                     self.now = now;
                     self.now_at = Instant::now();
                     self.playlist_abgleichen();
+                    self.anfang_pruefen();
+                    if self.now.status == Status::Playing && (!was_playing || track_changed) {
+                        self.abspieler_nachsehen();
+                    }
+                    if track_changed {
+                        self.stelle_behalten();
+                    }
                     if stops && self.now.status == Status::Paused || track_changed {
                         self.save_progress(true);
                     }
@@ -2196,7 +2344,7 @@ impl App {
     fn on_internal(&mut self, msg: Internal) {
         match msg {
             // (kommen in der Hauptschleife zu on_settings bzw. setup_update_result)
-            Internal::Settings(_) | Internal::Search(_) | Internal::Update(_) | Internal::UpdateEnded(_) | Internal::Ausgang(_) => {}
+            Internal::Settings(_) | Internal::Search(_) | Internal::Update(_) | Internal::UpdateEnded(_) | Internal::Ausgang(_) | Internal::StummeAbspieler(_) => {}
             Internal::Spoken => self.spoken(),
             Internal::HintShown { startet } => {
                 if let Some(text) = self.config.speech.hinweis(startet) {
@@ -2411,7 +2559,7 @@ impl App {
 
     fn letzter_titel(&self) -> bool {
         // (Soloist kennt anfangs nur die nächsten Titel: Ist die ganze Liste des Albums da, zählt sie)
-        let anzahl = self.now.tracks.len().max(self.titel.alle.len());
+        let anzahl = self.now.tracks.len().max(self.titel.alle.len()).max(self.titel.namen.len()).max(if self.titel.playlist.is_none() { self.titel.gesamt.unwrap_or(0) } else { 0 });
         let liste = self.current.as_ref().is_some_and(|c| c.list);
         if let Some(s) = self.titel.sortiert.as_ref().filter(|_| liste) {
             return s.stelle + 1 == self.titel.alle.len();
@@ -2421,7 +2569,8 @@ impl App {
 
     fn save_progress(&mut self, write: bool) {
         let Some(c) = &self.current else { return };
-        if c.live || !matches!(self.now.status, Status::Playing | Status::Paused) {
+        // (ohne Eintrag: vom Handy, „Weiterhören“ bleibt unberührt)
+        if c.live || c.item.is_empty() || !matches!(self.now.status, Status::Playing | Status::Paused) {
             return;
         }
         if self.spotify_ausgehoert() {
@@ -2510,6 +2659,7 @@ impl App {
     }
 
     async fn on_tick(&mut self) {
+        crate::startzeiten::tick();
         if self.shutting_down {
             return;
         }
@@ -2574,6 +2724,8 @@ impl App {
         if self.anlauf.is_none() && self.last_volume_guard.elapsed() >= Duration::from_secs(if hoerbar { 2 } else { 10 }) {
             self.ausgang_pruefen();
         }
+
+        self.abspieler_pruefen();
 
         // Während der Einrichtung und eines Updates bleibt die Box an (Display und Strom)
         if self.setup_active() || self.wizard.updating {

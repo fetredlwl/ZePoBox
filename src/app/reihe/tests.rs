@@ -192,7 +192,11 @@ async fn gesamtzahl_einer_langen_fremden_playlist() {
             p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand(&titel, index, bekannt, Status::Playing)));
             assert_eq!(anzeige(&mut p.app), (format!("{} / 143", index + 1), true), "{zufall}");
             let (liste, bei) = p.app.titelliste(true);
-            assert_eq!((liste.len(), &liste[bei]), (bekannt, &titel), "nur, was die Box kennt");
+            // (81 bis 143 standen da, wenn Soloist noch nicht alle genannt hatte: Rückmeldung 28.12.2026, „1 von 143“, aber nur 81
+            // zum Blättern. Die ersten 100 nennt die öffentliche Seite, die übrigen Soloist beim Hören)
+            assert_eq!((liste.len(), &liste[bei]), (if zufall { bekannt } else { 143 }, &titel), "{zufall}");
+            let namen = liste.iter().take_while(|t| !t.ends_with("(Name kommt noch)")).count();
+            assert_eq!(namen, if zufall { bekannt } else { bekannt.max(100) });
         }
         // Tippen spielt genau den angetippten
         p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 2", 1, 82, Status::Playing)));
@@ -761,4 +765,35 @@ async fn laufendes_lied_herausgenommen_und_sortiert() {
     assert!(p.app.umzug.offen.is_empty());
     assert_eq!(p.app.popups.lock().unwrap().pop().as_deref(), Some(LAEDT));
     assert_eq!(dort(&id), lieder(&[2, 3, 4, 5]));
+}
+
+/// Rückmeldung 27.12.2026: nach dem Neustart eine Playlist angetippt, und sie begann mit Titel 21 von 22. Soloist kennt
+/// noch die alte Reihenfolge (hier: das letzte Lied zuerst)
+#[tokio::test]
+async fn playlist_beginnt_mit_dem_ersten_der_gezeigten_reihenfolge() {
+    let (mut p, mut rx, id, eintrag) = kinderliste("BeginntOben", 6).await;
+    p.app.stop_playing();
+    p.app.now = NowPlaying::default();
+    alles(&mut rx);
+    p.app.play_item(&eintrag, false, Screen::Home);
+    assert_eq!(alles(&mut rx), [play_cmd(&id, 0)]);
+    geladen(&mut p).await;
+    let alte = |title: &str, mischt_vielleicht| NowPlaying { tracks: lieder(&[6, 1, 2, 3, 4, 5]), title: title.into(), mischt_vielleicht, ..stand("", 0, 0, Status::Playing) };
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte("Lied 6", true)));
+    assert!(alles(&mut rx).is_empty(), "erst wissen, ob Soloist mischt");
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte("Lied 6", false)));
+    assert_eq!(alles(&mut rx), ["Track(1)"]);
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte("Lied 6", false)));
+    assert!(alles(&mut rx).is_empty(), "nur einmal");
+    // schon richtig: nichts tun, auch nicht beim nächsten Lied
+    p.app.titel.anfang = Some((0, Instant::now()));
+    for lied in ["Lied 1", "Lied 2"] {
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte(lied, false)));
+    }
+    // inzwischen selbst geblättert: Das gilt
+    p.app.titel.anfang = Some((0, Instant::now()));
+    p.app.blaettern(true);
+    alles(&mut rx);
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte("Lied 2", false)));
+    assert!(alles(&mut rx).is_empty());
 }

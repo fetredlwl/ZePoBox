@@ -2041,6 +2041,8 @@ async function spotifyFine(box) {
 
 async function pageSpotify(main) {
   let shownReady = false
+  const neu = !!app.spotifyNeu
+  app.spotifyNeu = false
   // Zurück von Spotify (Konto verbinden)?
   const back = sessionStorage.getItem('spBack')
   if (back) {
@@ -2078,7 +2080,7 @@ async function pageSpotify(main) {
             ? `<p class="help">Die Suche ist eingerichtet: Bibliothek › Hinzufügen › Auf Spotify suchen.</p><div class="btns"><button class="btn" id="sp-new">Neue Zugangsdaten</button><button class="btn" id="sp-off">Suche ausschalten</button></div><div id="sp-setup"></div>`
             : `<p class="help">Der Player spielt nur ab. Zum Suchen braucht die Box einmal eine eigene „App“ bei Spotify (kostet nichts, etwa drei Minuten). Damit gehen dann auch „Automatisch von Spotify holen“ und Künstler-Abos.</p><div id="sp-setup"></div>`,
         ) +
-        (sp.search ? spotifySyncHtml(sp) + spotifyAbosHtml(sp) : '') +
+        (sp.search ? spotifySyncHtml(sp, neu) + spotifyAbosHtml(sp) : '') +
         (sp.search ? `<div id="sp-anfragen">${spotifyAnfragenHtml(sp)}</div>` : '') +
         '<div id="sp-fine"></div>'
       spotifyFine($('#sp-fine', main))
@@ -2101,7 +2103,7 @@ async function pageSpotify(main) {
             toast('Spotify-Suche ausgeschaltet')
             again()
           })
-      if (sp.search) wireSpotifySync(main, sp, again)
+      if (sp.search) wireSpotifySync(main, sp, again, neu)
       return
     }
     shownReady = false
@@ -2130,6 +2132,8 @@ async function pageSpotify(main) {
     }
   }
   await draw()
+  // (erst nachdem die neue Seite nach oben gesprungen ist)
+  if (neu) setTimeout(() => $('#sp-neu')?.scrollIntoView({ block: 'center' }), 0)
   every(3000, () => draw(true))
 }
 
@@ -2150,31 +2154,36 @@ function syncStatusHtml(sp) {
   ])}`
 }
 
-function spotifySyncHtml(sp) {
+// Adresse der Box in der Spotify-App eintragen, dann verbinden
+const spotifySchritte = (sp, wer, knopf) => `${sp.redirectChanged ? note('Die Adresse der Box hat sich geändert. Bitte die neue Adresse aus Schritt 1 bei Spotify eintragen.', true) : ''}
+      <ol class="help steps">
+        <li>Auf der Spotify-Seite deine App öffnen (z. B. „ZePoBox Suche“) und bei „App details“ auf „Edit“ tippen. Bei „Redirect URIs“ diese Adresse eintragen, „Add“ und dann „Save“ tippen. Steht sie schon dort: weiter mit Schritt 2.
+          <div class="sp-copy"><div><button class="btn" data-copy="${esc(sp.redirect)}">${icon('copy', 16)}<span class="mono">${esc(sp.redirect)}</span></button></div></div>
+          <div class="btns"><a class="btn" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a></div></li>
+        <li>„${knopf}“ antippen, ${wer} und „Zustimmen“ tippen. Danach kommst du von selbst zurück.
+          <div class="btns"><button class="btn primary" id="sp-connect">${knopf}</button></div></li>
+      </ol>
+      <details class="help"><summary>Nicht von selbst zurückgekommen?</summary>
+        <p>Die ganze Adresse aus der Adresszeile des Browsers kopieren (sie enthält „code=“) und hier einfügen:</p>
+        <div class="field"><input class="input mono" id="sp-back" autocomplete="off" spellcheck="false" placeholder="Adresse einfügen"></div>
+        <div class="btns"><button class="btn" id="sp-back-go">Übernehmen</button></div></details>`
+
+// `neu`: von „Suche & Wünsche“ aus neu verbinden, und die Adresse der Box hat sich geändert
+function spotifySyncHtml(sp, neu) {
   const s = sp.sync
   if (!sp.konto)
     return card(
       'Automatisch von Spotify holen',
       `<p class="help">Playlists in deinem Spotify-Konto, deren Name mit <b>„${esc(s.prefix)}“</b> beginnt (z. B. „${esc(s.prefix)} Hörspiele“), landen von selbst auf der Box – jedes Album darin als eigener Eintrag. Neue Alben in der Playlist kommen dazu, entfernte gehen. Dafür verbindest du das Spotify-Konto einmal mit der Box.</p>
-      ${sp.redirectChanged ? note('Die Adresse der Box hat sich geändert. Bitte die neue Adresse aus Schritt 1 bei Spotify eintragen.', true) : ''}
-      <ol class="help steps">
-        <li>Auf der Spotify-Seite deine App öffnen (z. B. „ZePoBox Suche“) und bei „App details“ auf „Edit“ tippen. Bei „Redirect URIs“ diese Adresse eintragen, „Add“ und dann „Save“ tippen. Steht sie schon dort: weiter mit Schritt 2.
-          <div class="sp-copy"><div><button class="btn" data-copy="${esc(sp.redirect)}">${icon('copy', 16)}<span class="mono">${esc(sp.redirect)}</span></button></div></div>
-          <div class="btns"><a class="btn" href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Spotify-Seite öffnen</a></div></li>
-        <li>„Mit Spotify verbinden“ antippen, mit dem Konto anmelden, dessen Playlists auf die Box sollen, und „Zustimmen“ tippen. Danach kommst du von selbst hierher zurück.
-          <div class="btns"><button class="btn primary" id="sp-connect">Mit Spotify verbinden</button></div></li>
-      </ol>
-      <details class="help"><summary>Nicht von selbst zurückgekommen?</summary>
-        <p>Die ganze Adresse aus der Adresszeile des Browsers kopieren (sie enthält „code=“) und hier einfügen:</p>
-        <div class="field"><input class="input mono" id="sp-back" autocomplete="off" spellcheck="false" placeholder="Adresse einfügen"></div>
-        <div class="btns"><button class="btn" id="sp-back-go">Übernehmen</button></div></details>`,
+      ${spotifySchritte(sp, 'mit dem Konto anmelden, dessen Playlists auf die Box sollen,', 'Mit Spotify verbinden')}`,
     )
   const lists = sp.status?.playlists || []
   return card(
     'Automatisch von Spotify holen',
     `<div class="row"><span class="lbl"><b>Verbunden${sp.konto.name ? ` als ${esc(sp.konto.name)}` : ''}</b></span></div>
     <div id="sync-status">${syncStatusHtml(sp)}</div>
-    ${sp.konto.login.state === 'ok' ? (sp.konto.login.until ? `<p class="help">Die Anmeldung gilt bis ${day(sp.konto.login.until)}. Die Box erinnert dich vorher.</p>` : '') : `${note(`<b>${LOGIN_TITLE[sp.konto.login.state]}.</b> ${esc(loginText(sp.konto.login))}`, true)}<div class="btns"><button class="btn primary" id="sp-connect">Neu mit Spotify verbinden</button></div>`}
+    ${sp.konto.login.state === 'ok' ? (sp.konto.login.until ? `<p class="help">Die Anmeldung gilt bis ${day(sp.konto.login.until)}. Die Box erinnert dich vorher.</p>` : '') : note(`<b>${LOGIN_TITLE[sp.konto.login.state]}.</b> ${esc(loginText(sp.konto.login))}`, true)}
+    ${sp.redirectChanged && (neu || sp.konto.login.state !== 'ok') ? `<div id="sp-neu">${spotifySchritte(sp, 'mit demselben Konto anmelden', 'Neu mit Spotify verbinden')}</div>` : sp.konto.login.state === 'ok' ? '' : '<div class="btns"><button class="btn primary" id="sp-connect">Neu mit Spotify verbinden</button></div>'}
     ${lists.length ? `<p class="help tight">Gefundene Playlists:</p>${lists.map(([name, cat, n]) => `<div class="row"><span class="lbl"><b>${esc(name)}</b><small>${esc(catName(cat))} · ${n} ${n === 1 ? 'Eintrag' : 'Einträge'}</small></span></div>`).join('')}` : ''}
     <div class="row"><span class="lbl"><b>Playlists automatisch holen</b><small>Aus: Es kommt nichts mehr dazu, vorhandene Einträge bleiben.</small></span><label class="switch"><input type="checkbox" id="sync-on" ${s.enabled ? 'checked' : ''} aria-label="Playlists automatisch holen"><span></span></label></div>
     <div class="field"><label for="sync-prefix">Wörter am Anfang des Playlist-Namens</label><input class="input" id="sync-prefix" maxlength="40" value="${esc(s.prefix)}" autocomplete="off"><div class="btns"><button class="btn" id="sync-save">Speichern</button></div><small>${s.prefix === sp.deviceName ? 'Das ist der Name der Box.' : `Zurück zum Namen der Box: „${esc(sp.deviceName)}“ eintragen.`}${s.earlier && s.earlier !== s.prefix ? ` Playlists mit „${esc(s.earlier)}“ am Anfang gehen weiter wie bisher.` : ''}</small></div>
@@ -2206,7 +2215,12 @@ function spotifyAbosHtml(sp) {
 
 // Zu Spotify „Zustimmen“. Zurück geht es über https zur Box: Traut dieses Gerät ihrem Zertifikat noch nicht, zeigt der
 // Browser dabei eine Warnung – das sagt die Seite vorher.
-async function connectSpotify(redirect, search) {
+async function connectSpotify({ redirect, redirectChanged }, search) {
+  // (Spotify kennt die neue Adresse der Box noch nicht und zeigte nur einen Fehler auf Englisch: erst eintragen)
+  if (search && redirectChanged && currentId() !== 'spotify') {
+    app.spotifyNeu = true
+    return go('spotify')
+  }
   const r = await api('/api/spotify/konto/start', { method: 'POST', body: { suche: search } })
   if (!r.ok) return toast(errText(r), 'info')
   if (await trusts(new URL(redirect).origin)) {
@@ -2228,7 +2242,7 @@ async function connectSpotify(redirect, search) {
   )
 }
 
-function wireSpotifySync(main, sp, again) {
+function wireSpotifySync(main, sp, again, neu) {
   for (const b of $$('[data-copy]', main)) b.onclick = () => copyText(b.dataset.copy, b)
   const action = async (body, okText) => {
     const r = await api('/api/spotify/sync/action', { method: 'POST', body })
@@ -2236,7 +2250,7 @@ function wireSpotifySync(main, sp, again) {
     toast(okText)
     again()
   }
-  $('#sp-connect')?.addEventListener('click', () => connectSpotify(sp.redirect, false))
+  $('#sp-connect')?.addEventListener('click', () => connectSpotify(sp, neu))
   $('#sp-back-go')?.addEventListener('click', async () => {
     const r = await api('/api/spotify/konto/finish', { method: 'POST', body: { back: $('#sp-back').value } })
     if (!r.ok) return toast(errText(r), 'info')
@@ -2994,41 +3008,8 @@ async function pageAbout(main) {
   }
 }
 
-// Betriebssystem (Pakete von Raspberry Pi OS), Karte unter „Updates“
-async function systemUpdateCard(box) {
-  const r = await api('/api/system-update')
-  if (!box.isConnected) return
-  if (!r.ok) {
-    box.innerHTML = ''
-    return
-  }
-  const s = r.body
-  const busy = s.zustand === 'laeuft'
-  const text = {
-    laeuft: note('Wird gerade aktualisiert. Bitte die Box nicht vom Strom trennen. Du kannst die Seite verlassen.'),
-    fertig: note('Das Betriebssystem ist aktualisiert. Starte die Box jetzt einmal neu.'),
-    fehler: note('Das hat nicht geklappt. Woran es lag, steht in der Ausgabe. Du kannst es einfach noch einmal versuchen.', true),
-    fehlt: note('Dafür braucht die Box erst die neueste ZePoBox-Version.'),
-  }
-  box.innerHTML = card('Betriebssystem', `<p class="help">Sicherheits-Updates für das System der Box. Dauert bis zu 30 Minuten, die Box läuft weiter. Danach neu starten.</p>
-    ${text[s.zustand] || ''}
-    ${s.ausgabe.length ? `<pre class="log-box" id="sys-log">${esc(s.ausgabe.join('\n'))}</pre>` : ''}
-    <div class="btns">${s.zustand === 'fertig' ? `<button class="btn primary" id="sys-reboot">${icon('sync', 18)}Box neu starten</button>` : ''}<button class="btn" id="sys-go" ${busy || s.zustand === 'fehlt' ? 'disabled' : ''}>${icon('download', 18)}${busy ? 'Läuft …' : 'Betriebssystem aktualisieren'}</button></div>`)
-  const log = $('#sys-log', box)
-  if (log) log.scrollTop = log.scrollHeight
-  $('#sys-reboot', box)?.addEventListener('click', () => confirmSheet('Neu starten', 'Die Box jetzt neu starten?', 'Neu starten', () => control({ action: 'reboot' }, 'Die Box startet neu …', 'info'), false))
-  $('#sys-go', box).onclick = () =>
-    confirmSheet('Betriebssystem aktualisieren', 'Das dauert einige Minuten. Bitte die Box solange nicht vom Strom trennen.', 'Aktualisieren', async () => {
-      const r = await api('/api/system-update', { method: 'POST' })
-      if (!r.ok) return toast(errText(r), 'info')
-      systemUpdateCard(box)
-    }, false)
-  if (busy) setTimeout(() => box.isConnected && systemUpdateCard(box), 3000)
-}
-
 async function pageUpdates(main) {
-  main.innerHTML = '<div id="upd-box"></div><div id="sys-box"></div>'
-  systemUpdateCard($('#sys-box', main))
+  main.innerHTML = '<div id="upd-box"></div>'
   await zepoboxUpdateCard($('#upd-box', main))
 }
 // Update-Kanäle wie auf der MuPiBox: Name, Farbe, wofür
@@ -3070,6 +3051,8 @@ async function updateStarten(main, body, u = {}) {
 async function zepoboxUpdateCard(main) {
   main.innerHTML = card('', '<p class="help">Frage GitHub nach einer neuen Version …</p>')
   const r = await api('/api/update')
+  // (inzwischen woanders: Eine späte Antwort gehört zu einer Seite, die es nicht mehr gibt)
+  if (!main.isConnected) return
   if (!r.ok) throw new Error(errText(r))
   const u = r.body
   if (u.testmodus) return testmodusCard(main, u)
@@ -3132,7 +3115,7 @@ async function zepoboxUpdateCard(main) {
     ${u.only_stable ? '<p class="help">Diese Box nimmt nur stabile Versionen. Das wurde beim Bau ihrer SD-Karte so festgelegt.</p>' : ''}
     <div class="btns"><button class="btn" id="chk">Nochmal prüfen</button></div></details>`)
   wireFolds(main)
-  $('#chk').onclick = () => zepoboxUpdateCard(main)
+  $('#chk', main).onclick = () => zepoboxUpdateCard(main)
   const zurueck = $('[data-kanal-zurueck]', main)
   if (zurueck)
     zurueck.onclick = () =>
@@ -3250,7 +3233,15 @@ const DIAG_FRAGE = '<div class="btns even"><button class="btn" data-diag="1">Ja<
 const DIAG_DETAIL = `
   <h2>Was wird gesendet?</h2>
   <p class="help">Geht etwas nicht (z. B. Spotify hört auf), merkt sich die Box, was davor passiert ist. Einmal am Tag sendet sie das verschlüsselt an die Entwickler der ZePoBox, damit die Box besser wird: die Diagnose-Datei des Vortags. Lesen kann sie nur, wer den privaten Schlüssel der Entwickler hat.</p>
-  <p class="help"><b>Enthalten:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“), die Abläufe davor in Millisekunden seit dem Start, gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung), Bildmodus des Displays, Bauart des WLAN-Empfängers, welcher Dienst nicht antwortete und wie viele Anfragen einer Spotify-Pause vorausgingen (nie, wonach gesucht wurde), die Art des Gespielten (z. B. „Spotify-Album“, „Podcast“), was am Display nicht geklappt hat und warum (z. B. „Podcast ließ sich nicht öffnen“), ob und auf welchem Weg etwas auf die Startseite kam oder verschwand (z. B. am Display oder über die Eltern-App), ob das Kind es geholt hat, wie viele Einträge es waren, seit wann ungefähr (heute, bis 7 Tage, länger) und wie schnell dabei getippt wurde, nie welcher Eintrag, ob der Ton nach dem Start zu laut war, Programmversion und Gerätetyp.</p>
+  <p class="help"><b>Enthalten:</b></p>
+  <ul class="help steps">
+    <li><b>Was schiefging:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“) und was am Display nicht geklappt hat und warum (z. B. „Podcast ließ sich nicht öffnen“).</li>
+    <li><b>Was davor geschah:</b> die Abläufe in Millisekunden seit dem Start und die Art des Gespielten (z. B. „Spotify-Album“, „Podcast“) und ob etwas am Handy gestartet wurde.</li>
+    <li><b>Startseite:</b> wie etwas dazukam oder verschwand (z. B. am Display oder über die Eltern-App), Art und Reiter (z. B. Musik), wie viele Einträge es waren, ob das Kind es geholt hat, wie schnell dabei getippt wurde, seit wann es da war (heute, bis 7 Tage, länger) und ob es schon einmal da war. Nie, welcher Eintrag.</li>
+    <li><b>Ton:</b> ob er nach dem Start zu laut war und wie sehr (etwas, deutlich, viel) und ob ein Abspieler stumm war.</li>
+    <li><b>Internet und Spotify:</b> welcher Dienst nicht antwortete und wie viele Anfragen einer Spotify-Pause vorausgingen. Nie, wonach gesucht wurde.</li>
+    <li><b>Das Gerät:</b> Programmversion, Gerätetyp, wie lange das Einschalten dauerte, wie viele Geräte eine Bluetooth-Suche fand (nie welche), Bildmodus des Displays, Bauart des WLAN-Empfängers und gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung).</li>
+  </ul>
   <p class="help"><b>Nie enthalten:</b> Titel, Sender, Podcasts, welche Einträge, Suchbegriffe, Namen (auch nicht der Box), WLAN-Name, Adressen, Uhrzeiten, genaues Datum, Spielzeit-Regeln, eingestellte Lautstärke, Protokolle. Es gibt keine Kennung der Box und keine Seriennummer.</p>
   <p class="help">Die Box nimmt über diesen Weg nichts an – keine Befehle, keinen Fernzugang. Ausschalten löscht noch nicht gesendete Berichte sofort.</p>
   <p class="help">Die Datei kannst du jederzeit selbst herunterladen und ansehen: genau so (unverschlüsselt) wird sie gesendet.</p>`
