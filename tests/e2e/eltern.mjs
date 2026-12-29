@@ -371,6 +371,8 @@ try {
   await oeffne('reihenfolge')
   if (await page.locator(`[data-order-cat="${viele.tab}"]`).count()) await page.click(`[data-order-cat="${viele.tab}"]`)
   await page.waitForFunction((n) => document.querySelectorAll('#order-list .entry').length === n, az.length)
+  const dort = await page.locator('#order-list .lib-thumb > b').first().evaluate((e) => getComputedStyle(e).color, null, { timeout: 3000 }).catch(() => 'fehlt')
+  pruefe(dort === 'rgb(27, 39, 51)', `Startseite sortieren: dunkle Buchstaben auf hellen Farben, wie in der Bibliothek (${dort})`)
   await page.locator('#order-list [data-down]').first().click()
   pruefe(await ordnungIst([az[1], az[0], ...az.slice(2)]), 'Startseite sortieren: Pfeil nach unten')
   const griff = await page.locator('#order-list .grip').nth(0).boundingBox()
@@ -542,12 +544,16 @@ try {
   pruefe((await page.locator('#sp-stand').count()) === 1 || (await text()).includes('Schlüssel'), 'Spotify: Einrichtung sichtbar')
 
   // Spotify wie auf der MuPiBox: Hinzufügen › Auf Spotify suchen (die Antworten von Spotify sind erfunden)
+  let gelesen = false
   const inhalte = async () => {
     const a = await page.evaluate(async () => {
       const r = await fetch('/api/media')
       return { status: r.status, body: await r.json().catch(() => null) }
     })
-    pruefe(Array.isArray(a.body?.items), `Medienliste während des Abgleichs lesbar (${a.status})`)
+    // (gezählt nur einmal: Wie oft hier gewartet wird, hängt von der Zeit ab, und die Zahl der Prüfungen soll vergleichbar sein)
+    const gut = Array.isArray(a.body?.items)
+    if (!gut || !gelesen) pruefe(gut, `Medienliste während des Abgleichs lesbar (${a.status})`)
+    gelesen = true
     return a.body?.items ?? []
   }
   // (bis zu 20 s warten, bis der Abgleich fertig ist)
