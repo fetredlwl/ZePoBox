@@ -560,6 +560,7 @@ a.btn { text-decoration: none; color: inherit; }
 .log-box { height: auto; max-height: 65vh; overflow: auto; white-space: pre-wrap; font-size: 12px; padding: 10px; }
 .help.tight { margin: 0; }
 .help.steps { padding-left: 20px; margin: 0; }
+#sp-neu { display: grid; gap: 14px; }
 
 /* Home Assistant (wie im Fork) */
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

@@ -207,7 +207,7 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
   async function connect() {
     const r = await api('/api/spotify')
     if (!r.ok) return toast(errText(r), 'info')
-    connectSpotify(r.body.redirect, true)
+    connectSpotify(r.body, true)
   }
 
   async function pageSearch(main) {

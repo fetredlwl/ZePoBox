@@ -187,7 +187,7 @@ Rückkehr zur vorigen Version nach einem missglückten Update, Selbsttest auf de
 | 22.12.2026 | Datum neben den Versionen (Updates und „Über die Box“) | – |
 | 22.12.2026 | Start- und Wartungsbilder: 24 eigene Szenen mit dem Namen der Box, zufällig (bis alle dran waren) oder fest, eigenes Foto, Vorschau; auch bei Update, Neustart und Ausschalten | – |
 | 22.12.2026 | „Startet mit“: welcher Reiter nach dem Einschalten offen ist | – |
-| 22.12.2026 | Betriebssystem aktualisieren (Seite Updates) | – |
+| 22.12.2026 | Betriebssystem aktualisieren (seit dev-0.0.22 nicht mehr in der Eltern-App: Dort sollen nur Updates der ZePoBox stehen. Der Dienst `zepobox-system-update.service` ist noch da) | – |
 | 22.12.2026 | WLAN-Wächter: verbindet neu, wenn das WLAN hängt | – |
 | 22.12.2026 | Spotify repariert sich, wenn es hängt, und spielt an derselben Stelle weiter; „Spotify neu starten“ und „Display und Player neu starten“ von Hand | – |
 | 22.12.2026 | Sortieren durch Ziehen am Display (die Pfeile gibt es weiter) | – |

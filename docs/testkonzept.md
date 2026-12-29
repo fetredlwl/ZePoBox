@@ -95,7 +95,7 @@ Jeder Test startet eine eigene Box im Speicher (eigener Ordner, Simulationsmodus
    Spotify-Einrichtung sichtbar, **Hinzufügen über Spotify** mit erfundenen Antworten (Suche einrichten, Album, Playlist im Ordner,
    Künstler öffnen, filtern, abonnieren, Bereich ändern, Abo beenden, „Nur in der Suche“), Wünsche freigeben/ablehnen/widerrufen, Ansicht, Displaytexte, Sprachausgabe, Verschlüsselung (unpassendes Zertifikat, Adresse für Links),
    eigenes Cover, Auswahl der Folgen, Suche in den Einstellungen, Geräteliste, „Startet mit“, Startbilder (Auswahl, Foto),
-   Spotify neu starten, Betriebssystem aktualisieren, Hinweis auf eine neue Version, Lampe im Schalter, verstecktes WLAN,
+   Spotify neu starten, Hinweis auf eine neue Version, Lampe im Schalter, verstecktes WLAN,
    Handbuch (auch ohne Anmeldung), Backup für die MuPiBox laden und wieder einspielen;
 5. Schutz: ohne CSRF 403, zu groß abgewiesen, ohne Anmeldung 401, fremder Host 421;
 6. Abmelden, danach gilt die Sitzung nicht mehr.
@@ -193,7 +193,7 @@ Eltern-App 15 Minuten freigeben.
 | D5 | Diagnose | Zustand-Seite grün, „Problem jetzt melden“ kommt an (nur auf der echten Box) |
 | | **System** | |
 | E1 | WLAN | Netz wählen mit Passwort, WPS-Taste, eingebautes WLAN aus mit USB-Stick, Adresse auf dem Display |
-| E2 | Update | Update in der Eltern-App (Wartungsbild bleibt bis zum Neustart stehen), Betriebssystem aktualisieren (nur auf einer eigenen Test-Karte, es gibt keinen Weg zurück), danach läuft die neue Version, Box startet bei geänderten Boot-Einstellungen selbst neu |
+| E2 | Update | Update in der Eltern-App (Wartungsbild bleibt bis zum Neustart stehen), Betriebssystem aktualisieren (`sudo systemctl start zepobox-system-update.service`, nur auf einer eigenen Test-Karte, es gibt keinen Weg zurück), danach läuft die neue Version, Box startet bei geänderten Boot-Einstellungen selbst neu |
 | E3 | Update-Kanäle | Von Entwicklung zu einem benannten Stand und zurück; zu einer stabilen Version; danach kommt der Hinweis nur für den gewählten Kanal. Karte „nur stabil“: Seite zeigt nur Stabil |
 | E4 | Selbsthilfe | Router kurz aus: WLAN kommt von selbst wieder; „Spotify neu starten“ während ein Album läuft |
 | E5 | Strom | Tschüss-Bild; Ausschalten am MupiHAT-Taster, automatisch aus ohne Wiedergabe |
