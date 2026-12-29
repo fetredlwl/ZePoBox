@@ -18,6 +18,7 @@ struct Regler {
 
 impl Regler {
     fn neu(verliert: u8) -> Regler {
+        diagnose::NICHT_MITSCHREIBEN.set(true);
         let (tx, rx) = unbounded_channel();
         let mut r = Regler { s: Session::new(tx), _rx: rx, laut: 80, spielt: false, verliert, schweigt: false, getrennt: false };
         r.meldung(json!({ "type": "auth_state", "logged_in": true, "is_active": false, "device_name": "Test" }));
