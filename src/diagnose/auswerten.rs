@@ -787,6 +787,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     let mut soloist_ende: BTreeMap<String, usize> = BTreeMap::new();
     let mut start_ms: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut ws_ms = Vec::new();
+    let mut sprung_ms: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut messungen: BTreeMap<String, u32> = BTreeMap::new();
     let mut meldungen: BTreeMap<String, usize> = BTreeMap::new();
     let mut geraete: BTreeMap<String, usize> = BTreeMap::new();
@@ -823,6 +824,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
                         }
                         Ereignis::WiedergabeLaeuft { quelle, ms } => start_ms.entry(name(quelle)).or_default().push(*ms),
                         Ereignis::SoloistWsAdresse { ms } => ws_ms.push(*ms),
+                        Ereignis::SoloistSprung { weg, weite, ms } => sprung_ms.entry(format!("{} · {}", name(weg), name(weite))).or_default().push(*ms),
                         Ereignis::Meldung { von, muster, abdruck } => {
                             *meldungen.entry(format!("{} · {} · {}", name(von), name(muster), abdruck.clone().unwrap_or_default())).or_default() += 1;
                         }
@@ -1069,6 +1071,12 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     let _ = writeln!(o, "\n## Zeit vom Antippen bis es läuft\n");
     for (q, v) in &start_ms {
         let _ = writeln!(o, "- {q}: {}", median(v.clone()));
+    }
+    if !sprung_ms.is_empty() {
+        let _ = writeln!(o, "\nVorspulen bei Spotify bis zum Ton (NAH 1–9 Titel, MITTEL 10–29, WEIT ab 30):\n");
+        for (was, v) in &sprung_ms {
+            let _ = writeln!(o, "- {was}: {}", median(v.clone()));
+        }
     }
     let _ = writeln!(o, "\n## Meldungen von Soloist und mpv\n");
     let mut m: Vec<_> = meldungen.into_iter().collect();

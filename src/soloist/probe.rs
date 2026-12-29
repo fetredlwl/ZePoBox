@@ -9,6 +9,7 @@ pub(crate) struct Probe {
 
 impl Probe {
     pub(crate) fn neu() -> Probe {
+        diagnose::NICHT_MITSCHREIBEN.set(true);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let mut s = Session::new(tx);
         s.on_message(r#"{"type":"auth_state","logged_in":true,"is_active":false,"device_name":"Test"}"#);
@@ -16,7 +17,7 @@ impl Probe {
     }
 
     pub(crate) fn befehl(&mut self, c: SpotifyCmd) -> Vec<Value> {
-        self.s.on_command(c)
+        self.s.befehl(c)
     }
 
     pub(crate) fn meldung(&mut self, text: &str) -> Vec<Value> {
