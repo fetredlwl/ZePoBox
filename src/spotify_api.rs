@@ -560,6 +560,7 @@ mod tests {
         init(datei.clone(), true);
         assert!(stand() == [false; 4] && gesperrt_bis().is_none() && pausen().is_empty());
         // Kontingent aufgebraucht: nur dieser Bereich ruht, auch nach dem Ausschalten
+        let anfang = now_secs();
         ablehnen(600, true, SpotifyWas::KuenstlerAlben);
         for _ in 0..2 {
             assert_eq!(stand(), [false, true, false, false]);
@@ -567,13 +568,17 @@ mod tests {
             init(datei.clone(), true);
         }
         // ohne Grund: alles ruht, eine kürzere Absage verkürzt nichts
+        // (jedes Mal sichert die Box fest auf die Karte, das kann auf einem vollen Rechner viele Sekunden dauern: mitzählen)
+        let seit = now_secs();
         ablehnen(300, false, SpotifyWas::Suche);
         ablehnen(5, false, SpotifyWas::Suche);
         init(datei.clone(), true);
         assert_eq!(stand(), [true; 4]);
-        assert!(pausen().is_empty() && gesperrt(Bereich::Suche).unwrap() > 290 && gesperrt(Bereich::KuenstlerAlben).unwrap() > 590);
+        let (suche, alben) = (gesperrt(Bereich::Suche).unwrap(), gesperrt(Bereich::KuenstlerAlben).unwrap());
+        let (her, her_alben) = (now_secs() - seit, now_secs() - anfang);
+        assert!(pausen().is_empty() && suche <= 300 && suche + her >= 300 && alben <= 600 && alben + her_alben >= 600, "{suche} s nach {her} s, {alben} s nach {her_alben} s");
         // Datei einer älteren Version, eine kaputte, eine mit falscher Uhr
-        std::fs::write(&datei, json!({ "until": now_secs() + 60 }).to_string()).unwrap();
+        std::fs::write(&datei, json!({ "until": now_secs() + 3_600 }).to_string()).unwrap();
         init(datei.clone(), true);
         assert_eq!(stand(), [true; 4]);
         std::fs::write(&datei, "{").unwrap();
