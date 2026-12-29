@@ -162,7 +162,7 @@ impl App {
             }
             3 => match self.login_link() {
                 Some(link) => self.ui.send(UiMsg::Parents(Some(link))),
-                None => self.popup("Die Box ist nicht mit dem WLAN verbunden.\nErst unter „Netzwerk“ ein WLAN wählen."),
+                None => self.popup("Die Box ist nicht mit dem WLAN verbunden.\nErst unter „WLAN“ ein Netz wählen."),
             },
             _ => {}
         }

@@ -1339,6 +1339,7 @@ global DIcons {
     out property <string> wifi: "M12,21L15.6,16.2C14.6,15.45 13.35,15 12,15C10.65,15 9.4,15.45 8.4,16.2L12,21M12,3C7.95,3 4.21,4.34 1.2,6.6L3,9C5.5,7.12 8.62,6 12,6C15.38,6 18.5,7.12 21,9L22.8,6.6C19.79,4.34 16.05,3 12,3M12,9C9.3,9 6.81,9.89 4.8,11.4L6.6,13.8C8.1,12.67 9.97,12 12,12C14.03,12 15.9,12.67 17.4,13.8L19.2,11.4C17.19,9.89 14.7,9 12,9Z";
     out property <string> bluetooth: "M14.88,16.29L13,18.17V14.41M13,5.83L14.88,7.71L13,9.58M17.71,7.71L12,2H11V9.58L6.41,5L5,6.41L10.59,12L5,17.58L6.41,19L11,14.41V22H12L17.71,16.29L13.41,12L17.71,7.71Z";
     out property <string> power: "M16.56,5.44L15.11,6.89C16.84,7.94 18,9.83 18,12A6,6 0 0,1 12,18A6,6 0 0,1 6,12C6,9.83 7.16,7.94 8.88,6.88L7.44,5.44C5.36,6.88 4,9.28 4,12A8,8 0 0,0 12,20A8,8 0 0,0 20,12C20,9.28 18.64,6.88 16.56,5.44M13,3H11V13H13";
+    out property <string> restart: "M12,4C14.1,4 16.1,4.8 17.6,6.3C20.7,9.4 20.7,14.5 17.6,17.6C15.8,19.5 13.3,20.2 10.9,19.9L11.4,17.9C13.1,18.1 14.9,17.5 16.2,16.2C18.5,13.9 18.5,10.1 16.2,7.7C15.1,6.6 13.5,6 12,6V10.6L7,5.6L12,0.6V4M6.3,17.6C3.7,15 3.3,11 5.1,7.9L6.6,9.4C5.5,11.6 5.9,14.4 7.8,16.2C8.3,16.7 8.9,17.1 9.6,17.4L9,19.4C8,19 7.1,18.4 6.3,17.6Z";
     out property <string> parents: "M16,13C15.71,13 15.38,13 15.03,13.05C16.19,13.89 17,15 17,16.5V19H23V16.5C23,14.17 18.33,13 16,13M8,13C5.67,13 1,14.17 1,16.5V19H15V16.5C15,14.17 10.33,13 8,13M8,11A3,3 0 0,0 11,8A3,3 0 0,0 8,5A3,3 0 0,0 5,8A3,3 0 0,0 8,11M16,11A3,3 0 0,0 19,8A3,3 0 0,0 16,5A3,3 0 0,0 13,8A3,3 0 0,0 16,11Z";
     out property <string> lock: "M 7 11 L 7 8 A 5 5 0 0 1 17 8 L 17 11 M 5 11 L 19 11 L 19 21 L 5 21 Z";
     out property <string> trash: "M 4 7 L 20 7 M 9 7 L 9 4 L 15 4 L 15 7 M 6 7 L 7 20 L 17 20 L 18 7 M 10 11 L 10 16 M 14 11 L 14 16";
@@ -1440,6 +1441,44 @@ component DarkHeader inherits Rectangle {
         }
     }
     @children
+}
+
+// Kachel der Einstellungen: Zeichen und Name
+component SettingsTile inherits Rectangle {
+    in property <string> icon;
+    in property <string> name;
+    callback clicked;
+    height: 140px;
+    border-radius: 4px;
+    background: touch.pressed ? #333333 : D.tile;
+    drop-shadow-color: #00000066;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-blur: 4px;
+    Glyph {
+        d: root.icon;
+        ink: D.text;
+        size: 44px;
+        solid: true;
+        x: (parent.width - self.width) / 2;
+        y: 34px;
+    }
+    Text {
+        y: 88px;
+        width: parent.width;
+        height: 30px;
+        text: root.name;
+        color: #e8e8e8;
+        font-size: 19px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
 }
 
 // Signal in vier Strichen (wie die WLAN-Liste des Forks)
@@ -4213,45 +4252,19 @@ export component AppWindow inherits Window {
             { icon: DIcons.bluetooth, name: "Bluetooth" },
             { icon: DIcons.power, name: "Neustart / Ausschalten" },
             { icon: DIcons.parents, name: "Eltern-App" },
-        ]: Rectangle {
+        ]: SettingsTile {
             property <length> half: parent.width / 2;
             width: Math.min(320px, self.half - 40px);
-            height: 140px;
             // (wie im Fork: bei 800 px links 43, rechts 438)
             x: Math.mod(i, 2) == 0 ? self.half - self.width - 37px : self.half + 38px;
             y: 92px + (i >= 2 ? 174px : 0px) + (parent.height - 480px) / 2;
-            border-radius: 4px;
-            background: ttouch.pressed ? #333333 : D.tile;
-            drop-shadow-color: #00000066;
-            drop-shadow-offset-y: 2px;
-            drop-shadow-blur: 4px;
-            Glyph {
-                d: tile.icon;
-                ink: D.text;
-                size: 44px;
-                solid: true;
-                x: (parent.width - self.width) / 2;
-                y: 34px;
-            }
-            Text {
-                y: 88px;
-                width: parent.width;
-                height: 30px;
-                text: tile.name;
-                color: #e8e8e8;
-                font-size: 19px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            ttouch := TouchArea {
-                clicked => {
-                    if i == 2 {
-                        root.power-dialog = true;
-                    } else {
-                        root.settings-tile(i);
-                    }
+            icon: tile.icon;
+            name: tile.name;
+            clicked => {
+                if i == 2 {
+                    root.power-dialog = true;
+                } else {
+                    root.settings-tile(i);
                 }
             }
         }
@@ -5286,67 +5299,32 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ---------- Neustart / Ausschalten (ion-alert) ----------
-    if root.power-dialog: Rectangle {
-        background: #00000099;
-        TouchArea {
-            clicked => {
+    // ---------- Neustart / Ausschalten: Seite wie WLAN und Bluetooth ----------
+    if root.power-dialog && root.screen == 4: Rectangle {
+        background: D.bg;
+        TouchArea { }
+        DarkHeader {
+            y: 0px;
+            width: parent.width;
+            title: "Neustart / Ausschalten";
+            back => {
                 root.power-dialog = false;
             }
         }
-        Rectangle {
-            width: 520px;
-            height: 190px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            border-radius: 4px;
-            background: #1e1e1e;
-            TouchArea { }
-            Text {
-                x: 24px;
-                y: 22px;
-                text: "Neustart / Ausschalten";
-                color: D.text;
-                font-size: 21px;
-                font-weight: 600;
-            }
-            Text {
-                x: 24px;
-                y: 64px;
-                width: parent.width - 48px;
-                text: root.box-name + " neu starten oder ausschalten?";
-                color: D.muted;
-                font-size: 17px;
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                x: 12px;
-                y: parent.height - 60px;
-                width: parent.width - 24px;
-                height: 48px;
-                alignment: end;
-                spacing: 4px;
-                for b[i] in ["Ausschalten", "Neu starten", "Abbrechen"]: Rectangle {
-                    width: btext.preferred-width + 28px;
-                    border-radius: 4px;
-                    background: btouch.pressed ? #428cff26 : transparent;
-                    btext := Text {
-                        text: b;
-                        color: D.primary;
-                        font-size: 17px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        horizontal-alignment: center;
-                    }
-                    btouch := TouchArea {
-                        clicked => {
-                            root.power-dialog = false;
-                            if i < 2 {
-                                root.power(i == 1);
-                            }
-                        }
-                    }
-                }
+        // (über der Kachel, die hierher führt: Ein doppelter Tipp darauf trifft hier nichts)
+        for tile[i] in [
+            { icon: DIcons.restart, name: "Neu starten" },
+            { icon: DIcons.power, name: "Ausschalten" },
+        ]: SettingsTile {
+            property <length> half: parent.width / 2;
+            width: Math.min(320px, self.half - 40px);
+            x: i == 0 ? self.half - self.width - 37px : self.half + 38px;
+            y: 92px + (parent.height - 480px) / 2;
+            icon: tile.icon;
+            name: tile.name;
+            clicked => {
+                root.power-dialog = false;
+                root.power(i == 0);
             }
         }
     }
@@ -5412,14 +5390,10 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ---------- Eltern-WebApp: QR-Code mit Einmal-Link (km-Karte des Forks) ----------
+    // ---------- Eltern-App: QR-Code mit Einmal-Link, Seite wie WLAN und Bluetooth ----------
     if root.parents-visible: Rectangle {
-        background: #141024db;
-        TouchArea {
-            clicked => {
-                root.parents-close();
-            }
-        }
+        background: D.bg;
+        TouchArea { }
         Timer {
             interval: 1s;
             running: root.parents-visible;
@@ -5430,73 +5404,68 @@ export component AppWindow inherits Window {
                 }
             }
         }
+        DarkHeader {
+            y: 0px;
+            width: parent.width;
+            title: Opt.parents-title;
+            back => {
+                root.parents-close();
+            }
+        }
         Rectangle {
-            width: Math.min(680px, parent.width - 32px);
+            width: Math.min(714px, parent.width - 32px);
             height: 340px;
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            border-radius: 32px;
-            background: T.cream;
-            drop-shadow-color: T.shadow;
-            drop-shadow-offset-y: 8px;
-            TouchArea { }
+            y: 70px + (parent.height - 70px - self.height) / 2;
             Rectangle {
-                x: 28px;
-                y: 28px;
-                width: 284px;
-                height: 284px;
-                border-radius: 20px;
+                x: 0px;
+                width: 340px;
+                height: 340px;
+                border-radius: 4px;
                 background: #ffffff;
-                border-width: 1px;
-                border-color: #00000014;
                 Image {
-                    x: 16px;
-                    y: 16px;
-                    width: 252px;
-                    height: 252px;
+                    x: 24px;
+                    y: 24px;
+                    width: 292px;
+                    height: 292px;
                     source: root.parents-qr;
                     image-rendering: pixelated;
                 }
             }
             VerticalLayout {
-                x: 340px;
-                y: 28px;
-                width: parent.width - 368px;
-                height: parent.height - 56px;
-                spacing: 8px;
-                Text {
-                    text: Opt.parents-title;
-                    font-size: 30px;
-                    font-weight: 600;
-                    color: T.ink;
-                }
+                x: 364px;
+                width: parent.width - 364px;
+                height: parent.height;
+                spacing: 12px;
                 Text {
                     text: Opt.parents-hint;
                     font-size: 17px;
                     font-weight: 500;
-                    color: T.ink;
+                    color: D.text;
                     wrap: word-wrap;
                 }
                 Rectangle {
-                    border-radius: 10px;
-                    background: #2a214014;
-                    height: pcol.preferred-height + 16px;
+                    border-radius: 4px;
+                    background: D.tile;
+                    height: pcol.preferred-height + 24px;
                     pcol := VerticalLayout {
-                        x: 12px;
-                        y: 8px;
-                        width: parent.width - 24px;
+                        x: 14px;
+                        y: 12px;
+                        width: parent.width - 28px;
+                        height: self.preferred-height;
+                        spacing: 4px;
                         Text {
                             text: root.parents-address;
                             font-size: 20px;
                             font-weight: 600;
-                            color: T.ink;
+                            color: D.text;
                             wrap: char-wrap;
                         }
                         Text {
                             text: "Code " + root.parents-code;
                             font-size: 20px;
                             font-weight: 600;
-                            color: T.ink;
+                            color: D.text;
                         }
                     }
                 }
@@ -5504,28 +5473,18 @@ export component AppWindow inherits Window {
                     text: Opt.parents-before + root.parents-seconds + Opt.parents-after;
                     font-size: 16px;
                     font-weight: 500;
-                    color: T.ink;
-                    opacity: 0.7;
+                    color: D.muted;
+                    wrap: word-wrap;
                 }
                 Rectangle {
                     vertical-stretch: 1;
                 }
-                PressButton {
-                    height: 64px;
-                    fill: T.ink;
-                    shadow: 0px;
+                DButton {
+                    height: 56px;
+                    font: 19px;
+                    text: Opt.parents-close;
                     clicked => {
                         root.parents-close();
-                    }
-                    Text {
-                        width: parent.width;
-                        height: parent.height;
-                        text: Opt.parents-close;
-                        font-size: 22px;
-                        font-weight: 600;
-                        color: T.cream;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
                     }
                 }
             }

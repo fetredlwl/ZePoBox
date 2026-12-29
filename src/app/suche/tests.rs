@@ -671,3 +671,22 @@ async fn kreuz_waehrend_der_eintrag_laeuft() {
     let r = &p.app.state.resume[&id];
     assert_eq!((r.track, r.position_ms), (2, 61_000));
 }
+
+/// Nehmen die Eltern weg, was gerade läuft, spielt es mit Namen weiter, steht aber nicht mehr unter „Weiterhören“
+#[tokio::test]
+async fn von_den_eltern_weggenommen_nicht_mehr_unter_weiterhoeren() {
+    let mut p = play("eltern-weg", SearchConfig::default());
+    let id = p.app.media.items.iter().find(|i| i.title == "Der Drache").unwrap().id.clone();
+    p.app.play_item(&id, false, Screen::Home);
+    p.app.state.set_resume(&id, crate::state::Resume { track: 2, position_ms: 61_000, ..Default::default() });
+    p.app.build_resume_page();
+    assert!(p.app.resume_page.contains(&id));
+    let mut media: serde_json::Value = serde_json::from_str(MEDIA).unwrap();
+    media["items"].as_array_mut().unwrap().retain(|i| i["id"] != id.as_str());
+    std::fs::write(p.app.config.media_file(), media.to_string()).unwrap();
+    p.app.on_remote(Remote::Reload).await;
+    assert!(!p.on_box("Der Drache"));
+    assert_eq!(p.app.media.item(&id).map(|i| i.title.as_str()), Some("Der Drache"), "spielt mit Namen weiter");
+    p.app.build_resume_page();
+    assert!(!p.app.resume_page.contains(&id), "steht noch unter Weiterhören");
+}

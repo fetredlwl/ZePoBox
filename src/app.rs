@@ -760,9 +760,15 @@ impl App {
 
     // ---------- Weiterhören ----------
 
+    /// Steht auf der Box (bei einem Album „Künstler~Album“: der Künstler) oder kam aus der Suche („v-“). Nein: Es wurde weggenommen
+    /// und behält nur noch Namen und Bild, solange es läuft
+    fn noch_da(&self, id: &str) -> bool {
+        id.starts_with("v-") || self.media.items.iter().any(|i| i.id == id.split('~').next().unwrap_or(id))
+    }
+
     fn build_resume_page(&mut self) {
         let mut entries: Vec<(&String, &Resume)> =
-            self.state.resume.iter().filter(|(id, _)| self.media.item(id).is_some_and(|i| !matches!(i.source, Source::Radio { .. }) && (i.kid.is_none() || self.media.items.iter().any(|x| x.id == i.id)))).collect();
+            self.state.resume.iter().filter(|(id, _)| self.media.item(id).is_some_and(|i| !matches!(i.source, Source::Radio { .. })) && self.noch_da(id)).collect();
         entries.sort_by_key(|a| std::cmp::Reverse(a.1.updated));
         self.resume_page = entries.into_iter().take(usize::from(self.config.display.resume_count)).map(|(id, _)| id.clone()).collect();
     }
@@ -1737,21 +1743,27 @@ impl App {
         self.push_output();
         self.mpv.send(MpvCmd::Loudness(self.config.volume.loudness.clone()));
         self.apply_volume().await;
-        match MediaList::load(&self.config.media_file()) {
+        let laeuft = match MediaList::load(&self.config.media_file()) {
             Ok(media) => {
                 // (läuft gerade etwas, das es nicht mehr gibt: Es spielt mit Namen und Bild weiter, bis etwas anderes kommt)
                 let laeuft = self.current.as_ref().and_then(|c| self.media.item(&c.item)).filter(|i| media.item(&i.id).is_none()).cloned();
                 let mut extra = std::mem::take(&mut self.media.extra);
                 extra.retain(|i| media.item(&i.id).is_none() && laeuft.as_ref().is_none_or(|l| l.id != i.id));
-                extra.extend(laeuft);
+                extra.extend(laeuft.clone());
                 self.media = MediaList { extra, ..media };
+                laeuft
             }
-            Err(e) => log::warn!("Medienliste: {e:#}"),
-        }
+            Err(e) => {
+                log::warn!("Medienliste: {e:#}");
+                None
+            }
+        };
         diagnose::startseite::pruefen(&self.config);
         // Reiter, offene Liste und die Stelle darin bleiben, solange es sie noch gibt (auch das Kind selbst ändert
         // die Liste, wenn es in der Suche etwas holt)
         self.artist_tiles();
+        // (ein Album eines Künstlers, der eben wegkam: ebenso)
+        self.media.extra.extend(laeuft.filter(|l| self.media.item(&l.id).is_none()));
         self.category = tab.and_then(|t| self.categories().iter().position(|c| *c == t)).unwrap_or(0);
         self.build_home();
         self.push_categories();

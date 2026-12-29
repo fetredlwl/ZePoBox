@@ -1105,6 +1105,47 @@ mod tests {
         }
     }
 
+    /// „Neustart / Ausschalten“ und „Eltern-App“ sind Seiten mit „Zurück“ wie WLAN und Bluetooth; ein doppelter Tipp auf
+    /// die Kachel schaltet nichts aus
+    #[test]
+    fn einstellungen_als_seiten() {
+        use crate::ui::Command;
+        let (window, ui, mut rx) = fenster();
+        for m in base().into_iter().chain([UiMsg::Screen(Screen::Settings)]) {
+            apply_now(&ui, m);
+        }
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        frames(&window, &mut buffer, 700);
+        let mut tippe = |x, y| {
+            tipp(&window, x, y);
+            frames(&window, &mut buffer, 60);
+            std::iter::from_fn(|| rx.try_recv().ok()).filter(|c| !matches!(c, Command::Wake)).collect::<Vec<Command>>()
+        };
+        // die Kachel, noch einmal an derselben Stelle, dann „Zurück“: nichts geht aus
+        for (x, y) in [(200, 336), (200, 336), (32, 35)] {
+            let b = tippe(x, y);
+            assert!(b.is_empty(), "{b:?}");
+        }
+        assert!(!ui.get_power_dialog());
+        for (x, neu) in [(200, true), (600, false)] {
+            tippe(200, 336);
+            assert!(ui.get_power_dialog());
+            let b = tippe(x, 160);
+            assert!(matches!(b[..], [Command::Power(r)] if r == neu), "{b:?}");
+        }
+        // offen gelassen und woanders hin: beim nächsten Mal wieder die vier Kacheln
+        tippe(200, 336);
+        apply_now(&ui, UiMsg::Screen(Screen::Home));
+        assert!(!ui.get_power_dialog());
+        // Eltern-App: „Zurück“ oben links und „Schließen“, daneben bleibt sie offen
+        let link = crate::ui::LoginLink { url: "http://192.0.2.7/#login=0".into(), address: "192.0.2.7".into(), code: "482 913".into() };
+        apply_now(&ui, UiMsg::Screen(Screen::Settings));
+        apply_now(&ui, UiMsg::Parents(Some(link)));
+        assert!(tippe(790, 470).is_empty());
+        assert!(matches!(tippe(32, 35)[..], [Command::ParentsClose]));
+        assert!(matches!(tippe(600, 415)[..], [Command::ParentsClose]));
+    }
+
     /// Langes Drücken sortiert nichts und öffnet keine Titelliste, auch wenn die Eltern beides erlaubt haben; lange auf
     /// das WLAN-Zeichen führt weiter in die Einstellungen
     #[test]
@@ -1473,6 +1514,7 @@ mod tests {
                     zeigen();
                 }
                 ui.set_confirm_kind(0);
+                ui.set_power_dialog(false);
             }
         }
         alle

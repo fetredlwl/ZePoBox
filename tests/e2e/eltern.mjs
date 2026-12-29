@@ -323,6 +323,8 @@ try {
   await page.selectOption('#ep-days', '0')
   await warte(700)
   await oeffne('lautstaerke')
+  // (auf einem vollen Rechner steht nach der festen Zeit manchmal noch die Seite davor)
+  await page.waitForSelector('#vol-fixed', { state: 'attached', timeout: 8000 }).catch(() => {})
   pruefe((await text()).includes('Damit startet auch jeder neu verbundene Kopfhörer'), 'Lautstärke: sagt, womit Kopfhörer starten')
   await umschalten('vol-fixed')
   await oeffne('bluetooth')
@@ -987,6 +989,22 @@ try {
   const neuText = await page.locator('#sp-neu').innerText().catch(() => '')
   const neuSicht = await page.locator('#sp-neu').evaluate((el) => { const k = el.getBoundingClientRect(); return k.top < innerHeight && k.bottom > 0 }).catch(() => false)
   pruefe(gestartet === null && neuText.includes('Die Adresse der Box hat sich geändert') && neuText.includes('neue-box.local') && neuSicht, 'Spotify neu verbinden: bei neuer Adresse zuerst zur Anleitung')
+  // (schmale Handys: die lange Adresse bricht um, nichts läuft über den Rand)
+  const davor = page.viewportSize()
+  const zuBreit = []
+  for (const width of [320, 360, 390]) {
+    await page.setViewportSize({ width, height: 700 })
+    await warte(200)
+    const mass = await page.evaluate(() => {
+      const el = document.querySelector('#sp-neu')
+      const drueber = el ? [...el.querySelectorAll('*')].filter((x) => x.getBoundingClientRect().right > innerWidth + 1 || (x.matches('.btn') && x.scrollWidth > x.clientWidth + 1)).length : -1
+      return [document.documentElement.scrollWidth - innerWidth, drueber]
+    })
+    if (mass[0] > 0 || mass[1] !== 0) zuBreit.push(`${width}: ${mass}`)
+    if (process.env.BILDER) await page.locator('#sp-neu').screenshot({ path: `${process.env.BILDER}/spotify-neu-${width}.png` })
+  }
+  if (davor) await page.setViewportSize(davor)
+  pruefe(!zuBreit.length, `Spotify neu verbinden: passt auf schmale Handys ${zuBreit.join(' | ')}`)
   await page.locator('#sp-connect').click()
   await warte(400)
   pruefe(gestartet?.suche === true, 'Spotify neu verbinden: danach weiter zu Spotify und zurück zu „Suche & Wünsche“')
