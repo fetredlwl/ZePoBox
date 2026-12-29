@@ -474,7 +474,13 @@ startseite_ruhig() { # wann
 	! grep -q 'BEFUND: Startseite' "${b}" || schlecht "$1: Fehlalarm zur Startseite: $(grep -A5 'BEFUND: Startseite' "${b}" | tr '\n' ' ')"
 	echo "$1: Startseite aufgenommen, kein Fehlalarm" | tee -a "${ARBEIT}/gemessen.txt"
 }
-startseite_stand() { sha256sum < "${WURZEL}/var/lib/zepobox/startseite-stand.json"; }
+# (ohne die Kennung der Version: Jede Version trägt beim Start ihre eigene ein, gleich bleiben muss alles andere)
+startseite_stand() { python3 -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+s.pop("version", None)
+assert s["da"]
+print(json.dumps(s, sort_keys=True))' "${1:-${WURZEL}/var/lib/zepobox/startseite-stand.json}"; }
+startseite_kennung() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("version"))' "${WURZEL}/var/lib/zepobox/startseite-stand.json"; }
 # Spotify-Sperre: Das Update darf sie nicht vergessen, sonst fragt die Box zu früh und Spotify sperrt länger
 sperre_gilt() { # Ende wann
 	local bis
@@ -708,7 +714,9 @@ case "${1:-}" in
 		gesund || schlecht "Vor dem Rückweg nicht gesund"
 		spotify_da neu "In der neuen Version"
 		teile=$(angefangen)
-		startseite=$(startseite_stand)
+		startseite=$(startseite_stand) || schlecht "Vor dem Rückweg ist der Stand der Startseite nicht zu lesen"
+		kennung_vorher=$(startseite_kennung)
+		cp "${WURZEL}/var/lib/zepobox/startseite-stand.json" "${ARBEIT}/startseite-vorher.json"
 		rm -f "${WURZEL}/opt/zepobox/update-ergebnis"
 		(cd "${HIER}/../e2e" && BASE="${SEITE}" ANMELDUNG=$(cat "${ARBEIT}/anmeldung") ZURUECK="$4" node ../testbox/rueckweg.mjs) || schlecht "Eltern kommen über die Update-Seite nicht zurück"
 		abwarten "$3" "$4"
@@ -720,7 +728,17 @@ case "${1:-}" in
 		# (die vorige Version kennt die neuen Zeilen vielleicht nicht, stolpern darf sie darüber nicht)
 		drin /opt/zepobox/zepobox --diagnose-auswerten /var/lib/zepobox/diagnose --ausgabe /root/alt.md > /dev/null || schlecht "Nach dem Rückweg scheitert die Auswertung der Diagnose"
 		echo "Auswertung nach dem Rückweg: $(grep verworfen "${WURZEL}/root/alt.md")" | tee -a "${ARBEIT}/gemessen.txt"
+		echo "Kennung im Stand der Startseite: vorher ${kennung_vorher}, nachher $(startseite_kennung)" | tee -a "${ARBEIT}/gemessen.txt"
+		cp "${WURZEL}/var/lib/zepobox/startseite-stand.json" "${ARBEIT}/startseite-nachher.json"
 		[ "${startseite}" = "$(startseite_stand)" ] || schlecht "Nach dem Rückweg ist der Stand der Startseite weg oder anders"
+		[ "$(startseite_kennung)" = "${alt}" ] || schlecht "Nach dem Rückweg trägt der Stand der Startseite nicht die Kennung ${alt}"
+		# Gegenprobe: Fehlt nur ein Eintrag, muss der Vergleich anschlagen
+		python3 -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+s["da"].pop(next(iter(s["da"])))
+json.dump(s, open(sys.argv[2], "w"))' "${ARBEIT}/startseite-nachher.json" "${ARBEIT}/startseite-luecke.json"
+		[ "${startseite}" != "$(startseite_stand "${ARBEIT}/startseite-luecke.json")" ] || schlecht "Gegenprobe: Ein fehlender Eintrag der Startseite fällt nicht auf"
+		echo "Gegenprobe, ein Eintrag der Startseite entfernt: fällt auf" | tee -a "${ARBEIT}/gemessen.txt"
 		radio
 		# Der Hörstand steht nicht nur in der Datei, die alte Version macht auch dort weiter
 		bis=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["resume"]["testpodcast"]["position_ms"])' "${ARBEIT}/vorher/state.json")
