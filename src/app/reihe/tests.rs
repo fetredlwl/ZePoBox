@@ -192,7 +192,11 @@ async fn gesamtzahl_einer_langen_fremden_playlist() {
             p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand(&titel, index, bekannt, Status::Playing)));
             assert_eq!(anzeige(&mut p.app), (format!("{} / 143", index + 1), true), "{zufall}");
             let (liste, bei) = p.app.titelliste(true);
-            assert_eq!((liste.len(), &liste[bei]), (bekannt, &titel), "nur, was die Box kennt");
+            // (81 bis 143 standen da, wenn Soloist noch nicht alle genannt hatte: Rückmeldung 28.12.2026, „1 von 143“, aber nur 81
+            // zum Blättern. Die ersten 100 nennt die öffentliche Seite, die übrigen Soloist beim Hören)
+            assert_eq!((liste.len(), &liste[bei]), (if zufall { bekannt } else { 143 }, &titel), "{zufall}");
+            let namen = liste.iter().take_while(|t| !t.ends_with("(Name kommt noch)")).count();
+            assert_eq!(namen, if zufall { bekannt } else { bekannt.max(100) });
         }
         // Tippen spielt genau den angetippten
         p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 2", 1, 82, Status::Playing)));

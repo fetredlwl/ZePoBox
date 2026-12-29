@@ -914,11 +914,19 @@ fn gemessen(art: UiArbeit, tun: impl FnOnce()) {
     crate::diagnose::ui_arbeit(art, seit.elapsed());
 }
 
+/// Die Kacheln der Startseite sind eingesetzt: Das nächste Bild zeigt sie
+static STARTSEITE_DA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Für die Diagnose: Wann wird gezeichnet, wann geht das Bild an das Display? (Ohne Grafikeinheit meldet Slint das nicht)
 pub fn zeichnen_melden(w: &AppWindow) {
     let ergebnis = w.window().set_rendering_notifier(|wann, _| match wann {
         slint::RenderingState::BeforeRendering => crate::diagnose::ui_stelle(UiStelle::Zeichnen),
-        slint::RenderingState::AfterRendering => crate::diagnose::ui_stelle(UiStelle::Ausgabe),
+        slint::RenderingState::AfterRendering => {
+            if STARTSEITE_DA.load(std::sync::atomic::Ordering::Relaxed) {
+                crate::startzeiten::marke(crate::startzeiten::Marke::Bild);
+            }
+            crate::diagnose::ui_stelle(UiStelle::Ausgabe);
+        }
         _ => {}
     });
     if let Err(e) = ergebnis {
@@ -954,6 +962,7 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
         }
         UiMsg::Cover(source, punkte) => bild_da(w, source, punkte),
         UiMsg::Home { items, reset } => {
+            STARTSEITE_DA.store(true, std::sync::atomic::Ordering::Relaxed);
             if reset || w.get_sorting() || !gleiche_liste(Liste::Home, &w.get_home_items(), &items) {
                 let index = if reset { 0 } else { keep_index(&w.get_home_items(), w.get_home_index(), &items) };
                 w.set_home_items(stage(Liste::Home, items));

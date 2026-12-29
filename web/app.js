@@ -3236,11 +3236,11 @@ const DIAG_DETAIL = `
   <p class="help"><b>Enthalten:</b></p>
   <ul class="help steps">
     <li><b>Was schiefging:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“) und was am Display nicht geklappt hat und warum (z. B. „Podcast ließ sich nicht öffnen“).</li>
-    <li><b>Was davor geschah:</b> die Abläufe in Millisekunden seit dem Start und die Art des Gespielten (z. B. „Spotify-Album“, „Podcast“).</li>
+    <li><b>Was davor geschah:</b> die Abläufe in Millisekunden seit dem Start und die Art des Gespielten (z. B. „Spotify-Album“, „Podcast“) und ob etwas am Handy gestartet wurde.</li>
     <li><b>Startseite:</b> wie etwas dazukam oder verschwand (z. B. am Display oder über die Eltern-App), Art und Reiter (z. B. Musik), wie viele Einträge es waren, ob das Kind es geholt hat, wie schnell dabei getippt wurde, seit wann es da war (heute, bis 7 Tage, länger) und ob es schon einmal da war. Nie, welcher Eintrag.</li>
     <li><b>Ton:</b> ob er nach dem Start zu laut war und wie sehr (etwas, deutlich, viel) und ob ein Abspieler stumm war.</li>
     <li><b>Internet und Spotify:</b> welcher Dienst nicht antwortete und wie viele Anfragen einer Spotify-Pause vorausgingen. Nie, wonach gesucht wurde.</li>
-    <li><b>Das Gerät:</b> Programmversion, Gerätetyp, Bildmodus des Displays, Bauart des WLAN-Empfängers und gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung).</li>
+    <li><b>Das Gerät:</b> Programmversion, Gerätetyp, wie lange das Einschalten dauerte, wie viele Geräte eine Bluetooth-Suche fand (nie welche), Bildmodus des Displays, Bauart des WLAN-Empfängers und gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung).</li>
   </ul>
   <p class="help"><b>Nie enthalten:</b> Titel, Sender, Podcasts, welche Einträge, Suchbegriffe, Namen (auch nicht der Box), WLAN-Name, Adressen, Uhrzeiten, genaues Datum, Spielzeit-Regeln, eingestellte Lautstärke, Protokolle. Es gibt keine Kennung der Box und keine Seriennummer.</p>
   <p class="help">Die Box nimmt über diesen Weg nichts an – keine Befehle, keinen Fernzugang. Ausschalten löscht noch nicht gesendete Berichte sofort.</p>

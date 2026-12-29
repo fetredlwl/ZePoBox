@@ -349,7 +349,7 @@ impl App {
     /// Die Titel einer Playlist: gemerkt sofort, und nebenbei nachsehen, ob sie noch stimmen
     pub(super) fn playlist_holen(&mut self, uri: &str, id: &str) {
         let alt = crate::titel::playlist_gemerkt(&self.config.cache_dir, id);
-        self.titel.gesamt = crate::titel::playlist_anzahl(&self.config.cache_dir, id);
+        self.titel.lange_holen(&self.config.cache_dir, id);
         if let Some(p) = &alt {
             self.titel.alle = p.namen();
             self.titel.playlist = alt.clone();
@@ -392,7 +392,7 @@ impl App {
                 self.titel.playlist = Some(p);
             }
             None => {
-                self.titel.gesamt = crate::titel::playlist_anzahl(&self.config.cache_dir, id);
+                self.titel.lange_holen(&self.config.cache_dir, id);
                 let leer = self.titel.alle.is_empty();
                 let frisch = self.titel.playlist.as_ref().is_some_and(|p| p.frisch(crate::state::now_secs()));
                 self.titel.unklar = unfertig || if leer { !self.config.simulate } else { !frisch };

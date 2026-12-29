@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 use super::*;
 use crate::soloist::probe::Probe;
 
+/// So enden Lieder, deren Namen noch niemand genannt hat (`ohne_namen`)
+const OHNE_NAMEN: &str = "(Name kommt noch)";
 /// So viele im normalen Testlauf (mehr würden zeitabhängige Tests daneben stören). Vor einer Version viele:
 /// `ABLAEUFE=300 cargo test abfolgen_`
 const ABFOLGEN: u64 = 60;
@@ -672,7 +674,7 @@ impl Welt {
         if self.p.app.shuffle {
             return;
         }
-        let z = self.zeigt().tracks;
+        let z: Vec<String> = self.zeigt().tracks.into_iter().filter(|t| !t.ends_with(OHNE_NAMEN)).collect();
         // (kommt von Spotify nichts, stehen die ersten Titel da, ohne Gesamtzahl; von einer langen fremden nennt niemand alle)
         let ganz = self.sp.fremd.is_empty() && self.gesamtzahl().is_some();
         if !self.handy && z != dort && (ganz || !dort.starts_with(&z)) {
@@ -753,7 +755,7 @@ impl Welt {
                     self.p.app.on_command(Command::Track(n)).await;
                 }
                 self.ruhe(lange).await;
-                if let Some(lied) = liste.get(n).filter(|l| !l.starts_with("Titel ")).cloned() {
+                if let Some(lied) = liste.get(n).filter(|l| !l.ends_with(OHNE_NAMEN)).cloned() {
                     self.erwarte('e', &lied, "angetippt");
                 }
                 if !self.sp.spielt {
@@ -833,7 +835,7 @@ impl Welt {
             return;
         }
         let Ok(n) = usize::try_from(z.track_index as i32 + um) else { return };
-        if let Some(lied) = z.tracks.get(n).filter(|l| !l.starts_with("Titel ")) {
+        if let Some(lied) = z.tracks.get(n).filter(|l| !l.ends_with(OHNE_NAMEN)) {
             self.erwarte('e', lied, was);
         }
     }
