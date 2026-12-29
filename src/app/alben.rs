@@ -307,11 +307,16 @@ mod tests {
         p.app.on_command(Command::Back).await;
         assert_eq!(p.app.screen, Screen::List);
 
-        // Eltern nehmen den Künstler von der Box: auch seine Alben sind weg
+        // Eltern nehmen den Künstler von der Box: auch seine Alben sind weg; was läuft, behält nur Namen und Bild
         std::fs::write(p.app.config.media_file(), r#"{"items":[]}"#).unwrap();
         p.app.reload().await;
         p.app.build_resume_page();
-        assert!(p.app.media.extra.is_empty() && p.app.resume_page.is_empty());
+        assert_eq!(p.app.media.extra.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["k1~Artist1Album4"]);
+        assert!(p.app.home.is_empty() && p.app.resume_page.is_empty());
+        // nach etwas anderem ist auch das weg
+        p.app.on_command(Command::Stop).await;
+        p.app.reload().await;
+        assert!(p.app.media.extra.is_empty());
     }
 
     /// Eine Pause ist zu Ende: Einschalten mit einem Künstler mit 400 Alben, antippen, dann eine Stunde Hintergrund mit
