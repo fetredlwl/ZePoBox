@@ -1197,14 +1197,14 @@ impl App {
             (self.stumme, self.abspieler_ab) = (Vec::new(), None);
             return;
         }
-        // (bald nach jedem Beginn und Titelwechsel, da entsteht der Fehler, sonst nur ab und zu: Jede Prüfung startet ein
-        // Programm. Nach dem ersten Fund gleich noch einmal)
+        // (bald nach jedem Beginn und Titelwechsel, sonst seltener: Jede Prüfung startet ein Programm. Nicht seltener als alle 10 s,
+        // so lange bliebe die Box sonst still: `selbst` in tests/ton.sh. Nach dem ersten Fund gleich noch einmal)
         let jetzt = Instant::now();
         let ab = *self.abspieler_ab.get_or_insert(jetzt + Duration::from_secs(2));
         if self.config.simulate || jetzt < ab {
             return;
         }
-        self.abspieler_ab = Some(jetzt + Duration::from_secs(60));
+        self.abspieler_ab = Some(jetzt + Duration::from_secs(10));
         let tx = self.internal.clone();
         tokio::spawn(async move {
             if let Some(stumme) = system::stumme_abspieler().await {
