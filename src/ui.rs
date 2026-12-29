@@ -105,11 +105,14 @@ pub enum Command {
     SearchNearEnd(usize),
     /// Dieselbe Stelle in der offenen Albumliste
     ListNearEnd(usize),
-    /// Cover lange gedrückt: sortieren
     /// Lange auf ein Cover gedrückt (welches): sortieren und wegnehmen
     SortStart(usize),
     /// Rotes Kreuz an einem Cover der Startseite
     Wegnehmen(usize),
+    /// Beim Wackeln auf ein Cover ohne Kreuz getippt
+    KeinKreuz(usize),
+    /// Beim Wackeln gewischt
+    SortSeen,
     SortMove(usize, usize),
     SortDone,
     SortReset,
@@ -1373,6 +1376,8 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_list_seen, |i| Command::ListNearEnd(i.max(0) as usize));
     on!(on_sort_start, |i| Command::SortStart(i.max(0) as usize));
     on!(on_home_cross, |i| Command::Wegnehmen(i.max(0) as usize));
+    on!(on_home_no_cross, |i| Command::KeinKreuz(i.max(0) as usize));
+    on!(on_sort_seen, | | Command::SortSeen);
     on!(on_sort_move, |a, b| Command::SortMove(a.max(0) as usize, b.max(0) as usize));
     on!(on_sort_done, | | Command::SortDone);
     on!(on_sort_reset, | | Command::SortReset);

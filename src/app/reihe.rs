@@ -47,6 +47,10 @@ impl App {
         #[cfg(test)]
         self.popups.lock().expect("popups").push(text.to_string());
         self.ui.send(UiMsg::Popup(Some(text.to_string())));
+        self.hinweis_vorlesen(text);
+    }
+
+    pub(super) fn hinweis_vorlesen(&mut self, text: &str) {
         if self.config.speech.hint {
             self.speak(ansagen::Kind::Hint, text.replace('\n', " "));
         }

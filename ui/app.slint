@@ -762,6 +762,8 @@ component Stage inherits Rectangle {
     // selbst Geholtes: rotes Kreuz zum Wegnehmen, solange die Cover wackeln
     in property <[bool]> crosses;
     callback cross(int);
+    // … und auf ein Cover ohne Kreuz getippt, während sie wackeln
+    callback no-cross(int);
     // wo die Bühne gerade steht (in Covern; für Tests und den Selbsttest)
     in-out property <float> at;
     callback open(int);
@@ -1016,15 +1018,26 @@ component Stage inherits Rectangle {
             }
             // (nach dem langen Drücken zählt das Loslassen nicht als Tipp)
             property <bool> was-held;
+            // (Ziehen und Wischen auch nicht)
+            // (gemessen an der Bühne: Das Cover läuft mit dem Finger mit)
+            property <bool> was-moved;
+            property <length> down-x;
+            property <length> down-y;
             tap := TouchArea {
                 pointer-event(e) => {
                     if e.kind == PointerEventKind.down {
                         was-held = false;
+                        was-moved = false;
+                        down-x = cell.x + self.mouse-x;
+                        down-y = cell.y + self.mouse-y;
                     } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
                         root.drop();
                     }
                 }
                 moved => {
+                    if Math.abs((cell.x + self.mouse-x - down-x) / 1px) > 14 || Math.abs((cell.y + self.mouse-y - down-y) / 1px) > 14 {
+                        was-moved = true;
+                    }
                     if root.sorting && root.draggable && root.last > 0 {
                         // (auch gleich nach dem langen Drücken, ohne den Finger zu heben)
                         if !root.dragging {
@@ -1048,6 +1061,8 @@ component Stage inherits Rectangle {
                     } else if !root.sorting {
                         root.wait = 0;
                         root.open(i);
+                    } else if !cell.mine && !was-moved {
+                        root.no-cross(i);
                     }
                 }
             }
@@ -2349,6 +2364,8 @@ export component AppWindow inherits Window {
     callback sort-start(int);
     in property <[bool]> home-crosses;
     callback home-cross(int);
+    callback home-no-cross(int);
+    callback sort-seen();
     callback sort-move(int, int);
     callback sort-done;
     callback sort-reset;
@@ -2658,6 +2675,10 @@ export component AppWindow inherits Window {
             height: 380px;
             seen => {
                 root.cover-seen();
+                // (wer wischt, ist noch dabei: Das Wackeln geht weiter)
+                if root.sorting {
+                    root.sort-seen();
+                }
             }
             items: root.home-items;
             index <=> root.home-index;
@@ -2670,6 +2691,9 @@ export component AppWindow inherits Window {
             crosses: root.home-crosses;
             cross(i) => {
                 root.home-cross(i);
+            }
+            no-cross(i) => {
+                root.home-no-cross(i);
             }
             held(i) => {
                 root.sort-start(i);
@@ -2868,14 +2892,24 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if !root.search-field-on: Text {
+            // (mit zweiter Zeile nach dem roten Kreuz: über den Covern ist kein Platz)
+            if !root.search-field-on: VerticalLayout {
                 horizontal-stretch: 1;
-                text: root.search-title;
-                font-size: 26px;
-                font-weight: 600;
-                color: T.on-band;
-                vertical-alignment: center;
-                overflow: elide;
+                alignment: center;
+                Text {
+                    text: root.search-title;
+                    font-size: 26px;
+                    font-weight: 600;
+                    color: T.on-band;
+                    overflow: elide;
+                }
+                if root.search-label != "": Text {
+                    text: root.search-label;
+                    font-size: 19px;
+                    font-weight: 500;
+                    color: T.on-band;
+                    overflow: elide;
+                }
             }
             if !root.search-field-on && root.search-button-text != "": PressButton {
                 width: Math.min(400px, button-text.preferred-width + 40px);
