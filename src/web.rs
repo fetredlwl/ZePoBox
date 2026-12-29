@@ -2574,7 +2574,26 @@ mod tests {
         // Neues kommt nach vorn, wie am Display
         assert_eq!(setzen(&[be, a, c], &az).await, StatusCode::OK);
         std::fs::write(b.web.config.media_file(), json!({ "items": [eintrag("a", "Anton"), eintrag("b", "Berta"), eintrag("c", "Cora"), eintrag("z", "Zoe")] }).to_string()).unwrap();
-        assert_eq!(stand().await.1, ["artist:Zoe", be, a, c]);
+        let mit_neuem = stand().await.1;
+        assert_eq!(mit_neuem, ["artist:Zoe", be, a, c]);
+        // Einfache Ansicht: Das Kind sortiert dort nie, also die Eltern, auch wenn es sonst dürfte
+        schalter(true).await;
+        assert!(!stand().await.0);
+        assert_eq!(send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(r#"{"display":{"simple_view":true}}"#))).await.0, StatusCode::OK);
+        assert_eq!(stand().await, (true, mit_neuem.clone()), "dieselbe Reihenfolge");
+        let sortiert = [a, "artist:Zoe", c, be];
+        assert_eq!(setzen(&sortiert, &mit_neuem).await, StatusCode::OK);
+        assert_eq!(stand().await.1, sortiert);
+        // Backup: Die Reihenfolge der Eltern kommt mit und gilt danach auch, wenn das Kind nicht sortieren darf
+        schalter(false).await;
+        let gesichert = b.web.suche.backup();
+        b.web.suche.set_order_eltern("music", Vec::new());
+        assert_eq!(stand().await.1, [a, be, c, "artist:Zoe"]);
+        assert_eq!(b.web.suche.restore(&gesichert), Ok(true));
+        assert_eq!(stand().await.1, sortiert);
+        // unbekannte Rubrik, und ohne Anmeldung gar nichts
+        assert_eq!(send(&b, req("POST", "/api/startseite", Some(&session), Some(&csrf), Some(r#"{"tab":"eltern","keys":[],"before":[]}"#))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, req("GET", "/api/startseite", None, None, None)).await.0, StatusCode::UNAUTHORIZED);
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 
