@@ -532,6 +532,7 @@ fn kinder(berichte: &[Bericht]) -> String {
         AbsageGrund::Leer => "nichts da",
         AbsageGrund::LaedtNoch => "getippt, während es noch lädt",
         AbsageGrund::Update => "ein Update läuft",
+        AbsageGrund::KeinInternet => "kein Internet",
         AbsageGrund::Spielzeit => "Spielzeit ist um",
         AbsageGrund::Grenze => "Grenze der Eltern erreicht",
         AbsageGrund::NichtFuerKinder => "nicht für Kinder",
