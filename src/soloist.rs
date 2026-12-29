@@ -583,6 +583,8 @@ const EIGENE_MS: u64 = 5_000;
 /// (es kann eine alte Meldung sein), bevor sie ihn wieder laut stellt, und so oft versucht sie es
 const NULL_MS: u64 = 2_000;
 const NULL_WIEDER_MS: u64 = 10_000;
+/// So oft stellt sie ihn beim selben stummen Vorspulen noch einmal stumm
+const WIEDER_STILL: u8 = 3;
 
 /// So lange nach einem Start durch die Box gehört, was Soloist als laufend nennt, zu diesem Start; so lange kann nach dem
 /// Umstellen auch noch der alte Stand von „Zufall“ kommen
@@ -671,6 +673,10 @@ struct Session {
     kontext_eigen: Option<String>,
     /// Zuletzt hat die Box selbst etwas gestartet, und zuletzt „Zufall“ gestellt (ms)
     eigen_seit: u64,
+    /// Diesen Start hat Soloist noch nicht unter seiner Adresse genannt: Das kann im langsamen Netz lange dauern
+    eigen_offen: bool,
+    /// So oft hat die Box ihn beim selben Vorspulen schon wieder stumm gestellt
+    wieder_still: u8,
     zufall_seit: u64,
     /// Die Box hat angehalten, und Soloist steht seitdem: Spielt er wieder, war es jemand am Handy
     pause: Pause,
@@ -818,6 +824,8 @@ impl Session {
             kontext: None,
             kontext_eigen: None,
             eigen_seit: 0,
+            eigen_offen: false,
+            wieder_still: 0,
             zufall_seit: 0,
             pause: Pause::Nein,
             warte: None,
@@ -854,6 +862,9 @@ impl Session {
         self.gestellt.retain(|(t, _)| now_ms().saturating_sub(*t) < EIGENE_MS);
         self.gestellt.push((now_ms(), v));
         self.laut_fragen = (v > 0).then(|| now_ms() + NULL_MS);
+        if v > 0 {
+            self.wieder_still = 0;
+        }
         cmd_with("set_volume", "volume", json!(v))
     }
 
@@ -998,15 +1009,23 @@ impl Session {
             return vec![];
         }
         let gleich = |x: &Option<String>| x.as_deref().is_some_and(|x| gleiche_adresse(x, uri));
-        if gleich(&self.context_uri) || gleich(&self.kontext_eigen) {
+        if gleich(&self.context_uri) {
+            // (was davor kam, war noch das Vorige; ab jetzt startet es nur noch das Handy)
+            (self.eigen_offen, self.kontext_eigen) = (false, None);
             return vec![];
         }
-        if self.warte.is_some() || self.startet.is_some() || now_ms().saturating_sub(self.eigen_seit) < EIGEN_MS {
-            self.kontext_eigen = Some(uri.to_string());
+        if gleich(&self.kontext_eigen) {
             return vec![];
         }
         if art_und_kennung(uri).is_none() {
             log::info!("Spotify spielt von selbst etwas anderes");
+            return vec![];
+        }
+        // (die erste Adresse nach einem eigenen Start gehört dazu, auch wenn sie spät kommt und anders lautet: Lieber einmal
+        // das Handy nicht erkennen als dem Kind „Vom Handy gestartet“ zeigen und seine Stelle vergessen)
+        let erste = self.eigen_offen && self.kontext_eigen.is_none();
+        if erste || self.warte.is_some() || self.startet.is_some() || now_ms().saturating_sub(self.eigen_seit) < EIGEN_MS {
+            self.kontext_eigen = Some(uri.to_string());
             return vec![];
         }
         self.vom_handy(Some(uri.to_string()))
@@ -1023,6 +1042,7 @@ impl Session {
             out.push(self.laut(laut));
         }
         (self.anfang, self.tipp, self.danach_mischen, self.pause, self.kontext_eigen) = (None, None, false, Pause::Nein, None);
+        self.eigen_offen = false;
         self.now.mischt_vielleicht = false;
         self.now.fremd = Some(uri.clone().or(self.context_uri.clone()).unwrap_or_default());
         if anderes || self.context_uri.is_none() {
@@ -1359,7 +1379,12 @@ impl Session {
         }
         match command {
             SpotifyCmd::Play { uri, track, position_ms, shuffle } => {
-                (self.eigen_seit, self.zufall_seit, self.kontext_eigen) = (now_ms(), now_ms(), None);
+                (self.eigen_seit, self.zufall_seit) = (now_ms(), now_ms());
+                // (dieselbe Liste noch einmal: Was Soloist dazu schon genannt hat, gilt weiter)
+                let gleich = |x: &Option<String>| x.as_deref().is_some_and(|x| gleiche_adresse(x, &uri));
+                if !gleich(&self.context_uri) {
+                    (self.kontext_eigen, self.eigen_offen) = (None, !gleich(&self.kontext));
+                }
                 self.warte = Some((now_ms(), SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle }, 0));
                 self.startet = Some(Startet { seit: now_ms(), status: SoloistStatus::Keiner, titel_gewechselt: false });
                 self.shuffle = shuffle;
@@ -1643,6 +1668,13 @@ impl Session {
             "volume_changed" => {
                 if let Some(vol) = v["volume"].as_u64() {
                     self.laut_gemeldet(vol.min(100) as u8);
+                    // (kurz nach dem ersten „spielt“ übernimmt Soloist die 100 % seines neuen Streams, github.com/spotify/soloist,
+                    // Fehler 23: Das Vorspulen wäre zu hören. Nur ein paar Mal, damit sich die beiden nicht im Kreis drehen;
+                    // „lauter“ am Ziel kommt immer danach)
+                    if vol > 0 && self.stumm() && self.wieder_still < WIEDER_STILL {
+                        self.wieder_still += 1;
+                        out.push(self.laut(0));
+                    }
                 }
             }
             "device_changed" => {

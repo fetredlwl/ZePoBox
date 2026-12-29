@@ -303,3 +303,55 @@ async fn lange_fremde_playlist() {
     let (liste, bei) = a.p.app.titelliste(true);
     assert_eq!((liste.len(), bei, liste[13].as_str(), liste[77].as_str()), (143, 14, "Eigen 14", "Eigen 78"));
 }
+
+/// Langsames Netz: Was Soloist spät oder in anderer Schreibweise nennt, bleibt der eigene Start der Box
+#[tokio::test]
+async fn eigener_start_ist_nie_vom_handy() {
+    let zuerst: [(&str, &[&str]); 5] = [
+        ("dieselbe Adresse", &[EIGEN]),
+        ("mit dem Namen des Kontos", &["spotify:user:jemand:playlist:Eigen1"]),
+        ("eine ganz andere Adresse", &["spotify:album:Ersatz"]),
+        ("erst noch die alte", &["spotify:playlist:Vorher", EIGEN]),
+        ("von selbst Gespieltes", &["spotify:station:playlist:Eigen1"]),
+    ];
+    for (nr, (was, adressen)) in zuerst.iter().enumerate() {
+        for neu_geladen in [false, true] {
+            let mut a = Paar::neu(&format!("handy-spaet{nr}{neu_geladen}"));
+            a.p.app.play_item("p1", false, Screen::Home);
+            if neu_geladen {
+                // (Soloist antwortete nicht, die Box hat ihn neu gestartet und holt den Wunsch nach)
+                a.ruhe();
+                a.s = Probe::neu();
+                a.gesendet.extend(a.s.befehl(SpotifyCmd::Play { uri: EIGEN.into(), track: 0, position_ms: 0, shuffle: false }));
+            }
+            a.ruhe();
+            // (die App rechnet mit der echten Uhr: Auch dort ist der Tipp schon lange her)
+            a.p.app.selbst = None;
+            a.vor(7_000);
+            a.laeuft("Eigen", 0, 20);
+            a.zustand("Eigen", 0, false);
+            a.vor(9_000);
+            for adresse in *adressen {
+                a.handy(adresse);
+                a.zustand("Eigen", 0, false);
+                a.vor(8_000);
+            }
+            a.laeuft("Eigen", 2, 20);
+            a.p.app.save_progress(true);
+            assert_eq!(a.p.app.current.as_ref().unwrap().item, "p1", "{was}, neu geladen {neu_geladen}");
+            assert_eq!(a.p.app.state.resume.get("p1").map(|r| r.track), Some(2), "{was}: Weiterhören merkt es sich");
+            // Danach gilt das Handy trotzdem
+            a.p.app.titel.laedt = false;
+            a.laeuft("Handy", 7, 30);
+            if *was == "von selbst Gespieltes" {
+                // (Soloist hat den eigenen Start nie genannt: Dann gilt die erste Adresse noch als der eigene, erst die nächste nicht)
+                a.handy("spotify:playlist:Handy0");
+                assert_eq!(a.anzeige().0, "Eigene Lieder");
+                a.vor(8_000);
+            }
+            a.handy(FREMD);
+            a.laeuft("Handy", 7, 30);
+            assert_eq!(a.anzeige().0, "Vom Handy gestartet", "{was}, neu geladen {neu_geladen}");
+        }
+    }
+}

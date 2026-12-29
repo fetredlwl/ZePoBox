@@ -299,3 +299,60 @@ fn nach_dem_abriss_fragt_sie_nach() {
     r.vergeht(8);
     assert_eq!(r.laut, 80);
 }
+
+/// Soloist-Fehler 23: Kurz nach dem ersten „spielt“ übernimmt er die 100 % seines neuen Streams und meldet sie. Das stumme
+/// Vorspulen bleibt trotzdem still, und danach ist es wieder so laut wie vorher
+#[test]
+fn neuer_stream_meldet_100_mitten_im_vorspulen() {
+    type Tun = fn(&mut Regler);
+    let wege: [(&str, Tun); 3] = [
+        ("Weiterhören", |r| r.befehl(play("neu", 3, 42_000))),
+        ("Sprung", |r| r.befehl(SpotifyCmd::Track(3))),
+        ("Listenanfang", |r| {
+            (r.s.mischt, r.schweigt) = (None, true);
+            r.befehl(play("neu", 0, 0));
+        }),
+    ];
+    for (weg, hin) in wege {
+        // (mehrmals: Vielleicht macht er das bei jedem Lied)
+        for mal in [1, 2, 20] {
+            let mut r = Regler::neu(0);
+            hin(&mut r);
+            assert_eq!(r.laut, 0, "{weg}");
+            r.meldung(json!({ "type": "playback_changed", "status": "playing" }));
+            for n in 0..mal {
+                r.laut = 100;
+                r.meldung(json!({ "type": "volume_changed", "volume": 100 }));
+                assert!(n >= 3 || !r.s.stumm() || r.laut == 0, "{weg}: beim Vorspulen zu hören");
+            }
+            (0..4).for_each(|_| r.wechsel());
+            r.meldung(schlange(3, 143));
+            r.vergeht(30);
+            assert_eq!((r.laut, r.s.stumm()), (80, false), "{weg}, {mal}-mal");
+        }
+    }
+}
+
+/// Soloist-Fehler 46: Nach skip_next kommt nichts mehr, er sagt aber weiter „spielt“ oder „lädt“. Der Ton kommt trotzdem
+/// wieder, nach 16 s (Weiterhören) oder 22 s (Sprung: erst der Sprung, dann noch einmal von vorn)
+#[test]
+fn haengt_nach_skip_next() {
+    for status in ["playing", "buffering"] {
+        for weg in [play("neu", 5, 42_000), play("neu", 5, 0), SpotifyCmd::Track(77)] {
+            for wechsel in [0, 1, 3] {
+                let mut r = Regler::neu(0);
+                r.befehl(weg.clone());
+                for _ in 0..wechsel {
+                    r.wechsel();
+                }
+                r.meldung(json!({ "type": "playback_changed", "status": status }));
+                let mut nach = 0;
+                while r.s.stumm() && nach < 60 {
+                    r.vergeht(1);
+                    nach += 1;
+                }
+                assert!(!r.s.stumm() && r.laut == 80 && nach <= 22, "{status}, {weg:?}, {wechsel}: {nach} s, {}", r.laut);
+            }
+        }
+    }
+}
