@@ -75,6 +75,7 @@ pub(super) struct Netz {
     /// Beim letzten Mal fehlte das Internet: beim nächsten Tipp gleich nachsehen
     weg: bool,
     satz_da: String,
+    satz_kommt: bool,
     gesagt: Option<(std::time::Instant, bool)>,
 }
 
@@ -108,8 +109,11 @@ impl App {
         self.netz.frage = None;
     }
 
-    /// Es ist etwas zu hören
+    /// Es ist etwas zu hören. Zählt einmal je Start (Meldungen über den Stand kommen laufend)
     pub(super) fn netz_spielt(&mut self) {
+        if self.beginnt.is_none() {
+            return;
+        }
         if self.netz.frage.is_some() {
             self.netz_egal();
         }
@@ -169,22 +173,26 @@ impl App {
 
     /// Den Satz einmal holen, solange das Internet da ist: Sonst bliebe die Box gerade dann stumm, wenn er gebraucht wird.
     /// Nach dem Start, nach einer Änderung der Eltern und, falls es da nicht ging, sobald etwas spielt
-    pub(super) fn satz_vorab(&self) {
+    pub(super) fn satz_vorab(&mut self) {
         let c = &self.config.speech;
         let text = c.hint_text();
-        if !c.on || !c.hint || self.netz.satz_da == text {
+        let nachbildung = self.config.simulate && vorgabe().is_none();
+        if !c.on || !c.hint || self.netz.satz_kommt || self.netz.satz_da == text || nachbildung {
             return;
         }
+        self.netz.satz_kommt = true;
         let (http, tx, simuliert) = (self.http.clone(), self.internal.clone(), self.config.simulate);
         tokio::spawn(async move {
-            if crate::sprache::prepare(&http, &text, simuliert).await.is_ok() {
-                let _ = tx.send(Internal::SatzDa(text));
-            }
+            let da = crate::sprache::prepare(&http, &text, simuliert).await.is_ok();
+            let _ = tx.send(Internal::SatzDa(da.then_some(text)));
         });
     }
 
-    pub(super) fn satz_ist_da(&mut self, text: String) {
-        self.netz.satz_da = text;
+    pub(super) fn satz_ist_da(&mut self, text: Option<String>) {
+        self.netz.satz_kommt = false;
+        if let Some(text) = text {
+            self.netz.satz_da = text;
+        }
     }
 }
 

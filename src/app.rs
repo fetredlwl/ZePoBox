@@ -103,8 +103,8 @@ enum Internal {
     CoverUrl { item: String, url: String },
     /// Liegt es am Internet? (`netz`)
     Netz { nr: u64, dann: netz::Dann, da: bool },
-    /// Der Satz zum Hinweis liegt auf der Karte
-    SatzDa(String),
+    /// Der Satz zum Hinweis liegt auf der Karte (None: ging nicht)
+    SatzDa(Option<String>),
     /// Einrichtung: gibt es eine neuere Version? (None: nicht herauszufinden)
     Update(Option<Option<crate::kanal::Version>>),
     /// Der Update-Dienst ist fertig, ohne dass die Box neu gestartet hat (true: mit Fehler)
@@ -2295,8 +2295,8 @@ impl App {
                     }
                     if self.now.status == Status::Playing {
                         self.last_playing = Instant::now();
-                        self.beginnt = None;
                         self.netz_spielt();
+                        self.beginnt = None;
                     }
                     self.push_now();
                     // Nachlauf „Titel zu Ende“: der nächste Titel beginnt, jetzt ist Schluss

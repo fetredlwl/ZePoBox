@@ -139,6 +139,20 @@ async fn satz_wird_vorab_geholt() {
     p.app.satz_vorab();
     warten(&mut p, 100).await;
     assert_eq!(p.app.netz.satz_da, p.app.config.speech.hint_text());
+    // ging es nicht: einmal je Start noch einmal, nicht bei jeder Meldung über den Stand
+    p.app.satz_ist_da(None);
+    p.app.netz.satz_da.clear();
+    let spielt = |p: &mut Play| p.app.on_event(EngineEvent::Now(EngineKind::Mpv, NowPlaying { status: Status::Playing, ..NowPlaying::default() }));
+    p.app.play_item("r1", false, Screen::Home);
+    spielt(&mut p);
+    assert!(p.app.netz.satz_kommt);
+    p.app.satz_ist_da(None);
+    for _ in 0..5 {
+        spielt(&mut p);
+    }
+    assert!(!p.app.netz.satz_kommt);
+    p.app.netz_egal();
+    while p.inbox.internal.try_recv().is_ok() {}
     // neuer Text der Eltern: noch einmal
     p.app.config.speech.text_hint = "Ruf bitte Oma.".into();
     p.app.satz_vorab();
