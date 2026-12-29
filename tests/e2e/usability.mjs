@@ -190,7 +190,7 @@ try {
       return { liste: Math.round(y('#lib-list').top), gleich: y('#add').top === y('#folder-new').top, wunsch: !document.querySelector('#lib-wish').hidden, unten: y('#lib-tiles').top > y('#lib-list').bottom, ziele: [...document.querySelectorAll('#lib-tiles [data-go]')].map((b) => b.dataset.go).join() }
     })
     const zeile = await page.locator('#lib-list [data-group]', { hasText: 'Ivo' }).innerText()
-    return [m.liste < 500 && m.gleich && m.wunsch && m.unten && m.ziele === 'wuensche,freigaben,verwaltet,spotify' && zeile.split('Ivo').length === 2, JSON.stringify({ ...m, zeile })]
+    return [m.liste < 500 && m.gleich && m.wunsch && m.unten && m.ziele === 'wuensche,reihenfolge,freigaben,verwaltet,spotify' && zeile.split('Ivo').length === 2, JSON.stringify({ ...m, zeile })]
   })
 
   await fall('E-10 Alte Namen stehen auf keiner Seite mehr', async () => {

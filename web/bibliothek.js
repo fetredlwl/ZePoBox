@@ -1059,8 +1059,10 @@ export function bibliothekPages({ artOf, artText, inFolder, spInfo, $, $$, esc, 
       const el = document.createElement('div')
       el.className = 'entry'
       el.dataset.key = c.key
-      el.innerHTML = `${bewegen ? `<span class="grip" aria-hidden="true">${icon('grip', 22)}</span>` : ''}<span class="lib-thumb" style="background:${color(c.name)}">${esc(initials(c.name))}${img(src)}</span><span class="lbl"><b>${esc(c.name)}</b></span>
+      el.innerHTML = `${bewegen ? `<span class="grip" aria-hidden="true">${icon('grip', 22)}</span>` : ''}<span class="lib-thumb">${esc(initials(c.name))}${img(src)}</span><span class="lbl"><b>${esc(c.name)}</b></span>
         ${bewegen ? `<button class="btn icon-only" data-up aria-label="${esc(c.name)} nach oben">${icon('raise', 20)}</button><button class="btn icon-only" data-down aria-label="${esc(c.name)} nach unten">${icon('lower', 20)}</button>` : ''}`
+      // (nicht als `style="…"` im Text, siehe Bibliothek)
+      $('.lib-thumb', el).style.background = color(c.name)
       return el
     }
     list.append(...tab.covers.map(zeile))

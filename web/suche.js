@@ -258,7 +258,7 @@ export function suchePages({ connectSpotify, $, $$, esc, api, errText, toast, ca
       card(
         'Startseite',
         // (Einzelheiten zu jedem Schalter: Handbuch, Kapitel „Suche und Wünsche des Kindes“)
-        sw('sort_start', 'Kind darf die Startseite sortieren', 'Cover lange drücken und verschieben. Aus: Du sortierst, unter Bibliothek › Startseite sortieren.'),
+        sw('sort_start', 'Kind darf die Startseite sortieren', 'Cover lange drücken und verschieben. Aus: Du sortierst in der Bibliothek.'),
       )
     const save = async (change) => {
       // (nur die Änderung: ein zweites Handy überschreibt sonst, was das erste gerade gesetzt hat)
