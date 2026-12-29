@@ -344,6 +344,52 @@ erster_ton() {
 	hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
 }
 
+# Bis dev-0.0.21 merkte sich WirePlumber die Lautstärke der Abspieler: Stand einer auf 0, blieb alles stumm, auch nach dem Neustart
+# (Rückmeldung 28.12.2026). Hier entsteht die 0 wie damals auf der Box, mitten im Spielen
+WP_GEMERKT=var/lib/zepobox/.local/state/wireplumber/stream-properties
+gemerkte_null() { grep -qE '^Output/Audio:.*"channelVolumes":\[0\.000000' "${WURZEL}/${WP_GEMERKT}" 2> /dev/null; }
+abspieler_stroeme() {
+	als_box pw-dump | python3 -c 'import json, sys
+for o in json.load(sys.stdin):
+    if ((o.get("info") or {}).get("props") or {}).get("media.class") == "Stream/Output/Audio":
+        print(o["id"])'
+}
+stumm_merken() {
+	local nr
+	# (ab hier misst der stumme Ausgang so laut, wie es am Lautsprecher wäre)
+	sed -i 's/monitor.channel-volumes = false/monitor.channel-volumes = true/' "${WURZEL}/var/lib/zepobox/.config/pipewire/pipewire.conf.d/testton.conf"
+	neu_starten
+	gesund || schlecht "Vor dem Stummstellen nicht gesund"
+	spielen
+	for nr in $(abspieler_stroeme); do als_box wpctl set-volume "${nr}" 0; done
+	warten_auf 20 gemerkte_null || schlecht "Die Lautstärke 0 wird nicht gemerkt, der Fall ist nicht nachgestellt"
+	hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
+	# Gegenprobe, solange die installierte Version den Fehler hat: Jetzt muss es still sein
+	if ! grep -q 'state.restore-props' "${WURZEL}/root/neu/install.sh"; then
+		sleep 2
+		spielen
+		sleep 2
+		erwarte still "Gegenprobe, gemerkte 0 mit der bisherigen Version"
+		hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
+	fi
+}
+# Gleich danach, ohne selbst etwas zu stellen: Es ist zu hören, und nicht lauter als eingestellt
+nicht_zu_laut() { # wann
+	local soll ist pegel erlaubt
+	soll=$(protokoll_seit_start | sed -nE 's/.*Lautstärke am Ausgang nach .* eingestellt ([0-9]+) %.*/\1/p' | tail -1)
+	[ -n "${soll}" ] || schlecht "$1: Die eingestellte Lautstärke ist nicht zu lesen"
+	spielen
+	sleep 2
+	ist=$(messen)
+	echo "$1: ${ist}, eingestellt ${soll} %, am Ausgang $(steht_auf) %" | tee -a "${ARBEIT}/gemessen.txt"
+	pegel=$(sed -n 's/^ton (Pegel \([0-9]*\),.*/\1/p' <<< "${ist}")
+	[ -n "${pegel}" ] || schlecht "$1: Die Box ist stumm: ${ist}"
+	# (voller Ton: rund 7600; PipeWire rechnet 30 % als 0,3 hoch 3)
+	erlaubt=$((7600 * soll * soll * soll / 1000000))
+	[ "${pegel}" -le $((erlaubt * 12 / 10 + 5)) ] || schlecht "$1: Zu laut, ${pegel} statt ${erlaubt}"
+	hol -o /dev/null -d '{"action":"stop"}' "${SEITE}/api/control"
+}
+
 # Schutz der Kinder: Was die Eltern eingestellt haben, muss wirken, nicht nur in der Datei stehen
 lauter_als_erlaubt() { # wann: 100 verlangt, am Ausgang höchstens die Grenze
 	local ist pegel
@@ -543,7 +589,8 @@ case "${1:-}" in
 		{ grep -h . "${ARBEIT}/gemessen.txt"; drin systemctl --failed --no-pager --plain --no-legend; drin journalctl -b -u zepobox -p warning --no-pager -o cat | sort | uniq -c | sort -rn | head -25; } | hinweis "Gemessen, gescheiterte Dienste, Warnungen"
 		;;
 	update)
-		sage "Update auf die neue Version"
+		sage "Update auf die neue Version, vorher alles stumm gemerkt"
+		stumm_merken
 		rm -rf "${ARBEIT}/vorher"
 		python3 "${HIER}/daten.py" vergleichen "${WURZEL}/var/lib/zepobox" "${WURZEL}/var/lib/zepobox" > /dev/null || schlecht "Die erfundenen Daten fehlen schon vor dem Update"
 		cp -r "${WURZEL}/var/lib/zepobox" "${ARBEIT}/vorher"
@@ -554,10 +601,13 @@ case "${1:-}" in
 		gesund || schlecht "Nach dem Update nicht gesund"
 		behalten "Nach dem Update"
 		leiser_start "Nach dem Update"
+		! gemerkte_null || schlecht "Nach dem Update steht die gemerkte 0 noch da"
+		nicht_zu_laut "Nach dem Update, vorher stumm"
 		neu_starten
 		gesund || schlecht "Nach Update und Neustart nicht gesund"
 		behalten "Nach Update und Neustart"
 		leiser_start "Nach Update und Neustart"
+		nicht_zu_laut "Nach Update und Neustart, vorher stumm"
 		frueher 'nach dem Stellen: bestätigt' || schlecht "Der vorige Start steht nicht im Protokoll"
 		radio
 		diagnose "bis hierher"
@@ -582,6 +632,7 @@ case "${1:-}" in
 	erstes) # Paket Name der installierten Version
 		# Startet die Box beim Update neu, prüft niemand die neue Version: Ein Update darf die Boot-Einstellungen nicht ändern
 		sage "Erstes Update nach der Installation, kaputtes Paket: Die vorige Version kommt zurück"
+		stumm_merken
 		mkdir -p "${ARBEIT}/boot"
 		cp "${WURZEL}/boot/firmware/config.txt" "${WURZEL}/boot/firmware/cmdline.txt" "${ARBEIT}/boot/"
 		an=$(drin systemctl show -p UserspaceTimestampMonotonic --value)
@@ -600,6 +651,8 @@ case "${1:-}" in
 		warten_auf 60 curl -sf -o /dev/null "${SEITE}/" || schlecht "Danach antwortet die Eltern-App nicht"
 		echo "Erstes Update: kein Neustart der Box, die vorige Version kam zurück" | tee -a "${ARBEIT}/gemessen.txt"
 		behalten "Nach dem kaputten ersten Update"
+		leiser_start "Nach dem kaputten ersten Update"
+		nicht_zu_laut "Nach dem kaputten ersten Update, vorher stumm"
 		radio
 		# Hier kehrt noch die alte Version zurück, mit ihrem update.sh. Startet systemd dabei gerade neu, meldet sie einen Absturz,
 		# den es nicht gab (siehe „rueckkehr“, seither behoben). Fällt weg, sobald keine Box mehr von diesen drei aus aktualisiert
