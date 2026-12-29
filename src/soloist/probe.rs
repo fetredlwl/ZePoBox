@@ -17,7 +17,7 @@ impl Probe {
     }
 
     pub(crate) fn befehl(&mut self, c: SpotifyCmd) -> Vec<Value> {
-        self.s.on_command(c)
+        self.s.befehl(c)
     }
 
     pub(crate) fn meldung(&mut self, text: &str) -> Vec<Value> {

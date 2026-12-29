@@ -14,7 +14,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::diagnose::{self, ereignis::{Ereignis as D, Haengt, SoloistStatus, StummWo}};
+use crate::diagnose::{self, ereignis::{Ereignis as D, Haengt, SoloistStatus, SprungWeg, SprungWeite, StummWo}};
 use crate::player::{EngineEvent, EngineKind, Events, NowPlaying, SpotifyCmd, SpotifyState, Status, now_ms};
 
 /// Exit-Code von Soloist, wenn der Build abgelaufen ist
@@ -408,7 +408,7 @@ async fn run_once(
                         if matches!(cmd, SpotifyCmd::Play { .. } | SpotifyCmd::Resume) {
                             crate::system::TON.warten().await;
                         }
-                        for out in session.on_command(cmd) {
+                        for out in session.befehl(cmd) {
                             sink.send(Message::text(out.to_string())).await?;
                         }
                     }
@@ -577,6 +577,17 @@ struct Startet {
     titel_gewechselt: bool,
 }
 
+/// Nur für die Diagnose: ein Sprung, den jemand ausgelöst hat, bis zum Ton
+#[derive(Debug)]
+struct Messung {
+    seit: u64,
+    weg: SprungWeg,
+    weite: SprungWeite,
+}
+
+/// Dauert es länger, war etwas anderes los (kein Netz): zählt nicht
+const MESSUNG_MAX_MS: u64 = 120_000;
+
 /// So lange kann eine selbst gestellte Lautstärke noch als Meldung zurückkommen
 const EIGENE_MS: u64 = 5_000;
 /// So lange nach „lauter“ fragt die Box nach, ob es angekommen ist. So lange darf Soloist auch „spielt, Lautstärke 0“ melden
@@ -691,6 +702,10 @@ struct Session {
     anfang: Option<Anfang>,
     /// So mischt Soloist, seit er spielt (None: Das hat er noch nicht gesagt)
     mischt: Option<bool>,
+    /// Nur für die Diagnose: Zu diesem Titel spult die Box gerade vor
+    messung: Option<Messung>,
+    #[cfg(test)]
+    gemessen: Vec<D>,
     /// Mit „Pause“ zurückgenommener Start (und ob danach wieder gemischt wird): „Weiter“ beginnt ihn von vorn
     zurueckgenommen: Option<(SpotifyCmd, bool)>,
     /// Auf dieses „play“ (ms) hatte Soloist noch nicht geantwortet: Kommt es doch noch an, hält ihn die Box wieder an
@@ -838,6 +853,9 @@ impl Session {
             warte: None,
             neustart: None,
             startet: None,
+            messung: None,
+            #[cfg(test)]
+            gemessen: Vec::new(),
             zurueckgenommen: None,
             spaeter_start: None,
             nachholen: None,
@@ -1052,7 +1070,7 @@ impl Session {
         }
         (self.anfang, self.tipp, self.danach_mischen, self.pause, self.kontext_eigen) = (None, None, false, Pause::Nein, None);
         self.eigen_offen = false;
-        self.zurueckgenommen = None;
+        (self.zurueckgenommen, self.messung) = (None, None);
         self.now.mischt_vielleicht = false;
         self.now.fremd = Some(uri.clone().or(self.context_uri.clone()).unwrap_or_default());
         if anderes || self.context_uri.is_none() {
@@ -1381,6 +1399,42 @@ impl Session {
     fn antwort(&mut self) {
         if self.warte.take().is_some() {
             diagnose::signal(crate::diagnose::regeln::Signal::SpotifyAntwort);
+        }
+    }
+
+    /// Ein Befehl von außen (die eigenen Neustarts und Nachbesserungen gehen gleich an `on_command`)
+    fn befehl(&mut self, command: SpotifyCmd) -> Vec<Value> {
+        self.messen(&command);
+        self.on_command(command)
+    }
+
+    fn messen(&mut self, command: &SpotifyCmd) {
+        let sprung = match command {
+            // (läuft die Liste schon und es geht nicht an eine Stelle im Lied, war es ein Tipp nach dem Umsortieren)
+            SpotifyCmd::Play { uri, track, position_ms, .. } => {
+                let tipp = *position_ms == 0 && self.spielt() && self.context_uri.as_deref().is_some_and(|x| gleiche_adresse(x, uri));
+                Some((if tipp { SprungWeg::Tipp } else { SprungWeg::Weiterhoeren }, *track))
+            }
+            SpotifyCmd::Track(n) => Some((SprungWeg::Tipp, self.now.track_index.unwrap_or(0).abs_diff(*n))),
+            SpotifyCmd::AlbumTitel(n) => Some((SprungWeg::Tipp, *n)),
+            SpotifyCmd::Pause | SpotifyCmd::Next | SpotifyCmd::Prev | SpotifyCmd::Shuffle(_) => None,
+            SpotifyCmd::Resume | SpotifyCmd::Seek(_) | SpotifyCmd::LautNeu | SpotifyCmd::Duck(_) | SpotifyCmd::Restart(_) => return,
+        };
+        self.messung = sprung.filter(|_| self.logged_in).and_then(|(weg, n)| Some(Messung { seit: now_ms(), weg, weite: SprungWeite::aus(n)? }));
+    }
+
+    /// Es ist etwas zu hören: Der Sprung ist zu Ende
+    fn ton_ist_da(&mut self) {
+        if self.warte.is_some() || self.tipp.is_some() {
+            return;
+        }
+        let Some(m) = self.messung.take() else { return };
+        let ms = now_ms().saturating_sub(m.seit);
+        if ms <= MESSUNG_MAX_MS {
+            let e = D::SoloistSprung { weg: m.weg, weite: m.weite, ms };
+            #[cfg(test)]
+            self.gemessen.push(e.clone());
+            diagnose::ereignis(e);
         }
     }
 
@@ -1925,6 +1979,9 @@ impl Session {
             // (vielleicht ist es das falsche Lied)
             let _ = self.events.send(EngineEvent::Now(EngineKind::Spotify, NowPlaying { status: Status::Loading, title: String::new(), ..self.now.clone() }));
             return;
+        }
+        if self.now.status == Status::Playing {
+            self.ton_ist_da();
         }
         let (pos, stamp, speed) = self.position_anchor;
         let mut now = self.now.clone();
