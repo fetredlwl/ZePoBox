@@ -585,23 +585,32 @@ mod tests {
         let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
         frames(&window, &mut buffer, 700);
         let button = PointerEventButton::Left;
-        let mut drag = |from: f32, to: f32, wait: u64| {
+        // `bis`: so weit muss die Liste gelaufen sein, bevor der Finger loslässt. Gewartet wird auf die Liste und nicht eine
+        // feste Zeit: Ein Bild bringt sie höchstens 0,4 Cover weiter, und auf einem beschäftigten Rechner sind es wenige
+        let stelle = ui.as_weak();
+        let mut drag = |from: f32, to: f32, bis: Option<f32>| {
             window.dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(from, 230.0), button });
             for step in 1..=10 {
                 window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(from + (to - from) * step as f32 / 10.0, 235.0) });
                 frames(&window, &mut buffer, 16);
             }
-            frames(&window, &mut buffer, wait);
+            if let Some(bis) = bis {
+                let start = Instant::now();
+                while stelle.unwrap().get_home_at() < bis {
+                    assert!(start.elapsed() < Duration::from_secs(120), "die Liste läuft am Rand nicht mit: {}", stelle.unwrap().get_home_at());
+                    frames(&window, &mut buffer, 16);
+                }
+            }
             window.dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(to, 235.0), button });
             frames(&window, &mut buffer, 500);
         };
         // (drei Cover in der Mitte: 138, 400 und 662; das mittlere ist das zweite)
-        drag(400.0, 662.0, 0);
+        drag(400.0, 662.0, None);
         assert_eq!(moves.borrow().as_slice(), [(1, 2)], "ein Platz nach rechts");
-        drag(400.0, 420.0, 0);
+        drag(400.0, 420.0, None);
         assert_eq!(moves.borrow().len(), 1, "kaum bewegt: bleibt");
-        // (reichlich Zeit: auf einem beschäftigten Rechner läuft die Liste langsamer)
-        drag(400.0, 790.0, 5000);
+        // (sechs Cover, das letzte steht rechts: weiter als 4,2 läuft die Mitte nicht)
+        drag(400.0, 790.0, Some(4.19));
         let last = moves.borrow().last().copied().unwrap();
         assert_eq!(last.1, 5, "am Rand läuft die Liste bis zum Ende: {last:?}");
         // Ziehen ist kein Tipp auf ein Cover ohne Kreuz, ein Tipp schon
