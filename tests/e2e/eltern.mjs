@@ -323,6 +323,8 @@ try {
   await page.selectOption('#ep-days', '0')
   await warte(700)
   await oeffne('lautstaerke')
+  // (auf einem vollen Rechner steht nach der festen Zeit manchmal noch die Seite davor)
+  await page.waitForSelector('#vol-fixed', { state: 'attached', timeout: 8000 }).catch(() => {})
   pruefe((await text()).includes('Damit startet auch jeder neu verbundene Kopfhörer'), 'Lautstärke: sagt, womit Kopfhörer starten')
   await umschalten('vol-fixed')
   await oeffne('bluetooth')
