@@ -1030,6 +1030,7 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
             w.set_track_list_open(false);
             w.set_track_sorting(false);
             w.set_out_pick_open(false);
+            w.set_power_dialog(false);
             w.set_screen(s as i32);
             bilder_nachladen(w);
         }

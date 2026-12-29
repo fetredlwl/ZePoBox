@@ -210,7 +210,7 @@ Im Player wechselt ein Tipp auf die Lautstärke oben rechts zwischen Box und Kop
 bis sie geladen sind. Ohne WLAN zeigt die Box dann genau diese Folgen.
 
 Spotify und Radio brauchen immer Internet. Am Ferienort verbindest du die Box am Display mit dem WLAN dort: 3 Sekunden auf
-das WLAN-Zeichen drücken, dann „Netzwerk“. Strom braucht die Box überall, sie läuft am Netzteil.
+das WLAN-Zeichen drücken, dann „WLAN“. Strom braucht die Box überall, sie läuft am Netzteil.
 
 ## Updates und Backup
 

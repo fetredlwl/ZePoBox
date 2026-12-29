@@ -228,11 +228,8 @@ impl Pruefer {
             } else if l.aus {
                 self.finger.tippe(l.breite / 2.0, l.hoehe / 2.0).await;
             } else if l.eltern_code {
-                self.finger.tippe(l.breite / 2.0, l.hoehe - 34.0).await;
-                Self::warte(300).await;
-                if self.finger.lage().await.is_some_and(|l| l.eltern_code) {
-                    self.finger.tippe(l.breite - 34.0, 34.0).await;
-                }
+                // („Zurück“ der Seite, führt zu den Einstellungen)
+                self.finger.tippe(32.0, 35.0).await;
             } else if l.seite == Screen::Home as i32 {
                 return true;
             } else {
