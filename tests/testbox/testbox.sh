@@ -358,6 +358,9 @@ stumm_merken() {
 	local nr
 	# (ab hier misst der stumme Ausgang so laut, wie es am Lautsprecher wäre)
 	sed -i 's/monitor.channel-volumes = false/monitor.channel-volumes = true/' "${WURZEL}/var/lib/zepobox/.config/pipewire/pipewire.conf.d/testton.conf"
+	# (nach einem Rückweg bleibt die Reparatur eingerichtet und nichts wird gemerkt: hierfür wie eine Box davor,
+	# das Update richtet sie wieder ein)
+	sed -i 's/state.restore-props = false/state.restore-props = true/' "${WURZEL}/var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf"
 	neu_starten
 	gesund || schlecht "Vor dem Stummstellen nicht gesund"
 	spielen
