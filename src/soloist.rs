@@ -591,6 +591,9 @@ const WIEDER_STILL: u8 = 3;
 const EIGEN_MS: u64 = 5_000;
 const ZUFALL_MS: u64 = 3_000;
 
+/// So lange kann ein zurückgenommenes „play“ noch ankommen
+const SPAETER_START_MS: u64 = 60_000;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Pause {
     Nein,
@@ -688,6 +691,10 @@ struct Session {
     anfang: Option<Anfang>,
     /// So mischt Soloist, seit er spielt (None: Das hat er noch nicht gesagt)
     mischt: Option<bool>,
+    /// Mit „Pause“ zurückgenommener Start (und ob danach wieder gemischt wird): „Weiter“ beginnt ihn von vorn
+    zurueckgenommen: Option<(SpotifyCmd, bool)>,
+    /// Auf dieses „play“ (ms) hatte Soloist noch nicht geantwortet: Kommt es doch noch an, hält ihn die Box wieder an
+    spaeter_start: Option<u64>,
     /// Nach dem Anmelden nachholen (aus einem Neustart wegen „keine Antwort“)
     nachholen: Option<SpotifyCmd>,
     haenger: Option<Haenger>,
@@ -831,6 +838,8 @@ impl Session {
             warte: None,
             neustart: None,
             startet: None,
+            zurueckgenommen: None,
+            spaeter_start: None,
             nachholen: None,
             haenger: None,
             letzte: Instant::now(),
@@ -1043,6 +1052,7 @@ impl Session {
         }
         (self.anfang, self.tipp, self.danach_mischen, self.pause, self.kontext_eigen) = (None, None, false, Pause::Nein, None);
         self.eigen_offen = false;
+        self.zurueckgenommen = None;
         self.now.mischt_vielleicht = false;
         self.now.fremd = Some(uri.clone().or(self.context_uri.clone()).unwrap_or_default());
         if anderes || self.context_uri.is_none() {
@@ -1067,6 +1077,12 @@ impl Session {
                 self.pause = Pause::Steht;
             }
             return vec![];
+        }
+        // (einmal: Danach ist es wirklich jemand am Handy)
+        if self.spaeter_start.take().is_some_and(|t| now_ms().saturating_sub(t) < SPAETER_START_MS) {
+            log::info!("Spotify: ein zurückgenommener Start kam doch noch an, wieder angehalten");
+            (self.now.status, self.pause) = (Status::Paused, Pause::Gesendet);
+            return vec![cmd("pause")];
         }
         if self.now.fremd.is_none() && (self.context_uri.is_none() || self.pause == Pause::Steht) && self.warte.is_none() {
             // (nur ein Name, der wie eine Playlist aussieht: Von selbst Gespieltes hat keinen)
@@ -1235,8 +1251,21 @@ impl Session {
         }
     }
 
+    /// Ein Start, von dem noch nichts zu hören war: noch ohne Antwort, oder die Box spult noch vor
+    fn offener_start(&self) -> Option<SpotifyCmd> {
+        if let Some((_, befehl, _)) = &self.warte {
+            return Some(befehl.clone());
+        }
+        let r = self.resume.as_ref()?;
+        Some(SpotifyCmd::Play { uri: self.context_uri.clone()?, track: r.ziel, position_ms: r.position_ms, shuffle: self.shuffle })
+    }
+
     /// Womit es nach einem Neustart weitergeht: dasselbe Album, derselbe Titel, dieselbe Stelle
     fn weiter(&self) -> Option<SpotifyCmd> {
+        // (angehalten, auch wenn Soloist es noch nicht bestätigt hat)
+        if self.pause != Pause::Nein {
+            return None;
+        }
         if let Some((_, befehl, _)) = &self.warte {
             return Some(befehl.clone());
         }
@@ -1361,6 +1390,9 @@ impl Session {
                 let _ = self.events.send(EngineEvent::Spotify(SpotifyState::NotPaired));
                 error(&self.events, "Spotify ist mit keinem Konto verbunden");
             }
+            if let SpotifyCmd::Pause = command {
+                self.nachholen = None;
+            }
             return vec![];
         }
         if matches!(command, SpotifyCmd::Play { .. } | SpotifyCmd::Pause | SpotifyCmd::Next | SpotifyCmd::Prev | SpotifyCmd::Track(_) | SpotifyCmd::AlbumTitel(_) | SpotifyCmd::Shuffle(_)) {
@@ -1371,8 +1403,15 @@ impl Session {
             SpotifyCmd::Play { .. } | SpotifyCmd::Resume | SpotifyCmd::Track(_) | SpotifyCmd::AlbumTitel(_) | SpotifyCmd::Next | SpotifyCmd::Prev => self.pause = Pause::Nein,
             _ => {}
         }
+        let zurueck = match command {
+            SpotifyCmd::Play { .. } | SpotifyCmd::Resume | SpotifyCmd::Track(_) | SpotifyCmd::AlbumTitel(_) | SpotifyCmd::Next | SpotifyCmd::Prev => {
+                self.spaeter_start = None;
+                self.zurueckgenommen.take()
+            }
+            _ => None,
+        };
         // (ein neuer Start und ein Tipp auf einen Titel klären es selbst)
-        if self.anfang.is_some() && matches!(command, SpotifyCmd::Pause | SpotifyCmd::Next | SpotifyCmd::Prev | SpotifyCmd::Shuffle(_)) {
+        if self.anfang.is_some() && matches!(command, SpotifyCmd::Next | SpotifyCmd::Prev | SpotifyCmd::Shuffle(_)) {
             let mut out = self.anfang_ende();
             out.extend(self.on_command(command));
             return out;
@@ -1436,9 +1475,27 @@ impl Session {
                 self.startet = None;
                 // (ab hier bestimmt wieder die Box)
                 self.now.fremd = None;
-                vec![cmd("pause")]
+                let mut out = vec![cmd("pause")];
+                if let Some(start) = self.offener_start() {
+                    // Der Start ist zurückgenommen: nicht noch einmal schicken, nicht weiter vorspulen, deswegen nichts neu starten
+                    let laut = self.stumm().then(|| self.eigentliche_lautstaerke());
+                    self.spaeter_start = self.warte.take().map(|_| now_ms());
+                    self.zurueckgenommen = Some((start, self.danach_mischen));
+                    (self.resume, self.anfang, self.danach_mischen) = (None, None, false);
+                    (self.now.status, self.now.mischt_vielleicht) = (Status::Paused, false);
+                    out.extend(laut.map(|v| self.laut(v)));
+                    self.emit();
+                } else {
+                    out.extend(self.anfang_ende());
+                }
+                out
             }
             SpotifyCmd::Resume => {
+                if let Some((start, mischen)) = zurueck {
+                    let out = self.on_command(start);
+                    self.danach_mischen = mischen;
+                    return out;
+                }
                 let mut out = if self.gemeldet == Some(0) { self.laut_wieder() } else { vec![] };
                 out.push(cmd("play"));
                 out
@@ -1450,6 +1507,11 @@ impl Session {
                 vec![cmd("skip_prev")]
             }
             SpotifyCmd::Seek(ms) => {
+                if let Some((SpotifyCmd::Play { position_ms, .. }, _)) = &mut self.zurueckgenommen {
+                    *position_ms = ms;
+                    self.emit();
+                    return vec![];
+                }
                 self.now.position_ms = ms;
                 self.position_anchor = (ms, now_ms(), self.position_anchor.2);
                 self.emit();
@@ -1464,6 +1526,10 @@ impl Session {
             }
             SpotifyCmd::Track(n) => {
                 let Some(uri) = self.context_uri.clone() else { return vec![] };
+                // (der Start war zurückgenommen: Soloist hat die Liste vielleicht gar nicht)
+                if zurueck.is_some() && !self.shuffle {
+                    return self.on_command(SpotifyCmd::Play { uri, track: n, position_ms: 0, shuffle: false });
+                }
                 // Das Album läuft schon: von hier aus springen. Die Nummer zählt in der gezeigten Reihenfolge, das
                 // stimmt auch bei Zufall
                 if let Some(bei) = self.now.track_index.filter(|_| !self.stumm() && self.warte.is_none() && self.now.status != Status::Idle) {
@@ -1838,6 +1904,12 @@ impl Session {
     }
 
     fn senden(&mut self) {
+        if let Some((SpotifyCmd::Play { track, position_ms, .. }, _)) = &self.zurueckgenommen {
+            // (angehalten beim gewählten Titel, nicht bei dem, wo das Vorspulen gerade war: Die Stelle merkt sich die Box)
+            let now = NowPlaying { status: Status::Paused, position_ms: *position_ms, ..self.unterwegs(*track) };
+            let _ = self.events.send(EngineEvent::Now(EngineKind::Spotify, now));
+            return;
+        }
         if let Some(r) = &self.resume {
             // Während des leisen Vorspulens nichts zeigen, außer „lädt“ und dem Titel, zu dem es geht
             let loading = if r.ziel > 0 { self.unterwegs(r.ziel) } else { NowPlaying { status: Status::Loading, ..self.now.clone() } };
