@@ -32,9 +32,16 @@ impl Probe {
         if let Some(r) = &mut s.resume {
             r.started_ms = r.started_ms.saturating_sub(ms);
         }
+        if let Some(a) = &mut s.anfang {
+            a.seit = a.seit.saturating_sub(ms);
+            a.gefragt = a.gefragt.map(|t| t.saturating_sub(ms));
+        }
         if let Some(j) = &mut s.sprung {
             j.seit = j.seit.saturating_sub(ms);
         }
+        // (die Stelle im Lied folgt der echten Uhr und kommt hier kaum voran: Dauert ein Lauf auf einem vollen Rechner lange,
+        // hielte die Box den Titel für hängen geblieben und lüde ihn neu)
+        s.haenger = None;
         s.on_tick()
     }
 

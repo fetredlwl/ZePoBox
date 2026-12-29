@@ -762,3 +762,34 @@ async fn laufendes_lied_herausgenommen_und_sortiert() {
     assert_eq!(p.app.popups.lock().unwrap().pop().as_deref(), Some(LAEDT));
     assert_eq!(dort(&id), lieder(&[2, 3, 4, 5]));
 }
+
+/// Rückmeldung 27.12.2026: nach dem Neustart eine Playlist angetippt, und sie begann mit Titel 21 von 22. Soloist kennt
+/// noch die alte Reihenfolge (hier: das letzte Lied zuerst)
+#[tokio::test]
+async fn playlist_beginnt_mit_dem_ersten_der_gezeigten_reihenfolge() {
+    let (mut p, mut rx, id, eintrag) = kinderliste("BeginntOben", 6).await;
+    p.app.stop_playing();
+    p.app.now = NowPlaying::default();
+    alles(&mut rx);
+    p.app.play_item(&eintrag, false, Screen::Home);
+    assert_eq!(alles(&mut rx), [play_cmd(&id, 0)]);
+    geladen(&mut p).await;
+    let alte = |title: &str, mischt_vielleicht| NowPlaying { tracks: lieder(&[6, 1, 2, 3, 4, 5]), title: title.into(), mischt_vielleicht, ..stand("", 0, 0, Status::Playing) };
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte("Lied 6", true)));
+    assert!(alles(&mut rx).is_empty(), "erst wissen, ob Soloist mischt");
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte("Lied 6", false)));
+    assert_eq!(alles(&mut rx), ["Track(1)"]);
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte("Lied 6", false)));
+    assert!(alles(&mut rx).is_empty(), "nur einmal");
+    // schon richtig: nichts tun, auch nicht beim nächsten Lied
+    p.app.titel.anfang = Some((0, Instant::now()));
+    for lied in ["Lied 1", "Lied 2"] {
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte(lied, false)));
+    }
+    // inzwischen selbst geblättert: Das gilt
+    p.app.titel.anfang = Some((0, Instant::now()));
+    p.app.blaettern(true);
+    alles(&mut rx);
+    p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte("Lied 2", false)));
+    assert!(alles(&mut rx).is_empty());
+}

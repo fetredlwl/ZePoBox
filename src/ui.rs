@@ -106,7 +106,10 @@ pub enum Command {
     /// Dieselbe Stelle in der offenen Albumliste
     ListNearEnd(usize),
     /// Cover lange gedrückt: sortieren
-    SortStart,
+    /// Lange auf ein Cover gedrückt (welches): sortieren und wegnehmen
+    SortStart(usize),
+    /// Rotes Kreuz an einem Cover der Startseite
+    Wegnehmen(usize),
     SortMove(usize, usize),
     SortDone,
     SortReset,
@@ -398,6 +401,8 @@ pub enum UiMsg {
     Search(Box<SearchView>),
     /// Sortieren: Leiste über der Kopfzeile, Pfeile am Cover
     Sorting(bool),
+    /// Welche Cover der Startseite dabei ein rotes Kreuz haben
+    Kreuze(Vec<bool>),
     /// Darf das Kind Titel einer eigenen Playlist umsortieren? (sonst tut langes Drücken nichts)
     TrackSortable(bool),
     /// Titelliste: Die Titel lassen sich jetzt ziehen
@@ -1185,6 +1190,7 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
             w.set_sort_on(sort);
         }
         UiMsg::Sorting(on) => w.set_sorting(on),
+        UiMsg::Kreuze(da) => w.set_home_crosses(model(da)),
         UiMsg::Toast(text) => w.set_toast_text(text.into()),
         UiMsg::Search(v) => {
             let index = match v.at {
@@ -1364,7 +1370,8 @@ pub fn bind(w: &AppWindow, tx: UnboundedSender<Command>) {
     on!(on_search_button, | | Command::SearchButton);
     on!(on_search_seen, |i| Command::SearchNearEnd(i.max(0) as usize));
     on!(on_list_seen, |i| Command::ListNearEnd(i.max(0) as usize));
-    on!(on_sort_start, | | Command::SortStart);
+    on!(on_sort_start, |i| Command::SortStart(i.max(0) as usize));
+    on!(on_home_cross, |i| Command::Wegnehmen(i.max(0) as usize));
     on!(on_sort_move, |a, b| Command::SortMove(a.max(0) as usize, b.max(0) as usize));
     on!(on_sort_done, | | Command::SortDone);
     on!(on_sort_reset, | | Command::SortReset);

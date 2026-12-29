@@ -146,6 +146,7 @@ fn base() -> Vec<UiMsg> {
         look(|_| {}),
         UiMsg::SearchOn { search: false, sort: false },
         UiMsg::Sorting(false),
+        UiMsg::Kreuze(Vec::new()),
         UiMsg::Toast(String::new()),
         UiMsg::Categories { icons: vec![0, 1, 2], active: 0 },
         UiMsg::Home { items: home(), reset: true },
@@ -269,6 +270,7 @@ fn search_scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
     vec![
         ("start-mit-lupe", vec![UiMsg::SearchOn { search: true, sort: true }]),
         ("start-mit-lupe-laeuft", vec![UiMsg::SearchOn { search: true, sort: true }, UiMsg::Now(now("spotify"))]),
+        ("wegnehmen", vec![UiMsg::Kreuze(vec![true, false, true]), UiMsg::Sorting(true)]),
         ("sortieren", vec![UiMsg::SearchOn { search: true, sort: true }, UiMsg::Sorting(true)]),
         ("suche", show(start)),
         ("suche-tippen", show(typing.clone())),
@@ -1063,6 +1065,46 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Command::TogglePlay)));
     }
 
+    /// Langes Drücken auf ein Cover meldet, welches, auch wenn die Eltern das Sortieren nicht erlauben. Ein Kreuz hat nur,
+    /// was das Kind selbst geholt hat; es öffnet nichts und verschiebt nichts
+    #[test]
+    fn kreuz_nach_langem_druecken() {
+        use crate::ui::Command;
+        let (window, ui, mut rx) = fenster();
+        for sort in [false, true] {
+            for m in base().into_iter().chain([UiMsg::SearchOn { search: false, sort }]) {
+                apply_now(&ui, m);
+            }
+            let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+            frames(&window, &mut buffer, 200);
+            halten(&window, 400.0, 242.0, 1300);
+            let b: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).filter(|c| !matches!(c, Command::Say(_))).collect();
+            assert!(matches!(b[..], [Command::SortStart(0)]), "{b:?}");
+            for kreuze in [vec![true, false, false], vec![false, true, false]] {
+                let wo = kreuze.iter().position(|k| *k).unwrap();
+                apply_now(&ui, UiMsg::Kreuze(kreuze));
+                apply_now(&ui, UiMsg::Sorting(true));
+                frames(&window, &mut buffer, 700);
+                let mut treffer = Vec::new();
+                for y in (100..400).step_by(16) {
+                    for x in (8..800).step_by(16) {
+                        tipp(&window, x, y);
+                        while let Ok(c) = rx.try_recv() {
+                            match c {
+                                Command::Wegnehmen(i) => treffer.push((i, x, y)),
+                                Command::OpenHome(_) | Command::SortMove(..) => panic!("{c:?} bei {x}, {y}"),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                assert!(treffer.iter().all(|t| t.0 == wo) && treffer.len() >= 9, "Kreuz nur am eigenen Cover, groß genug: {treffer:?}");
+                apply_now(&ui, UiMsg::Sorting(false));
+                frames(&window, &mut buffer, 700);
+            }
+        }
+    }
+
     /// Langes Drücken sortiert nichts und öffnet keine Titelliste, auch wenn die Eltern beides erlaubt haben; lange auf
     /// das WLAN-Zeichen führt weiter in die Einstellungen
     #[test]
@@ -1484,6 +1526,7 @@ mod tests {
             ("einrichtung-handy-verbunden", vec![("neuer QR-Code", |c| matches!(c, Command::SetupQr))]),
             ("einrichtung-fertig", vec![("fertig", |c| matches!(c, Command::SetupNext))]),
             ("sortieren", vec![("Fertig", |c| matches!(c, Command::SortDone))]),
+            ("wegnehmen", vec![("Kreuz", |c| matches!(c, Command::Wegnehmen(0))), ("Fertig", |c| matches!(c, Command::SortDone))]),
         ];
         // (jede Seite in ihrem eigenen Faden, höchstens vier zugleich)
         let mut fehlt = Vec::new();

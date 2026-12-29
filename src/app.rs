@@ -648,6 +648,9 @@ impl App {
             })
             .collect();
         self.covers.vorrat(items.iter().map(|i| i.cover.as_str()));
+        if self.search.sorting {
+            self.push_kreuze();
+        }
         self.ui.send(UiMsg::Home { items, reset });
     }
 
@@ -751,7 +754,7 @@ impl App {
 
     fn build_resume_page(&mut self) {
         let mut entries: Vec<(&String, &Resume)> =
-            self.state.resume.iter().filter(|(id, _)| self.media.item(id).is_some_and(|i| !matches!(i.source, Source::Radio { .. }))).collect();
+            self.state.resume.iter().filter(|(id, _)| self.media.item(id).is_some_and(|i| !matches!(i.source, Source::Radio { .. }) && (i.kid.is_none() || self.media.items.iter().any(|x| x.id == i.id)))).collect();
         entries.sort_by_key(|a| std::cmp::Reverse(a.1.updated));
         self.resume_page = entries.into_iter().take(usize::from(self.config.display.resume_count)).map(|(id, _)| id.clone()).collect();
     }
@@ -906,7 +909,7 @@ impl App {
             self.seite_neu_zu_sehen();
             return;
         }
-        if !matches!(cmd, Command::SortStart | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
+        if !matches!(cmd, Command::SortStart(_) | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
             let sorting = self.search.sorting;
             self.sort_end();
             // („Zurück“ beim Sortieren: nur fertig)
@@ -923,7 +926,8 @@ impl App {
             Command::SearchButton => self.search_button(),
             Command::SearchNearEnd(i) => self.search_near_end(i),
             Command::ListNearEnd(i) => self.list_near_end(i),
-            Command::SortStart => self.sort_start(),
+            Command::SortStart(i) => self.sort_start(i),
+            Command::Wegnehmen(i) => self.wegnehmen(i),
             Command::SortMove(from, to) => self.sort_move(from, to),
             Command::SortDone => self.sort_end(),
             Command::SortReset => self.sort_reset(),
@@ -1352,6 +1356,7 @@ impl App {
         let Some(c) = self.current.clone().filter(|c| c.engine == EngineKind::Spotify && c.list) else { return };
         self.shuffle = !self.shuffle;
         self.titel.gemischt = true;
+        self.titel.anfang = None;
         (self.titel.sortiert, self.umzug.danach) = (None, None);
         self.spotify.send(SpotifyCmd::Shuffle(self.shuffle));
         self.push_now();
@@ -1366,6 +1371,7 @@ impl App {
     /// Ein Titel aus der Titelliste. War „Zufall“ an, steht der angetippte vielleicht noch gar nicht in der
     /// Warteschlange von Soloist: Dann hilft kein „so viele weiter“ (es lief ein anderer), nur sein Platz im Album
     fn titel_waehlen(&mut self, n: usize) {
+        self.titel.anfang = None;
         if let Some(s) = &self.titel.sortiert {
             // (der laufende noch einmal: von vorn, dafür muss nichts neu starten)
             return if s.stelle == n { self.spotify.send(SpotifyCmd::Seek(0)) } else { self.ab_titel(n) };
@@ -1672,7 +1678,14 @@ impl App {
         self.mpv.send(MpvCmd::Loudness(self.config.volume.loudness.clone()));
         self.apply_volume().await;
         match MediaList::load(&self.config.media_file()) {
-            Ok(media) => self.media = MediaList { extra: std::mem::take(&mut self.media.extra), ..media },
+            Ok(media) => {
+                // (läuft gerade etwas, das es nicht mehr gibt: Es spielt mit Namen und Bild weiter, bis etwas anderes kommt)
+                let laeuft = self.current.as_ref().and_then(|c| self.media.item(&c.item)).filter(|i| media.item(&i.id).is_none()).cloned();
+                let mut extra = std::mem::take(&mut self.media.extra);
+                extra.retain(|i| media.item(&i.id).is_none() && laeuft.as_ref().is_none_or(|l| l.id != i.id));
+                extra.extend(laeuft);
+                self.media = MediaList { extra, ..media };
+            }
             Err(e) => log::warn!("Medienliste: {e:#}"),
         }
         diagnose::startseite::pruefen(&self.config);
@@ -1929,6 +1942,8 @@ impl App {
                 self.shuffle = shuffle;
                 let (track, position_ms) = if shuffle { (0, 0) } else { (if list { r.track } else { 0 }, r.position_ms) };
                 self.titel_holen(uri, shuffle);
+                // (beim Weiterhören zählt die Stelle)
+                self.titel.anfang = (!shuffle && position_ms == 0).then(|| (track as usize, Instant::now()));
                 self.spotify.send(SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle });
                 self.begin(Current { item: item.id.clone(), engine: EngineKind::Spotify, episode: None, show_title: String::new(), live: false, list }, from);
             }
@@ -2144,6 +2159,7 @@ impl App {
                     self.now = now;
                     self.now_at = Instant::now();
                     self.playlist_abgleichen();
+                    self.anfang_pruefen();
                     if stops && self.now.status == Status::Paused || track_changed {
                         self.save_progress(true);
                     }

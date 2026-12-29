@@ -489,7 +489,7 @@ async fn namen_vorlesen_nur_wenn_erlaubt() {
 #[tokio::test]
 async fn sortieren_beenden_und_hinweis_zu() {
     let mut p = play("sortende", SearchConfig { sort_start: true, ..SearchConfig::default() });
-    p.app.on_command(Command::SortStart).await;
+    p.app.on_command(Command::SortStart(0)).await;
     assert!(p.app.search.sorting);
     p.app.on_command(Command::SortDone).await;
     assert!(!p.app.search.sorting);

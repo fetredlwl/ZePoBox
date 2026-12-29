@@ -121,7 +121,8 @@ impl Spieler {
             davor: vec![],
             jetzt: String::new(),
             danach: VecDeque::new(),
-            zufall: false,
+            // (vom letzten Mal, das weiß die Box nicht)
+            zufall: n.is_multiple_of(2),
             spielt: false,
             pos: 0,
             laut: 100,
@@ -184,8 +185,8 @@ impl Spieler {
         match name.as_str() {
             "set_shuffle" => {
                 let an = v["enabled"].as_bool().unwrap();
+                // (ohne geladene Liste geht das verloren: Rückmeldung 27.12.2026)
                 if an == self.zufall || self.lieder.is_empty() {
-                    self.zufall = an;
                     return;
                 }
                 self.zufall = an;
@@ -244,6 +245,10 @@ impl Spieler {
             "set_volume" => {
                 self.laut = v["volume"].as_u64().unwrap();
                 self.antworten.push_back(json!({ "type": "volume_changed", "volume": self.laut }).to_string());
+            }
+            "get_state" => {
+                let s = if self.spielt { "playing" } else { "paused" };
+                self.antworten.push_back(json!({ "type": "playback_state", "status": s, "options": { "shuffle": self.zufall } }).to_string());
             }
             "get_queue" => {
                 self.warteschlange(1000);
@@ -1080,4 +1085,33 @@ fn spielen(nr: u64, lage: Lage) -> Welt {
         }
         w
     })
+}
+
+/// Rückmeldung 27.12.2026: an der Box sortiert, neu gestartet, die Playlist angetippt. Sie begann mit Titel 21 von 22 und
+/// spielte weiter durcheinander, obwohl „Zufall“ aus war
+#[tokio::test(start_paused = true)]
+async fn sortiert_neu_gestartet_und_der_reihe_nach() {
+    for nr in [9_000, 9_002, 9_004, 9_006] {
+        let mut w = Welt::neu(nr, Lage::Eigen).await;
+        w.antippen(false).await;
+        w.ruhe(true).await;
+        let letztes = w.zeigt().tracks.len() - 1;
+        w.p.app.on_command(Command::TrackMove(letztes, 0)).await;
+        w.ruhe(false).await;
+        w.anhalten().await;
+        // Neustart: Soloist mischt noch vom letzten Mal und hat nichts geladen
+        w.sp = Spieler { zufall: true, ..Spieler::neu(&w.id, nr) };
+        w.probe = Probe::neu();
+        (w.p.app.current, w.p.app.now) = (None, NowPlaying::default());
+        w.antippen(false).await;
+        let soll = w.sp.dort();
+        assert_ne!(soll, sortiert(&soll), "sortiert");
+        for lied in &soll {
+            assert_eq!((&w.sp.jetzt, w.sp.laut), (lied, 100), "{nr}");
+            assert_eq!(&w.zeigt().track, lied);
+            w.p.app.on_command(Command::Next).await;
+            w.ruhe(false).await;
+        }
+        assert!(w.neue.is_empty(), "{:?}", w.neue);
+    }
 }
