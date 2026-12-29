@@ -614,6 +614,8 @@ impl App {
     fn go(&mut self, screen: Screen) {
         if self.screen != screen {
             crate::sprache::namen_verwerfen();
+            // (auch wenn niemand hier tippt: Am Handy oder in der Eltern-App wurde etwas gestartet)
+            self.sort_end();
         }
         self.screen = screen;
         self.ui.send(UiMsg::Screen(screen));

@@ -52,6 +52,7 @@ export const KAPITEL = [
         '<b>Zufall</b> (gekreuzte Pfeile): mischt die Titel. Zu sehen bei Spotify in Musik und Radio & Podcasts, nicht bei Hörspielen.',
         '<b>Hören mit</b>: Ein Tipp auf das Zeichen oder die Prozente oben rechts öffnet die Auswahl zwischen Box und Bluetooth-Kopfhörern, mit Zustand und Akkustand (wenn der Kopfhörer ihn meldet). Dafür muss ein Gerät gekoppelt sein.',
         '<b>Zurück</b>: Ob die Musik dabei weiterläuft oder aufhört, stellst du unter Einstellungen › Helligkeit &amp; Bedienung ein.',
+        '<b>„Vom Handy gestartet“</b>: Jemand hat in der Spotify-App etwas auf der Box gestartet, das nicht in der Bibliothek steht. Spielzeit und Ruhezeit gelten auch dafür.',
       ) +
       h('Zeichen und Sperren') +
       li('Bei Tageslimit oder Ruhezeit erscheint ein schlafendes Maskottchen. Pause und Lautstärke gehen weiter, etwas Neues starten nicht.', 'Ab 10 Minuten Rest zeigt das Display die verbleibende Zeit.'),
@@ -149,6 +150,7 @@ export const KAPITEL = [
       p('Alles unter Einstellungen › Lautstärke.') +
       h('Kopfhörer koppeln') +
       ol('Den Kopfhörer in den Kopplungsmodus bringen (meist lange drücken, bis er blinkt).', 'Einstellungen › Kopfhörer &amp; Bluetooth › <b>Suchen</b>, dann <b>Koppeln</b>. Geht auch am Display.', 'Im Player zwischen Lautsprecher und Kopfhörer wechseln.') +
+      p('Steht bei der Suche „Unbekanntes Tongerät 44:55“, hat der Kopfhörer seinen Namen noch nicht genannt. Koppeln geht trotzdem.') +
       p('„Automatisch verbinden“ (ab Werk an): Geht ein gekoppelter Kopfhörer oder Lautsprecher in Reichweite an, verbindet die Box ihn spätestens nach 30 Sekunden.') +
       p('Am Display öffnet ein Tipp auf die Lautstärke oben im Player „Hören mit“, sobald ein Gerät gekoppelt ist.') +
       p('Soll das Kind das nicht selbst können: Einstellungen › Kopfhörer &amp; Bluetooth › „Box oder Kopfhörer am Display wählen“ ausschalten.'),

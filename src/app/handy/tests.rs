@@ -355,3 +355,21 @@ async fn eigener_start_ist_nie_vom_handy() {
         }
     }
 }
+
+/// Das Kind ordnet gerade Cover, da startet jemand am Handy etwas: Das Wackeln ist zu Ende, und „Zurück“ im Player geht
+/// beim ersten Tipp
+#[tokio::test]
+async fn wackeln_endet_wenn_das_handy_startet() {
+    let mut b = Paar::eigene("handy-wackeln");
+    b.p.app.go(Screen::Home);
+    b.p.app.config.search.sort_start = true;
+    b.p.app.build_home();
+    b.p.app.on_command(Command::SortStart(0)).await;
+    assert!(b.p.app.search.sorting && b.p.app.screen == Screen::Home);
+    b.handy(FREMD);
+    b.laeuft("Handy", 7, 30);
+    assert_eq!(b.p.app.screen, Screen::Player);
+    assert!(!b.p.app.search.sorting);
+    b.p.app.on_command(Command::Back).await;
+    assert_eq!(b.p.app.screen, Screen::Home);
+}
