@@ -384,6 +384,10 @@ type R<T> = Result<T, Fehler>;
 
 /// Reihenfolge der Kacheln je Reiter (und `search`: Start der Suche)
 pub type Order = BTreeMap<String, Vec<String>>;
+/// Unter diesem Namen steht in `Order`, für welche Reiter die Reihenfolge auch gilt, wenn das Kind nicht sortieren darf:
+/// Die Eltern haben sie gemacht oder vom Kind übernommen. Eine alte, abgeschaltete Reihenfolge steht nicht darin, und die
+/// Startseite sieht nach dem Update aus wie vorher
+const ELTERN: &str = "eltern";
 
 /// Playlists des verbundenen Kontos
 #[derive(Clone)]
@@ -1901,6 +1905,29 @@ impl Suche {
         self.data().order.clone()
     }
 
+    /// Eltern-App: neue Reihenfolge eines Reiters (leer: wieder von A bis Z). Falsch: steht nicht auf der Karte
+    pub fn set_order_eltern(&self, tab: &str, keys: Vec<String>) -> bool {
+        let mut d = self.data();
+        if keys.is_empty() {
+            d.order.remove(tab);
+        } else {
+            d.order.insert(tab.into(), keys.into_iter().take(MAX_ITEMS).collect());
+            let gilt = d.order.entry(ELTERN.into()).or_default();
+            if !gilt.iter().any(|t| t == tab) {
+                gilt.push(tab.into());
+            }
+        }
+        self.save(&d, &[File::Order], Grund::Reihenfolge)
+    }
+
+    /// Das Kind darf nicht mehr sortieren: Seine Reihenfolge bleibt stehen, die Eltern machen damit weiter
+    pub fn order_uebernehmen(&self) {
+        let mut d = self.data();
+        let tabs: Vec<String> = CATEGORIES.iter().filter(|c| d.order.contains_key(**c)).map(|c| c.to_string()).collect();
+        d.order.insert(ELTERN.into(), tabs);
+        self.save(&d, &[File::Order], Grund::Reihenfolge);
+    }
+
     /// Neue Reihenfolge eines Reiters (leer: wieder von A bis Z)
     pub fn set_order(&self, tab: &str, keys: Vec<String>) {
         let mut d = self.data();
@@ -2167,6 +2194,11 @@ pub fn valid(d: &Ding) -> bool {
 fn day(secs: u64) -> String {
     use chrono::TimeZone;
     chrono::Local.timestamp_opt(secs as i64, 0).single().map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default()
+}
+
+/// Die Reihenfolge, die für diesen Reiter der Startseite gerade gilt (None: von A bis Z)
+pub fn geltende<'a>(order: &'a Order, tab: &str, kind_sortiert: bool) -> Option<&'a Vec<String>> {
+    order.get(tab).filter(|_| kind_sortiert || order.get(ELTERN).is_some_and(|t| t.iter().any(|t| t == tab)))
 }
 
 /// Kacheln in der Reihenfolge des Kindes: neue vorn, dann wie gemerkt

@@ -48,6 +48,7 @@ pub async fn set_settings(State(web): Ctx, headers: HeaderMap, Json(change): Jso
         let _sperre = super::EINSTELLUNGEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut config = web.config.clone();
         config.apply_parent_settings();
+        let kind_sortierte = config.search.sort_start;
         let mut stand = serde_json::to_value(&config.search).unwrap_or_default();
         super::einarbeiten(&mut stand, change);
         config.search = match serde_json::from_value::<crate::config::SearchConfig>(stand) {
@@ -60,6 +61,9 @@ pub async fn set_settings(State(web): Ctx, headers: HeaderMap, Json(change): Jso
         let all = ParentSettings::from_config(&config).clamped();
         if let Err(e) = state::write_atomic(&web.config.parent_settings_file(), &serde_json::to_vec_pretty(&all).unwrap_or_default()) {
             return internal(e);
+        }
+        if kind_sortierte && !all.search.sort_start {
+            web.suche.order_uebernehmen();
         }
         all
     };
@@ -186,4 +190,78 @@ pub async fn playlists(State(web): Ctx, headers: HeaderMap) -> Response {
         Ok(list) => Json(json!({ "playlists": list })).into_response(),
         Err(e) => problem(&e),
     }
+}
+
+// ---------- Startseite sortieren ----------
+
+/// Es sortiert immer nur einer: das Kind am Display, wenn es darf (in der Einfachen Ansicht nie), sonst die Eltern hier
+fn eltern_sortieren(config: &crate::config::Config) -> bool {
+    config.display.simple_view || !config.search.sort_start
+}
+
+fn cover_der_startseite(web: &Web, config: &crate::config::Config, tab: &str) -> anyhow::Result<Vec<crate::media::Artist>> {
+    let alle = crate::media::MediaList::load(&config.media_file())?.artists(tab);
+    Ok(crate::suche::in_order(alle, crate::suche::geltende(&web.suche.order(), tab, config.search.sort_start), crate::media::Artist::key))
+}
+
+pub async fn get_reihenfolge(State(web): Ctx, headers: HeaderMap) -> Response {
+    if let Err(r) = guard(&web, &headers, false) {
+        return r;
+    }
+    let mut config = web.config.clone();
+    config.apply_parent_settings();
+    let mut tabs = Vec::new();
+    for tab in crate::media::CATEGORIES {
+        let cover = match cover_der_startseite(&web, &config, tab) {
+            Ok(c) => c,
+            Err(e) => return internal(e),
+        };
+        let cover: Vec<Value> = cover.iter().map(|a| json!({ "key": a.key(), "name": a.name, "items": a.items })).collect();
+        tabs.push(json!({ "tab": tab, "hidden": config.display.hidden.iter().any(|h| h == tab), "covers": cover }));
+    }
+    Json(json!({ "parents": eltern_sortieren(&config), "tabs": tabs })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct ReihenfolgeBody {
+    tab: String,
+    /// Die neue Reihenfolge, alle Cover (leer: von A bis Z)
+    keys: Vec<String>,
+    /// Was die Seite vorher zeigte
+    before: Vec<String>,
+}
+
+pub async fn set_reihenfolge(State(web): Ctx, headers: HeaderMap, Json(b): Json<ReihenfolgeBody>) -> Response {
+    if let Err(r) = guard(&web, &headers, true) {
+        return r;
+    }
+    if !crate::media::CATEGORIES.contains(&b.tab.as_str()) {
+        return bad("Diese Rubrik gibt es nicht");
+    }
+    {
+        // (niemand schaltet dazwischen um, und zwei Handys sortieren nacheinander)
+        let _sperre = super::EINSTELLUNGEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut config = web.config.clone();
+        config.apply_parent_settings();
+        if !eltern_sortieren(&config) {
+            return fail(StatusCode::CONFLICT, "Gerade sortiert dein Kind die Startseite am Display.");
+        }
+        let jetzt: Vec<String> = match cover_der_startseite(&web, &config, &b.tab) {
+            Ok(c) => c.iter().map(crate::media::Artist::key).collect(),
+            Err(e) => return internal(e),
+        };
+        let sortiert = |l: &[String]| {
+            let mut l = l.to_vec();
+            l.sort();
+            l
+        };
+        if jetzt != b.before || !b.keys.is_empty() && sortiert(&b.keys) != sortiert(&jetzt) {
+            return fail(StatusCode::CONFLICT, "Die Startseite hat sich inzwischen geändert. Hier ist der neue Stand.");
+        }
+        if !web.suche.set_order_eltern(&b.tab, b.keys) {
+            return nicht_gespeichert("Reihenfolge nicht geschrieben", &Grund::Reihenfolge.text());
+        }
+    }
+    let _ = web.remote.send(Remote::Reload);
+    ok()
 }

@@ -352,6 +352,51 @@ try {
   await warte(500)
   pruefe((await meldung('Die Box spricht')), 'Sprachausgabe: Probe')
 
+  // Startseite sortieren: Pfeil, Ziehen am Griff, A bis Z; darf das Kind sortieren, zeigt die Seite nur an
+  const ordnung = () => page.evaluate(async () => (await (await fetch('/api/startseite')).json()).tabs)
+  const zeigt = () => page.locator('#order-list .entry').evaluateAll((l) => l.map((e) => e.dataset.key))
+  const viele = (await ordnung()).sort((a, b) => b.covers.length - a.covers.length)[0]
+  const az = viele.covers.map((c) => c.key)
+  pruefe(az.length >= 3, `Startseite sortieren: genug Cover zum Prüfen (${az.length})`)
+  const ordnungIst = async (soll) => {
+    for (let i = 0; i < 25; i++) {
+      if ((await ordnung()).find((t) => t.tab === viele.tab).covers.map((c) => c.key).join() === soll.join()) return true
+      await warte(200)
+    }
+    return false
+  }
+  await oeffne('reihenfolge')
+  if (await page.locator(`[data-order-cat="${viele.tab}"]`).count()) await page.click(`[data-order-cat="${viele.tab}"]`)
+  await page.waitForFunction((n) => document.querySelectorAll('#order-list .entry').length === n, az.length)
+  await page.locator('#order-list [data-down]').first().click()
+  pruefe(await ordnungIst([az[1], az[0], ...az.slice(2)]), 'Startseite sortieren: Pfeil nach unten')
+  const griff = await page.locator('#order-list .grip').nth(0).boundingBox()
+  const dritte = await page.locator('#order-list .entry').nth(2).boundingBox()
+  await page.mouse.move(griff.x + griff.width / 2, griff.y + griff.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(griff.x + griff.width / 2, dritte.y + dritte.height * 0.8, { steps: 8 })
+  await page.mouse.up()
+  const gezogen = [az[0], az[2], az[1], ...az.slice(3)]
+  pruefe(await ordnungIst(gezogen), 'Startseite sortieren: am Griff gezogen')
+  if (process.env.BILDER) await page.screenshot({ path: `${process.env.BILDER}/sortieren.png` })
+  await oeffne('suche')
+  await page.locator('label.switch:has([data-s="sort_start"])').click()
+  await meldung('Gespeichert')
+  await oeffne('reihenfolge')
+  await page.waitForSelector('#order-switch')
+  pruefe((await page.locator('#order-list button, #order-list .grip, #order-az').count()) === 0 && (await zeigt()).length > 0, 'Startseite sortieren: Das Kind sortiert, hier nur ansehen')
+  if (process.env.BILDER) await page.screenshot({ path: `${process.env.BILDER}/sortieren-kind.png` })
+  await page.click('#order-switch')
+  await page.waitForSelector('[data-s="sort_start"]', { state: 'attached' })
+  await page.locator('label.switch:has([data-s="sort_start"])').click()
+  await warte(500)
+  pruefe(await ordnungIst(gezogen), 'Startseite sortieren: Reihenfolge bleibt beim Umschalten')
+  await oeffne('reihenfolge')
+  if (await page.locator(`[data-order-cat="${viele.tab}"]`).count()) await page.click(`[data-order-cat="${viele.tab}"]`)
+  await page.click('#order-az')
+  await page.locator('#sheet .btn', { hasText: 'Von A bis Z' }).click()
+  pruefe(await ordnungIst(az), 'Startseite sortieren: wieder von A bis Z')
+
   // Eintrag: eigenes Cover vom Handy, Reihenfolge, Auswahl der Folgen
   await oeffne('bibliothek')
   const podcast = await page.evaluate(async () => (await (await fetch('/api/media')).json()).items.find((i) => i.source.kind === 'podcast'))

@@ -2196,6 +2196,7 @@ pub fn router(web: Arc<Web>) -> Router {
         .route("/api/spotify/artist", post(spotify_artist))
         .route("/api/suche", get(suche::get_suche))
         .route("/api/suche/settings", post(suche::set_settings))
+        .route("/api/startseite", get(suche::get_reihenfolge).post(suche::set_reihenfolge))
         .route("/api/suche/vorrat", post(suche::vorrat))
         .route("/api/suche/wuensche", post(suche::wuensche))
         .route("/api/suche/playlists", get(suche::playlists))
@@ -2526,6 +2527,73 @@ mod tests {
         std::fs::remove_dir_all(sperre("startreihenfolge.neu")).unwrap();
         b.web.suche.set_order("music", vec!["artist:D".into()]);
         assert!(offen().await.is_empty());
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// Startseite sortieren: entweder die Eltern hier oder das Kind am Display; ein alter Stand überschreibt nichts, und eine
+    /// Reihenfolge, die schon vor dem Update abgeschaltet war, taucht nicht wieder auf
+    #[tokio::test]
+    async fn startseite_sortieren_die_eltern_oder_das_kind() {
+        let b = test_box("startseite");
+        let (session, csrf) = log_in(&b);
+        let eintrag = |id: &str, name: &str| json!({ "id": id, "artist": name, "title": "Folge 1", "category": "music", "cover": "", "source": { "kind": "podcast", "feed": format!("https://feed.example/{id}") } });
+        std::fs::write(b.web.config.media_file(), json!({ "items": [eintrag("a", "Anton"), eintrag("b", "Berta"), eintrag("c", "Cora")] }).to_string()).unwrap();
+        let stand = async || {
+            let v: Value = serde_json::from_str(&send(&b, req("GET", "/api/startseite", Some(&session), None, None)).await.2).unwrap();
+            let tab = v["tabs"].as_array().unwrap().iter().find(|t| t["tab"] == "music").unwrap().clone();
+            (v["parents"].as_bool().unwrap(), tab["covers"].as_array().unwrap().iter().map(|c| c["key"].as_str().unwrap().to_string()).collect::<Vec<_>>())
+        };
+        let setzen = async |keys: &[&str], before: &[String]| send(&b, req("POST", "/api/startseite", Some(&session), Some(&csrf), Some(&json!({ "tab": "music", "keys": keys, "before": before }).to_string()))).await.0;
+        let schalter = async |an: bool| assert_eq!(send(&b, req("POST", "/api/suche/settings", Some(&session), Some(&csrf), Some(&json!({ "sort_start": an }).to_string()))).await.0, StatusCode::OK);
+        let (a, be, c) = ("artist:Anton", "artist:Berta", "artist:Cora");
+        // eine alte Reihenfolge des Kindes, abgeschaltet vor dem Update: weiter von A bis Z
+        b.web.suche.set_order("music", vec![c.into(), be.into(), a.into()]);
+        let (eltern, az) = stand().await;
+        assert!(eltern);
+        assert_eq!(az, [a, be, c]);
+        assert_eq!(setzen(&[be, c, a], &az).await, StatusCode::OK);
+        assert_eq!(stand().await.1, [be, c, a]);
+        // das zweite Handy zeigt noch den alten Stand; und ein Cover fehlt
+        assert_eq!(setzen(&[c, a, be], &az).await, StatusCode::CONFLICT);
+        let jetzt = stand().await.1;
+        assert_eq!(setzen(&[c, a], &jetzt).await, StatusCode::CONFLICT);
+        assert_eq!(stand().await.1, [be, c, a]);
+        // jetzt das Kind: Es macht mit dieser Reihenfolge weiter, die Eltern sehen nur zu
+        schalter(true).await;
+        assert_eq!(stand().await, (false, vec![be.to_string(), c.into(), a.into()]));
+        assert_eq!(setzen(&[a, be, c], &jetzt).await, StatusCode::CONFLICT);
+        b.web.suche.set_order("music", vec![c.into(), be.into(), a.into()]);
+        // wieder die Eltern: Was das Kind zuletzt hatte, bleibt stehen
+        schalter(false).await;
+        let (eltern, jetzt) = stand().await;
+        assert!(eltern);
+        assert_eq!(jetzt, [c, be, a]);
+        // von A bis Z
+        assert_eq!(setzen(&[], &jetzt).await, StatusCode::OK);
+        assert_eq!(stand().await.1, [a, be, c]);
+        // Neues kommt nach vorn, wie am Display
+        assert_eq!(setzen(&[be, a, c], &az).await, StatusCode::OK);
+        std::fs::write(b.web.config.media_file(), json!({ "items": [eintrag("a", "Anton"), eintrag("b", "Berta"), eintrag("c", "Cora"), eintrag("z", "Zoe")] }).to_string()).unwrap();
+        let mit_neuem = stand().await.1;
+        assert_eq!(mit_neuem, ["artist:Zoe", be, a, c]);
+        // Einfache Ansicht: Das Kind sortiert dort nie, also die Eltern, auch wenn es sonst dürfte
+        schalter(true).await;
+        assert!(!stand().await.0);
+        assert_eq!(send(&b, req("PUT", "/api/settings", Some(&session), Some(&csrf), Some(r#"{"display":{"simple_view":true}}"#))).await.0, StatusCode::OK);
+        assert_eq!(stand().await, (true, mit_neuem.clone()), "dieselbe Reihenfolge");
+        let sortiert = [a, "artist:Zoe", c, be];
+        assert_eq!(setzen(&sortiert, &mit_neuem).await, StatusCode::OK);
+        assert_eq!(stand().await.1, sortiert);
+        // Backup: Die Reihenfolge der Eltern kommt mit und gilt danach auch, wenn das Kind nicht sortieren darf
+        schalter(false).await;
+        let gesichert = b.web.suche.backup();
+        b.web.suche.set_order_eltern("music", Vec::new());
+        assert_eq!(stand().await.1, [a, be, c, "artist:Zoe"]);
+        assert_eq!(b.web.suche.restore(&gesichert), Ok(true));
+        assert_eq!(stand().await.1, sortiert);
+        // unbekannte Rubrik, und ohne Anmeldung gar nichts
+        assert_eq!(send(&b, req("POST", "/api/startseite", Some(&session), Some(&csrf), Some(r#"{"tab":"eltern","keys":[],"before":[]}"#))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&b, req("GET", "/api/startseite", None, None, None)).await.0, StatusCode::UNAUTHORIZED);
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 
@@ -2926,7 +2994,8 @@ mod tests {
 
     /// Was ein Gast ändern darf („Anmeldung verlangen“ ist aus). Jede ändernde Adresse steht hier oder in `NUR_ELTERN`:
     /// Eine neue muss jemand einordnen, sonst scheitert `gast_darf_nur_alltaegliches`
-    const GAST_DARF: [&str; 41] = [
+    const GAST_DARF: [&str; 42] = [
+        "/api/startseite",
         "/api/logout", "/api/control", "/api/media", "/api/media/resolve", "/api/episodes", "/api/episodes/probe", "/api/offline", "/api/media/import-mupibox", "/api/setup/done",
         "/api/media/search", "/api/media/suggest", "/api/settings", "/api/playtime", "/api/playtime/action", "/api/announce", "/api/spotify/sync", "/api/spotify/sync/action",
         "/api/spotify/artist", "/api/suche/settings", "/api/suche/vorrat", "/api/suche/wuensche", "/api/wifi/onboard", "/api/wifi/connect", "/api/wifi/forget", "/api/wifi/restart",

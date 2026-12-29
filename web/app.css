@@ -755,3 +755,11 @@ details.more > * + * { margin-top: 12px; }
   .topbar { gap: 6px; }
   .topbar .title { font-size: 14px; line-height: 1.15; -webkit-line-clamp: 3; }
 }
+/* Startseite sortieren: Griff zum Ziehen, Pfeile daneben */
+.order .grip { flex: none; display: grid; place-items: center; width: 44px; height: 48px; margin: 0 -6px 0 -10px; color: var(--mp-muted); cursor: grab; touch-action: none; }
+.order .entry { background: var(--mp-surface); user-select: none; -webkit-user-select: none; }
+.order .entry .lbl b { overflow-wrap: anywhere; }
+.order .entry .btn { flex: none; width: 44px; min-width: 44px; padding: 0; justify-content: center; }
+.order .dragging { position: relative; z-index: 2; box-shadow: 0 6px 20px rgb(0 0 0 / .22); }
+.order .dragging .grip { cursor: grabbing; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
