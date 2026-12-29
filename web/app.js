@@ -3070,6 +3070,8 @@ async function updateStarten(main, body, u = {}) {
 async function zepoboxUpdateCard(main) {
   main.innerHTML = card('', '<p class="help">Frage GitHub nach einer neuen Version …</p>')
   const r = await api('/api/update')
+  // (inzwischen woanders: Eine späte Antwort gehört zu einer Seite, die es nicht mehr gibt)
+  if (!main.isConnected) return
   if (!r.ok) throw new Error(errText(r))
   const u = r.body
   if (u.testmodus) return testmodusCard(main, u)
@@ -3132,7 +3134,7 @@ async function zepoboxUpdateCard(main) {
     ${u.only_stable ? '<p class="help">Diese Box nimmt nur stabile Versionen. Das wurde beim Bau ihrer SD-Karte so festgelegt.</p>' : ''}
     <div class="btns"><button class="btn" id="chk">Nochmal prüfen</button></div></details>`)
   wireFolds(main)
-  $('#chk').onclick = () => zepoboxUpdateCard(main)
+  $('#chk', main).onclick = () => zepoboxUpdateCard(main)
   const zurueck = $('[data-kanal-zurueck]', main)
   if (zurueck)
     zurueck.onclick = () =>

@@ -790,6 +790,30 @@ try {
   await page.click('#c-no')
   pruefe(frage19.includes('Die nächste neue Version wird dir wieder angeboten') && !frage19.includes('warte damit'), 'Updates: Rückfrage passt zur Version, zu der es geht')
   if (!(await page.locator('#chk').isVisible())) await page.click('[data-fold="versionen"] summary')
+  // Eine späte Antwort für eine schon verlassene Seite darf der neuen nicht den Knopf wegnehmen
+  // (so am 28.12. auf GitHub: GitHub antwortete spät, danach tat „Nochmal prüfen“ nichts mehr)
+  let spaet = null
+  const halten = (r) => (spaet ? r.fallback() : void (spaet = r))
+  await page.route('**/api/update', halten)
+  await page.evaluate(() => (location.hash = '#/start'))
+  await warte(500)
+  await page.evaluate(() => (location.hash = '#/updates'))
+  for (let i = 0; i < 100 && !spaet; i++) await warte(100)
+  await page.evaluate(() => (location.hash = '#/start'))
+  await warte(500)
+  await page.evaluate(() => (location.hash = '#/updates'))
+  await page.waitForSelector('[data-kanal-go]', { timeout: 15000 })
+  const fertig = page.waitForResponse((r) => r.url().endsWith('/api/update'))
+  await spaet.fallback()
+  await fertig
+  await warte(500)
+  await page.unroute('**/api/update', halten)
+  if (!(await page.locator('#chk').isVisible())) await page.click('[data-fold="versionen"] summary')
+  ergebnis = 'laden'
+  await page.click('#chk')
+  await warte(500)
+  pruefe((await page.locator('#upd-box').innerText()).includes('An deiner Box hat sich nichts geändert'), 'Updates: „Nochmal prüfen“ wirkt auch nach einer späten Antwort')
+  ergebnis = 'ok'
   // GitHub bremst: das ist etwas anderes als „nicht erreichbar“
   for (const [bis, soll, nicht] of [[Math.floor(Date.now() / 1000) + 600, /Ab \d\d:\d\d Uhr geht es wieder/, 'nicht erreichbar'], [0, /GitHub ist gerade nicht erreichbar/, 'geht es wieder']]) {
     gebremst = bis
