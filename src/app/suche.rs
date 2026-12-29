@@ -15,6 +15,11 @@ use crate::ui::{Mark, SearchView, Tile};
 
 const MAX_HITS: usize = 40;
 const TOAST: Duration = Duration::from_secs(4);
+/// So lange wackeln die Cover weiter, wenn niemand mehr tippt oder wischt
+const WACKELN: Duration = Duration::from_secs(30);
+const VON_DEN_ELTERN: &str = "Das haben deine Eltern ausgesucht.\nFrag sie, wenn es weg soll.";
+const WAS_WEG: &str = "Was soll weg?";
+const REST_VON_DEN_ELTERN: &str = "Das andere haben deine Eltern ausgesucht.";
 /// So lange nach dem Wechsel der Seite ändert ein Tipp noch nichts: Er galt wohl der Seite davor
 const DOPPELTIPP: Duration = Duration::from_millis(700);
 
@@ -319,6 +324,8 @@ pub(super) struct SearchUi {
     vom_kreuz: bool,
     /// … bei mehreren im selben Ordner: nur diese
     nur: Vec<String>,
+    /// … und im Ordner liegt auch etwas von den Eltern
+    nur_teil: bool,
     // Stand der Box
     pool: Vec<PoolEntry>,
     own: Vec<Own>,
@@ -394,6 +401,9 @@ impl App {
         if self.search.toast_until.is_some_and(|t| Instant::now() >= t) {
             self.search.toast_until = None;
             self.ui.send(UiMsg::Toast(String::new()));
+        }
+        if self.search.sorting && self.last_touch.elapsed() >= WACKELN {
+            self.sort_end();
         }
         if self.screen == Screen::Search && self.search.read_at.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
             self.search_read();
@@ -1164,13 +1174,15 @@ impl App {
                 // (vom roten Kreuz aus: nur auswählen, nichts suchen)
                 v.field = !s.vom_kreuz;
                 if s.vom_kreuz {
-                    v.title = "Einträge verwalten".into();
+                    v.title = WAS_WEG.into();
                 }
                 v.hint = hint;
                 v.label = if tips && !rows.is_empty() && matches!(s.mode, Some(Mode::Podcasts | Mode::Radio)) {
                     "Tipps für Kinder".into()
                 } else if s.mode == Some(Mode::Spotify) && !rows.is_empty() && pause() {
                     "Spotify macht Pause. Das hier geht trotzdem:".into()
+                } else if s.vom_kreuz && s.nur_teil {
+                    REST_VON_DEN_ELTERN.into()
                 } else {
                     String::new()
                 };
@@ -1519,7 +1531,7 @@ impl App {
         if self.screen == Screen::Home && !sortieren {
             let Some(a) = self.home.get(i) else { return };
             if self.selbst_geholt(a, &self.suche.own()).is_empty() {
-                return self.toast("Das haben deine Eltern ausgesucht.");
+                return self.von_den_eltern();
             }
         }
         self.search.sorting = true;
@@ -1538,12 +1550,28 @@ impl App {
         own.iter().filter(|o| o.category == tab && (darin.contains(&o.ident) || !a.standalone && o.ding.art == Art::Artist && o.ding.name == a.name)).cloned().collect()
     }
 
+    /// Beim Wackeln auf ein Cover ohne Kreuz getippt: sagen, warum es keins hat
+    pub(super) fn kein_kreuz(&mut self, i: usize) {
+        if self.screen == Screen::Home && self.search.sorting && self.home.get(i).is_some_and(|a| self.selbst_geholt(a, &self.suche.own()).is_empty()) {
+            self.von_den_eltern();
+        }
+    }
+
+    /// (steht der Satz noch da, liest ihn die Box nicht noch einmal vor)
+    fn von_den_eltern(&mut self) {
+        let neu = self.search.toast_until.is_none();
+        self.toast(VON_DEN_ELTERN);
+        if neu {
+            self.hinweis_vorlesen(VON_DEN_ELTERN);
+        }
+    }
+
     pub(super) fn push_kreuze(&self) {
         let own = self.suche.own();
         self.ui.send(UiMsg::Kreuze(self.home.iter().map(|a| !self.selbst_geholt(a, &own).is_empty()).collect()));
     }
 
-    /// Rotes Kreuz: gleich die Frage „Entfernen?“. Liegt im Ordner noch anderes, zeigt „Einträge verwalten“ zuerst, was
+    /// Rotes Kreuz: gleich die Frage „Entfernen?“. Liegt im Ordner noch anderes, fragt „Was soll weg?“ zuerst, was
     /// davon dem Kind gehört; der ganze Ordner geht nie auf einmal weg
     pub(super) fn wegnehmen(&mut self, i: usize) {
         if self.screen != Screen::Home || !self.kind_darf(true) {
@@ -1558,8 +1586,12 @@ impl App {
             self.frage_entfernen(erster, 0);
         } else {
             self.search.mode = Some(Mode::Own);
+            // (Alben eines geholten Künstlers gehören auch dem Kind)
+            self.search.nur_teil = own.iter().all(|o| o.ding.art != Art::Artist) && a.items.iter().filter_map(|id| self.media.item(id)).any(|i| i.kid.is_none());
             self.search.nur = own.into_iter().map(|o| o.ident).collect();
             self.push_search(Some(0));
+            let satz = if self.search.nur_teil { format!("{WAS_WEG} {REST_VON_DEN_ELTERN}") } else { WAS_WEG.into() };
+            self.hinweis_vorlesen(&satz);
         }
         self.go(Screen::Search);
     }

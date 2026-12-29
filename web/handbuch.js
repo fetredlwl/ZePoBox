@@ -132,7 +132,7 @@ export const KAPITEL = [
       h('Startseite sortieren') +
       p('Lange auf ein Cover drücken, dann an seinen Platz ziehen. „A–Z“ sortiert wieder alphabetisch. Neues kommt nach vorne.') +
       h('Selbst Geholtes wegnehmen') +
-      p('Drückt dein Kind auf der Startseite lange auf etwas, das es sich selbst geholt hat, erscheint daran ein rotes Kreuz. Nach der Frage „Entfernen?“ ist es weg. Was du hinzugefügt hast, bekommt kein Kreuz. Liegt es in einem Ordner mit anderem, sucht das Kind erst aus, was weg soll. Das geht immer, nur nicht in der Einfachen Ansicht.'),
+      p('Drückt dein Kind auf der Startseite lange auf etwas, das es sich selbst geholt hat, erscheint daran ein rotes Kreuz. Nach der Frage „Entfernen?“ ist es weg. Was du hinzugefügt hast, bekommt kein Kreuz: Tippt dein Kind darauf, sagt die Box, dass es dich fragen soll. Liegt es in einem Ordner mit anderem, sucht das Kind erst aus, was weg soll. Das geht immer, nur nicht in der Einfachen Ansicht.'),
   ],
   [
     'ton',

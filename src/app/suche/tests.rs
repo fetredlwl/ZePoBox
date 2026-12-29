@@ -612,6 +612,8 @@ async fn kreuz_nie_bei_eintraegen_der_eltern() {
     let tilo = p.cover("Tilo");
     p.cmd(Command::SortStart(tilo)).await;
     assert!(!p.app.search.sorting && p.app.search.toast_until.is_some());
+    p.cmd(Command::KeinKreuz(tilo)).await;
+    assert!(!p.app.search.sorting);
     p.cmd(Command::Wegnehmen(tilo)).await;
     assert!(p.app.screen == Screen::Home && p.on_box("Der Drache"));
     // mit Sortieren wackeln alle, das Kreuz fehlt hier trotzdem
@@ -623,12 +625,53 @@ async fn kreuz_nie_bei_eintraegen_der_eltern() {
     assert_eq!(mit.iter().copied().collect::<std::collections::BTreeSet<_>>(), ["Lumi", "Mira"].into());
 }
 
+/// Beim Wackeln auf ein Cover ohne Kreuz getippt: ein Satz, einmal vorgelesen; am eigenen Cover nichts. Es wackelt weiter
+#[tokio::test]
+async fn wackeln_antwortet_auf_covern_der_eltern() {
+    let mut p = mit_eigenem("kreuz-antwort", SearchConfig::default()).await;
+    (p.app.config.speech.on, p.app.config.speech.hint) = (true, true);
+    let (mira, tilo) = (p.cover("Mira"), p.cover("Tilo"));
+    p.cmd(Command::SortStart(mira)).await;
+    p.cmd(Command::KeinKreuz(mira)).await;
+    assert!(p.app.search.toast_until.is_none() && p.app.speech.pending == 0);
+    p.cmd(Command::KeinKreuz(tilo)).await;
+    p.cmd(Command::KeinKreuz(tilo)).await;
+    assert!(p.app.search.toast_until.is_some() && p.app.search.sorting);
+    assert_eq!(p.app.speech.pending, 1, "zweimal getippt: ein Satz");
+    assert_eq!(p.app.screen, Screen::Home);
+    // Hinweise nicht vorlesen: nur der Satz auf dem Display
+    p.app.search.toast_until = None;
+    p.app.config.speech.hint = false;
+    p.cmd(Command::KeinKreuz(tilo)).await;
+    assert!(p.app.search.toast_until.is_some() && p.app.speech.pending == 1);
+}
+
+/// Das Wackeln hört ohne Bedienung von selbst auf; wer wischt, ist noch dabei
+#[tokio::test]
+async fn wackeln_endet_von_selbst() {
+    let mut p = mit_eigenem("kreuz-ende", SearchConfig::default()).await;
+    let mira = p.cover("Mira");
+    p.cmd(Command::SortStart(mira)).await;
+    let vor = |s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+    p.app.last_touch = vor(29);
+    p.app.search_tick();
+    assert!(p.app.search.sorting);
+    p.cmd(Command::SortSeen).await;
+    p.app.search_tick();
+    assert!(p.app.search.sorting && p.app.last_touch.elapsed() < Duration::from_secs(5));
+    p.app.last_touch = vor(31);
+    p.app.search_tick();
+    assert!(!p.app.search.sorting);
+}
+
 /// Ordner mit Einträgen der Eltern: erst auswählen, zu sehen ist nur das Eigene, und nur das geht weg
 #[tokio::test]
 async fn kreuz_am_ordner_zeigt_nur_eigenes() {
     let mut p = mit_eigenem("kreuz-ordner", SearchConfig::default()).await;
+    (p.app.config.speech.on, p.app.config.speech.hint) = (true, true);
     p.kreuz("Lumi").await;
     assert_eq!((p.app.screen, p.names()), (Screen::Search, vec!["Regentage".to_string()]));
+    assert!(p.app.search.nur_teil && p.app.speech.pending == 1, "„Das andere haben deine Eltern ausgesucht.“");
     p.tap("Regentage").await;
     assert_eq!(p.names(), ["Regentage", "Ja, entfernen"]);
     // ein Schritt zurück: wieder die Auswahl, dann die Startseite

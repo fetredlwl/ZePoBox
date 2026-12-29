@@ -51,7 +51,7 @@ pub fn run(dir: &Path, only: &[String]) -> anyhow::Result<()> {
             }
             ui.set_track_list_open(name.ends_with("titelliste"));
             // (Fenster über den Seiten: nur in ihrer Szene)
-            ui.set_power_dialog(name == "ausschalten");
+            ui.set_power_dialog(name.ends_with("ausschalten"));
             ui.set_confirm_kind(if name == "wlan-loeschen" { 1 } else { 0 });
             ui.set_confirm_text(if name == "wlan-loeschen" { "„Nachbar-WLAN“ löschen?".into() } else { "".into() });
             ui.set_form_password(if name == "wlan-passwort" { "geheim12".into() } else { "".into() });
@@ -266,11 +266,27 @@ fn search_scenes() -> Vec<(&'static str, Vec<UiMsg>)> {
     entry[0].kind = "Album";
     entry.push(action("Wünschen", Some((0xfff5b301, 0xff2a1d00)), false));
     entry.push(action("Songs", None, true));
+    let mut ja = action("Ja, entfernen", Some((0xffd94848, 0xffffffff)), false);
+    ja.tile = Some(Tile { icon: "M6 6l12 12M18 6 6 18", colors: Some((0xffd94848, 0xffffffff)), solid: false });
+    let mut eigene = hits[1..].to_vec();
+    eigene.iter_mut().for_each(|e| (e.mark, e.dim) = (Default::default(), false));
     let show = |v: SearchView| vec![UiMsg::SearchOn { search: true, sort: true }, UiMsg::Search(Box::new(v)), UiMsg::Screen(Screen::Search)];
     vec![
         ("start-mit-lupe", vec![UiMsg::SearchOn { search: true, sort: true }]),
         ("start-mit-lupe-laeuft", vec![UiMsg::SearchOn { search: true, sort: true }, UiMsg::Now(now("spotify"))]),
         ("wegnehmen", vec![UiMsg::Kreuze(vec![true, false, true]), UiMsg::Sorting(true)]),
+        (
+            "wegnehmen-eltern",
+            vec![UiMsg::Kreuze(vec![true, false, true]), UiMsg::Sorting(true), UiMsg::Toast("Das haben deine Eltern ausgesucht.\nFrag sie, wenn es weg soll.".into())],
+        ),
+        (
+            "wegnehmen-auswahl",
+            show(SearchView { title: "Was soll weg?".into(), label: "Das andere haben deine Eltern ausgesucht.".into(), items: eigene, at: Some(0), ..SearchView::default() }),
+        ),
+        (
+            "wegnehmen-frage",
+            show(SearchView { title: "Entfernen?".into(), items: vec![entry[0].clone(), ja], at: Some(0), ..SearchView::default() }),
+        ),
         ("sortieren", vec![UiMsg::SearchOn { search: true, sort: true }, UiMsg::Sorting(true)]),
         ("suche", show(start)),
         ("suche-tippen", show(typing.clone())),
@@ -326,6 +342,9 @@ fn einfach_scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("sperre", vec![an(), UiMsg::Playtime(LockView { locked: true, heading: "Heute war genug Musik".into(), sub: "Morgen geht's weiter".into(), clock: "18:42".into(), ..LockView::default() })]),
     ];
     list.push(("rest-gleich", vec![an(), rest(3)]));
+    // (die Einstellungen sehen aus wie sonst)
+    list.push(("einstellungen", vec![an(), UiMsg::Screen(Screen::Settings)]));
+    list.push(("ausschalten", vec![an(), UiMsg::Screen(Screen::Settings)]));
     let mut alle: Vec<(String, Vec<UiMsg>)> = list.into_iter().map(|(n, m)| (format!("einfach-{n}"), m)).collect();
     for t in &crate::themes::THEMES[1..] {
         alle.push((format!("einfach-design-{}-start", t.id), vec![an(), UiMsg::Theme(t.id), UiMsg::Now(now("spotify")), rest(8)]));
@@ -560,6 +579,9 @@ mod tests {
             names.insert(to as usize, item);
             apply_now(&weak.unwrap(), UiMsg::Home { items: names.clone(), reset: false });
         });
+        let ohne: Rc<RefCell<Vec<i32>>> = Rc::default();
+        let gemeldet = ohne.clone();
+        ui.on_home_no_cross(move |i| gemeldet.borrow_mut().push(i));
         let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
         frames(&window, &mut buffer, 700);
         let button = PointerEventButton::Left;
@@ -582,6 +604,10 @@ mod tests {
         drag(400.0, 790.0, 5000);
         let last = moves.borrow().last().copied().unwrap();
         assert_eq!(last.1, 5, "am Rand läuft die Liste bis zum Ende: {last:?}");
+        // Ziehen ist kein Tipp auf ein Cover ohne Kreuz, ein Tipp schon
+        assert!(ohne.borrow().is_empty(), "{:?}", ohne.borrow());
+        tipp(&window, 400, 235);
+        assert_eq!(ohne.borrow().len(), 1);
     }
 
     /// Titelliste: lange drücken, dann ohne abzusetzen an den neuen Platz ziehen; am Rand läuft die Liste mit. Ein
@@ -1086,18 +1112,21 @@ mod tests {
                 apply_now(&ui, UiMsg::Sorting(true));
                 frames(&window, &mut buffer, 700);
                 let mut treffer = Vec::new();
+                let mut ohne = std::collections::BTreeSet::new();
                 for y in (100..400).step_by(16) {
                     for x in (8..800).step_by(16) {
                         tipp(&window, x, y);
                         while let Ok(c) = rx.try_recv() {
                             match c {
                                 Command::Wegnehmen(i) => treffer.push((i, x, y)),
+                                Command::KeinKreuz(i) => _ = ohne.insert(i),
                                 Command::OpenHome(_) | Command::SortMove(..) => panic!("{c:?} bei {x}, {y}"),
                                 _ => {}
                             }
                         }
                     }
                 }
+                assert!(!ohne.contains(&wo) && !ohne.is_empty(), "Antwort nur auf Covern ohne Kreuz: {ohne:?}");
                 assert!(treffer.iter().all(|t| t.0 == wo) && treffer.len() >= 9, "Kreuz nur am eigenen Cover, groß genug: {treffer:?}");
                 apply_now(&ui, UiMsg::Sorting(false));
                 frames(&window, &mut buffer, 700);

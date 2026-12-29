@@ -919,7 +919,7 @@ impl App {
         diagnose::bedient(Grund::Display);
         self.last_touch = Instant::now();
         // (nicht jede Meldung ist ein Tipp: Tasten der Tastatur, Vorlesen und Nachladen zählen nicht)
-        if !matches!(cmd, Command::PowerButton | Command::SearchKey(_) | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
+        if !matches!(cmd, Command::PowerButton | Command::SearchKey(_) | Command::SortSeen | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
             if self.tipps.len() >= 30 {
                 self.tipps.pop_front();
             }
@@ -938,7 +938,7 @@ impl App {
             self.seite_neu_zu_sehen();
             return;
         }
-        if !matches!(cmd, Command::SortStart(_) | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
+        if !matches!(cmd, Command::SortStart(_) | Command::KeinKreuz(_) | Command::SortSeen | Command::SortMove(..) | Command::SortDone | Command::SortReset | Command::Say(_) | Command::Volume(_) | Command::SearchNearEnd(_) | Command::ListNearEnd(_)) {
             let sorting = self.search.sorting;
             self.sort_end();
             // („Zurück“ beim Sortieren: nur fertig)
@@ -957,6 +957,8 @@ impl App {
             Command::ListNearEnd(i) => self.list_near_end(i),
             Command::SortStart(i) => self.sort_start(i),
             Command::Wegnehmen(i) => self.wegnehmen(i),
+            Command::KeinKreuz(i) => self.kein_kreuz(i),
+            Command::SortSeen => {}
             Command::SortMove(from, to) => self.sort_move(from, to),
             Command::SortDone => self.sort_end(),
             Command::SortReset => self.sort_reset(),
