@@ -20,7 +20,7 @@ const COLORS = ['#F2B45A', '#7FC7F0', '#9ED8A6', '#F4A3B4', '#C9B6F2', '#8FD6C8'
 const POOL_HELP = '„Nur in der Suche“: nicht auf der Startseite. Das Kind findet es mit der Suche am Display, kann es abspielen und selbst in eine Rubrik holen.'
 const POOL_IN = 'In der Suche am Display. „Aus der Suche nehmen“: das Kind findet es nicht mehr – was es schon auf die Startseite geholt hat, bleibt dort.'
 
-export function bibliothekPages({ artOf, artText, inFolder, spInfo, $, $$, esc, api, errText, toast, card, note, nochNichtAlle, openSheet, confirmSheet, go, every, app, currentId, loadMedia, newId, coverSrc, spotifyText, catSeg, itemForm, readForm, wireSeg, openItemSheet, spotifySearchSetup }) {
+export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$, esc, api, errText, toast, card, note, nochNichtAlle, openSheet, confirmSheet, go, every, app, currentId, loadMedia, newId, coverSrc, spotifyText, catSeg, itemForm, readForm, wireSeg, openItemSheet, spotifySearchSetup }) {
   const norm = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   const byName = (a, b) => a.localeCompare(b, 'de', { numeric: true })
   const initials = (name) => {
@@ -1028,14 +1028,21 @@ export function bibliothekPages({ artOf, artText, inFolder, spInfo, $, $$, esc, 
   // Sortiert das Kind am Display, zeigt die Seite nur an (es sortiert immer nur einer)
   let ordnungCat = ''
   async function pageOrder(main) {
-    const [r] = await Promise.all([api('/api/startseite'), loadMedia()])
-    if (!r.ok) return void (main.innerHTML = note(errText(r), true))
+    const lesen = async () => {
+      const a = await api('/api/startseite', { timeout: 12000 })
+      if (!a.ok) throw new Error(errText(a))
+      return a
+    }
+    const [r] = await Promise.all([lesen(), loadMedia()])
     const { parents, tabs } = r.body
     const voll = tabs.filter((t) => t.covers.length)
     if (!voll.length) return void (main.innerHTML = card('', '<p class="help">Auf der Startseite ist noch nichts. Unter Bibliothek › Hinzufügen kommt etwas darauf.</p>'))
     if (!voll.some((t) => t.tab === ordnungCat)) ordnungCat = voll[0].tab
     const tab = voll.find((t) => t.tab === ordnungCat)
-    const again = () => main.isConnected && currentId() === 'reihenfolge' && pageOrder(main)
+    const hier = () => main.isConnected && currentId() === 'reihenfolge'
+    // (ist die Box weg, steht danach da, woran es liegt, mit „Nochmal“: nie eine Reihenfolge, die nicht gilt)
+    const again = () => hier() && pageOrder(main).catch(() => hier() && route())
+    const neuLaden = () => hier() && route()
     main.innerHTML = `<p class="page-intro">In dieser Reihenfolge stehen die Cover am Display. Neues kommt nach vorn.</p>
       ${parents ? '' : `${note('Gerade sortiert dein Kind am Display selbst. Möchtest du es übernehmen, schalte „Kind darf die Startseite sortieren“ aus. Die Reihenfolge bleibt dabei.')}<div class="btns"><button class="btn" id="order-switch">Zur Einstellung</button></div>`}
       ${voll.length > 1 ? `<div class="pills" role="tablist">${voll.map((t) => `<button role="tab" data-order-cat="${t.tab}" aria-selected="${t.tab === ordnungCat}">${catShort(t.tab)}</button>`).join('')}</div>` : ''}
@@ -1082,10 +1089,10 @@ export function bibliothekPages({ artOf, artText, inFolder, spInfo, $, $$, esc, 
       laeuft = true
       while (keys().join('\n') !== stand.join('\n')) {
         const neu = keys()
-        const a = await api('/api/startseite', { method: 'POST', body: { tab: tab.tab, keys: neu, before: stand } })
+        const a = await api('/api/startseite', { method: 'POST', timeout: 12000, body: { tab: tab.tab, keys: neu, before: stand } })
         if (!a.ok) {
           toast(errText(a), 'info')
-          return again()
+          return neuLaden()
         }
         stand = neu
       }
@@ -1147,7 +1154,7 @@ export function bibliothekPages({ artOf, artText, inFolder, spInfo, $, $$, esc, 
     }
     $('#order-az', main).onclick = () =>
       confirmSheet('Von A bis Z sortieren?', `Deine Reihenfolge in „${catShort(tab.tab)}“ geht dabei verloren.`, 'Von A bis Z', async () => {
-        const a = await api('/api/startseite', { method: 'POST', body: { tab: tab.tab, keys: [], before: stand } })
+        const a = await api('/api/startseite', { method: 'POST', timeout: 12000, body: { tab: tab.tab, keys: [], before: stand } })
         toast(a.ok ? 'Von A bis Z sortiert' : errText(a), a.ok ? 'ok' : 'info')
         again()
       }, false)

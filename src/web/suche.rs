@@ -259,6 +259,8 @@ pub async fn set_reihenfolge(State(web): Ctx, headers: HeaderMap, Json(b): Json<
             return fail(StatusCode::CONFLICT, "Die Startseite hat sich inzwischen geändert. Hier ist der neue Stand.");
         }
         if !web.suche.set_order_eltern(&b.tab, b.keys) {
+            // (bis zum Neustart gilt sie: Das Display zeigt dasselbe wie die Eltern-App)
+            let _ = web.remote.send(Remote::Reload);
             return nicht_gespeichert("Reihenfolge nicht geschrieben", &Grund::Reihenfolge.text());
         }
     }

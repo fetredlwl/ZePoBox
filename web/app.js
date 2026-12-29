@@ -131,6 +131,7 @@ const mehr = mehrPages({
 })
 const pageHttps = httpsPage({ $, $$, esc, api, errText, toast, confirmSheet, every, card: (...a) => card(...a), note: (...a) => note(...a), currentId: () => currentId() })
 const bib = bibliothekPages({
+  route: () => route(),
   artOf, artText, inFolder, spInfo: (i) => spInfo(i),
   nochNichtAlle: (...a) => nochNichtAlle(...a),
   $, $$, esc, api, errText, toast, openSheet, confirmSheet, go, every, app, loadMedia, itemForm, readForm, wireSeg, openItemSheet, spotifySearchSetup,

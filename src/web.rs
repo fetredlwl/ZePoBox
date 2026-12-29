@@ -2534,7 +2534,9 @@ mod tests {
     /// Reihenfolge, die schon vor dem Update abgeschaltet war, taucht nicht wieder auf
     #[tokio::test]
     async fn startseite_sortieren_die_eltern_oder_das_kind() {
-        let b = test_box("startseite");
+        let mut b = test_box("startseite");
+        let (_, dummy) = tokio::sync::mpsc::unbounded_channel();
+        let mut rx = std::mem::replace(&mut b.remote, dummy);
         let (session, csrf) = log_in(&b);
         let eintrag = |id: &str, name: &str| json!({ "id": id, "artist": name, "title": "Folge 1", "category": "music", "cover": "", "source": { "kind": "podcast", "feed": format!("https://feed.example/{id}") } });
         std::fs::write(b.web.config.media_file(), json!({ "items": [eintrag("a", "Anton"), eintrag("b", "Berta"), eintrag("c", "Cora")] }).to_string()).unwrap();
@@ -2591,6 +2593,15 @@ mod tests {
         assert_eq!(stand().await.1, [a, be, c, "artist:Zoe"]);
         assert_eq!(b.web.suche.restore(&gesichert), Ok(true));
         assert_eq!(stand().await.1, sortiert);
+        // Karte voll: Die Eltern erfahren es. Bis zum Neustart gilt die neue Reihenfolge, also muss sie auch das Display zeigen
+        let sperre = b.web.config.data_dir.join("startreihenfolge.neu");
+        std::fs::create_dir_all(sperre.join("x")).unwrap();
+        while rx.try_recv().is_ok() {}
+        let (status, _, text) = send(&b, req("POST", "/api/startseite", Some(&session), Some(&csrf), Some(&json!({ "tab": "music", "keys": [be, a, c, "artist:Zoe"], "before": sortiert }).to_string()))).await;
+        assert!(status == StatusCode::INTERNAL_SERVER_ERROR && text.contains("nicht gespeichert"), "{text}");
+        assert_eq!(stand().await.1, [be, a, c, "artist:Zoe"]);
+        assert!(matches!(rx.try_recv(), Ok(Remote::Reload)), "das Display zeigt dasselbe wie die Eltern-App");
+        std::fs::remove_dir_all(&sperre).unwrap();
         // unbekannte Rubrik, und ohne Anmeldung gar nichts
         assert_eq!(send(&b, req("POST", "/api/startseite", Some(&session), Some(&csrf), Some(r#"{"tab":"eltern","keys":[],"before":[]}"#))).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(send(&b, req("GET", "/api/startseite", None, None, None)).await.0, StatusCode::UNAUTHORIZED);

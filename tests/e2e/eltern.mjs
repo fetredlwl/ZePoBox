@@ -40,7 +40,10 @@ await page.route((u) => u.protocol.startsWith('http') && u.hostname !== HIER, (r
 page.on('pageerror', (e) => fehler.push(`JavaScript-Fehler: ${e.message}`))
 // (nur solange eine Prüfung selbst mit einem Fehler der Box antwortet)
 let absicht = ''
+// (nur solange eine Prüfung die Leitung selbst kappt)
+let gekappt = false
 page.on('console', (m) => {
+  if (gekappt && /ERR_FAILED|Die Box antwortet nicht/.test(m.text())) return
   // (abgewiesene Anfragen 4xx gehören zu den Prüfungen; alles andere ist ein Fehler)
   // (die übergroße Anfrage unten: die Box darf die Leitung trennen, bevor alles gesendet ist)
   const getrennt = m.location().url.endsWith('/api/media/resolve') && /ERR_CONNECTION/.test(m.text())
@@ -379,6 +382,29 @@ try {
   const gezogen = [az[0], az[2], az[1], ...az.slice(3)]
   pruefe(await ordnungIst(gezogen), 'Startseite sortieren: am Griff gezogen')
   if (process.env.BILDER) await page.screenshot({ path: `${process.env.BILDER}/sortieren.png` })
+  // Die Box ist weg: Was nicht gespeichert ist, darf nicht stehen bleiben, als gälte es
+  gekappt = true
+  const kappen = (r) => r.abort()
+  await page.route('**/api/**', kappen)
+  await page.locator('#order-list [data-down]').first().click()
+  const nochmal = page.locator('#content #again')
+  await nochmal.waitFor({ timeout: 5000 }).catch(() => {})
+  pruefe((await zeigt()).length === 0 && /Die Box antwortet nicht/.test(await page.locator('#content').innerText()), 'Startseite sortieren: Box nicht erreichbar, klare Meldung statt der falschen Reihenfolge')
+  await page.unroute('**/api/**', kappen)
+  gekappt = false
+  if (await nochmal.count()) await nochmal.click()
+  await page.waitForSelector('#order-list .entry', { timeout: 5000 }).catch(() => {})
+  pruefe((await zeigt()).join() === gezogen.join() && (await ordnungIst(gezogen)), 'Startseite sortieren: „Nochmal“ zeigt den wirklichen Stand')
+  // Die Box lehnt ab (volle Karte): Meldung, danach der wirkliche Stand
+  absicht = '/api/startseite'
+  const voll = (r) => (r.request().method() === 'POST' ? r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Erfundener Grund' }) }) : r.continue())
+  await page.route('**/api/startseite', voll)
+  await page.locator('#order-list [data-down]').first().click()
+  pruefe(await meldung('Erfundener Grund'), 'Startseite sortieren: abgelehnt, Meldung')
+  await page.waitForFunction((soll) => [...document.querySelectorAll('#order-list .entry')].map((e) => e.dataset.key).join() === soll, gezogen.join(), { timeout: 5000 }).catch(() => {})
+  pruefe((await zeigt()).join() === gezogen.join(), 'Startseite sortieren: abgelehnt, danach der wirkliche Stand')
+  await page.unroute('**/api/startseite', voll)
+  absicht = ''
   await oeffne('suche')
   await page.locator('label.switch:has([data-s="sort_start"])').click()
   await meldung('Gespeichert')
