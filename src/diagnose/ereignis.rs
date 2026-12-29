@@ -1165,6 +1165,8 @@ pub enum AbsageGrund {
     LaedtNoch,
     /// Während eines Updates schaltet die Box nicht aus
     Update,
+    /// Nachgesehen, weil nichts kam: Das Internet fehlt
+    KeinInternet,
     // was die Eltern so wollen
     Spielzeit,
     Grenze,

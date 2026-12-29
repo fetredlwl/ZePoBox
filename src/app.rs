@@ -16,6 +16,7 @@ mod ansagen;
 mod einfach;
 mod folgen;
 mod handy;
+mod netz;
 mod reihe;
 mod settings;
 mod suche;
@@ -100,6 +101,10 @@ enum Internal {
     /// Spotify hat einen Titel verschoben (der neue Stand der Playlist) oder nicht
     Umsortiert(Result<String, crate::suche::Fehler>),
     CoverUrl { item: String, url: String },
+    /// Liegt es am Internet? (`netz`)
+    Netz { nr: u64, dann: netz::Dann, da: bool },
+    /// Der Satz zum Hinweis liegt auf der Karte (None: ging nicht)
+    SatzDa(Option<String>),
     /// Einrichtung: gibt es eine neuere Version? (None: nicht herauszufinden)
     Update(Option<Option<crate::kanal::Version>>),
     /// Der Update-Dienst ist fertig, ohne dass die Box neu gestartet hat (true: mit Fehler)
@@ -202,6 +207,7 @@ pub struct App {
     geweckt: Option<Instant>,
     /// Gerade angetippt und noch kein Ton: So lange hält der große Knopf nicht an (`beginnt_noch`)
     beginnt: Option<Instant>,
+    netz: netz::Netz,
     /// Angehalten hat ein Mensch, nicht das Ende des Albums
     von_hand: bool,
     /// Nach dem letzten Titel meldet Soloist „lädt“ (seit)
@@ -375,6 +381,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         tipps: Default::default(),
         geweckt: None,
         beginnt: None,
+        netz: Default::default(),
         von_hand: false,
         am_schluss: None,
         last_playing: Instant::now(),
@@ -560,6 +567,7 @@ impl App {
         self.push_now();
         self.prefetch_covers();
         self.titel_vorrat();
+        self.satz_vorab();
         self.refresh_net();
         self.refresh_bt();
         self.push_output();
@@ -723,8 +731,12 @@ impl App {
         let entries = self.build_entries(&artist);
         self.liste_waechst = artist.items.iter().any(|id| self.alben_unfertig.contains(id));
         self.list = Some(OpenList { artist, entries });
+        let leer = self.list.as_ref().is_some_and(|l| l.entries.is_empty());
         self.push_list(true);
         self.go(Screen::List);
+        if leer {
+            self.netz_fragen(netz::Dann::Liste);
+        }
     }
 
     fn push_list(&mut self, reset: bool) {
@@ -1780,6 +1792,7 @@ impl App {
         let tab = self.categories().get(self.category).copied();
         let einfach = self.config.display.simple_view;
         self.config.apply_parent_settings();
+        self.satz_vorab();
         crate::led::anschluss_merken(&self.config.led_pin_file(), self.config.led.pin, self.config.simulate);
         let d = &self.config.display;
         if (&self.pictures.start, &self.pictures.wartung) != (&d.start_picture, &d.maintenance_picture) {
@@ -2044,8 +2057,7 @@ impl App {
         match &item.source {
             Source::Spotify { uri } => {
                 if let Some(text) = self.spotify_absage() {
-                    self.popup(&text);
-                    return;
+                    return self.netz_fragen(netz::Dann::Satz(text));
                 }
                 if item.source.search_term().is_some() {
                     diagnose::absage(AbsageWo::Abspielen, AbsageGrund::NichtEingerichtet);
@@ -2083,8 +2095,7 @@ impl App {
         }
         let spotify = episode.url.starts_with("spotify:");
         if spotify && let Some(text) = self.spotify_absage() {
-            self.popup(&text);
-            return;
+            return self.netz_fragen(netz::Dann::Satz(text));
         }
         self.save_progress(true);
         // eine angefangene Folge läuft weiter
@@ -2149,6 +2160,11 @@ impl App {
         self.push_now();
         self.player_back = from;
         self.go(Screen::Player);
+        if self.von_der_karte() {
+            self.netz_egal();
+        } else {
+            self.netz_fragen(netz::Dann::Start);
+        }
     }
 
     fn seek_by(&mut self, secs: i64) {
@@ -2300,6 +2316,7 @@ impl App {
                     }
                     if self.now.status == Status::Playing {
                         self.last_playing = Instant::now();
+                        self.netz_spielt();
                         self.beginnt = None;
                     }
                     self.push_now();
@@ -2333,7 +2350,8 @@ impl App {
                 if self.current.as_ref().is_some_and(|c| c.engine == kind) && matches!(self.now.status, Status::Loading | Status::Idle) {
                     let what = if kind == EngineKind::Spotify { "Spotify" } else { "Das" };
                     diagnose::absage(AbsageWo::Abspielen, AbsageGrund::GingNicht);
-                    self.popup(&format!("{what} lässt sich gerade nicht abspielen."));
+                    let satz = format!("{what} lässt sich gerade nicht abspielen.");
+                    if self.von_der_karte() { self.popup(&satz) } else { self.netz_fragen(netz::Dann::Satz(satz)) }
                     self.now.status = Status::Idle;
                     self.push_now();
                 }
@@ -2347,9 +2365,7 @@ impl App {
             Internal::Settings(_) | Internal::Search(_) | Internal::Update(_) | Internal::UpdateEnded(_) | Internal::Ausgang(_) | Internal::StummeAbspieler(_) => {}
             Internal::Spoken => self.spoken(),
             Internal::HintShown { startet } => {
-                if let Some(text) = self.config.speech.hinweis(startet) {
-                    self.speak(ansagen::Kind::Hint, text);
-                }
+                self.hinweis_satz(startet);
             }
             Internal::ShowLoaded { item, result } => {
                 match result {
@@ -2396,6 +2412,8 @@ impl App {
                     self.push_now();
                 }
             }
+            Internal::Netz { nr, dann, da } => self.netz_antwort(nr, dann, da),
+            Internal::SatzDa(text) => self.satz_ist_da(text),
             Internal::PlaylistGeladen { uri, playlist } => self.playlist_geladen(&uri, playlist),
             Internal::Umsortiert(r) => self.umsortiert(r),
             Internal::CoverUrl { item, url } => {
@@ -2444,7 +2462,8 @@ impl App {
                 AbsageGrund::SpotifyPause => "Spotify macht gerade Pause.\nVersuch es später noch einmal.".to_string(),
                 _ => format!("Die {what} lassen sich gerade nicht laden.\nIst die Box mit dem WLAN verbunden?"),
             };
-            self.popup(&text);
+            // (nur wenn es gar nicht ging: An einer leeren Liste ist das Internet nicht schuld)
+            if grund == AbsageGrund::GingNicht { self.netz_fragen(netz::Dann::Satz(text)) } else { self.popup(&text) }
         }
     }
 
