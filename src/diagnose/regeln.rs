@@ -221,6 +221,10 @@ impl Beobachter {
                 self.melde(&mut r, Befund::SpotifyHaengt, q, t, z);
                 self.heile(&mut r, t, Befund::SpotifyHaengt, Massnahme::SoloistNeustart);
             }
+            Ereignis::AbspielerStumm { .. } => {
+                self.melde_als(&mut r, Befund::TonStumm, Ursache::TonAusgang, t);
+                self.heile(&mut r, t, Befund::TonStumm, Massnahme::Aufgedreht);
+            }
             Ereignis::SoloistWeiterhoerenHing => self.melde(&mut r, Befund::SpotifyWeiterhoerenHing, None, t, z),
             Ereignis::SoloistLaden { ergebnis } if *ergebnis != super::ereignis::Laden::Ok => {
                 self.melde(&mut r, Befund::SpotifyErneuernFehler, None, t, z)

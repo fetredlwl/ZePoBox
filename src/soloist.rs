@@ -14,7 +14,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::diagnose::{self, ereignis::{Ereignis as D, Haengt, SoloistStatus}};
+use crate::diagnose::{self, ereignis::{Ereignis as D, Haengt, SoloistStatus, StummWo}};
 use crate::player::{EngineEvent, EngineKind, Events, NowPlaying, SpotifyCmd, SpotifyState, Status, now_ms};
 
 /// Exit-Code von Soloist, wenn der Build abgelaufen ist
@@ -576,6 +576,10 @@ struct Startet {
 
 /// So lange kann eine selbst gestellte Lautstärke noch als Meldung zurückkommen
 const EIGENE_MS: u64 = 5_000;
+/// So lange nach „lauter“ fragt die Box nach, ob es angekommen ist. So lange darf Soloist auch „spielt, Lautstärke 0“ melden
+/// (es kann eine alte Meldung sein), bevor sie ihn wieder laut stellt, und so oft versucht sie es
+const NULL_MS: u64 = 2_000;
+const NULL_WIEDER_MS: u64 = 10_000;
 
 /// Der Zustand einer Verbindung zu Soloist. Reine Logik ohne Netz, damit sie sich testen lässt.
 struct Session {
@@ -588,6 +592,14 @@ struct Session {
     gestellt: Vec<(u64, u8)>,
     /// Diese Verbindung kennt schon die Lautstärke bei Spotify
     laut_bekannt: bool,
+    /// Was Soloist zuletzt als Lautstärke gemeldet hat
+    gemeldet: Option<u8>,
+    /// Er spielt und meldet 0, obwohl die Box ihn nicht stumm gestellt hat: Dann (ms) stellt sie ihn wieder laut
+    null_faellig: Option<u64>,
+    /// Dieses Mal steht es schon in der Diagnose
+    null_gemeldet: bool,
+    /// Wieder laut gestellt: Dann (ms) nachfragen, ob es angekommen ist
+    laut_fragen: Option<u64>,
     /// Leiser wegen einer Ansage: Lautstärke davor
     duck_from: Option<u8>,
     /// Zufällige Reihenfolge (Eintrag mit „Zufall“)
@@ -730,6 +742,10 @@ impl Session {
             volume: 100,
             gestellt: Vec::new(),
             laut_bekannt: false,
+            gemeldet: None,
+            null_faellig: None,
+            null_gemeldet: false,
+            laut_fragen: None,
             duck_from: None,
             shuffle: false,
             danach_mischen: false,
@@ -777,12 +793,46 @@ impl Session {
     fn laut(&mut self, v: u8) -> Value {
         self.gestellt.retain(|(t, _)| now_ms().saturating_sub(*t) < EIGENE_MS);
         self.gestellt.push((now_ms(), v));
+        self.laut_fragen = (v > 0).then(|| now_ms() + NULL_MS);
         cmd_with("set_volume", "volume", json!(v))
+    }
+
+    /// Steht Soloist auf 0, obwohl er zu hören sein soll? Dann stellt ihn die Box selbst wieder laut. Ein „lauter“ kann
+    /// verloren gehen, und bei 0 bliebe alles still, bis jemand in der Spotify-App den Regler bewegt (28.12.2026)
+    fn null_tick(&mut self) -> Vec<Value> {
+        let jetzt = now_ms();
+        if self.stumm() || self.gemeldet != Some(0) || self.now.status != Status::Playing {
+            self.null_faellig = None;
+            self.null_gemeldet &= self.gemeldet == Some(0);
+            return match self.laut_fragen.take_if(|t| jetzt >= *t) {
+                Some(_) if !self.stumm() => vec![cmd("get_state")],
+                _ => vec![],
+            };
+        }
+        if jetzt < *self.null_faellig.get_or_insert(jetzt + NULL_MS) {
+            return vec![];
+        }
+        self.null_faellig = Some(jetzt + NULL_WIEDER_MS);
+        log::warn!("Spotify spielt mit Lautstärke 0: wieder laut gestellt");
+        if !std::mem::replace(&mut self.null_gemeldet, true) {
+            diagnose::ereignis(D::AbspielerStumm { wo: StummWo::Soloist });
+        }
+        self.laut_wieder()
+    }
+
+    /// Die Lautstärke stellen, die gelten soll (nicht, solange die Box mit Absicht stumm vorspult oder leiser ist)
+    fn laut_wieder(&mut self) -> Vec<Value> {
+        if self.stumm() || self.duck_from.is_some() {
+            return vec![];
+        }
+        let v = self.eigentliche_lautstaerke();
+        vec![self.laut(v)]
     }
 
     /// Spotify meldet seine Lautstärke
     fn laut_gemeldet(&mut self, v: u8) {
         REGLER.store(v, std::sync::atomic::Ordering::Relaxed);
+        self.gemeldet = Some(v);
         let eigene = self.gestellt.iter().any(|(t, g)| now_ms().saturating_sub(*t) < EIGENE_MS && g.abs_diff(v) <= 1);
         if !self.stumm() && self.duck_from.is_none() && !eigene {
             self.volume = v;
@@ -811,15 +861,17 @@ impl Session {
 
     /// Der Sprung klappt nicht: das Album neu starten und Titel für Titel vorspulen
     fn sprung_aufgeben(&mut self) -> Vec<Value> {
-        let (Some(s), Some(uri)) = (&self.sprung, self.context_uri.clone()) else { return vec![] };
-        log::warn!("Spotify: Sprung zum Titel kam nicht an, starte das Album neu");
+        let Some(s) = &self.sprung else { return vec![] };
         let (track, laut) = (s.ziel, s.restore_volume);
-        if self.shuffle {
-            // (die gemischte Reihenfolge gibt es nach einem Neustart nicht mehr: weiter, wo es gerade ist)
+        let Some(uri) = self.context_uri.clone().filter(|_| !self.shuffle && self.logged_in) else {
+            // (die gemischte Reihenfolge gibt es nach einem Neustart nicht mehr, und ohne Anmeldung startet nichts: weiter, wo es
+            // gerade ist, aber nicht länger stumm)
+            log::warn!("Spotify: Sprung zum Titel kam nicht an");
             self.sprung = None;
             self.emit();
             return vec![self.laut(laut)];
-        }
+        };
+        log::warn!("Spotify: Sprung zum Titel kam nicht an, starte das Album neu");
         self.on_command(SpotifyCmd::Play { uri, track, position_ms: 0, shuffle: false })
     }
 
@@ -1143,7 +1195,6 @@ impl Session {
                     cmd_with("set_repeat_context", "enabled", json!(false)),
                 ];
                 let is_list = uri.starts_with("spotify:album:") || uri.starts_with("spotify:playlist:");
-                let war_stumm = self.stumm();
                 let restore = self.eigentliche_lautstaerke();
                 self.sprung = None;
                 // (mischte er zuletzt schon so, muss es dafür nicht still sein)
@@ -1164,12 +1215,13 @@ impl Session {
                     out.push(self.laut(0));
                 } else {
                     self.resume = None;
-                    // (mitten im stummen Vorspulen etwas anderes angetippt: Der Ton muss trotzdem wieder an)
+                    // (jedes Mal: Die Box weiß nicht sicher, wo Soloist steht. Mitten im stummen Vorspulen etwas anderes angetippt,
+                    // oder die 0 galt als Wunsch aus der Spotify-App: Danach blieb alles still, 28.12.2026)
                     if still {
                         self.duck_from = None;
                         out.push(self.laut(0));
-                    } else if war_stumm {
-                        out.push(self.laut(restore));
+                    } else {
+                        out.extend(self.laut_wieder());
                     }
                 }
                 self.context_uri = Some(uri.clone());
@@ -1184,7 +1236,12 @@ impl Session {
                 self.startet = None;
                 vec![cmd("pause")]
             }
-            SpotifyCmd::Resume => vec![cmd("play")],
+            SpotifyCmd::Resume => {
+                let mut out = if self.gemeldet == Some(0) { self.laut_wieder() } else { vec![] };
+                out.push(cmd("play"));
+                out
+            }
+            SpotifyCmd::LautNeu => self.laut_wieder(),
             SpotifyCmd::Next => vec![cmd("skip_next")],
             SpotifyCmd::Prev => {
                 self.ganz.gesprungen = true;
@@ -1282,6 +1339,7 @@ impl Session {
         }
         out.extend(self.weiter_tick());
         out.extend(self.sprung_tick());
+        out.extend(self.null_tick());
         out.extend(self.liste_tick());
         // Selbstheilung: „play“ ohne Antwort → einmal wiederholen, dann Soloist neu starten
         if let Some((seit, befehl, versuch)) = self.warte.take() {
@@ -1598,6 +1656,8 @@ fn best_cover(covers: &Value) -> Option<String> {
 
 #[cfg(test)]
 pub(crate) mod probe;
+#[cfg(test)]
+mod ton;
 
 #[cfg(test)]
 mod tests {
@@ -2271,7 +2331,7 @@ mod tests {
             assert_eq!((laut(&out), s.stumm(), s.now.mischt_vielleicht), (Some(100), false, false));
             // beim nächsten Mal ist es bekannt: gleich zu hören
             let out = s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: soll });
-            assert_eq!(laut(&out), None);
+            assert_eq!(laut(&out), Some(100));
         }
         // es hilft auch beim zweiten Mal nicht: im Lauf umstellen, und wieder zu hören
         let (mut s, _rx) = frisch(0, false);

@@ -105,6 +105,8 @@ enum Internal {
     /// Hörschutz: So steht der Ausgang gerade
     /// None: nicht zu lesen
     Ausgang(Option<system::Ausgang>),
+    /// Diese Abspieler stehen bei PipeWire gerade auf 0
+    StummeAbspieler(Vec<u32>),
 }
 
 struct Sleep {
@@ -224,6 +226,9 @@ pub struct App {
     lautsprecher_war: Option<u8>,
     /// Stumm oder nicht: zuletzt so gestellt (None: am neuen Ausgang noch nicht)
     stumm_gestellt: Option<bool>,
+    /// Abspieler, die beim letzten Nachsehen auf 0 standen, und wann die Box wieder nachsieht (None: Es spielt nichts)
+    stumme: Vec<u32>,
+    abspieler_ab: Option<Instant>,
     /// So oft hintereinander wich der Ausgang schon von der Box ab
     abweichungen: u32,
     /// So oft hintereinander war der Ausgang nicht zu lesen, während Ton lief
@@ -374,6 +379,8 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         kopfhoerer_war: None,
         lautsprecher_war: None,
         stumm_gestellt: None,
+        stumme: Vec::new(),
+        abspieler_ab: None,
         abweichungen: 0,
         unlesbar: 0,
         laut_wieder: None,
@@ -430,6 +437,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
                     }
                     app.anlauf_gelesen(laut);
                 }
+                Internal::StummeAbspieler(neu) => drop(app.stumme_abspieler(neu)),
                 other => app.on_internal(other),
             },
             Some(r) = remote_rx.recv() => app.on_remote(r).await,
@@ -1166,6 +1174,58 @@ impl App {
         tokio::spawn(async move {
             let _ = tx.send(Internal::Ausgang(system::ausgang(false).await));
         });
+    }
+
+    /// Steht ein Abspieler auf 0, obwohl die Box „spielt“ zeigt? (Beim stummen Vorspulen zeigt sie „lädt“)
+    fn abspieler_pruefen(&mut self) {
+        if self.now.status != Status::Playing {
+            (self.stumme, self.abspieler_ab) = (Vec::new(), None);
+            return;
+        }
+        // (bald nach dem Beginn, dann seltener: Jede Prüfung startet ein Programm. Nach dem ersten Fund gleich noch einmal)
+        let jetzt = Instant::now();
+        let ab = *self.abspieler_ab.get_or_insert(jetzt + Duration::from_secs(2));
+        if self.config.simulate || jetzt < ab {
+            return;
+        }
+        self.abspieler_ab = Some(jetzt + Duration::from_secs(10));
+        let tx = self.internal.clone();
+        tokio::spawn(async move {
+            if let Some(stumme) = system::stumme_abspieler().await {
+                let _ = tx.send(Internal::StummeAbspieler(stumme));
+            }
+        });
+    }
+
+    /// Zweimal hintereinander auf 0 (einmal kann ein Lied sein, das gerade beginnt): Die Box dreht ihn selbst wieder auf.
+    /// Ergebnis: welche
+    fn stumme_abspieler(&mut self, neu: Vec<u32>) -> Vec<u32> {
+        use diagnose::ereignis::{Ereignis, StummWo};
+        let vorher = std::mem::take(&mut self.stumme);
+        let Some(engine) = self.current.as_ref().map(|c| c.engine).filter(|_| self.now.status == Status::Playing) else { return vec![] };
+        let auf: Vec<u32> = neu.iter().copied().filter(|n| vorher.contains(n)).collect();
+        if auf.is_empty() {
+            if !neu.is_empty() {
+                self.abspieler_ab = Some(Instant::now() + Duration::from_secs(1));
+            }
+            self.stumme = neu;
+            return auf;
+        }
+        log::warn!("Die Box spielt, aber {} Abspieler steht auf 0: wieder aufgedreht", auf.len());
+        diagnose::ereignis(Ereignis::AbspielerStumm { wo: if engine == EngineKind::Spotify { StummWo::StreamSpotify } else { StummWo::StreamMpv } });
+        if !self.config.simulate {
+            let (stumme, spotify) = (auf.clone(), self.spotify.clone());
+            tokio::spawn(async move {
+                for nr in stumme {
+                    system::abspieler_aufdrehen(nr).await;
+                }
+                // (hat jemand in der Spotify-App leiser gestellt, gilt das weiter)
+                if engine == EngineKind::Spotify {
+                    spotify.send(SpotifyCmd::LautNeu);
+                }
+            });
+        }
+        auf
     }
 
     /// Die Musik wird gerade leiser (Schlaftimer, Spielzeit)
@@ -2212,7 +2272,7 @@ impl App {
     fn on_internal(&mut self, msg: Internal) {
         match msg {
             // (kommen in der Hauptschleife zu on_settings bzw. setup_update_result)
-            Internal::Settings(_) | Internal::Search(_) | Internal::Update(_) | Internal::UpdateEnded(_) | Internal::Ausgang(_) => {}
+            Internal::Settings(_) | Internal::Search(_) | Internal::Update(_) | Internal::UpdateEnded(_) | Internal::Ausgang(_) | Internal::StummeAbspieler(_) => {}
             Internal::Spoken => self.spoken(),
             Internal::HintShown { startet } => {
                 if let Some(text) = self.config.speech.hinweis(startet) {
@@ -2590,6 +2650,8 @@ impl App {
         if self.anlauf.is_none() && self.last_volume_guard.elapsed() >= Duration::from_secs(if hoerbar { 2 } else { 10 }) {
             self.ausgang_pruefen();
         }
+
+        self.abspieler_pruefen();
 
         // Während der Einrichtung und eines Updates bleibt die Box an (Display und Strom)
         if self.setup_active() || self.wizard.updating {

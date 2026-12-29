@@ -83,6 +83,8 @@ pub enum SpotifyCmd {
     Shuffle(bool),
     /// Während einer Ansage leiser (true), danach zurück
     Duck(bool),
+    /// Der Stream stand auf 0, die Box hat ihn aufgedreht: Soloist soll seine eigene Lautstärke noch einmal stellen
+    LautNeu,
     /// Soloist neu starten (neuer Schlüssel, oder die Eltern wollen es)
     Restart(crate::diagnose::ereignis::Neustart),
 }
@@ -105,5 +107,12 @@ pub enum MpvCmd {
 
 /// Millisekunden seit 1970
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    let jetzt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    #[cfg(test)]
+    let jetzt = jetzt + VORGESTELLT.get();
+    jetzt
 }
+
+// (im Test die Uhr vorstellen statt warten; jeder Test hat seinen eigenen Faden)
+#[cfg(test)]
+thread_local!(pub static VORGESTELLT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });

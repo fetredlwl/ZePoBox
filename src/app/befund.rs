@@ -999,3 +999,22 @@ async fn angehalten_am_ende_einer_unsicheren_liste() {
         p.app.stop_playing();
     }
 }
+
+/// Der Abspieler steht bei PipeWire auf 0, obwohl die Box „spielt“ zeigt: aufdrehen, aber erst beim zweiten Fund hintereinander
+/// (28.12.2026: Alles war stumm, und keine Box hat es bemerkt)
+#[tokio::test]
+async fn stummer_abspieler_wird_aufgedreht() {
+    let mut p = play("stummer_abspieler", SearchConfig::default());
+    podcast(&mut p.app);
+    p.app.play_episode("p1", folge("1"), "Forscherfunk".into(), Screen::List);
+    p.app.now.status = Status::Loading;
+    assert!(p.app.stumme_abspieler(vec![41]).is_empty() && p.app.stumme_abspieler(vec![41]).is_empty(), "stummes Vorspulen ist Absicht");
+    spielt(&mut p.app, 5_000, 1_000_000);
+    assert!(p.app.stumme_abspieler(vec![41]).is_empty(), "einmal kann ein Lied sein, das gerade beginnt");
+    assert!(p.app.abspieler_ab.is_some_and(|t| t <= Instant::now() + Duration::from_secs(1)), "gleich noch einmal nachsehen");
+    assert!(p.app.stumme_abspieler(vec![42]).is_empty(), "ein anderer");
+    assert!(p.app.stumme_abspieler(vec![]).is_empty());
+    assert!(p.app.stumme_abspieler(vec![42]).is_empty(), "dazwischen war Ton");
+    assert_eq!(p.app.stumme_abspieler(vec![42, 43]), [42]);
+    p.app.stop_playing();
+}

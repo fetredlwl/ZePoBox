@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 12;
+pub const FORMAT: u32 = 13;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -259,7 +259,21 @@ pub enum Massnahme {
     BefehlWiederholt,
     SoloistNeustart,
     Neuverbinden,
+    /// Den stummen Abspieler wieder aufgedreht (seit Format 13)
+    Aufgedreht,
     Keine,
+}
+
+/// Wo die 0 stand
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StummWo {
+    /// Soloist meldet Lautstärke 0
+    Soloist,
+    /// Der Stream bei PipeWire, während Spotify spielt
+    StreamSpotify,
+    /// Der Stream bei PipeWire, während ein Podcast oder Radio spielt
+    StreamMpv,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -757,6 +771,8 @@ pub enum Ereignis {
         /// Der Ton war da schon frei; sonst hat die Box ihn so lange zurückgehalten
         hoerbar: bool,
     },
+    /// Die Box zeigte „spielt“, aber der Abspieler stand auf 0. Sie hat ihn selbst wieder aufgedreht (seit Format 13)
+    AbspielerStumm { wo: StummWo },
     WlanVerbinden { ergebnis: WlanErgebnis, ms: u64 },
     Wps { ergebnis: WpsErgebnis },
     /// Der WLAN-Wächter hat neu verbunden (der Router antwortete nicht mehr)
