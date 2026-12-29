@@ -289,6 +289,8 @@ leise() {
 	steuern '{"action":"volume","value":20}'
 	podcast; spielt Podcast; sleep 1; hoert "20 %" podcast
 	local soll; soll=$(sed -n 's/.*podcast:\([0-9]*\).*/\1/p' <<< "${GEHOERT}")
+	# (Messprobe: Ohne monitor.channel-volumes hörte der Test auch einen stummen Ausgang, und alles wäre grün)
+	wpctl set-mute @DEFAULT_AUDIO_SINK@ 1; hoert "Messprobe, Ausgang stumm" nichts; wpctl set-mute @DEFAULT_AUDIO_SINK@ 0
 	stopp; strom_weg
 	pw_an && wp_an || aufhoeren "PipeWire startet nicht"
 	# (noch ohne die Box: Was ein Abspieler jetzt ausgäbe, ist so laut, wie WirePlumber den Ausgang anlegt)
