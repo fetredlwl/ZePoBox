@@ -166,6 +166,7 @@ const PAGES = {
   verwaltet: { parent: 'bibliothek', title: 'Abos & Alben', icon: 'lib', render: bib.pageManaged },
   spotify: { parent: 'einstellungen', title: 'Spotify', icon: 'music', sub: 'Konto, Suche, automatisch holen', render: pageSpotify },
   wuensche: { parent: 'bibliothek', title: 'Wünsche', icon: 'bulb', sub: 'Was sich das Kind am Display wünscht', render: suche.pageWishes },
+  reihenfolge: { parent: 'bibliothek', title: 'Startseite sortieren', icon: 'sort', render: bib.pageOrder },
   freigaben: { parent: 'bibliothek', title: 'Freigaben', icon: 'search', sub: 'Was das Kind selbst holen darf', render: suche.pageReleases },
   inhalte: { parent: 'bibliothek', title: 'Ideen und Anleitung', icon: 'bulb', sub: 'So kommt etwas auf die Box', render: pageContent },
   einrichten: { parent: 'start', title: 'Box einrichten', icon: 'check', render: pageSetup },

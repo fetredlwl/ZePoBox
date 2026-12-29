@@ -1512,12 +1512,9 @@ impl App {
 
     // ---------- Sortieren ----------
 
-    /// Cover der Startseite in der Reihenfolge des Kindes
+    /// Cover der Startseite in der Reihenfolge des Kindes oder der Eltern
     pub(super) fn sorted_home(&self, category: &str, artists: Vec<Artist>) -> Vec<Artist> {
-        if !self.config.search.sort_start {
-            return artists;
-        }
-        in_order(artists, self.suche.order().get(category), Artist::key)
+        in_order(artists, crate::suche::geltende(&self.suche.order(), category, self.config.search.sort_start), Artist::key)
     }
 
     /// Lange auf ein Cover gedrückt: Die Cover wackeln und lassen sich ziehen (wenn die Eltern Sortieren erlauben), was
@@ -1621,7 +1618,8 @@ impl App {
 
     pub(super) fn sort_move(&mut self, from: usize, to: usize) {
         let (tab, mut keys) = self.sort_keys();
-        if !self.search.sorting || from == to || from >= keys.len() || to >= keys.len() {
+        // (die Eltern haben es gerade abgeschaltet: Jetzt sortieren sie)
+        if !self.search.sorting || !self.kind_darf(self.config.search.sort_start) || from == to || from >= keys.len() || to >= keys.len() {
             return;
         }
         let k = keys.remove(from);
@@ -1632,7 +1630,7 @@ impl App {
 
     /// „A–Z“
     pub(super) fn sort_reset(&mut self) {
-        if self.search.sorting {
+        if self.search.sorting && self.kind_darf(self.config.search.sort_start) {
             let tab = self.sort_keys().0;
             self.suche.set_order(&tab, Vec::new());
             self.sort_show();

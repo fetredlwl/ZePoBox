@@ -1779,6 +1779,7 @@ impl App {
     async fn reload(&mut self) {
         let tab = self.categories().get(self.category).copied();
         let einfach = self.config.display.simple_view;
+        let sortierte = self.kind_darf(self.config.search.sort_start);
         self.config.apply_parent_settings();
         crate::led::anschluss_merken(&self.config.led_pin_file(), self.config.led.pin, self.config.simulate);
         let d = &self.config.display;
@@ -1825,6 +1826,10 @@ impl App {
             self.push_resume();
         }
         self.search_reload();
+        // (die Eltern haben das Sortieren eben übernommen: Es wackelt nichts mehr)
+        if sortierte && !self.kind_darf(self.config.search.sort_start) {
+            self.sort_end();
+        }
         self.prefetch_covers();
         self.publish();
     }

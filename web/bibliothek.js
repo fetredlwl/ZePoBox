@@ -753,6 +753,7 @@ export function bibliothekPages({ artOf, artText, inFolder, spInfo, $, $$, esc, 
     const wishes = ['wuensche', 'bulb', 'Wünsche', know.wishes ? `${know.wishes} offen` : 'Keine offenen']
     const rows = [
       wishes,
+      ['reihenfolge', 'sort', 'Startseite sortieren', 'Was am Display zuerst kommt'],
       ['freigaben', 'search', 'Freigaben', `${know.released} freigegeben · ${know.kid} vom Kind geholt`],
       ['verwaltet', 'lib', 'Abos & Alben', `${n} ${n === 1 ? 'Abo' : 'Abos'} · ${albums} ${albums === 1 ? 'Album' : 'Alben'}`],
       ['spotify', 'music', 'Spotify', sp?.state !== 'ready' ? spotifyText(sp?.state) : !sp.search ? 'Suche nicht eingerichtet' : sp.konto ? `Automatisch holen ${sp.sync.enabled ? `an${last}` : 'aus'}` : 'Suche eingerichtet'],
@@ -1021,5 +1022,134 @@ export function bibliothekPages({ artOf, artText, inFolder, spInfo, $, $$, esc, 
       }
   }
 
-  return { openFolder, pageLibrary, pageSpotifySearch, pagePodcasts: pageDirectory('podcast'), pageRadio: pageDirectory('radio'), pageLink, pageManaged }
+  /* ---------- Startseite sortieren ---------- */
+
+  // Je Rubrik die Cover, wie sie am Display stehen: am Griff ziehen oder mit den Pfeilen. Gespeichert wird gleich.
+  // Sortiert das Kind am Display, zeigt die Seite nur an (es sortiert immer nur einer)
+  let ordnungCat = ''
+  async function pageOrder(main) {
+    const [r] = await Promise.all([api('/api/startseite'), loadMedia()])
+    if (!r.ok) return void (main.innerHTML = note(errText(r), true))
+    const { parents, tabs } = r.body
+    const voll = tabs.filter((t) => t.covers.length)
+    if (!voll.length) return void (main.innerHTML = card('', '<p class="help">Auf der Startseite ist noch nichts. Unter Bibliothek › Hinzufügen kommt etwas darauf.</p>'))
+    if (!voll.some((t) => t.tab === ordnungCat)) ordnungCat = voll[0].tab
+    const tab = voll.find((t) => t.tab === ordnungCat)
+    const again = () => main.isConnected && currentId() === 'reihenfolge' && pageOrder(main)
+    main.innerHTML = `<p class="page-intro">In dieser Reihenfolge stehen die Cover am Display. Neues kommt nach vorn.</p>
+      ${parents ? '' : `${note('Gerade sortiert dein Kind am Display selbst. Möchtest du es übernehmen, schalte „Kind darf die Startseite sortieren“ aus. Die Reihenfolge bleibt dabei.')}<div class="btns"><button class="btn" id="order-switch">Zur Einstellung</button></div>`}
+      ${voll.length > 1 ? `<div class="pills" role="tablist">${voll.map((t) => `<button role="tab" data-order-cat="${t.tab}" aria-selected="${t.tab === ordnungCat}">${catShort(t.tab)}</button>`).join('')}</div>` : ''}
+      ${tab.hidden ? note('Diese Rubrik ist am Display ausgeblendet.') : ''}
+      <section class="card"><div class="rows order" id="order-list"></div>
+      ${parents && tab.covers.length > 1 ? '<div class="btns"><button class="btn" id="order-az">Von A bis Z</button></div>' : ''}</section>
+      <p class="sr-only" id="order-say" aria-live="polite"></p>`
+    for (const b of $$('[data-order-cat]', main))
+      b.onclick = () => {
+        ordnungCat = b.dataset.orderCat
+        again()
+      }
+    const schalter = $('#order-switch', main)
+    if (schalter) schalter.onclick = () => go('suche')
+
+    const list = $('#order-list', main)
+    const bewegen = parents && tab.covers.length > 1
+    const zeile = (c) => {
+      const items = c.items.map((id) => app.media.items.find((i) => i.id === id)).filter(Boolean)
+      const src = coverSrc(items.map((i) => i.options?.artist_cover).find(Boolean) || items.map((i) => i.cover).find(Boolean))
+      const el = document.createElement('div')
+      el.className = 'entry'
+      el.dataset.key = c.key
+      el.innerHTML = `${bewegen ? `<span class="grip" aria-hidden="true">${icon('grip', 22)}</span>` : ''}<span class="lib-thumb" style="background:${color(c.name)}">${esc(initials(c.name))}${img(src)}</span><span class="lbl"><b>${esc(c.name)}</b></span>
+        ${bewegen ? `<button class="btn icon-only" data-up aria-label="${esc(c.name)} nach oben">${icon('raise', 20)}</button><button class="btn icon-only" data-down aria-label="${esc(c.name)} nach unten">${icon('lower', 20)}</button>` : ''}`
+      return el
+    }
+    list.append(...tab.covers.map(zeile))
+    wireImages(list)
+    if (!bewegen) return
+
+    const rows = () => [...list.children]
+    const keys = () => rows().map((e) => e.dataset.key)
+    const pfeile = () => rows().forEach((e, i, alle) => (($('[data-up]', e).disabled = i === 0), ($('[data-down]', e).disabled = i === alle.length - 1)))
+    pfeile()
+    // Nacheinander speichern; wer schnell mehrmals tippt, löst nur noch einen weiteren Versand aus
+    let stand = keys()
+    let laeuft = false
+    async function sichern() {
+      pfeile()
+      if (laeuft) return
+      laeuft = true
+      while (keys().join('\n') !== stand.join('\n')) {
+        const neu = keys()
+        const a = await api('/api/startseite', { method: 'POST', body: { tab: tab.tab, keys: neu, before: stand } })
+        if (!a.ok) {
+          toast(errText(a), 'info')
+          return again()
+        }
+        stand = neu
+      }
+      laeuft = false
+    }
+    for (const e of rows())
+      for (const [sel, hoch] of [['[data-up]', true], ['[data-down]', false]])
+        $(sel, e).onclick = (ev) => {
+          const andere = hoch ? e.previousElementSibling : e.nextElementSibling
+          if (!andere) return
+          if (hoch) andere.before(e)
+          else andere.after(e)
+          sichern()
+          // (der Knopf bleibt unter dem Finger bedienbar, auch mit der Tastatur)
+          const knopf = ev.currentTarget
+          if (knopf.disabled) $(hoch ? '[data-down]' : '[data-up]', e).focus()
+          else knopf.focus()
+          $('#order-say', main).textContent = `${$('.lbl', e).textContent.trim()}: Platz ${rows().indexOf(e) + 1} von ${rows().length}`
+        }
+    for (const e of rows()) {
+      const griff = $('.grip', e)
+      griff.onpointerdown = (start) => {
+        if (start.button) return
+        start.preventDefault()
+        griff.setPointerCapture(start.pointerId)
+        e.classList.add('dragging')
+        let y = start.clientY
+        // (Abstand des Fingers zur Mitte der Zeile bleibt gleich, auch wenn sie den Platz wechselt)
+        const griffbei = y - e.getBoundingClientRect().top
+        // (versetzt wird die Nachbarzeile: Nimmt man die gezogene aus der Seite, verliert der Browser den Finger)
+        const folge = () => {
+          e.style.transform = ''
+          const hoehe = e.offsetHeight
+          const mitte = y - griffbei + hoehe / 2
+          for (let v; (v = e.previousElementSibling) && mitte < v.getBoundingClientRect().top + v.offsetHeight / 2; ) e.after(v)
+          for (let n; (n = e.nextElementSibling) && mitte > n.getBoundingClientRect().top + n.offsetHeight / 2; ) e.before(n)
+          e.style.transform = `translateY(${y - griffbei - e.getBoundingClientRect().top}px)`
+        }
+        // Am Rand läuft die Seite mit
+        const rand = setInterval(() => {
+          const d = y < 110 ? -12 : y > innerHeight - 130 ? 12 : 0
+          if (!d) return
+          scrollBy(0, d)
+          folge()
+        }, 16)
+        griff.onpointermove = (m) => {
+          y = m.clientY
+          folge()
+        }
+        const ende = () => {
+          clearInterval(rand)
+          griff.onpointermove = griff.onpointerup = griff.onpointercancel = griff.onlostpointercapture = null
+          e.classList.remove('dragging')
+          e.style.transform = ''
+          sichern()
+        }
+        griff.onpointerup = griff.onpointercancel = griff.onlostpointercapture = ende
+      }
+    }
+    $('#order-az', main).onclick = () =>
+      confirmSheet('Von A bis Z sortieren?', `Deine Reihenfolge in „${catShort(tab.tab)}“ geht dabei verloren.`, 'Von A bis Z', async () => {
+        const a = await api('/api/startseite', { method: 'POST', body: { tab: tab.tab, keys: [], before: stand } })
+        toast(a.ok ? 'Von A bis Z sortiert' : errText(a), a.ok ? 'ok' : 'info')
+        again()
+      }, false)
+  }
+
+  return { pageOrder, openFolder, pageLibrary, pageSpotifySearch, pagePodcasts: pageDirectory('podcast'), pageRadio: pageDirectory('radio'), pageLink, pageManaged }
 }
