@@ -36,6 +36,10 @@ pub struct NowPlaying {
     pub tracks_ganz: bool,
     /// Gerade gestartet, und Soloist hat noch nicht gesagt, ob er mischt
     pub mischt_vielleicht: bool,
+    /// Spotify: nicht von der Box gestartet, sondern am Handy. Die Adresse der Playlist oder des Albums, leer: unbekannt
+    pub fremd: Option<String>,
+    /// Am Handy wurde „Zufall“ umgestellt (nur in der einen Meldung, die es sagt)
+    pub zufall: Option<bool>,
 }
 
 /// Wie weit Spotify bereit ist

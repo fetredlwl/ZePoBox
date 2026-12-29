@@ -15,6 +15,7 @@ mod anlauf;
 mod ansagen;
 mod einfach;
 mod folgen;
+mod handy;
 mod reihe;
 mod settings;
 mod suche;
@@ -56,6 +57,11 @@ const SAVE_EVERY: Duration = Duration::from_secs(30);
 const SPEAKING: Duration = Duration::from_millis(1800);
 /// Vor- und zurückspulen im Player
 const SEEK_SECONDS: i64 = 30;
+
+/// Ein Lied, dessen Namen noch niemand genannt hat
+fn ohne_namen(n: usize) -> String {
+    format!("Lied {} (Name kommt noch)", n + 1)
+}
 
 /// Was die Box gerade spielt
 #[derive(Debug, Clone)]
@@ -260,6 +266,12 @@ pub struct App {
     last_history_save: Instant,
     /// Diagnose: zuletzt angetippter Eintrag, seit, wie oft (dreimal kurz hintereinander = „es passiert nichts“)
     diag_tipp: Option<(String, Instant, u32)>,
+    /// Vom Handy gestartet: was dort läuft (die Adresse der Playlist, nie im Protokoll)
+    fremd: Option<String>,
+    /// Zuletzt hier auf der Box etwas gestartet oder beendet: Meldungen vom Handy können dann noch von vorher sein
+    selbst: Option<Instant>,
+    /// Die gemerkte Stelle vor dem letzten Titelwechsel: Gehörte er schon zu etwas vom Handy, gilt sie wieder
+    stelle_davor: Option<(Instant, String, Option<Resume>)>,
 }
 
 /// Verbindung zur Eltern-App
@@ -399,6 +411,9 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         history: crate::history::History::load(&history_file),
         last_history_save: Instant::now(),
         diag_tipp: None,
+        fremd: None,
+        selbst: None,
+        stelle_davor: None,
     };
     (app, Inbox { events, internal, remote })
 }
@@ -829,7 +844,7 @@ impl App {
         let (tracks, index) = self.titelliste(current.list);
         let (album, mut track) = match &current.episode {
             Some(e) => (if current.show_title.is_empty() { item_title } else { current.show_title.clone() }, e.title.clone()),
-            None => (item_title, self.track_name(&current)),
+            None => (if item.is_none() { current.show_title.clone() } else { item_title }, self.track_name(&current)),
         };
         let kind = match item.as_ref().map(|i| &i.source) {
             Some(Source::Radio { .. }) => NowKind::Radio,
@@ -1182,13 +1197,14 @@ impl App {
             (self.stumme, self.abspieler_ab) = (Vec::new(), None);
             return;
         }
-        // (bald nach dem Beginn, dann seltener: Jede Prüfung startet ein Programm. Nach dem ersten Fund gleich noch einmal)
+        // (bald nach jedem Beginn und Titelwechsel, da entsteht der Fehler, sonst nur ab und zu: Jede Prüfung startet ein
+        // Programm. Nach dem ersten Fund gleich noch einmal)
         let jetzt = Instant::now();
         let ab = *self.abspieler_ab.get_or_insert(jetzt + Duration::from_secs(2));
         if self.config.simulate || jetzt < ab {
             return;
         }
-        self.abspieler_ab = Some(jetzt + Duration::from_secs(10));
+        self.abspieler_ab = Some(jetzt + Duration::from_secs(60));
         let tx = self.internal.clone();
         tokio::spawn(async move {
             if let Some(stumme) = system::stumme_abspieler().await {
@@ -1504,7 +1520,13 @@ impl App {
             }
         }
         while l.len() <= bei {
-            l.push(if l.len() == bei && !name.is_empty() { name.clone() } else { format!("Titel {}", l.len() + 1) });
+            l.push(if l.len() == bei && !name.is_empty() { name.clone() } else { ohne_namen(l.len()) });
+        }
+        // (die Liste ist so lang wie die Zahl unter dem Cover; die übrigen nennt Soloist beim Hören)
+        if self.titel.playlist.is_none() && !self.titel.gemischt && !self.titel.laedt {
+            for n in l.len()..self.titel.gesamt.unwrap_or(0) {
+                l.push(ohne_namen(n));
+            }
         }
         (l, bei)
     }
@@ -1528,6 +1550,8 @@ impl App {
         }
         // (Spotify fehlt noch, und Soloist kennt alle: Das Gemerkte ist veraltet)
         let alle = if self.titel.unklar && self.now.tracks_ganz { &[][..] } else { alle };
+        // (eine lange fremde Playlist: Nach einem Neustart nennt Soloist erst wieder wenige)
+        let alle = if alle.is_empty() && !self.titel.gemischt { &self.titel.namen[..] } else { alle };
         (crate::titel::zeigen(&self.now.tracks, alle, self.titel.gemischt), index)
     }
 
@@ -1536,6 +1560,7 @@ impl App {
     /// wieder wenige nennt
     fn playlist_abgleichen(&mut self) {
         let (t, da) = (&mut self.titel, &self.now.tracks);
+        t.namen_merken(da);
         if da.is_empty() || t.gemischt || t.sortiert.is_some() || !self.umzug.offen.is_empty() || crate::titel::playlist_id(&t.uri).is_none() {
             return;
         }
@@ -1566,6 +1591,7 @@ impl App {
             None => {}
         }
         self.current = None;
+        self.selbst = Some(Instant::now());
         self.titel.nachholen = None;
         self.now = NowPlaying::default();
         self.push_now();
@@ -1798,7 +1824,7 @@ impl App {
         let (album, track, cover) = match &self.current {
             Some(c) => {
                 let item = self.media.item(&c.item);
-                let title = item.map(|i| i.title.clone()).unwrap_or_default();
+                let title = item.map(|i| i.title.clone()).unwrap_or_else(|| c.show_title.clone());
                 let cover = [
                     item.map(|i| i.cover.clone()).unwrap_or_default(),
                     item.map(|i| self.item_cover(i)).unwrap_or_default(),
@@ -2082,6 +2108,7 @@ impl App {
         }
         self.speech_leaves_music();
         self.current = Some(current);
+        (self.selbst, self.stelle_davor) = (Some(Instant::now()), None);
         self.now = NowPlaying { status: Status::Loading, ..NowPlaying::default() };
         self.now_at = Instant::now();
         self.last_save = Instant::now();
@@ -2181,6 +2208,12 @@ impl App {
                 self.publish();
             }
             EngineEvent::Now(kind, now) => {
+                if kind == EngineKind::Spotify && self.vom_handy(&now) {
+                    return;
+                }
+                if let Some(an) = now.zufall {
+                    self.zufall_vom_handy(an);
+                }
                 if self.current.as_ref().is_some_and(|c| c.engine == kind) {
                     if self.nach_sortieren(&now) {
                         return;
@@ -2220,6 +2253,10 @@ impl App {
                     self.now_at = Instant::now();
                     self.playlist_abgleichen();
                     self.anfang_pruefen();
+                    if track_changed {
+                        self.abspieler_ab = None;
+                        self.stelle_behalten();
+                    }
                     if stops && self.now.status == Status::Paused || track_changed {
                         self.save_progress(true);
                     }
@@ -2487,7 +2524,7 @@ impl App {
 
     fn letzter_titel(&self) -> bool {
         // (Soloist kennt anfangs nur die nächsten Titel: Ist die ganze Liste des Albums da, zählt sie)
-        let anzahl = self.now.tracks.len().max(self.titel.alle.len());
+        let anzahl = self.now.tracks.len().max(self.titel.alle.len()).max(self.titel.namen.len()).max(if self.titel.playlist.is_none() { self.titel.gesamt.unwrap_or(0) } else { 0 });
         let liste = self.current.as_ref().is_some_and(|c| c.list);
         if let Some(s) = self.titel.sortiert.as_ref().filter(|_| liste) {
             return s.stelle + 1 == self.titel.alle.len();
@@ -2497,7 +2534,8 @@ impl App {
 
     fn save_progress(&mut self, write: bool) {
         let Some(c) = &self.current else { return };
-        if c.live || !matches!(self.now.status, Status::Playing | Status::Paused) {
+        // (ohne Eintrag: vom Handy, „Weiterhören“ bleibt unberührt)
+        if c.live || c.item.is_empty() || !matches!(self.now.status, Status::Playing | Status::Paused) {
             return;
         }
         if self.spotify_ausgehoert() {
@@ -2586,6 +2624,7 @@ impl App {
     }
 
     async fn on_tick(&mut self) {
+        crate::startzeiten::tick();
         if self.shutting_down {
             return;
         }

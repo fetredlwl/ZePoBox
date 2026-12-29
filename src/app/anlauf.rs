@@ -201,6 +201,7 @@ impl App {
             tokio::spawn(crate::starts::danach(id, bestaetigt, soll));
         }
         system::TON.freigeben();
+        crate::startzeiten::marke(crate::startzeiten::Marke::Ton);
     }
 
     /// Jede Sekunde: Ist die Frist um, spielt die Box trotzdem, aber leise
@@ -213,6 +214,7 @@ impl App {
             }
             system::set_volume(self.volume.min(LEISE), self.config.simulate);
             system::TON.freigeben();
+            crate::startzeiten::marke(crate::startzeiten::Marke::Ton);
         }
     }
 }

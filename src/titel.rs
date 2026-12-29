@@ -158,12 +158,20 @@ pub fn playlist_merken(cache_dir: &Path, id: &str, p: &Playlist) {
 #[derive(Serialize, Deserialize)]
 struct Anzahl {
     anzahl: usize,
+    /// Die ersten Titel, die sie nennt
+    #[serde(default)]
+    namen: Vec<String>,
     geprueft: u64,
 }
 
 pub fn playlist_anzahl(cache_dir: &Path, id: &str) -> Option<usize> {
+    lange_playlist(cache_dir, id).map(|a| a.0)
+}
+
+/// Wie viele Titel sie hat, und die Namen der ersten
+pub fn lange_playlist(cache_dir: &Path, id: &str) -> Option<(usize, Vec<String>)> {
     let a: Anzahl = serde_json::from_slice(&std::fs::read(datei(cache_dir, &format!("anzahl-{id}"))).ok()?).ok()?;
-    crate::state::now_secs().checked_sub(a.geprueft).is_some_and(|s| s < FRISCH_FREMDE).then_some(a.anzahl)
+    crate::state::now_secs().checked_sub(a.geprueft).is_some_and(|s| s < FRISCH_FREMDE).then_some((a.anzahl, a.namen))
 }
 
 /// Die Anzahl steht im Kopf der großen öffentlichen Seite; nur bis dahin lesen (die ganze hat fast 600 KB)
@@ -252,10 +260,15 @@ pub async fn fremde_playlist(http: &reqwest::Client, cache_dir: &Path, id: &str)
 
 async fn playlist_seite(http: &reqwest::Client, cache_dir: &Path, id: &str, warten: Duration) -> Seite<Playlist> {
     let namen = match oeffentlich(http, "playlist", id, warten).await {
-        Err(Fehlt::ZuLang) => {
-            if playlist_anzahl(cache_dir, id).is_none() {
-                let anzahl = anzahl_holen(http, id, warten).await?;
-                schreiben(&datei(cache_dir, &format!("anzahl-{id}")), &Anzahl { anzahl, geprueft: crate::state::now_secs() });
+        Err(Fehlt::NurAnfang(namen)) => {
+            let bekannt = lange_playlist(cache_dir, id);
+            if bekannt.as_ref().is_none_or(|b| b.1 != namen) {
+                // (die Anzahl neu holen, wenn sie noch fehlt oder die Playlist jetzt anders beginnt)
+                let anzahl = match bekannt.filter(|b| b.1.is_empty()) {
+                    Some((anzahl, _)) => anzahl,
+                    None => anzahl_holen(http, id, warten).await?,
+                };
+                schreiben(&datei(cache_dir, &format!("anzahl-{id}")), &Anzahl { anzahl, namen, geprueft: crate::state::now_secs() });
             }
             return Err(Fehlt::ZuLang);
         }
@@ -311,8 +324,41 @@ pub struct Titel {
     /// Die Antwort steht noch aus: so lange keine Gesamtzahl zeigen (sie wäre zu klein)
     pub laedt: bool,
     pub alle: Vec<String>,
+    /// Fremde Playlist, die niemand ganz nennt: alle Namen, die bisher bekannt wurden (öffentliche Seite, Soloist)
+    pub namen: Vec<String>,
     /// In diesem Abspielen war einmal „Zufall“ an: Dann gilt die Reihenfolge von Soloist
     pub gemischt: bool,
+}
+
+impl Titel {
+    /// Eine lange fremde Playlist: ihre Anzahl und die ersten Namen von der Karte. Was Soloist schon genannt hat, geht vor
+    pub fn lange_holen(&mut self, cache_dir: &Path, id: &str) {
+        let Some((anzahl, namen)) = lange_playlist(cache_dir, id) else { return self.gesamt = None };
+        self.gesamt = Some(anzahl);
+        let von_soloist = std::mem::replace(&mut self.namen, namen);
+        if von_soloist.iter().zip(&self.namen).any(|(a, b)| a != b && !a.is_empty() && !b.is_empty()) {
+            self.namen.clear();
+        }
+        self.namen_merken(&von_soloist);
+    }
+
+    /// Was Soloist nennt, ergänzt das Bekannte. Passt es nicht dazu, hat sich die Playlist geändert: Dann gilt Soloist
+    pub fn namen_merken(&mut self, da: &[String]) {
+        if da.is_empty() || self.gemischt || !self.alle.is_empty() || playlist_id(&self.uri).is_none() {
+            return;
+        }
+        let passt = da.iter().zip(&self.namen).all(|(a, b)| a == b || a.is_empty() || b.is_empty());
+        if !passt {
+            self.namen.clear();
+        }
+        for (n, name) in da.iter().enumerate() {
+            match self.namen.get_mut(n) {
+                Some(b) if b.is_empty() => b.clone_from(name),
+                Some(_) => {}
+                None => self.namen.push(name.clone()),
+            }
+        }
+    }
 }
 
 /// Eine Aufgabe im Hintergrund, die endet, sobald sie niemand mehr braucht
@@ -334,7 +380,7 @@ async fn erneut<T, F: Future<Output = Seite<T>>>(mut versuch: impl FnMut() -> F)
                 log::info!("Titelliste beim {}. Versuch bekommen", n + 2);
                 return Some(da);
             }
-            Err(Fehlt::ZuLang) => return None,
+            Err(Fehlt::ZuLang | Fehlt::NurAnfang(_)) => return None,
             Err(Fehlt::Nochmal) => {}
         }
     }
@@ -376,12 +422,14 @@ fn namen(seite: &Value) -> Vec<String> {
 }
 
 /// Warum die öffentliche Seite keine Titel hergab
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Fehlt {
     /// Vielleicht klappt es später
     Nochmal,
     /// Mehr Titel, als die Seite nennt: Es noch einmal zu versuchen bringt nichts
     ZuLang,
+    /// Dasselbe, und das sind die ersten (ein Titel ohne Namen: leer)
+    NurAnfang(Vec<String>),
 }
 
 type Seite<T> = Result<T, Fehlt>;
@@ -389,14 +437,14 @@ type Seite<T> = Result<T, Fehlt>;
 /// Die Titel aus der öffentlichen Seite, wenn sie vollständig sind
 fn aus_seite(html: &str) -> Seite<Vec<String>> {
     let liste = titel_der_seite(html).ok_or(Fehlt::Nochmal)?;
-    if liste.len() >= SEITE_HOECHSTENS {
-        return Err(Fehlt::ZuLang);
-    }
     let titel: Vec<String> = liste
         .iter()
         .filter(|t| t["isPlayable"].as_bool() != Some(false))
         .map(|t| t["title"].as_str().unwrap_or_default().trim().chars().take(200).collect())
         .collect();
+    if liste.len() >= SEITE_HOECHSTENS {
+        return Err(Fehlt::NurAnfang(titel));
+    }
     if titel.is_empty() || titel.iter().any(String::is_empty) { Err(Fehlt::Nochmal) } else { Ok(titel) }
 }
 
@@ -450,7 +498,7 @@ pub async fn vorrat(http: &reqwest::Client, cache_dir: &Path, ids: Vec<String>) 
             match oeffentlich(http, "album", &id, WARTEN_NEBENBEI).await {
                 Ok(titel) => merken(cache_dir, &id, &titel),
                 Err(Fehlt::Nochmal) => fehlt.push(id),
-                Err(Fehlt::ZuLang) => {}
+                Err(Fehlt::ZuLang | Fehlt::NurAnfang(_)) => {}
             }
             // (langsam: Es eilt nicht, und die Box hat anderes zu tun)
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -579,7 +627,7 @@ pub mod tests {
             let (antworten, n) = s.as_mut()?;
             *n += 1;
             let antwort = if antworten.is_empty() { None } else { antworten.remove(0) };
-            Some(antwort.ok_or(Fehlt::Nochmal).and_then(|t| if t.len() >= SEITE_HOECHSTENS { Err(Fehlt::ZuLang) } else { Ok(t) }))
+            Some(antwort.ok_or(Fehlt::Nochmal).and_then(|t| if t.len() >= SEITE_HOECHSTENS { Err(Fehlt::NurAnfang(t)) } else { Ok(t) }))
         })
     }
 
@@ -650,7 +698,7 @@ pub mod tests {
         assert_eq!(aus_seite("<html></html>"), Err(Fehlt::Nochmal));
         assert_eq!(aus_seite(&seite(serde_json::json!([]))), Err(Fehlt::Nochmal));
         let viele: Vec<Value> = (0..100).map(|n| serde_json::json!({"title":format!("Titel {n}")})).collect();
-        assert_eq!(aus_seite(&seite(viele.into())), Err(Fehlt::ZuLang));
+        assert!(matches!(aus_seite(&seite(viele.into())), Err(Fehlt::NurAnfang(n)) if n.len() == 100 && n[99] == "Titel 99"));
     }
 
     /// Verschoben wird die gezeigte Liste und dasselbe bei Spotify, auch wenn dort Einträge dazwischen stehen, die die
