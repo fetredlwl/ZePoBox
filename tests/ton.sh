@@ -268,16 +268,25 @@ heilen() {
 	[ "${vorher}" = "$(cat "${W}/pid.wp")" ] && cmp -s "${WP}" "${W}/wp.davor" && echo "ok: Ein zweites Update lässt WirePlumber in Ruhe" || schlecht "Ein zweites Update startet WirePlumber neu"
 }
 # Der Stream steht auf 0, obwohl die Box „spielt“ zeigt: Sie stellt ihn selbst zurück und vermerkt es. Hier mit der alten
-# Einrichtung: Auch dann darf es nicht still bleiben
+# Einrichtung: Auch dann darf es nicht still bleiben.
+# Sie sieht nur nach, wenn eine 0 entstehen kann (Beginn, Sprung, Titelwechsel, Ansage, neuer Ausgang), nicht im Takt. Eine 0
+# mitten im Lied, wie hier von Hand gestellt, fällt also erst beim nächsten Anlass auf. Einen Auslöser dafür kennen wir auf
+# der Box nicht; findet sich einer, wird er selbst behoben
+alle_stroeme() { stroeme 2> /dev/null | while read -r nr _; do wpctl "$1" "${nr}" "$2"; done; }
 selbst() {
 	alte_einrichtung; stummgemerkt; alles_an
 	podcast; spielt Podcast; sleep 7; hoert "gemerkte 0, Podcast heilt sich" podcast
-	stroeme 2> /dev/null | while read -r nr _; do wpctl set-mute "${nr}" 1; done
-	sleep 13; hoert "mitten im Hören stumm geschaltet" podcast; stopp
+	alle_stroeme set-mute 1
+	sleep 3; hoert "Gegenprobe, mitten im Hören stumm" nichts
+	steuern '{"action":"toggle"}'; sleep 1; steuern '{"action":"toggle"}'; spielt "Podcast nach der Pause"
+	sleep 7; hoert "stumm, dann Pause und weiter" podcast
+	alle_stroeme set-mute 1
+	ansage; sleep 14; hoert "stumm, dann eine Ansage, danach Podcast" podcast; stopp
 	ansage; hoert "danach Ansage" ansage 5
-	album album2; spielt Spotify; sleep 1
-	stroeme 2> /dev/null | while read -r nr _; do wpctl set-volume "${nr}" 0; done
-	sleep 13; hoert "Spotify mitten im Hören auf 0" lied0; stopp
+	album album2; spielt Spotify; sleep 9
+	alle_stroeme set-volume 0
+	sleep 3; hoert "Gegenprobe, Spotify mitten im Lied auf 0" nichts
+	steuern '{"action":"next"}'; sleep 7; hoert "Spotify auf 0, dann das nächste Lied" lied1; stopp
 	# (beim Beenden schreibt die Box, was noch aussteht)
 	beenden box
 	local n; n=$(cat "${DATEN}"/diagnose/tag-*.jsonl | grep -c '"ABSPIELER_STUMM"' || true)

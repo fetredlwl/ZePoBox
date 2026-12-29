@@ -235,6 +235,9 @@ pub struct App {
     /// Abspieler, die beim letzten Nachsehen auf 0 standen, und wann die Box wieder nachsieht (None: Es spielt nichts)
     stumme: Vec<u32>,
     abspieler_ab: Option<Instant>,
+    /// Danach noch einmal nachsehen, und so oft hat sie seit dem letzten Anlass aufgedreht
+    abspieler_noch: bool,
+    aufgedreht: u8,
     /// So oft hintereinander wich der Ausgang schon von der Box ab
     abweichungen: u32,
     /// So oft hintereinander war der Ausgang nicht zu lesen, während Ton lief
@@ -393,6 +396,8 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         stumm_gestellt: None,
         stumme: Vec::new(),
         abspieler_ab: None,
+        abspieler_noch: false,
+        aufgedreht: 0,
         abweichungen: 0,
         unlesbar: 0,
         laut_wieder: None,
@@ -1191,20 +1196,30 @@ impl App {
         });
     }
 
-    /// Steht ein Abspieler auf 0, obwohl die Box „spielt“ zeigt? (Beim stummen Vorspulen zeigt sie „lädt“)
-    fn abspieler_pruefen(&mut self) {
+    /// Beginn, Sprung, Titelwechsel, Ende einer Ansage oder ein neuer Ausgang: Nur dabei kann ein Abspieler auf 0 stehen bleiben.
+    /// Bald danach nachsehen, und einmal später (der Ton kommt auf einer langsamen Box vielleicht erst dann)
+    fn abspieler_nachsehen(&mut self) {
+        (self.abspieler_ab, self.abspieler_noch, self.aufgedreht) = (Some(Instant::now() + Duration::from_secs(2)), true, 0);
+    }
+
+    /// Ist es jetzt so weit? Nie im Takt: Jedes Nachsehen startet ein Programm (Vorgabe 29.12.2026)
+    fn abspieler_faellig(&mut self, jetzt: Instant) -> bool {
         if self.now.status != Status::Playing {
             (self.stumme, self.abspieler_ab) = (Vec::new(), None);
+            return false;
+        }
+        if self.abspieler_ab.is_none_or(|ab| jetzt < ab) {
+            return false;
+        }
+        self.abspieler_ab = std::mem::take(&mut self.abspieler_noch).then(|| jetzt + Duration::from_secs(6));
+        true
+    }
+
+    /// Steht ein Abspieler auf 0, obwohl die Box „spielt“ zeigt? (Beim stummen Vorspulen zeigt sie „lädt“)
+    fn abspieler_pruefen(&mut self) {
+        if !self.abspieler_faellig(Instant::now()) || self.config.simulate {
             return;
         }
-        // (bald nach jedem Beginn und Titelwechsel, sonst seltener: Jede Prüfung startet ein Programm. Nicht seltener als alle 10 s,
-        // so lange bliebe die Box sonst still: `selbst` in tests/ton.sh. Nach dem ersten Fund gleich noch einmal)
-        let jetzt = Instant::now();
-        let ab = *self.abspieler_ab.get_or_insert(jetzt + Duration::from_secs(2));
-        if self.config.simulate || jetzt < ab {
-            return;
-        }
-        self.abspieler_ab = Some(jetzt + Duration::from_secs(10));
         let tx = self.internal.clone();
         tokio::spawn(async move {
             if let Some(stumme) = system::stumme_abspieler().await {
@@ -1227,6 +1242,9 @@ impl App {
             self.stumme = neu;
             return auf;
         }
+        // (nachsehen, ob es geholfen hat, aber nicht ohne Ende)
+        self.aufgedreht += 1;
+        self.abspieler_ab = (self.aufgedreht < 3).then(|| Instant::now() + Duration::from_secs(2));
         log::warn!("Die Box spielt, aber {} Abspieler steht auf 0: wieder aufgedreht", auf.len());
         diagnose::ereignis(Ereignis::AbspielerStumm { wo: if engine == EngineKind::Spotify { StummWo::StreamSpotify } else { StummWo::StreamMpv } });
         if !self.config.simulate {
@@ -1274,6 +1292,7 @@ impl App {
             self.abweichungen = 0;
             self.stumm_gestellt = None;
             self.anlauf_neuer_ausgang();
+            self.abspieler_nachsehen();
             match &vorher {
                 Some(v) if v.bluetooth => self.kopfhoerer_war = Some((v.name.clone(), self.volume, Instant::now())),
                 Some(_) => self.lautsprecher_war = Some(self.volume),
@@ -2253,8 +2272,10 @@ impl App {
                     self.now_at = Instant::now();
                     self.playlist_abgleichen();
                     self.anfang_pruefen();
+                    if self.now.status == Status::Playing && (!was_playing || track_changed) {
+                        self.abspieler_nachsehen();
+                    }
                     if track_changed {
-                        self.abspieler_ab = None;
                         self.stelle_behalten();
                     }
                     if stops && self.now.status == Status::Paused || track_changed {

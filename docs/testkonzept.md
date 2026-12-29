@@ -116,7 +116,9 @@ wird aufgenommen: Podcast, Ansage und jedes Lied haben einen eigenen Ton. Die To
   oder ist der Strom weg, kommt der Ton trotzdem wieder.
 - **Strom weg** mitten im Vorspulen: nach dem Neustart ist alles zu hören.
 - **Schon stumme Box:** erst die Gegenprobe (sie ist stumm), nach dem Update ist alles zu hören.
-- **Selbst geheilt:** Steht ein Abspieler auf 0, dreht ihn die Box auf und schreibt es in die Diagnose.
+- **Selbst geheilt:** Steht ein Abspieler auf 0, dreht ihn die Box beim nächsten Anlass auf (Beginn, Weiter nach Pause, Sprung,
+  Titelwechsel, Ansage, neuer Ausgang) und schreibt es in die Diagnose. Sie sieht nicht im Takt nach: Eine 0 mitten im Lied fällt
+  erst beim nächsten Anlass auf. Ein Auslöser dafür ist auf der Box nicht bekannt, der Test stellt sie von Hand.
 - **Leiser Start und Hörschutz:** Der Ausgang ist nach dem Neustart nicht lauter als vorher, und nie lauter als das Maximum.
 - **Messprobe:** Ein stumm geschalteter Ausgang muss still sein. Fehlt `monitor.channel-volumes = true`, hört der Test ihn trotzdem.
 
