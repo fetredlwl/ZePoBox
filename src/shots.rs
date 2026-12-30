@@ -1040,6 +1040,7 @@ mod tests {
         warten(60);
         let voll = bild(&mut buffer);
         assert!(voll[rechts] != vorher[rechts] && voll[rechts] == voll[links], "fast voll: {:?} {:?}", voll[rechts], voll[links]);
+        assert!(voll[rechts + 4] == voll[rechts] && voll[rechts - 4] == voll[rechts], "der Bogen liegt nicht auf seiner Bahn");
         // nach der Hälfte ist die linke Seite leer, die rechte noch da
         while start.elapsed() < Duration::from_millis(2000) {
             warten(20);
