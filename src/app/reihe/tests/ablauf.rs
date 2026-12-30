@@ -101,6 +101,10 @@ enum Takt {
     Sofort,
     /// Ein Titel nach dem anderen (ein Dritter maß auf einem Zero 2 W rund 0,15 s je Titel)
     Langsam,
+    /// Dasselbe, so viel Mal langsamer (wie schnell unsere Box ist, weiß niemand)
+    Langsamer(usize),
+    /// Mittendrin geht so viele Sekunden nichts; Fragen nach der Warteschlange beantwortet er weiter (true) oder erst danach
+    Stockt(usize, bool),
     /// Die Warteschlange ist schon am Ziel, die Titelwechsel kommen nach und nach
     Voraus,
 }
@@ -127,6 +131,9 @@ struct Spieler {
     takt: Takt,
     /// Noch nicht ausgeführt (`Takt::Langsam`)
     auftraege: VecDeque<Value>,
+    /// So viele Titel ist er schon weitergegangen, und so viele Schritte (0,15 s) wartet er noch
+    gegangen: usize,
+    wartet: usize,
     /// Titelwechsel, die noch nicht gemeldet sind (`Takt::Voraus`)
     spaeter: VecDeque<String>,
 }
@@ -151,6 +158,8 @@ impl Spieler {
             verlangt: vec![],
             takt: Takt::Sofort,
             auftraege: VecDeque::new(),
+            gegangen: 0,
+            wartet: 0,
             spaeter: VecDeque::new(),
         }
     }

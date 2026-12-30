@@ -35,14 +35,18 @@ fn namen(w: &Welt) -> usize {
 
 impl Welt {
     fn auftrag(&mut self, v: Value) {
-        if self.sp.takt == Takt::Langsam { self.sp.auftraege.push_back(v) } else { self.sp.befehl(&v) }
+        match self.sp.takt {
+            Takt::Stockt(_, true) if v["command"].as_str().is_some_and(|c| c.starts_with("get_")) => self.sp.befehl(&v),
+            Takt::Langsam | Takt::Langsamer(_) | Takt::Stockt(..) => self.sp.auftraege.push_back(v),
+            _ => self.sp.befehl(&v),
+        }
     }
 
     /// Alles zustellen, mit Soloists eigenem Tempo, bis nichts mehr geschieht. Ergebnis: was der Reihe nach oben stand
     async fn treiben(&mut self) -> Vec<(String, usize)> {
         let mut gezeigt: Vec<(String, usize)> = vec![];
         let mut ruhig = 0;
-        while ruhig < 70 {
+        while ruhig < 70 || !self.sp.auftraege.is_empty() || self.probe.unterwegs() && ruhig < 1000 {
             while let Ok(c) = self.rx.try_recv() {
                 for v in self.probe.befehl(c) {
                     self.auftrag(v);
@@ -72,9 +76,19 @@ impl Welt {
             if let Some(m) = self.sp.spaeter.pop_front() {
                 self.sp.antworten.push_back(m);
             }
+            if self.sp.wartet > 0 {
+                self.sp.wartet -= 1;
+                continue;
+            }
             while let Some(v) = self.sp.auftraege.pop_front() {
                 self.sp.befehl(&v);
                 if v["command"].as_str().is_some_and(|c| c.starts_with("skip")) {
+                    self.sp.gegangen += 1;
+                    self.sp.wartet = match self.sp.takt {
+                        Takt::Langsamer(n) => n - 1,
+                        Takt::Stockt(s, _) if self.sp.gegangen == 40 => s * 1000 / 150,
+                        _ => 0,
+                    };
                     break;
                 }
             }
@@ -99,7 +113,9 @@ async fn sprung(nr: u64, takt: Takt, ziel: usize) {
     let fremd: Vec<_> = gezeigt.iter().filter(|(t, i)| *t != name && *t != ohne || *i != ziel).collect();
     assert_eq!(w.sp.jetzt, name, "{nr} {takt:?}: das falsche Lied läuft");
     assert!(fremd.is_empty(), "{nr} {takt:?}: {} fremde Lieder rauschten durch: {:?}", fremd.len(), &fremd[..fremd.len().min(8)]);
-    assert!(!w.sp.verlangt.iter().any(|v| v == "play"), "{nr} {takt:?}: die Playlist begann noch einmal von vorn");
+    // (schweigt Soloist ganz, darf sie neu beginnen; auch dann kommt das richtige Lied)
+    let schweigt = matches!(takt, Takt::Stockt(6.., false));
+    assert!(schweigt || !w.sp.verlangt.iter().any(|v| v == "play"), "{nr} {takt:?}: die Playlist begann noch einmal von vorn");
     assert_eq!((w.zeigt().track, w.sp.laut), (name, 100), "{nr} {takt:?}");
     assert!(namen(&w) >= 100, "{nr} {takt:?}: nur noch {} Namen bekannt", namen(&w));
     let falsch: Vec<_> = w.zeigt().tracks.into_iter().enumerate().filter(|(n, t)| !t.ends_with(OHNE_NAMEN) && *t != format!("Lied {}", n + 1)).collect();
@@ -131,6 +147,28 @@ async fn weiter_sprung_ohne_bekannten_namen_langsam() {
 async fn weiter_sprung_ohne_bekannten_namen_voraus() {
     for nr in 0..6 {
         sprung(nr, Takt::Voraus, 119).await;
+    }
+}
+
+/// Wie lange ein Titel auf unserer Box braucht, ist nicht gemessen: Auch ein viel langsamerer Soloist kommt an
+#[tokio::test(start_paused = true)]
+async fn weiter_sprung_viel_langsamer() {
+    for (nr, ziel) in [(0, 77), (1, 119)] {
+        for n in [5, 10] {
+            sprung(nr, Takt::Langsamer(n), ziel).await;
+        }
+    }
+}
+
+/// Mittendrin geht eine Weile nichts: Die alten Schritte sind noch nicht durch, also schickt die Box keine neuen
+#[tokio::test(start_paused = true)]
+async fn weiter_sprung_soloist_stockt() {
+    for (nr, ziel) in [(0, 77), (1, 119)] {
+        for sekunden in [2, 4, 8, 15] {
+            for antwortet in [true, false] {
+                sprung(nr, Takt::Stockt(sekunden, antwortet), ziel).await;
+            }
+        }
     }
 }
 
@@ -237,6 +275,24 @@ async fn nach_sieben_stunden_steht_die_ganze_liste_gleich_da() {
         melden(&mut w, lieder(1..=81), 0);
         assert_eq!((w.zeigt().tracks.len(), w.zeigt().counter, namen(&w)), (VIELE, format!("1 / {VIELE}"), 100), "ohne Antwort, {stunden} h");
     }
+}
+
+/// Genau die Rückmeldung: Die öffentliche Seite antwortet nicht gleich, und das Gemerkte ist älter als sechs Stunden. Mit
+/// dem alten Code standen hier 81 (Soloist nennt den laufenden und 80 kommende)
+#[tokio::test(start_paused = true)]
+async fn aelter_als_sechs_stunden_und_die_seite_antwortet_spaet() {
+    let mut w = laeuft(1, Takt::Sofort).await;
+    neu_gestartet(&mut w, 7).await;
+    seite::seiten(vec![]);
+    w.p.app.play_item("f1", false, Screen::Home);
+    w.hintergrund().await;
+    melden(&mut w, lieder(1..=81), 0);
+    assert_eq!(w.zeigt().tracks.len(), VIELE, "die Seite antwortet noch nicht");
+    seite::fremd(VIELE, Some("143"));
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    w.hintergrund().await;
+    melden(&mut w, lieder(1..=81), 0);
+    assert_eq!((w.zeigt().tracks.len(), namen(&w)), (VIELE, 100), "jetzt schon");
 }
 
 /// Was Soloist beim Hören nennt, ist beim nächsten Mal noch da, auch nach einem Neustart
