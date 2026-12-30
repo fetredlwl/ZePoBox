@@ -983,14 +983,14 @@ mod tests {
             }
             let dauer = start.elapsed();
             assert!(ui.get_track_list_open(), "„{counter}“ {:?}: bleibt zu", state as i32);
-            assert!(dauer >= Duration::from_millis(2400) && dauer < Duration::from_millis(4000), "„{counter}“: offen nach {dauer:?}");
+            assert!(dauer >= Duration::from_millis(1900) && dauer < Duration::from_millis(3500), "„{counter}“: offen nach {dauer:?}");
             window.dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(190.0, 270.0), button });
             warten(50);
             assert!(ui.get_track_list_open(), "bleibt nach dem Loslassen offen");
         }
         ui.set_track_list_open(false);
-        halten(&window, 190.0, 270.0, 1500);
-        warten(1500);
+        halten(&window, 190.0, 270.0, 1200);
+        warten(1200);
         assert!(!ui.get_track_list_open(), "zu früh losgelassen");
         // Radio hat keine Titelliste
         apply_now(&ui, UiMsg::Now(now("radio")));
