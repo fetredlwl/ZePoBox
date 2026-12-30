@@ -222,8 +222,8 @@ export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$
     ['inhalte', 'bulb', 'Ideen und Anleitung', 'Auch: von einer MuPiBox übernehmen'],
   ]
   const wayRow = ([id, ic, title, sub]) => `<button class="navrow" data-go="${id}"><span class="tile">${icon(ic, 18)}</span><span class="lbl"><b>${esc(title)}</b><small>${esc(sub)}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`
-  function openAdd() {
-    openSheet(`<h2>Was möchtest du hinzufügen?</h2><div class="navlist">${WAYS.map(wayRow).join('')}</div>`, (s, close) => {
+  function openWays(title, ways) {
+    openSheet(`<h2>${title}</h2><div class="navlist">${ways.map(wayRow).join('')}</div>`, (s, close) => {
       for (const el of $$('[data-go]', s))
         el.onclick = () => {
           close()
@@ -231,6 +231,7 @@ export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$
         }
     })
   }
+  const openAdd = () => openWays('Was möchtest du hinzufügen?', WAYS)
 
   /* ---------- Auf Spotify suchen ---------- */
 
@@ -279,7 +280,7 @@ export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$
       $('#s-link', main).onclick = () => go('link')
       return
     }
-    main.innerHTML = `${sp.state === 'ready' ? '' : note('Abspielen kann die Box das erst, wenn der Spotify-Player eingerichtet ist (Bibliothek › Spotify).', true)}
+    main.innerHTML = `${sp.state === 'ready' ? '' : note('Abspielen kann die Box das erst, wenn der Spotify-Player eingerichtet ist (Einstellungen › Spotify).', true)}
       <section class="card wide">
         <p class="help tight">Findet Hörspiele, Alben, Künstler und Playlists auf Spotify. Antippen zeigt ein Album zum Hinzufügen oder die Alben eines Künstlers – die Rubrik wählst du beim Hinzufügen.</p>
         <div class="search">${icon('search')}<input class="input" id="s-q" type="search" placeholder="Künstler, Album oder Titel …" aria-label="Suchen" autocomplete="off" maxlength="100" value="${esc(search.q)}" enterkeyhint="search"></div>
@@ -745,29 +746,30 @@ export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$
     if (zeile.ohneBild) sieht.observe(zeile)
   }
 
-  function drawTiles() {
+  const wishRow = () => ['wuensche', 'bulb', 'Wünsche', know.wishes ? `${know.wishes} offen` : 'Keine offenen']
+  // Was man seltener braucht (oben über der Liste: darunter findet es bei vielen Einträgen niemand)
+  function openMore() {
     const sp = know.spotify
     const n = know.abos.size
     const albums = app.media.items.filter(singleAlbum).length
     const last = sp?.status?.last ? ` · zuletzt ${new Date(sp.status.last * 1000).toLocaleTimeString('de-DE', { timeStyle: 'short' })} Uhr` : ''
-    const wishes = ['wuensche', 'bulb', 'Wünsche', know.wishes ? `${know.wishes} offen` : 'Keine offenen']
-    const rows = [
-      wishes,
-      ['reihenfolge', 'sort', 'Startseite sortieren', 'Was am Display zuerst kommt'],
+    openWays('Mehr', [
+      wishRow(),
       ['freigaben', 'search', 'Freigaben', `${know.released} freigegeben · ${know.kid} vom Kind geholt`],
       ['verwaltet', 'lib', 'Abos & Alben', `${n} ${n === 1 ? 'Abo' : 'Abos'} · ${albums} ${albums === 1 ? 'Album' : 'Alben'}`],
       ['spotify', 'music', 'Spotify', sp?.state !== 'ready' ? spotifyText(sp?.state) : !sp.search ? 'Suche nicht eingerichtet' : sp.konto ? `Automatisch holen ${sp.sync.enabled ? `an${last}` : 'aus'}` : 'Suche eingerichtet'],
-    ]
-    // (Wünsche stehen nur oben, wenn welche warten; unter „Verwalten“ immer)
+    ])
+  }
+  // (Wünsche stehen nur oben, wenn welche warten; unter „Mehr“ immer)
+  function drawWishes() {
     $('#lib-wish').hidden = !know.wishes
-    $('#lib-wish').innerHTML = `<div class="navlist">${wayRow(wishes)}</div>`
-    $('#lib-tiles').innerHTML = `<h2>Verwalten</h2><div class="navlist">${rows.map(wayRow).join('')}</div>`
-    for (const b of $$('#lib-wish [data-go], #lib-tiles [data-go]')) b.onclick = () => go(b.dataset.go)
+    $('#lib-wish').innerHTML = `<div class="navlist">${wayRow(wishRow())}</div>`
+    $('#lib-wish [data-go]').onclick = () => go('wuensche')
   }
   function drawLib() {
     const list = $('#lib-list')
     if (!list) return
-    drawTiles()
+    drawWishes()
     const shown = groups()
     const count = shown.reduce((n, g) => n + g.items.length, 0)
     const total = app.media.items.length
@@ -798,16 +800,18 @@ export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$
     if (!SOURCES.some(([id]) => id === lib.src && (id === 'all' || app.media.items.some((i) => inSource(i, id))))) lib.src = 'all'
     main.innerHTML = `<section class="card nav-card" id="lib-wish" hidden></section>
       <div class="lib-add"><button class="btn primary" id="add">${icon('plus', 18)}Hinzufügen</button><button class="btn" id="folder-new">${icon('folder', 18)}Neuer Ordner</button></div>
+      <div class="lib-ways"><button class="btn" id="lib-sort">${icon('sort', 18)}Startseite sortieren</button><button class="btn" id="lib-manage" aria-haspopup="dialog">Mehr</button></div>
       <div class="search">${icon('search')}<input class="input" id="lib-q" type="search" placeholder="In der Bibliothek suchen" aria-label="In der Bibliothek suchen" autocomplete="off" value="${esc(lib.q)}"></div>
       <div class="pills" role="tablist">${[['all', '', 'Alle'], ...CATS].map(([id, , name]) => `<button role="tab" data-cat="${id}" aria-selected="${lib.cat === id}">${name}</button>`).join('')}</div>
-      <div class="lib-line"><span id="lib-count"></span><button class="link" id="lib-more">Verwalten</button>
+      <div class="lib-line"><span id="lib-count"></span>
         <select id="lib-src" aria-label="Quelle">${SOURCES.filter(([id]) => id === 'all' || app.media.items.some((i) => inSource(i, id)))
           .map(([id, name]) => `<option value="${id}" ${lib.src === id ? 'selected' : ''}>Quelle: ${name}</option>`)
           .join('')}</select></div>
-      <section class="card lib-card"><div class="rows" id="lib-list"></div></section>
-      <section class="card nav-card" id="lib-tiles"></section>`
+      <section class="card lib-card"><div class="rows" id="lib-list"></div></section>`
     $('#add', main).onclick = openAdd
     $('#folder-new', main).onclick = () => openFolder()
+    $('#lib-sort', main).onclick = () => go('reihenfolge')
+    $('#lib-manage', main).onclick = openMore
     $('#lib-q', main).oninput = (e) => {
       lib.q = e.target.value
       drawLib()
@@ -822,7 +826,6 @@ export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$
       lib.src = e.target.value
       drawLib()
     }
-    $('#lib-more', main).onclick = () => $('#lib-tiles', main).scrollIntoView({ behavior: 'smooth', block: 'center' })
     drawLib()
     lib.seen = know.spotify?.status?.last ?? 0
     // (läuft gerade ein Abgleich, z. B. nach einem neuen Abo: seine Folgen erscheinen von selbst)

@@ -80,6 +80,15 @@ impl Regler {
         self.s.getrennt();
     }
 
+    /// Hat die Box angehalten, weil das angetippte Lied nicht kam, tippt das Kind auf „Abspielen“
+    fn weiter_nach_absage(&mut self) {
+        if self.s.now.status == Status::Paused && self.s.pause != Pause::Nein {
+            self.befehl(SpotifyCmd::Resume);
+            self.meldung(json!({ "type": "playback_changed", "status": "playing" }));
+            self.vergeht(30);
+        }
+    }
+
     fn wechsel(&mut self) {
         self.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": "Lied" } } } }));
         self.meldung(json!({ "type": "playback_changed", "status": "playing" }));
@@ -181,6 +190,7 @@ fn kein_abbruch_laesst_die_box_stumm() {
                     ab(&mut r);
                     r.vergeht(60);
                     let noch_stumm = r.s.stumm();
+                    r.weiter_nach_absage();
                     // (abgemeldet spielt nichts. Es zählt, dass nach der nächsten Anmeldung alles zu hören ist)
                     if !r.s.logged_in {
                         r.meldung(json!({ "type": "auth_state", "logged_in": true }));
@@ -278,6 +288,7 @@ fn von_einem_stummen_weg_in_den_naechsten() {
                                 r.laut = 0;
                             }
                             r.vergeht(30);
+                            r.weiter_nach_absage();
                             if r.laut != 80 || r.s.stumm() {
                                 falsch.push(format!("{a}, {b}, {c}, je {pause} s, schweigt {schweigt}, spät {spaet}: {}", r.laut));
                             }
@@ -448,7 +459,7 @@ fn pause_vor_der_anmeldung() {
 #[test]
 fn spruenge_werden_gezaehlt() {
     use {SprungWeg::*, SprungWeite::*};
-    let sprung = |weg, weite, ms| D::SoloistSprung { weg, weite, ms };
+    let sprung = |weg, weite, ms| D::SoloistSprung { weg, weite, ms, neustart: false };
     // Tipp in der Titelliste, bis Soloist dort ist
     for (n, weite) in [(9, Nah), (10, Mittel), (29, Mittel), (30, Weit), (77, Weit)] {
         let mut r = Regler::neu(0);
@@ -459,9 +470,19 @@ fn spruenge_werden_gezaehlt() {
         r.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": format!("Titel {n}") } } } }));
         r.meldung(schlange(n as usize, 143));
         r.vergeht(5);
-        let [D::SoloistSprung { weg: Tipp, weite: w, ms }] = r.s.gemessen[..] else { panic!("{:?}", r.s.gemessen) };
+        let [D::SoloistSprung { weg: Tipp, weite: w, ms, neustart: false }] = r.s.gemessen[..] else { panic!("{:?}", r.s.gemessen) };
         assert!(w == weite && (2_500..2_900).contains(&ms), "{n}: {w:?}, {ms} ms");
     }
+    // Er kam nicht an, die Playlist begann neu
+    let mut r = Regler::neu(0);
+    r.befehl(SpotifyCmd::Track(77));
+    r.vergeht(12);
+    (0..77).for_each(|_| r.wechsel());
+    r.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": "Titel 77" } } } }));
+    r.vergeht(3);
+    r.meldung(schlange(77, 143));
+    r.vergeht(5);
+    assert!(matches!(r.s.gemessen[..], [D::SoloistSprung { weite: Weit, neustart: true, .. }]), "{:?}", r.s.gemessen);
     // Weiterhören, Titel für Titel
     let mut r = Regler::neu(0);
     r.befehl(play("neu", 12, 42_000));
@@ -470,7 +491,7 @@ fn spruenge_werden_gezaehlt() {
         r.wechsel();
     }
     r.vergeht(5);
-    assert!(matches!(r.s.gemessen[..], [D::SoloistSprung { weg: Weiterhoeren, weite: Mittel, ms: 2_600..3_000 }]), "{:?}", r.s.gemessen);
+    assert!(matches!(r.s.gemessen[..], [D::SoloistSprung { weg: Weiterhoeren, weite: Mittel, ms: 2_600..3_000, neustart: false }]), "{:?}", r.s.gemessen);
     // Nur an eine Stelle im ersten Titel, denselben Titel noch einmal, angehalten, etwas anderes gewählt: nichts
     for tun in [vec![play("neu", 0, 42_000)], vec![SpotifyCmd::Track(0)], vec![SpotifyCmd::Track(40), SpotifyCmd::Pause], vec![play("neu", 5, 0), play("anderes", 0, 0)]] {
         let mut r = Regler::neu(0);
@@ -489,4 +510,39 @@ fn spruenge_werden_gezaehlt() {
     assert!(r.s.gemessen.is_empty(), "{:?}", r.s.gemessen);
     let text = serde_json::to_string(&sprung(Tipp, Weit, 3_210)).unwrap();
     assert!(text.contains("SOLOIST_SPRUNG") && text.contains("WEIT") && text.contains("3210"), "{text}");
+}
+
+/// Soloist kommt nie beim gewählten Lied an, meldet aber ohne Ende neue Titel: Das Laden hört trotzdem auf, und der Ton ist wieder an
+#[test]
+fn sprung_hat_immer_ein_ende() {
+    // (alle so viele Sekunden ein neuer Titel)
+    for alle in [1, 2, 5, 11] {
+        for ziel in [3, 77, 142] {
+            // (die Warteschlange bleibt stehen, läuft im Kreis oder nennt das Ziel, aber es läuft ein anderes Lied)
+            for wie in ["steht", "kreis", "falsches Lied"] {
+                let mut r = Regler::neu(0);
+                r.befehl(SpotifyCmd::Track(ziel));
+                let mut nach = 0;
+                while (r.s.sprung.is_some() || r.s.resume.is_some() || r.s.stumm()) && nach < 7_200 {
+                    r.vergeht(1);
+                    nach += 1;
+                    if nach % alle == 0 {
+                        let name = format!("Kreis {}", nach % 7);
+                        r.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": name } } } }));
+                    }
+                    if r.s.queue_requested {
+                        let bei = match wie {
+                            "steht" => 1,
+                            "kreis" => nach as usize % 3,
+                            _ => ziel as usize,
+                        };
+                        r.meldung(schlange(bei, 143));
+                    }
+                }
+                println!("alle {alle} s, Ziel {ziel}, {wie}: {nach} s");
+                assert!(r.s.now.status != Status::Loading, "alle {alle} s, Ziel {ziel}, {wie}: lädt noch");
+                assert!(nach <= (TIPP_MAX_MS / 1_000) as u32 && r.laut == 80, "alle {alle} s, Ziel {ziel}, {wie}: nach {nach} s, {}", r.laut);
+            }
+        }
+    }
 }

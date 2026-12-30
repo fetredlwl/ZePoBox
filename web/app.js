@@ -128,6 +128,7 @@ const mehr = mehrPages({
   note: (...a) => note(...a),
   currentId: () => currentId(),
   pages: () => PAGES,
+  navRow: (...a) => navRow(...a),
 })
 const pageHttps = httpsPage({ $, $$, esc, api, errText, toast, confirmSheet, every, card: (...a) => card(...a), note: (...a) => note(...a), currentId: () => currentId() })
 const bib = bibliothekPages({
@@ -167,12 +168,12 @@ const PAGES = {
   verwaltet: { parent: 'bibliothek', title: 'Abos & Alben', icon: 'lib', render: bib.pageManaged },
   spotify: { parent: 'einstellungen', title: 'Spotify', icon: 'music', sub: 'Konto, Suche, automatisch holen', render: pageSpotify },
   wuensche: { parent: 'bibliothek', title: 'Wünsche', icon: 'bulb', sub: 'Was sich das Kind am Display wünscht', render: suche.pageWishes },
-  reihenfolge: { parent: 'bibliothek', title: 'Startseite sortieren', icon: 'sort', render: bib.pageOrder },
+  reihenfolge: { parent: 'bibliothek', title: 'Startseite sortieren', icon: 'sort', sub: 'Was am Display zuerst kommt', render: bib.pageOrder },
   freigaben: { parent: 'bibliothek', title: 'Freigaben', icon: 'search', sub: 'Was das Kind selbst holen darf', render: suche.pageReleases },
   inhalte: { parent: 'bibliothek', title: 'Ideen und Anleitung', icon: 'bulb', sub: 'So kommt etwas auf die Box', render: pageContent },
   einrichten: { parent: 'start', title: 'Box einrichten', icon: 'check', render: pageSetup },
   aussehen: { parent: 'einstellungen', title: 'Farben', icon: 'pal', sub: 'Wie die Box aussieht', render: pageTheme },
-  ansicht: { parent: 'einstellungen', title: 'Startseite & Player', icon: 'grid', sub: 'Große oder kleine Cover, Leiste', render: mehr.pageView },
+  ansicht: { parent: 'einstellungen', title: 'Startseite & Player', icon: 'grid', sub: 'Cover sortieren, groß oder klein, Leiste', render: mehr.pageView },
   startbilder: { parent: 'einstellungen', title: 'Startbild', icon: 'image', sub: 'Beim Hochfahren, Update und Ausschalten', render: mehr.pageBoot },
   texte: { parent: 'einstellungen', title: 'Texte am Display', icon: 'text', sub: 'Was bei Limit und Ruhezeit dasteht', render: mehr.pageTexts },
   display: { parent: 'einstellungen', title: 'Helligkeit & Bedienung', icon: 'display', sub: 'Helligkeit, Rubriken, Weiterhören', render: pageDisplay },
@@ -3241,7 +3242,7 @@ const DIAG_DETAIL = `
     <li><b>Was davor geschah:</b> was die Box nacheinander tat (in Millisekunden seit dem Start), was für etwas lief (z. B. „Spotify-Album“, „Podcast“) und ob es am Handy gestartet wurde.</li>
     <li><b>Startseite:</b> wie etwas dazukam oder verschwand (z. B. am Display oder über die Eltern-App), Art und Reiter (z. B. Musik), wie viele Einträge es waren, ob das Kind es geholt hat, wie schnell dabei getippt wurde, seit wann es da war (heute, bis 7 Tage, länger) und ob es schon einmal da war. Nie, welcher Eintrag.</li>
     <li><b>Ton:</b> ob er nach dem Start zu laut war und wie sehr (etwas, deutlich, viel) und ob ein Abspieler stumm war.</li>
-    <li><b>Internet und Spotify:</b> welcher Dienst nicht antwortete, wie viele Anfragen einer Spotify-Pause vorausgingen und wie weit und wie lange bei Spotify vorgespult wurde. Nie, wonach gesucht wurde.</li>
+    <li><b>Internet und Spotify:</b> welcher Dienst nicht antwortete, wie viele Anfragen einer Spotify-Pause vorausgingen und wie weit und wie lange bei Spotify vorgespult wurde. Bei langen Playlists auch, ob die Playlist dafür neu beginnen musste, ob Spotify zu den Titeln eine Kennung mitschickt (nur ja oder nein, nie die Kennung) und an wie vielen Stellen die Titelliste nicht passte. Nie, wonach gesucht wurde, und nie, welche Titel.</li>
     <li><b>Das Gerät:</b> Programmversion, Gerätetyp, wie lange das Einschalten dauerte, wie viele Geräte eine Bluetooth-Suche fand (nie welche), Bildmodus des Displays, Bauart des WLAN-Empfängers und gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung).</li>
   </ul>
   <p class="help"><b>Nie enthalten:</b> Titel, Sender, Podcasts, welche Einträge, Suchbegriffe, Namen (auch nicht der Box), WLAN-Name, Adressen, Uhrzeiten, genaues Datum, Spielzeit-Regeln, eingestellte Lautstärke, Protokolle. Es gibt keine Kennung der Box und keine Seriennummer.</p>

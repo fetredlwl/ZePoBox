@@ -223,7 +223,7 @@ jobs:
     uses: ./.github/workflows/testbox.yml
     with:
       paket: zepobox-aarch64
-      laeufe: '[{"nr": 1, "von": ""}, {"nr": 2, "von": ""}]'
+      laeufe: '[{"nr": 1, "von": ""}, {"nr": 2, "von": "dev-0.0.23"}]'
 
   pruefen:
     name: Bibliotheken (RustSec)

@@ -1504,7 +1504,12 @@ impl App {
             return self.spotify.send(SpotifyCmd::Track(dort as u32));
         }
         if !self.titel.gemischt || alle.is_empty() || (self.shuffle && n < self.now.tracks.len()) {
-            return self.spotify.send(SpotifyCmd::Track(n as u32));
+            // (das Lied zählt, nicht nur seine Nummer: Die Playlist kann sich geändert haben)
+            let name = self.titelliste(true).0.get(n).filter(|t| !self.titel.gemischt && **t != ohne_namen(n)).cloned();
+            return self.spotify.send(match name {
+                Some(name) if crate::titel::playlist_id(&self.titel.uri).is_some() => SpotifyCmd::Lied(n as u32, crate::titel::Platz { kennung: self.kennung_von(n, &name), name }),
+                _ => SpotifyCmd::Track(n as u32),
+            });
         }
         let platz = if self.shuffle {
             let gezeigt = crate::titel::zeigen(&self.now.tracks, alle, true);
@@ -1521,6 +1526,15 @@ impl App {
             self.titel.gemischt = self.shuffle;
             self.spotify.send(SpotifyCmd::AlbumTitel(platz as u32));
         }
+    }
+
+    /// Spotifys Kennung des Lieds in Zeile `n`, wenn eine der Listen sie nennt
+    fn kennung_von(&self, n: usize, name: &str) -> String {
+        let t = &self.titel;
+        let playlist = t.playlist.as_ref().and_then(|p| p.lieder.get(n)).filter(|l| l.name == name).map(|l| l.kennung.clone());
+        let lang = t.kennungen.get(n).filter(|_| t.namen.get(n).is_some_and(|da| da == name)).cloned();
+        let soloist = Some(self.now.platz(n)).filter(|p| p.name == name).map(|p| p.kennung);
+        [soloist, playlist, lang].into_iter().flatten().find(|k| !k.is_empty()).unwrap_or_default()
     }
 
     /// Weder Spotify noch Soloist sagen sicher, wie viele Titel es sind: Dann steht dort keine Zahl
@@ -1560,11 +1574,12 @@ impl App {
                 bei = n;
             }
         }
-        while l.len() <= bei {
-            l.push(if l.len() == bei && !name.is_empty() { name.clone() } else { ohne_namen(l.len()) });
+        l.resize(l.len().max(bei + 1), String::new());
+        for (n, t) in l.iter_mut().enumerate().filter(|(_, t)| t.is_empty()) {
+            *t = if n == bei && !name.is_empty() { name.clone() } else { ohne_namen(n) };
         }
         // (die Liste ist so lang wie die Zahl unter dem Cover; die übrigen nennt Soloist beim Hören)
-        if self.titel.playlist.is_none() && !self.titel.gemischt && !self.titel.laedt {
+        if self.titel.playlist.is_none() && !self.titel.gemischt && !self.titel.laedt && self.titel.soloist != Some(true) {
             for n in l.len()..self.titel.gesamt.unwrap_or(0) {
                 l.push(ohne_namen(n));
             }
@@ -1591,8 +1606,15 @@ impl App {
         }
         // (Spotify fehlt noch, und Soloist kennt alle: Das Gemerkte ist veraltet)
         let alle = if self.titel.unklar && self.now.tracks_ganz { &[][..] } else { alle };
+        // (eine fremde, noch nicht bestätigt, und Soloist nennt etwas anderes: Was er spielt, gilt)
+        if self.titel.unklar && !self.titel.gemischt && self.titel.playlist.as_ref().is_some_and(|p| !p.eigen) && !self.now.tracks.is_empty() {
+            let kennungen: Vec<String> = self.titel.playlist.iter().flat_map(|p| p.lieder.iter().map(|l| l.kennung.clone())).collect();
+            let mut l = crate::titel::Platz::liste(alle, &kennungen);
+            crate::titel::einpflegen(&mut l, &self.now.plaetze());
+            return (crate::titel::Platz::trennen(l).0, index);
+        }
         // (eine lange fremde Playlist: Nach einem Neustart nennt Soloist erst wieder wenige)
-        let alle = if alle.is_empty() && !self.titel.gemischt { &self.titel.namen[..] } else { alle };
+        let alle = if self.titel.alle.is_empty() && self.titel.playlist.is_none() && !self.titel.gemischt { &self.titel.namen[..] } else { alle };
         (crate::titel::zeigen(&self.now.tracks, alle, self.titel.gemischt), index)
     }
 
@@ -1601,7 +1623,11 @@ impl App {
     /// wieder wenige nennt
     fn playlist_abgleichen(&mut self) {
         let (t, da) = (&mut self.titel, &self.now.tracks);
-        t.namen_merken(da);
+        // (beim Vorspulen kommt vieles durcheinander: Gelernt wird nur, wenn ein Lied wirklich läuft)
+        if self.now.status != Status::Loading {
+            t.namen_merken(&self.now.plaetze());
+            t.namen_sichern(&self.config.cache_dir);
+        }
         if da.is_empty() || t.gemischt || t.sortiert.is_some() || !self.umzug.offen.is_empty() || crate::titel::playlist_id(&t.uri).is_none() {
             return;
         }
@@ -1624,6 +1650,14 @@ impl App {
         }
     }
 
+    /// Eine lange fremde Playlist ist zu Ende: Woher die Namen kamen, für die Diagnose
+    fn titel_melden(&mut self) {
+        let q = std::mem::take(&mut self.titel.quellen);
+        if self.titel.gesamt.is_some() && self.titel.playlist.is_none() && (q.soloist.is_some() || q.seite.is_some()) {
+            diagnose::ereignis(diagnose::ereignis::Ereignis::TitelListe { soloist: q.soloist, seite: q.seite, widersprueche: q.widersprueche });
+        }
+    }
+
     fn stop_playing(&mut self) {
         self.save_progress(true);
         match self.current.as_ref().map(|c| c.engine) {
@@ -1633,6 +1667,7 @@ impl App {
         }
         self.current = None;
         self.selbst = Some(Instant::now());
+        self.titel_melden();
         self.titel.nachholen = None;
         self.now = NowPlaying::default();
         self.push_now();
@@ -1997,6 +2032,7 @@ impl App {
     /// Alle Titel des Albums für die Titelliste: gemerkt, sonst einmal bei Spotify gefragt
     fn titel_holen(&mut self, uri: &str, gemischt: bool) {
         use crate::titel::{self, Titel};
+        self.titel_melden();
         self.titel = Titel { uri: uri.to_string(), gemischt, ..Titel::default() };
         self.umzug.danach = None;
         if let Some(id) = titel::playlist_id(uri) {
@@ -2305,6 +2341,14 @@ impl App {
                             self.am_schluss = (now.status == Status::Loading && schluss).then(Instant::now);
                         }
                     }
+                    let (nicht_da, nicht_geschafft) = (now.nicht_da, now.nicht_geschafft);
+                    // (eine fremde: Soloist nannte bisher genau unsere Liste und jetzt eine andere. Dann hat sie sich beim Hören
+                    // geändert, und er hängt nicht nach)
+                    let t = &self.titel;
+                    let fremd = t.playlist.as_ref().is_some_and(|p| !p.eigen) && !t.gemischt && !self.shuffle;
+                    if fremd && self.now.tracks_ganz && now.tracks_ganz && self.now.tracks == t.alle && now.tracks != t.alle {
+                        self.titel.soloist = Some(true);
+                    }
                     self.now = now;
                     self.now_at = Instant::now();
                     self.playlist_abgleichen();
@@ -2327,6 +2371,12 @@ impl App {
                         self.beginnt = None;
                     }
                     self.push_now();
+                    if nicht_da {
+                        self.lied_nicht_mehr_da();
+                    }
+                    if nicht_geschafft {
+                        self.hinweis(reihe::NICHT_GESCHAFFT);
+                    }
                     // Nachlauf „Titel zu Ende“: der nächste Titel beginnt, jetzt ist Schluss
                     if next_track && self.playtime.track_ended(false).is_some() {
                         self.stop_remote();
@@ -2501,7 +2551,8 @@ impl App {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(120)).await;
             for id in playlists {
-                if crate::titel::playlist_gemerkt(&cache, &id).is_none() {
+                let frisch = crate::titel::lange_playlist(&cache, &id).is_some_and(|l| l.frisch(crate::state::now_secs()));
+                if !frisch && crate::titel::playlist_gemerkt(&cache, &id).is_none() {
                     // (nebenbei: nur solange das Budget reicht, sonst holt sie das erste Antippen)
                     let holen = async {
                         if crate::spotify_anfragen::frei() {
@@ -2585,7 +2636,9 @@ impl App {
 
     fn letzter_titel(&self) -> bool {
         // (Soloist kennt anfangs nur die nächsten Titel: Ist die ganze Liste des Albums da, zählt sie)
-        let anzahl = self.now.tracks.len().max(self.titel.alle.len()).max(self.titel.namen.len()).max(if self.titel.playlist.is_none() { self.titel.gesamt.unwrap_or(0) } else { 0 });
+        // (`namen` nur bei einer langen fremden: Kennt die Box die ganze Liste, sind sie veraltet)
+        let lang = if self.titel.playlist.is_none() { self.titel.gesamt.unwrap_or(0).max(if self.titel.alle.is_empty() { self.titel.namen.len() } else { 0 }) } else { 0 };
+        let anzahl = self.now.tracks.len().max(self.titel.alle.len()).max(lang);
         let liste = self.current.as_ref().is_some_and(|c| c.list);
         if let Some(s) = self.titel.sortiert.as_ref().filter(|_| liste) {
             return s.stelle + 1 == self.titel.alle.len();

@@ -659,7 +659,9 @@ try {
   const reiter = () => page.getAttribute('#tabbar [aria-current="page"]', 'data-go')
   for (const von of ['einstellungen', 'bibliothek']) {
     await page.evaluate((v) => (location.hash = `#/${v}`), von)
-    await page.locator('#content [data-go="spotify"]').first().click({ timeout: 8000 })
+    // (in der Bibliothek steht sie unter „Mehr“)
+    if (von === 'bibliothek') await page.click('#lib-manage')
+    await page.locator(von === 'bibliothek' ? '#sheet [data-go="spotify"]' : '#content [data-go="spotify"]').click({ timeout: 8000 })
     await page.waitForFunction(() => location.hash === '#/spotify')
     pruefe((await reiter()) === 'einstellungen', `Spotify aus ${von}: Einstellungen ist markiert (${await reiter()})`)
     await page.click('#back')

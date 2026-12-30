@@ -825,14 +825,14 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
                         }
                         Ereignis::WiedergabeLaeuft { quelle, ms } => start_ms.entry(name(quelle)).or_default().push(*ms),
                         Ereignis::SoloistWsAdresse { ms } => ws_ms.push(*ms),
-                        Ereignis::SoloistSprung { weg, weite, ms } => sprung_ms.entry(format!("{} · {}", name(weg), name(weite))).or_default().push(*ms),
+                        Ereignis::SoloistSprung { weg, weite, ms, neustart } => sprung_ms.entry(format!("{} · {}{}", name(weg), name(weite), if *neustart { " · neu begonnen" } else { "" })).or_default().push(*ms),
                         Ereignis::Meldung { von, muster, abdruck } => {
                             *meldungen.entry(format!("{} · {} · {}", name(von), name(muster), abdruck.clone().unwrap_or_default())).or_default() += 1;
                         }
                         Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::WlanWaechter { .. } | Ereignis::SystemUpdate { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } | Ereignis::LautstaerkeUnlesbar | Ereignis::KernHaengt { .. } | Ereignis::ImStillstandAus { .. } => {
                             *stoerungen.entry(kurz(e)).or_default() += 1;
                         }
-                        Ereignis::StartZeiten { .. } | Ereignis::BtSuche { .. } | Ereignis::VomHandy { .. } => *messungen.entry(kurz(e)).or_default() += 1,
+                        Ereignis::StartZeiten { .. } | Ereignis::BtSuche { .. } | Ereignis::VomHandy { .. } | Ereignis::TitelListe { .. } => *messungen.entry(kurz(e)).or_default() += 1,
                         Ereignis::SpotifyBremst { minuten, davor, genau } => bremsen.push((version.clone(), *minuten, davor.clone(), genau.clone())),
                         Ereignis::SpotifyPauseEnde { abgewiesen } => nach_pausen.push(*abgewiesen),
                         Ereignis::SpotifyTrotzPause { ruht, geht } => *trotz_pause.entry(format!("{} ruht, {} geht", name(ruht), name(geht))).or_default() += 1,
@@ -1091,6 +1091,15 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Boxen mit dev-0.0.23 (Format 15) kennen `neustart` nicht: Ihre Sprünge zählen weiter, und umgekehrt
+    #[test]
+    fn spruenge_aus_format_15_bleiben_lesbar() {
+        let alt = r#"{"lauf":1,"t":5,"art":"ereignis","e":"SOLOIST_SPRUNG","weg":"TIPP","weite":"WEIT","ms":2500}"#;
+        let z = pruefen(alt).expect("die Zeile einer älteren Box");
+        assert_eq!(serde_json::to_value(&z).unwrap(), serde_json::from_str::<Value>(alt).unwrap(), "ohne Neubeginn schreibt sie auch die neue so");
+        assert!(pruefen(&alt.replace(r#""ms":2500"#, r#""ms":2500,"neustart":true"#)).is_some());
+    }
 
     #[test]
     fn fremde_felder_werden_verworfen() {

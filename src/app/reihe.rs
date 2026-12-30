@@ -36,6 +36,9 @@ const GEMISCHT: &str = "Gerade ist alles gemischt.\nMach zuerst den Zufall aus."
 const LAEDT: &str = "Einen Moment noch.\nDie Lieder werden gerade geholt.";
 const UNFERTIG: &str = "Sortieren geht erst, wenn alle Lieder da sind.\nDas dauert noch.";
 const RECHT: &str = "Das Sortieren ist noch nicht fertig eingerichtet.\nDas machen die Eltern.";
+/// Nach [`crate::soloist::TIPP_MAX_MS`] kam Spotify nicht bei dem angetippten Lied an
+pub(super) const NICHT_GESCHAFFT: &str = "Das Lied kommt gerade nicht.\nTipp es noch einmal an.";
+const NICHT_DA: &str = "Dieses Lied ist nicht mehr in der Playlist.\nSuch dir ein anderes aus.";
 const MISSLUNGEN: &str = "Das hat leider nicht geklappt.\nDie Lieder stehen wieder wie vorher.";
 
 /// Danach springt die Box nicht mehr von selbst: Das Kind hört schon zu
@@ -43,7 +46,7 @@ const ANFANG_MAX: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl App {
     /// Hinweis, den die Box selbst vorliest (Kinder können ihn noch nicht lesen)
-    fn hinweis(&mut self, text: &str) {
+    pub(super) fn hinweis(&mut self, text: &str) {
         #[cfg(test)]
         self.popups.lock().expect("popups").push(text.to_string());
         self.ui.send(UiMsg::Popup(Some(text.to_string())));
@@ -353,21 +356,57 @@ impl App {
     /// Die Titel einer Playlist: gemerkt sofort, und nebenbei nachsehen, ob sie noch stimmen
     pub(super) fn playlist_holen(&mut self, uri: &str, id: &str) {
         let alt = crate::titel::playlist_gemerkt(&self.config.cache_dir, id);
-        self.titel.lange_holen(&self.config.cache_dir, id);
+        let frisch = self.titel.lange_holen(&self.config.cache_dir, id);
         if let Some(p) = &alt {
             self.titel.alle = p.namen();
             self.titel.playlist = alt.clone();
             // (geändert und noch nicht ganz gelesen: Die alte Zahl stimmt nicht mehr)
             self.titel.unklar = self.suche.playlist_unfertig(id);
-            if p.frisch(crate::state::now_secs()) {
+            let frisch = p.frisch(crate::state::now_secs());
+            if frisch && p.eigen {
                 return;
+            }
+            if frisch {
+                return self.oeffentlich_nachsehen(uri, id);
             }
             // (bis Spotify sie bestätigt, kann sie sich geändert haben)
             self.titel.unklar = true;
+        } else if self.titel.gesamt.is_some() {
+            // (lang und fremd: was auf der Karte steht, gleich zeigen, gleich wie alt)
+            self.titel.unklar = !self.config.simulate;
+            if frisch {
+                return self.oeffentlich_nachsehen(uri, id);
+            }
         } else {
             self.titel.laedt = true;
         }
         let (suche, tx, uri, id) = (self.suche.clone(), self.internal.clone(), uri.to_string(), id.to_string());
+        tokio::spawn(async move {
+            let p = tokio::time::timeout(Duration::from_secs(20), suche.playlist_titel(&id, alt)).await.unwrap_or(None);
+            let _ = tx.send(Internal::PlaylistGeladen { uri, playlist: p });
+        });
+    }
+
+    /// Eine fremde Playlist, erst neulich bestätigt: bei jedem Start nur auf der öffentlichen Seite nachsehen (das zählt nicht zu
+    /// den Anfragen, die Spotify bremst)
+    fn oeffentlich_nachsehen(&self, uri: &str, id: &str) {
+        let (http, cache, tx, uri, id) = (self.http.clone(), self.config.cache_dir.clone(), self.internal.clone(), uri.to_string(), id.to_string());
+        tokio::spawn(async move {
+            let p = crate::titel::fremde_playlist(&http, &cache, &id).await;
+            if let Some(p) = &p {
+                crate::titel::playlist_merken(&cache, &id, p);
+            }
+            let _ = tx.send(Internal::PlaylistGeladen { uri, playlist: p });
+        });
+    }
+
+    /// Das angetippte Lied gibt es nicht mehr: es sagen und die Liste neu holen
+    pub(super) fn lied_nicht_mehr_da(&mut self) {
+        self.hinweis(NICHT_DA);
+        let uri = self.titel.uri.clone();
+        let Some(id) = crate::titel::playlist_id(&uri).map(str::to_string) else { return };
+        let alt = crate::titel::playlist_gemerkt(&self.config.cache_dir, &id);
+        let (suche, tx) = (self.suche.clone(), self.internal.clone());
         tokio::spawn(async move {
             let p = tokio::time::timeout(Duration::from_secs(20), suche.playlist_titel(&id, alt)).await.unwrap_or(None);
             let _ = tx.send(Internal::PlaylistGeladen { uri, playlist: p });
@@ -396,11 +435,11 @@ impl App {
                 self.titel.playlist = Some(p);
             }
             None => {
-                self.titel.lange_holen(&self.config.cache_dir, id);
+                let lang_frisch = self.titel.lange_holen(&self.config.cache_dir, id);
                 let leer = self.titel.alle.is_empty();
                 let frisch = self.titel.playlist.as_ref().is_some_and(|p| p.frisch(crate::state::now_secs()));
                 self.titel.unklar = unfertig || if leer { !self.config.simulate } else { !frisch };
-                if unfertig || leer && self.titel.unklar && self.titel.gesamt.is_none() {
+                if unfertig || leer && self.titel.unklar && !lang_frisch {
                     self.titel_nachholen();
                 }
             }

@@ -79,10 +79,13 @@ pub fn spawn_spotify(events: Events) -> SpotifyHandle {
                             duration_ms: SIM_TRACK_MS,
                             track_index: Some(track),
                             tracks: (1..=SIM_TRACKS).map(|n| format!("{n:02} Kapitel {n}")).collect(),
+                            kennungen: vec![],
                             tracks_ganz: true,
                             mischt_vielleicht: false,
                             fremd: None,
                             zufall: None,
+                            nicht_da: false,
+                            nicht_geschafft: false,
                         };
                     }
                     Some(SpotifyCmd::Pause) if now.status == Status::Playing => now.status = Status::Paused,
@@ -91,7 +94,7 @@ pub fn spawn_spotify(events: Events) -> SpotifyHandle {
                     Some(SpotifyCmd::Prev) => step(&mut now, -1),
                     Some(SpotifyCmd::Seek(ms)) => now.position_ms = ms.min(now.duration_ms),
                     Some(SpotifyCmd::Shuffle(on)) => log::info!("Zufall: {on} (Ersatz)"),
-                    Some(SpotifyCmd::Track(n) | SpotifyCmd::AlbumTitel(n)) => {
+                    Some(SpotifyCmd::Track(n) | SpotifyCmd::Lied(n, _) | SpotifyCmd::AlbumTitel(n)) => {
                         let zurueck = now.track_index.is_some_and(|bei| n < bei);
                         now.track_index = Some(if fehler("falscher_titel") { n + 1 } else { n }.min(SIM_TRACKS - 1));
                         step(&mut now, 0);

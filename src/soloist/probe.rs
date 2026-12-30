@@ -39,7 +39,9 @@ impl Probe {
         }
         if let Some(j) = &mut s.sprung {
             j.seit = j.seit.saturating_sub(ms);
+            j.naeher_seit = j.naeher_seit.saturating_sub(ms);
         }
+        s.tipp_seit = s.tipp_seit.map(|t| t.saturating_sub(ms));
         // (die Stelle im Lied folgt der echten Uhr und kommt hier kaum voran: Dauert ein Lauf auf einem vollen Rechner lange,
         // hielte die Box den Titel für hängen geblieben und lüde ihn neu)
         s.haenger = None;
