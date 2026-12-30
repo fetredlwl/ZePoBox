@@ -800,8 +800,9 @@ pub enum Ereignis {
         weg: SprungWeg,
         weite: SprungWeite,
         ms: u64,
-        /// Der Sprung kam nicht an, und die Playlist begann dafür neu (seit Format 16)
-        #[serde(default)]
+        /// Der Sprung kam nicht an, und die Playlist begann dafür neu (seit Format 16; fehlt sonst, damit Zeilen aus Format 15
+        /// lesbar bleiben)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         neustart: bool,
     },
     /// Eine lange fremde Playlist lief (seit Format 16): Nennen Soloist und die öffentliche Seite je Lied eine Kennung (fehlt: nicht

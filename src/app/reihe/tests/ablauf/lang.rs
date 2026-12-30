@@ -634,3 +634,70 @@ async fn vor_dem_laufenden_lied_geaendert() {
     }
     assert!(fehler.is_empty(), "{}", fehler.join("\n"));
 }
+
+/// Hinter dem hundertsten Lied kam eins dazu und eins fiel weg: Die Anzahl bleibt gleich, die öffentliche Seite verrät nichts. Beim
+/// Antippen kommt trotzdem das gezeigte Lied, oder die Box sagt, dass es fehlt
+#[tokio::test(start_paused = true)]
+async fn hinten_geaendert_und_gleich_viele() {
+    for (nr, n) in [(1, 110), (2, 125), (3, 129), (4, 135), (5, 142)] {
+        let mut w = laeuft(nr, Takt::Sofort).await;
+        melden(&mut w, lieder(1..=VIELE), 62);
+        assert_eq!(namen(&w), VIELE);
+        neu_gestartet(&mut w, 1).await;
+        w.sp.fremd.remove(129);
+        w.sp.fremd.insert(119, "Neu".into());
+        seite::fremd_mit(&w.sp.fremd);
+        w.p.app.play_item("f1", false, Screen::Home);
+        w.ruhe(true).await;
+        let soll = w.zeigt().tracks[n].clone();
+        w.p.app.popups.lock().unwrap().clear();
+        w.p.app.on_command(Command::Track(n)).await;
+        w.ruhe(true).await;
+        let gesagt = w.p.app.popups.lock().unwrap().iter().any(|p| p.contains("nicht mehr in der Playlist"));
+        if w.sp.lieder.contains(&soll) || soll.ends_with(OHNE_NAMEN) {
+            assert!(w.sp.spielt && !gesagt && w.sp.laut == 100, "{soll}");
+            assert!(w.sp.jetzt == soll || soll.ends_with(OHNE_NAMEN), "getippt {soll}, es läuft {}", w.sp.jetzt);
+        } else {
+            assert!(gesagt && !w.sp.spielt, "{soll} gibt es nicht mehr, es läuft {}", w.sp.jetzt);
+        }
+    }
+}
+
+/// Strom weg beim Speichern: Eine leere oder halbe Datei auf der Karte stört nicht, die Liste kommt neu
+#[tokio::test(start_paused = true)]
+async fn kaputte_datei_auf_der_karte() {
+    let mut w = laeuft(1, Takt::Sofort).await;
+    for kaputt in ["", "{\"anzahl\":143,\"namen\":[\"Lied 1", "[]", "{\"anzahl\":-1,\"geprueft\":0}"] {
+        neu_gestartet(&mut w, 1).await;
+        let datei = w.p.app.config.cache_dir.join("titel").join(format!("anzahl-{}.json", w.id));
+        assert!(datei.exists());
+        std::fs::write(&datei, kaputt).unwrap();
+        seite::fremd(VIELE, Some("143"));
+        w.p.app.play_item("f1", false, Screen::Home);
+        w.ruhe(true).await;
+        assert!(stimmt(&w, kaputt) >= 100, "{kaputt:?}");
+    }
+}
+
+/// Zehnmal dieselbe Playlist gestartet: je Start höchstens einmal nachgesehen, und ohne Neues bleibt die Karte in Ruhe
+#[tokio::test(start_paused = true)]
+async fn zehn_starts_schonen_seite_und_karte() {
+    let mut w = laeuft(1, Takt::Sofort).await;
+    melden(&mut w, lieder(1..=VIELE), 62);
+    let datei = w.p.app.config.cache_dir.join("titel").join(format!("anzahl-{}.json", w.id));
+    let mut gefragt = (0, 0);
+    for _ in 0..10 {
+        neu_gestartet(&mut w, 1).await;
+        seite::fremd_mit(&w.sp.fremd);
+        w.p.app.play_item("f1", false, Screen::Home);
+        w.ruhe(true).await;
+        gefragt = (gefragt.0 + seite::gefragt(), gefragt.1 + seite::kopf_gefragt());
+        let vorher = std::fs::metadata(&datei).unwrap().modified().unwrap();
+        for _ in 0..60 {
+            melden(&mut w, lieder(1..=81), 0);
+        }
+        assert_eq!(std::fs::metadata(&datei).unwrap().modified().unwrap(), vorher, "nichts Neues, nichts geschrieben");
+    }
+    println!("GEFRAGT {gefragt:?}");
+    assert!(gefragt.0 <= 10 && gefragt.1 <= 10, "{gefragt:?}");
+}
