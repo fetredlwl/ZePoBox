@@ -94,6 +94,8 @@ impl Wuerfel {
     }
 }
 
+type Nennt = fn(&str) -> (String, String);
+
 /// Wie schnell Soloist einem weiten Sprung folgt
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Takt {
@@ -129,6 +131,8 @@ struct Spieler {
     /// Was die Box verlangt hat, außer Nachfragen
     verlangt: Vec<String>,
     takt: Takt,
+    /// So nennt Soloist ein Lied (Name wie in `lieder`): anderer Name und Kennung
+    nennt: Option<Nennt>,
     /// Noch nicht ausgeführt (`Takt::Langsam`)
     auftraege: VecDeque<Value>,
     /// So viele Titel ist er schon weitergegangen, und so viele Schritte (0,15 s) wartet er noch
@@ -157,6 +161,7 @@ impl Spieler {
             antworten: VecDeque::new(),
             verlangt: vec![],
             takt: Takt::Sofort,
+            nennt: None,
             auftraege: VecDeque::new(),
             gegangen: 0,
             wartet: 0,
@@ -186,19 +191,30 @@ impl Spieler {
         self.antworten.push_back(json!({ "type": "position_sync", "position": { "position_ms": self.pos, "timestamp_ms": 0, "speed": speed } }).to_string());
     }
 
+    fn item(&self, lied: &str) -> Value {
+        match self.nennt {
+            None => json!({ "decorations": { "identity": { "name": lied } } }),
+            Some(f) => {
+                let (name, kennung) = f(lied);
+                json!({ "uri": format!("spotify:track:{kennung}"), "decorations": { "identity": { "name": name } } })
+            }
+        }
+    }
+
     fn titel(&mut self) {
         // (manchmal kommt die Warteschlange ungefragt und noch vor dem neuen Namen)
         if self.wuerfel.prozent(15) {
             self.warteschlange(10);
         }
-        let item = json!({ "decorations": { "identity": { "name": self.jetzt }, "playback": { "duration_ms": DAUER_MS } } });
+        let mut item = self.item(&self.jetzt);
+        item["decorations"]["playback"] = json!({ "duration_ms": DAUER_MS });
         let meldung = json!({ "type": "track_changed", "item": item }).to_string();
         if self.takt == Takt::Voraus { self.spaeter.push_back(meldung) } else { self.antworten.push_back(meldung) }
         self.pos = 0;
     }
 
     fn warteschlange(&mut self, hoechstens: usize) {
-        let e = |n: &String| json!({ "source": "context", "item": { "decorations": { "identity": { "name": n } } } });
+        let e = |n: &String| json!({ "source": "context", "item": self.item(n) });
         let davor: Vec<Value> = self.davor.iter().rev().take(hoechstens).map(e).collect();
         let danach: Vec<Value> = self.danach.iter().take(hoechstens.min(self.kennt).min(80)).map(e).collect();
         self.antworten.push_back(json!({ "type": "queue_changed", "previous": davor, "upcoming": danach }).to_string());

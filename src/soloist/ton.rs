@@ -448,7 +448,7 @@ fn pause_vor_der_anmeldung() {
 #[test]
 fn spruenge_werden_gezaehlt() {
     use {SprungWeg::*, SprungWeite::*};
-    let sprung = |weg, weite, ms| D::SoloistSprung { weg, weite, ms };
+    let sprung = |weg, weite, ms| D::SoloistSprung { weg, weite, ms, neustart: false };
     // Tipp in der Titelliste, bis Soloist dort ist
     for (n, weite) in [(9, Nah), (10, Mittel), (29, Mittel), (30, Weit), (77, Weit)] {
         let mut r = Regler::neu(0);
@@ -459,9 +459,19 @@ fn spruenge_werden_gezaehlt() {
         r.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": format!("Titel {n}") } } } }));
         r.meldung(schlange(n as usize, 143));
         r.vergeht(5);
-        let [D::SoloistSprung { weg: Tipp, weite: w, ms }] = r.s.gemessen[..] else { panic!("{:?}", r.s.gemessen) };
+        let [D::SoloistSprung { weg: Tipp, weite: w, ms, neustart: false }] = r.s.gemessen[..] else { panic!("{:?}", r.s.gemessen) };
         assert!(w == weite && (2_500..2_900).contains(&ms), "{n}: {w:?}, {ms} ms");
     }
+    // Er kam nicht an, die Playlist begann neu
+    let mut r = Regler::neu(0);
+    r.befehl(SpotifyCmd::Track(77));
+    r.vergeht(12);
+    (0..77).for_each(|_| r.wechsel());
+    r.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": "Titel 77" } } } }));
+    r.vergeht(3);
+    r.meldung(schlange(77, 143));
+    r.vergeht(5);
+    assert!(matches!(r.s.gemessen[..], [D::SoloistSprung { weite: Weit, neustart: true, .. }]), "{:?}", r.s.gemessen);
     // Weiterhören, Titel für Titel
     let mut r = Regler::neu(0);
     r.befehl(play("neu", 12, 42_000));
@@ -470,7 +480,7 @@ fn spruenge_werden_gezaehlt() {
         r.wechsel();
     }
     r.vergeht(5);
-    assert!(matches!(r.s.gemessen[..], [D::SoloistSprung { weg: Weiterhoeren, weite: Mittel, ms: 2_600..3_000 }]), "{:?}", r.s.gemessen);
+    assert!(matches!(r.s.gemessen[..], [D::SoloistSprung { weg: Weiterhoeren, weite: Mittel, ms: 2_600..3_000, neustart: false }]), "{:?}", r.s.gemessen);
     // Nur an eine Stelle im ersten Titel, denselben Titel noch einmal, angehalten, etwas anderes gewählt: nichts
     for tun in [vec![play("neu", 0, 42_000)], vec![SpotifyCmd::Track(0)], vec![SpotifyCmd::Track(40), SpotifyCmd::Pause], vec![play("neu", 5, 0), play("anderes", 0, 0)]] {
         let mut r = Regler::neu(0);

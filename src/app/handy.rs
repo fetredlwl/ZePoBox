@@ -64,6 +64,7 @@ impl App {
         }
         self.speech_leaves_music();
         self.shuffle = now.zufall.unwrap_or(false);
+        self.titel_melden();
         self.titel = Titel { uri: uri.clone(), gemischt: self.shuffle, unklar: true, ..Titel::default() };
         self.umzug.danach = None;
         // (nur was schon auf der Karte liegt)

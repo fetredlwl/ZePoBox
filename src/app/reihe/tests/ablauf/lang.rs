@@ -508,3 +508,41 @@ async fn eigene_ueber_hundert_geaendert() {
         }
     }
 }
+
+/// In der Diagnose steht nur ja, nein und eine Anzahl
+#[test]
+fn titelliste_in_der_diagnose_ohne_titel() {
+    let e = crate::diagnose::ereignis::Ereignis::TitelListe { soloist: Some(true), seite: None, widersprueche: 3 };
+    let v = serde_json::to_value(&e).unwrap();
+    let text = v.to_string();
+    assert!(text.contains("TITEL_LISTE") && text.contains(r#""soloist":true"#) && text.contains(r#""widersprueche":3"#) && !text.contains("seite"), "{text}");
+}
+
+/// Die öffentliche Seite nennt die Lieder in einer anderen Sprache als Soloist. Mit der Kennung ist es trotzdem dasselbe Lied:
+/// Kein Name geht verloren, und die Box behauptet nicht, das Lied gebe es nicht mehr
+#[tokio::test(start_paused = true)]
+async fn andere_sprache_gleiche_kennung() {
+    let mut w = Welt::neu(eigene(1), Lage::FremdLang { zufall: false }).await;
+    w.sp.zufall = false;
+    w.sp.nennt = Some(|lied| (lied.to_string(), format!("K{}", lied.rsplit(' ').next().unwrap())));
+    let seite: Vec<String> = (1..=VIELE).map(|n| format!("Song {n}|K{n}")).collect();
+    seite::fremd_mit(&seite);
+    w.p.app.play_item("f1", false, Screen::Home);
+    w.ruhe(true).await;
+    assert_eq!((namen(&w), w.zeigt().tracks[0].as_str(), w.zeigt().tracks[95].as_str()), (100, "Lied 1", "Song 96"));
+    w.p.app.popups.lock().unwrap().clear();
+    w.p.app.on_command(Command::Track(95)).await;
+    w.ruhe(true).await;
+    assert_eq!((w.sp.jetzt.as_str(), w.zeigt().track.as_str(), w.sp.spielt), ("Lied 96", "Lied 96", true));
+    assert!(w.p.app.popups.lock().unwrap().is_empty());
+    let q = w.p.app.titel.quellen;
+    assert_eq!((q.soloist, q.seite, q.widersprueche), (Some(true), Some(true), 0));
+    // … und nach einem Neustart sind die Kennungen noch da
+    neu_gestartet(&mut w, 1).await;
+    w.sp.nennt = Some(|lied| (lied.to_string(), format!("K{}", lied.rsplit(' ').next().unwrap())));
+    seite::seiten(vec![]);
+    w.p.app.play_item("f1", false, Screen::Home);
+    w.ruhe(false).await;
+    assert_eq!(namen(&w), VIELE);
+    assert_eq!(w.p.app.titel.quellen.widersprueche, 0);
+}

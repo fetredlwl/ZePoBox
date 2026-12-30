@@ -86,7 +86,7 @@ async fn lange_playlist_zeigt_keine_falsche_gesamtzahl() {
     let (mut p, _rx) = spielt("EigeneLang2").await;
     assert!(p.app.suche.playlist_titel("EigeneLang2", None).await.is_none());
     let uri = p.app.titel.uri.clone();
-    let alt = Playlist { lieder: (0..2).map(|n| crate::titel::Lied { name: format!("Lied {}", n + 1), platz: n }).collect(), eigen: true, ..Default::default() };
+    let alt = Playlist { lieder: (0..2).map(|n| crate::titel::Lied { name: format!("Lied {}", n + 1), kennung: String::new(), platz: n }).collect(), eigen: true, ..Default::default() };
     (p.app.now.tracks, p.app.titel.laedt) = (alt.namen(), false);
     (p.app.titel.alle, p.app.titel.playlist) = (alt.namen(), Some(alt));
     assert_ne!(p.app.sortieren_verboten(), Some(LAEDT));
@@ -340,7 +340,7 @@ async fn gesamtzahl_stoert_die_musik_nicht() {
     let uri = p.app.titel.uri.clone();
     p.app.playlist_geladen(&uri, None);
     alles(&mut rx);
-    let lieder = namen.iter().zip(0..).map(|(name, platz)| crate::titel::Lied { name: name.clone(), platz }).collect();
+    let lieder = namen.iter().zip(0..).map(|(name, platz)| crate::titel::Lied { name: name.clone(), kennung: String::new(), platz }).collect();
     p.app.on_internal(Internal::PlaylistGeladen { uri, playlist: Some(Playlist { lieder, ..Playlist::default() }) });
     assert!(alles(&mut rx).is_empty());
     assert_eq!(anzeige(&mut p.app), ("2 / 24".into(), true));

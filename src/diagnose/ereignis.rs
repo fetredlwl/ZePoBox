@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 15;
+pub const FORMAT: u32 = 16;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -796,7 +796,23 @@ pub enum Ereignis {
     SoloistHaengt { wie: Haengt },
     /// Zu einem anderen Titel vorgespult: die Weite nur in drei Klassen, und wie lange es bis zum Ton dauerte (seit Format 15).
     /// Nur, was jemand ausgelöst hat: Was die Box von selbst neu lädt, zählt nicht
-    SoloistSprung { weg: SprungWeg, weite: SprungWeite, ms: u64 },
+    SoloistSprung {
+        weg: SprungWeg,
+        weite: SprungWeite,
+        ms: u64,
+        /// Der Sprung kam nicht an, und die Playlist begann dafür neu (seit Format 16)
+        #[serde(default)]
+        neustart: bool,
+    },
+    /// Eine lange fremde Playlist lief (seit Format 16): Nennen Soloist und die öffentliche Seite je Lied eine Kennung (fehlt: nicht
+    /// gesehen), und an wie vielen Plätzen widersprachen sich die Namen? Nie Titel, Adressen oder Kennungen
+    TitelListe {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        soloist: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seite: Option<bool>,
+        widersprueche: u32,
+    },
     /// Meldung von Soloist oder mpv: bekannt (muster) oder als Abdruck (nur Wörter aus der Wortliste)
     Meldung {
         von: Herkunft,

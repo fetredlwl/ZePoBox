@@ -32,6 +32,8 @@ pub struct NowPlaying {
     pub track_index: Option<u32>,
     /// Spotify: die Titel des Albums / der Playlist (für die Titelliste), leer = unbekannt
     pub tracks: Vec<String>,
+    /// Spotifys Kennungen dazu (nur zum Vergleichen; gilt nur, wenn es gleich viele sind)
+    pub kennungen: Vec<String>,
     /// `tracks` ist das ganze Album: Seine Länge ist die Gesamtzahl
     pub tracks_ganz: bool,
     /// Gerade gestartet, und Soloist hat noch nicht gesagt, ob er mischt
@@ -42,6 +44,18 @@ pub struct NowPlaying {
     pub zufall: Option<bool>,
     /// Das angetippte Lied gibt es in der Playlist nicht mehr (nur in der einen Meldung, die es sagt)
     pub nicht_da: bool,
+}
+
+impl NowPlaying {
+    /// Was an Stelle `n` steht (leer: unbekannt)
+    pub fn platz(&self, n: usize) -> crate::titel::Platz {
+        let kennung = self.kennungen.get(n).filter(|_| self.kennungen.len() == self.tracks.len()).cloned().unwrap_or_default();
+        crate::titel::Platz { name: self.tracks.get(n).cloned().unwrap_or_default(), kennung }
+    }
+
+    pub fn plaetze(&self) -> Vec<crate::titel::Platz> {
+        (0..self.tracks.len()).map(|n| self.platz(n)).collect()
+    }
 }
 
 /// Wie weit Spotify bereit ist
@@ -84,7 +98,7 @@ pub enum SpotifyCmd {
     /// Titel Nummer n des Albums / der Playlist (0 = der erste)
     Track(u32),
     /// Dieses Lied der Playlist: Es soll an Stelle n stehen. Kommt dort ein anderes, zählt der Name
-    Lied(u32, String),
+    Lied(u32, crate::titel::Platz),
     /// Diesen Titel des Albums, gezählt in dessen eigener Reihenfolge (auch wenn gerade gemischt wird)
     AlbumTitel(u32),
     /// Zufällige Reihenfolge an oder aus, die Wiedergabe läuft weiter
