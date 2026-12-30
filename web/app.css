@@ -583,7 +583,9 @@ a.btn { text-decoration: none; color: inherit; }
 .lib-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .lib-thumb > b { font-size: 14px; font-weight: 800; color: #1B2733; }
 .lib-add { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.lib-add .btn { padding: 0 10px; }
+.lib-add .btn, .lib-ways .btn { padding: 0 10px; }
+.lib-ways { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+.lib-ways #lib-manage { min-width: 76px; }
 .lib-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: -6px 2px; font-size: 13px; color: var(--mp-muted); }
 .lib-line select { margin-left: auto; min-height: var(--mp-hit); max-width: 100%; border: 0; background: var(--mp-bg); color: var(--mp-text); font-size: 13px; font-weight: 700; }
 .link { min-height: var(--mp-hit); padding: 0; border: 0; background: none; color: var(--mp-primary-text); font-weight: 700; font-size: inherit; }

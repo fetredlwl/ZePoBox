@@ -183,14 +183,68 @@ try {
     return [gut, JSON.stringify({ titel, tage, zu, stunde })]
   })
 
-  await fall('E-09 Bibliothek: die Liste beginnt oben, „Verwalten“ steht darunter', async () => {
-    await geh('bibliothek', 1200)
-    const m = await page.evaluate(() => {
-      const y = (s) => document.querySelector(s).getBoundingClientRect()
-      return { liste: Math.round(y('#lib-list').top), gleich: y('#add').top === y('#folder-new').top, wunsch: !document.querySelector('#lib-wish').hidden, unten: y('#lib-tiles').top > y('#lib-list').bottom, ziele: [...document.querySelectorAll('#lib-tiles [data-go]')].map((b) => b.dataset.go).join() }
-    })
+  await fall('E-09 Bibliothek: Sortieren und „Mehr“ stehen oben, ohne Scrollen, auch auf schmalen Handys; die Liste beginnt oben', async () => {
+    const lagen = []
+    for (const breite of [320, 360, 390]) {
+      await page.setViewportSize({ width: breite, height: 700 })
+      await geh('start', 300)
+      await geh('bibliothek', 1200)
+      lagen.push(
+        await page.evaluate(() => {
+          const y = (s) => document.querySelector(s)?.getBoundingClientRect()
+          const passt = (s) => {
+            const e = document.querySelector(s)
+            return !!e && e.scrollWidth <= e.clientWidth && y(s).right <= innerWidth && y(s).height <= 50 && y(s).height >= 44
+          }
+          return { breite: innerWidth, liste: Math.round(y('#lib-list').top), gleich: y('#add').top === y('#folder-new').top, wunsch: !document.querySelector('#lib-wish').hidden, oben: y('#lib-sort')?.bottom < y('#lib-list').top && y('#lib-sort')?.top === y('#lib-manage')?.top, passt: passt('#lib-sort') && passt('#lib-manage'), quer: document.documentElement.scrollWidth > innerWidth }
+        }),
+      )
+    }
     const zeile = await page.locator('#lib-list [data-group]', { hasText: 'Ivo' }).innerText()
-    return [m.liste < 500 && m.gleich && m.wunsch && m.unten && m.ziele === 'wuensche,reihenfolge,freigaben,verwaltet,spotify' && zeile.split('Ivo').length === 2, JSON.stringify({ ...m, zeile })]
+    await page.setViewportSize({ width: 390, height: 844 })
+    return [lagen.every((m) => m.liste < 500 && m.gleich && m.wunsch && m.oben && m.passt && !m.quer) && zeile.split('Ivo').length === 2, JSON.stringify({ lagen, zeile })]
+  })
+
+  await fall('E-09 Bibliothek: jeder Weg führt auf seine Seite und mit „Zurück“ wieder in die Bibliothek', async () => {
+    const wo = () => page.evaluate(() => location.hash.replace('#/', ''))
+    await geh('bibliothek', 1000)
+    const falsch = []
+    const pruefe = async (id) => {
+      await page.waitForFunction((s) => location.hash === `#/${s}`, id, { timeout: 3000 }).catch(() => falsch.push(`${id}: nicht erreicht`))
+      await page.click('#back')
+      await page.locator('#lib-manage').waitFor({ timeout: 5000 })
+      if ((await wo()) !== 'bibliothek') falsch.push(`${id}: zurück auf ${await wo()}`)
+    }
+    await page.click('#lib-sort', { timeout: 3000 })
+    await pruefe('reihenfolge')
+    await page.click('#lib-manage')
+    const ziele = await page.locator('#sheet [data-go]').evaluateAll((l) => l.map((b) => b.dataset.go))
+    await schliessen()
+    for (const id of ziele) {
+      await page.click('#lib-manage')
+      await page.click(`#sheet [data-go="${id}"]`)
+      await pruefe(id)
+    }
+    return [ziele.join() === 'wuensche,freigaben,verwaltet,spotify' && !falsch.length, JSON.stringify({ ziele, falsch })]
+  })
+
+  await fall('E-09 „Startseite sortieren“ steht auch unter Einstellungen › Startseite & Player, mit Einfacher Ansicht genauso', async () => {
+    await geh('einstellungen', 600)
+    const hinweis = await page.locator('[data-go="ansicht"] small').innerText()
+    const da = []
+    for (const an of [true, false]) {
+      await api('/api/settings', { method: 'PUT', body: { display: { simple_view: an } } })
+      await geh('start', 300)
+      await geh('ansicht', 900)
+      da.push(await page.locator('#content [data-go="reihenfolge"]').count())
+    }
+    await page.click('#content [data-go="reihenfolge"]', { timeout: 3000 })
+    await warte(700)
+    const dort = await page.evaluate(() => location.hash)
+    await page.click('#back')
+    await warte(700)
+    const zurueck = await page.evaluate(() => location.hash)
+    return [da.join() === '1,1' && /sortieren/i.test(hinweis) && dort === '#/reihenfolge' && zurueck === '#/ansicht', JSON.stringify({ hinweis, da, dort, zurueck })]
   })
 
   await fall('E-10 Alte Namen stehen auf keiner Seite mehr', async () => {

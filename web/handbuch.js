@@ -30,7 +30,7 @@ export const KAPITEL = [
       ) +
       p('Das Gerät bleibt danach angemeldet. Wer sich ohne Display anmelden möchte, setzt unter Einstellungen › Anmeldung &amp; Passwort ein Passwort. Im Heimnetz reicht meist die Adresse <b>http://zepobox.local</b>. Bei zwei Boxen gibst du einer davon unter Einstellungen › Name &amp; Speicher eine andere Adresse; heißen dürfen beide gleich.') +
       h('So ist die Eltern-App aufgebaut') +
-      li('<b>Start</b>: was gerade läuft, Lautstärke, Schlaftimer, Sofort-Aktionen und unter „Für dich“, was auf dich wartet.', '<b>Spielzeit</b>: Tageslimit, Ruhezeiten, Hör-Verlauf.', '<b>Bibliothek</b>: alles, was auf der Box ist, und „Hinzufügen“.', '<b>Einstellungen</b>: alles Übrige, mit Suchfeld.'),
+      li('<b>Start</b>: was gerade läuft, Lautstärke, Schlaftimer, Sofort-Aktionen und unter „Für dich“, was auf dich wartet.', '<b>Spielzeit</b>: Tageslimit, Ruhezeiten, Hör-Verlauf.', '<b>Bibliothek</b>: alles, was auf der Box ist. Darüber „Hinzufügen“, „Neuer Ordner“ und „Startseite sortieren“; unter „Mehr“ stehen Wünsche, Freigaben, Abos &amp; Alben und Spotify.', '<b>Einstellungen</b>: alles Übrige, mit Suchfeld.'),
   ],
   [
     'display',
@@ -90,7 +90,7 @@ export const KAPITEL = [
       p('Fragt die Box zu oft, macht Spotify eine Pause und nennt selbst, wie lange. Die Seite zeigt dann Tag und Uhrzeit. Was auf der Box ist, spielt weiter.') +
       li('<b>Doppelt vorhanden</b>: Einträge, die du von Hand angelegt hast und die auch in einer Playlist stehen. Das automatische Holen lässt sie in Ruhe, bis du „Automatisch verwalten“ antippst.', 'Löschst du einen automatisch geholten Eintrag, kommt er nicht wieder. „Zurückholen“ macht das rückgängig.') +
       h('Künstler-Abo') +
-      p('Neue Alben einer Hörspielreihe kommen von selbst dazu: Künstler suchen, öffnen, „Ganzen Künstler abonnieren“. Die ersten Alben sind gleich da, bei großen Reihen holt die Box die übrigen nach und nach. Ändern und beenden: Bibliothek › Abos &amp; Alben. Bei Musik kommen auch Singles und EPs mit; umstellen lässt sich das im Abo unter „Auch Singles und EPs“.') +
+      p('Neue Alben einer Hörspielreihe kommen von selbst dazu: Künstler suchen, öffnen, „Ganzen Künstler abonnieren“. Die ersten Alben sind gleich da, bei großen Reihen holt die Box die übrigen nach und nach. Ändern und beenden: Bibliothek › Mehr › Abos &amp; Alben. Bei Musik kommen auch Singles und EPs mit; umstellen lässt sich das im Abo unter „Auch Singles und EPs“.') +
       h('Anmeldung nach einem halben Jahr erneuern') +
       p('Spotify lässt die Verbindung für das automatische Holen 180 Tage gelten. Verlängern kann das nur ein Mensch, nicht die Box. Sie erinnert dich 14 Tage vorher auf der Startseite; dann einmal „Neu mit Spotify verbinden“ antippen.'),
   ],
@@ -116,9 +116,9 @@ export const KAPITEL = [
       h('Suche auf dem Display') +
       p('Eine Lupe oben links auf der Startseite öffnet eine Suche mit Bildschirmtastatur. Gesucht wird in der Bibliothek der Box, in den sichtbaren Rubriken, und in den Freigaben.') +
       h('Freigaben: „Nur in der Suche“') +
-      p('Beim Hinzufügen eines Albums, Künstlers, Podcasts oder einer Playlist gibt es dann den Knopf „Nur in der Suche“. Der Eintrag steht nicht auf der Startseite; das Kind findet ihn mit der Lupe und holt ihn sich selbst. Schaltest du den Knopf wieder aus, bleiben die Freigaben erhalten, und die Suche findet sie weiter. Ansehen und entfernen: Bibliothek › Freigaben.') +
+      p('Beim Hinzufügen eines Albums, Künstlers, Podcasts oder einer Playlist gibt es dann den Knopf „Nur in der Suche“. Der Eintrag steht nicht auf der Startseite; das Kind findet ihn mit der Lupe und holt ihn sich selbst. Schaltest du den Knopf wieder aus, bleiben die Freigaben erhalten, und die Suche findet sie weiter. Ansehen und entfernen: Bibliothek › Mehr › Freigaben.') +
       h('Wünsche aus Spotify') +
-      p('Eine Kachel „Bei Spotify suchen“ in der Suche findet Alben, Künstler und Podcasts. Das Kind wünscht sich etwas und wählt die Rubrik. Auf die Box kommt es erst, wenn du es unter Bibliothek › Wünsche freigibst: auf die Startseite, in die Rubrik, die das Kind gewählt hat. Die Freigabe bleibt: Das Kind kann es selbst entfernen und über die Suche wieder holen, bis du sie widerrufst. Auf jedem Cover steht, was es ist: „Song“, „Album“, „Playlist“ oder „Podcast“; Künstler sind rund. Eine Single mit nur einem Titel führt Spotify als Album, die Box zeigt sie als Song. Spotify wird erst beim Tippen auf die Kachel gefragt, jeweils 10 Treffer; jede Seite merkt sich die Box einen Tag.') +
+      p('Eine Kachel „Bei Spotify suchen“ in der Suche findet Alben, Künstler und Podcasts. Das Kind wünscht sich etwas und wählt die Rubrik. Auf die Box kommt es erst, wenn du es unter Bibliothek › Mehr › Wünsche freigibst: auf die Startseite, in die Rubrik, die das Kind gewählt hat. Die Freigabe bleibt: Das Kind kann es selbst entfernen und über die Suche wieder holen, bis du sie widerrufst. Auf jedem Cover steht, was es ist: „Song“, „Album“, „Playlist“ oder „Podcast“; Künstler sind rund. Eine Single mit nur einem Titel führt Spotify als Album, die Box zeigt sie als Song. Spotify wird erst beim Tippen auf die Kachel gefragt, jeweils 10 Treffer; jede Seite merkt sich die Box einen Tag.') +
       h('Einzelne Songs und Playlists') +
       li(
         '<b>Einzelne Songs aus Spotify</b>: Die Suche findet auch Songs, nie solche mit anstößigem Text. Kann das Kind den Song schon hören, legt es ihn gleich in eine seiner Playlists auf der Startseite; sonst wünscht es ihn sich für eine davon. Braucht „Wünsche aus Spotify“.',
@@ -132,7 +132,7 @@ export const KAPITEL = [
       li('<b>Kind darf eigene Playlists sortieren</b>: Das Kind öffnet im Player die Titelliste, drückt lange auf ein Lied und zieht es an seinen Platz. „Fertig“ beendet das Sortieren. Die neue Reihenfolge gilt auch bei Spotify, das laufende Lied spielt zu Ende.', 'Das geht nur mit Playlists, die dem Spotify-Konto der Box gehören. Bei Podcasts, Alben, fremden Playlists und bei „Zufall“ sagt die Box dem Kind freundlich, warum nicht.', 'Beim ersten Einschalten fragt die Eltern-App nach einer neuen Anmeldung bei Spotify: Die Box braucht das Recht, Playlists zu ändern.') +
       h('Startseite sortieren') +
       p('Lange auf ein Cover drücken, dann an seinen Platz ziehen. „A–Z“ sortiert wieder alphabetisch. Neues kommt nach vorne.') +
-      p('Darf dein Kind nicht sortieren, oder ist die Einfache Ansicht an, sortierst du: <b>Bibliothek › Startseite sortieren</b>. Beim Umschalten bleibt die Reihenfolge stehen.') +
+      p('Darf dein Kind nicht sortieren, oder ist die Einfache Ansicht an, sortierst du: <b>Bibliothek › Startseite sortieren</b> (auch unter Einstellungen › Startseite &amp; Player). Beim Umschalten bleibt die Reihenfolge stehen.') +
       h('Selbst Geholtes wegnehmen') +
       p('Drückt dein Kind auf der Startseite lange auf etwas, das es sich selbst geholt hat, erscheint daran ein rotes Kreuz. Nach der Frage „Entfernen?“ ist es weg. Was du hinzugefügt hast, bekommt kein Kreuz: Tippt dein Kind darauf, sagt die Box, dass es dich fragen soll. Liegt es in einem Ordner mit anderem, sucht das Kind erst aus, was weg soll. Das geht immer, nur nicht in der Einfachen Ansicht.'),
   ],
@@ -249,7 +249,7 @@ export const KAPITEL = [
       h('Ein Podcast lädt nicht') +
       li('Der Anbieter kann kurz nicht erreichbar sein. Später noch einmal versuchen.', 'Gespeicherte Folgen spielen auch ohne WLAN.') +
       h('Neue Playlist taucht nicht auf') +
-      li('Beginnt ihr Name mit den Wörtern, die du unter „Automatisch von Spotify holen“ eingestellt hast?', 'Bibliothek › Spotify › „Jetzt holen“.') +
+      li('Beginnt ihr Name mit den Wörtern, die du unter „Automatisch von Spotify holen“ eingestellt hast?', 'Bibliothek › Mehr › Spotify › „Jetzt holen“.') +
       h('„Beschädigt“ oder „nicht gespeichert“') +
       li('Die Box hält Kopien der wichtigen Dateien und nimmt sie von selbst. Sieh kurz nach, ob etwas fehlt.', 'Passiert das öfter, ist vielleicht die Speicherkarte voll oder defekt.') +
       h('Nichts davon hilft') +

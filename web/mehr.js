@@ -3,7 +3,7 @@
 // app.js gibt seine Bausteine hinein.
 import { icon } from './icons.js'
 
-export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirmSheet, stehen, openSheet, go, every, loadSettings, saveSettings, currentId, pages, app, anmelden }) {
+export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirmSheet, stehen, openSheet, go, every, loadSettings, saveSettings, currentId, pages, navRow, app, anmelden }) {
   // Zeile mit Schalter
   const sw = (id, label, help, on, off = false) =>
     `<div class="row"><span class="lbl"><b>${esc(label)}</b>${help ? `<small>${esc(help)}</small>` : ''}</span><label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} ${off ? 'disabled' : ''} aria-label="${esc(label)}"><span></span></label></div>`
@@ -147,6 +147,8 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
             ? `<div id="vw-ohne">${note(`${ohne === 1 ? '1 Eintrag hat' : `${ohne} Einträge haben`} kein eigenes Cover. Mit Bild findet dein Kind ${ohne === 1 ? 'ihn' : 'sie'} leichter.`)}<div class="btns"><button class="btn" data-go="bibliothek">Zur Bibliothek</button></div></div>`
             : ''),
       ) +
+      // (hier sucht man es auch; sortieren geht in jeder Ansicht)
+      card('', `<div class="navlist">${navRow('reihenfolge')}</div>`, 'nav-card') +
       // (beides wirkt in der Einfachen Ansicht nicht)
       (einfach
         ? ''
