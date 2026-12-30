@@ -1095,7 +1095,7 @@ mod tests {
     /// Boxen mit dev-0.0.23 (Format 15) kennen `neustart` nicht: Ihre Sprünge zählen weiter, und umgekehrt
     #[test]
     fn spruenge_aus_format_15_bleiben_lesbar() {
-        let alt = r#"{"lauf":1,"t":5,"art":"ereignis","e":"SOLOIST_SPRUNG","weg":"tipp","weite":"weit","ms":2500}"#;
+        let alt = r#"{"lauf":1,"t":5,"art":"ereignis","e":"SOLOIST_SPRUNG","weg":"TIPP","weite":"WEIT","ms":2500}"#;
         let z = pruefen(alt).expect("die Zeile einer älteren Box");
         assert_eq!(serde_json::to_value(&z).unwrap(), serde_json::from_str::<Value>(alt).unwrap(), "ohne Neubeginn schreibt sie auch die neue so");
         assert!(pruefen(&alt.replace(r#""ms":2500"#, r#""ms":2500,"neustart":true"#)).is_some());
