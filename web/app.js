@@ -128,6 +128,7 @@ const mehr = mehrPages({
   note: (...a) => note(...a),
   currentId: () => currentId(),
   pages: () => PAGES,
+  navRow: (...a) => navRow(...a),
 })
 const pageHttps = httpsPage({ $, $$, esc, api, errText, toast, confirmSheet, every, card: (...a) => card(...a), note: (...a) => note(...a), currentId: () => currentId() })
 const bib = bibliothekPages({
@@ -167,12 +168,12 @@ const PAGES = {
   verwaltet: { parent: 'bibliothek', title: 'Abos & Alben', icon: 'lib', render: bib.pageManaged },
   spotify: { parent: 'einstellungen', title: 'Spotify', icon: 'music', sub: 'Konto, Suche, automatisch holen', render: pageSpotify },
   wuensche: { parent: 'bibliothek', title: 'Wünsche', icon: 'bulb', sub: 'Was sich das Kind am Display wünscht', render: suche.pageWishes },
-  reihenfolge: { parent: 'bibliothek', title: 'Startseite sortieren', icon: 'sort', render: bib.pageOrder },
+  reihenfolge: { parent: 'bibliothek', title: 'Startseite sortieren', icon: 'sort', sub: 'Was am Display zuerst kommt', render: bib.pageOrder },
   freigaben: { parent: 'bibliothek', title: 'Freigaben', icon: 'search', sub: 'Was das Kind selbst holen darf', render: suche.pageReleases },
   inhalte: { parent: 'bibliothek', title: 'Ideen und Anleitung', icon: 'bulb', sub: 'So kommt etwas auf die Box', render: pageContent },
   einrichten: { parent: 'start', title: 'Box einrichten', icon: 'check', render: pageSetup },
   aussehen: { parent: 'einstellungen', title: 'Farben', icon: 'pal', sub: 'Wie die Box aussieht', render: pageTheme },
-  ansicht: { parent: 'einstellungen', title: 'Startseite & Player', icon: 'grid', sub: 'Große oder kleine Cover, Leiste', render: mehr.pageView },
+  ansicht: { parent: 'einstellungen', title: 'Startseite & Player', icon: 'grid', sub: 'Cover sortieren, groß oder klein, Leiste', render: mehr.pageView },
   startbilder: { parent: 'einstellungen', title: 'Startbild', icon: 'image', sub: 'Beim Hochfahren, Update und Ausschalten', render: mehr.pageBoot },
   texte: { parent: 'einstellungen', title: 'Texte am Display', icon: 'text', sub: 'Was bei Limit und Ruhezeit dasteht', render: mehr.pageTexts },
   display: { parent: 'einstellungen', title: 'Helligkeit & Bedienung', icon: 'display', sub: 'Helligkeit, Rubriken, Weiterhören', render: pageDisplay },

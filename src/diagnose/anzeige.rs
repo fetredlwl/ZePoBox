@@ -50,7 +50,7 @@ pub fn ursache_text(u: Ursache) -> &'static str {
         Ursache::Unterspannung => "Zu wenig Strom. Ein stärkeres Netzteil verwenden (mindestens 2,5 A).",
         Ursache::Hitze => "Die Box war sehr warm. Nicht abdecken, Lüftungsschlitze frei halten.",
         Ursache::Abgelaufen => "Der Spotify-Player war abgelaufen (passiert alle 90 Tage, die Box erneuert ihn).",
-        Ursache::Schluessel => "Spotify hat den Schlüssel nicht angenommen. Unter Bibliothek › Spotify einrichten neu eintragen.",
+        Ursache::Schluessel => "Spotify hat den Schlüssel nicht angenommen. Unter Einstellungen › Spotify neu eintragen.",
         Ursache::NichtGekoppelt => "Spotify ist mit keinem Konto verbunden.",
         Ursache::AnderesGeraet => "Spotify wurde auf einem anderen Gerät weitergespielt.",
         Ursache::SoloistFehler => "Fehler im Spotify-Player.",
