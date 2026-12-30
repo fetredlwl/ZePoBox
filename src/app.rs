@@ -2341,7 +2341,7 @@ impl App {
                             self.am_schluss = (now.status == Status::Loading && schluss).then(Instant::now);
                         }
                     }
-                    let nicht_da = now.nicht_da;
+                    let (nicht_da, nicht_geschafft) = (now.nicht_da, now.nicht_geschafft);
                     // (eine fremde: Soloist nannte bisher genau unsere Liste und jetzt eine andere. Dann hat sie sich beim Hören
                     // geändert, und er hängt nicht nach)
                     let t = &self.titel;
@@ -2373,6 +2373,9 @@ impl App {
                     self.push_now();
                     if nicht_da {
                         self.lied_nicht_mehr_da();
+                    }
+                    if nicht_geschafft {
+                        self.hinweis(reihe::NICHT_GESCHAFFT);
                     }
                     // Nachlauf „Titel zu Ende“: der nächste Titel beginnt, jetzt ist Schluss
                     if next_track && self.playtime.track_ended(false).is_some() {
@@ -2633,7 +2636,9 @@ impl App {
 
     fn letzter_titel(&self) -> bool {
         // (Soloist kennt anfangs nur die nächsten Titel: Ist die ganze Liste des Albums da, zählt sie)
-        let anzahl = self.now.tracks.len().max(self.titel.alle.len()).max(self.titel.namen.len()).max(if self.titel.playlist.is_none() { self.titel.gesamt.unwrap_or(0) } else { 0 });
+        // (`namen` nur bei einer langen fremden: Kennt die Box die ganze Liste, sind sie veraltet)
+        let lang = if self.titel.playlist.is_none() { self.titel.gesamt.unwrap_or(0).max(if self.titel.alle.is_empty() { self.titel.namen.len() } else { 0 }) } else { 0 };
+        let anzahl = self.now.tracks.len().max(self.titel.alle.len()).max(lang);
         let liste = self.current.as_ref().is_some_and(|c| c.list);
         if let Some(s) = self.titel.sortiert.as_ref().filter(|_| liste) {
             return s.stelle + 1 == self.titel.alle.len();

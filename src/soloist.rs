@@ -560,6 +560,9 @@ const SPRUNG_FRAGEN_MS: u64 = 3_000;
 const SPRUNG_MAX_MS: u64 = 12_000;
 /// Beantwortet er so lange auch keine Frage, hängt er: Dann beginnt die Playlist neu, und am Ziel sieht die Box nach
 const SPRUNG_SCHWEIGT_MS: u64 = 6_000;
+/// So lange darf ein Tipp höchstens dauern, mit allen Nachbesserungen und dem Neubeginn. Knapp über dem langsamsten richtigen
+/// Sprung im Test (142 Lieder, fünfmal langsamer als gemessen, dazu 15 s Stillstand: 123 s)
+pub(crate) const TIPP_MAX_MS: u64 = 150_000;
 /// So oft bessert die Box nach, danach beginnt die Playlist neu
 const SPRUNG_VERSUCHE: u8 = 3;
 
@@ -695,6 +698,8 @@ struct Session {
     position_anchor: (u64, u64, f64),
     resume: Option<PendingResume>,
     sprung: Option<Sprung>,
+    /// Dann hat das Kind ein Lied angetippt (None: Weiterhören und anderes)
+    tipp_seit: Option<u64>,
     /// Der Start, der gerade beginnt, ist ein neuer Versuch nach einem Sprung
     nachsehen: bool,
     /// Dieses Lied hat das Kind angetippt (für den Start oder Sprung, der gerade beginnt)
@@ -912,6 +917,7 @@ impl Session {
             sprung: None,
             gesucht: None,
             nachsehen: false,
+            tipp_seit: None,
             bild: String::new(),
             kennung: String::new(),
             queue_requested: false,
@@ -1312,11 +1318,21 @@ impl Session {
         if falsch {
             return self.lied_fehlt();
         }
-        // (auch frisch geladen nicht hinzubekommen: weiter, wo es gerade ist, aber nicht länger stumm)
-        let laut = s.restore_volume;
-        self.sprung = None;
+        // (auch frisch geladen nicht hinzubekommen)
+        self.nicht_geschafft()
+    }
+
+    /// Das angetippte Lied kommt nicht: anhalten und es sagen, statt ein anderes zu spielen oder weiter stumm zu laden
+    fn nicht_geschafft(&mut self) -> Vec<Value> {
+        log::warn!("Spotify: das gewählte Lied kommt nicht, angehalten");
+        let laut = self.eigentliche_lautstaerke();
+        (self.sprung, self.resume, self.anfang, self.warte, self.tipp_seit) = (None, None, None, None, None);
+        (self.danach_mischen, self.now.mischt_vielleicht) = (false, false);
+        // (kommt doch noch etwas an, hält die Box es wieder an)
+        self.spaeter_start = Some(now_ms());
+        (self.now.status, self.pause, self.now.nicht_geschafft) = (Status::Paused, Pause::Gesendet, true);
         self.emit();
-        vec![self.laut(laut)]
+        vec![cmd("pause"), self.laut(laut)]
     }
 
     /// Das angetippte Lied steht nicht mehr in der Playlist: kein anderes spielen, sondern anhalten und es sagen
@@ -1515,15 +1531,24 @@ impl Session {
 
     /// Ein Befehl von außen (die eigenen Neustarts und Nachbesserungen gehen gleich an `on_command`)
     fn befehl(&mut self, command: SpotifyCmd) -> Vec<Value> {
+        match &command {
+            SpotifyCmd::Track(_) | SpotifyCmd::Lied(..) | SpotifyCmd::AlbumTitel(_) => self.tipp_seit = Some(now_ms()),
+            SpotifyCmd::Play { uri, position_ms, .. } => self.tipp_seit = self.ist_tipp(uri, *position_ms).then(now_ms),
+            _ => {}
+        }
         self.messen(&command);
         self.on_command(command)
     }
 
+    /// Läuft die Liste schon und es geht nicht an eine Stelle im Lied, war es ein Tipp nach dem Umsortieren
+    fn ist_tipp(&self, uri: &str, position_ms: u64) -> bool {
+        position_ms == 0 && self.spielt() && self.context_uri.as_deref().is_some_and(|x| gleiche_adresse(x, uri))
+    }
+
     fn messen(&mut self, command: &SpotifyCmd) {
         let sprung = match command {
-            // (läuft die Liste schon und es geht nicht an eine Stelle im Lied, war es ein Tipp nach dem Umsortieren)
             SpotifyCmd::Play { uri, track, position_ms, .. } => {
-                let tipp = *position_ms == 0 && self.spielt() && self.context_uri.as_deref().is_some_and(|x| gleiche_adresse(x, uri));
+                let tipp = self.ist_tipp(uri, *position_ms);
                 Some((if tipp { SprungWeg::Tipp } else { SprungWeg::Weiterhoeren }, *track))
             }
             SpotifyCmd::Track(n) | SpotifyCmd::Lied(n, _) => Some((SprungWeg::Tipp, self.now.track_index.unwrap_or(0).abs_diff(*n))),
@@ -1787,7 +1812,15 @@ impl Session {
         if let Some(e) = self.start_haengt() {
             diagnose::ereignis(e);
         }
+        if (self.sprung.is_some() || self.resume.is_some()) && self.tipp_seit.is_some_and(|t| now_ms().saturating_sub(t) >= TIPP_MAX_MS) {
+            return self.nicht_geschafft();
+        }
         let mut out = match &self.resume {
+            // (nach einem Tipp nicht irgendein Lied von unterwegs)
+            Some(r) if now_ms().saturating_sub(r.started_ms) > 15_000 && (r.lied.is_some() || r.nachsehen) => {
+                diagnose::ereignis(D::SoloistWeiterhoerenHing);
+                return self.nicht_geschafft();
+            }
             Some(r) if now_ms().saturating_sub(r.started_ms) > 15_000 => {
                 log::warn!("Weiterhören bei Spotify hing, spiele ab der aktuellen Stelle");
                 diagnose::ereignis(D::SoloistWeiterhoerenHing);
@@ -2162,7 +2195,7 @@ impl Session {
 
     fn emit(&mut self) {
         self.senden();
-        (self.now.zufall, self.now.nicht_da) = (None, false);
+        (self.now.zufall, self.now.nicht_da, self.now.nicht_geschafft) = (None, false, false);
     }
 
     fn senden(&mut self) {

@@ -791,8 +791,6 @@ fn gleiche_liste(liste: Liste, alt: &ModelRc<StageItem>, neu: &[StageData]) -> b
     true
 }
 
-/// Titelliste auffrischen, ohne die Zeilen neu anzulegen: Beim Spielen kommt das jede Sekunde, und liegt gerade ein
-/// Finger auf einer Zeile, ginge sein Tippen sonst verloren. Zurück kommt sie nur, wenn es eine andere Liste ist.
 /// Höhe einer Zeile der Titelliste (`step` in app.slint)
 const ZEILE: f32 = 66.0;
 
@@ -811,6 +809,8 @@ fn rueckt(alt: &ModelRc<TrackRow>, neu: &[TrackRow], oben: usize) -> isize {
     }
 }
 
+/// Titelliste auffrischen, ohne die Zeilen neu anzulegen: Beim Spielen kommt das jede Sekunde, und liegt gerade ein
+/// Finger auf einer Zeile, ginge sein Tippen sonst verloren. Zurück kommt sie nur, wenn es eine andere Liste ist.
 fn zeilen_angleichen(alt: &ModelRc<TrackRow>, neu: Vec<TrackRow>) -> Option<Vec<TrackRow>> {
     if alt.row_count() != neu.len() {
         return Some(neu);

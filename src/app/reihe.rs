@@ -36,6 +36,8 @@ const GEMISCHT: &str = "Gerade ist alles gemischt.\nMach zuerst den Zufall aus."
 const LAEDT: &str = "Einen Moment noch.\nDie Lieder werden gerade geholt.";
 const UNFERTIG: &str = "Sortieren geht erst, wenn alle Lieder da sind.\nDas dauert noch.";
 const RECHT: &str = "Das Sortieren ist noch nicht fertig eingerichtet.\nDas machen die Eltern.";
+/// Nach [`crate::soloist::TIPP_MAX_MS`] kam Spotify nicht bei dem angetippten Lied an
+pub(super) const NICHT_GESCHAFFT: &str = "Das Lied kommt gerade nicht.\nTipp es noch einmal an.";
 const NICHT_DA: &str = "Dieses Lied ist nicht mehr in der Playlist.\nSuch dir ein anderes aus.";
 const MISSLUNGEN: &str = "Das hat leider nicht geklappt.\nDie Lieder stehen wieder wie vorher.";
 
@@ -44,7 +46,7 @@ const ANFANG_MAX: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl App {
     /// Hinweis, den die Box selbst vorliest (Kinder können ihn noch nicht lesen)
-    fn hinweis(&mut self, text: &str) {
+    pub(super) fn hinweis(&mut self, text: &str) {
         #[cfg(test)]
         self.popups.lock().expect("popups").push(text.to_string());
         self.ui.send(UiMsg::Popup(Some(text.to_string())));

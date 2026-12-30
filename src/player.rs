@@ -44,6 +44,8 @@ pub struct NowPlaying {
     pub zufall: Option<bool>,
     /// Das angetippte Lied gibt es in der Playlist nicht mehr (nur in der einen Meldung, die es sagt)
     pub nicht_da: bool,
+    /// Spotify kam nicht rechtzeitig beim angetippten Lied an, die Box hat angehalten (nur in der einen Meldung, die es sagt)
+    pub nicht_geschafft: bool,
 }
 
 impl NowPlaying {

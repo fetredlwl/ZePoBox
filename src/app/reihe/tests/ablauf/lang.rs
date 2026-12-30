@@ -36,8 +36,8 @@ fn namen(w: &Welt) -> usize {
 impl Welt {
     fn auftrag(&mut self, v: Value) {
         match self.sp.takt {
-            Takt::Stockt(_, true) if v["command"].as_str().is_some_and(|c| c.starts_with("get_")) => self.sp.befehl(&v),
-            Takt::Langsam | Takt::Langsamer(_) | Takt::Stockt(..) => self.sp.auftraege.push_back(v),
+            Takt::Stockt(_, true) | Takt::LangsamUndStockt(true) if v["command"].as_str().is_some_and(|c| c.starts_with("get_")) => self.sp.befehl(&v),
+            Takt::Langsam | Takt::Langsamer(_) | Takt::Stockt(..) | Takt::LangsamUndStockt(_) => self.sp.auftraege.push_back(v),
             _ => self.sp.befehl(&v),
         }
     }
@@ -70,6 +70,10 @@ impl Welt {
             }
             // 0,15 s vergehen
             ruhig += 1;
+            self.sp.uhr += 1;
+            if self.probe.unterwegs() {
+                self.sp.da_nach = self.sp.uhr;
+            }
             for v in self.probe.warten(150) {
                 self.auftrag(v);
             }
@@ -86,6 +90,7 @@ impl Welt {
                     self.sp.gegangen += 1;
                     self.sp.wartet = match self.sp.takt {
                         Takt::Langsamer(n) => n - 1,
+                        Takt::LangsamUndStockt(_) => if self.sp.gegangen == 40 { 15_000 / 150 } else { 4 },
                         Takt::Stockt(s, _) if self.sp.gegangen == 40 => s * 1000 / 150,
                         _ => 0,
                     };
@@ -99,6 +104,7 @@ impl Welt {
 
     async fn tipp(&mut self, n: usize) -> Vec<(String, usize)> {
         self.sp.verlangt.clear();
+        (self.sp.uhr, self.sp.da_nach) = (0, 0);
         self.p.app.on_command(Command::Track(n)).await;
         self.treiben().await
     }
@@ -111,6 +117,7 @@ async fn sprung(nr: u64, takt: Takt, ziel: usize) {
     let gezeigt = w.tipp(ziel).await;
     let (name, ohne) = (format!("Lied {}", ziel + 1), super::super::super::super::ohne_namen(ziel));
     let fremd: Vec<_> = gezeigt.iter().filter(|(t, i)| *t != name && *t != ohne || *i != ziel).collect();
+    println!("DAUER {takt:?}, {ziel} Lieder: {} s", w.sp.da_nach * 150 / 1000);
     assert_eq!(w.sp.jetzt, name, "{nr} {takt:?}: das falsche Lied läuft");
     assert!(fremd.is_empty(), "{nr} {takt:?}: {} fremde Lieder rauschten durch: {:?}", fremd.len(), &fremd[..fremd.len().min(8)]);
     // (schweigt Soloist ganz, darf sie neu beginnen; auch dann kommt das richtige Lied)
@@ -153,11 +160,30 @@ async fn weiter_sprung_ohne_bekannten_namen_voraus() {
 /// Wie lange ein Titel auf unserer Box braucht, ist nicht gemessen: Auch ein viel langsamerer Soloist kommt an
 #[tokio::test(start_paused = true)]
 async fn weiter_sprung_viel_langsamer() {
-    for (nr, ziel) in [(0, 77), (1, 119)] {
-        for n in [5, 10] {
-            sprung(nr, Takt::Langsamer(n), ziel).await;
-        }
+    for (nr, n, ziel) in [(0, 5, 77), (1, 5, 119), (0, 10, 77)] {
+        sprung(nr, Takt::Langsamer(n), ziel).await;
     }
+}
+
+/// Dauert es länger als erlaubt, hält die Box an und sagt es, statt weiter stumm zu laden. Der nächste Tipp kommt an
+#[tokio::test(start_paused = true)]
+async fn zu_langer_sprung_haelt_an_und_sagt_es() {
+    let mut w = laeuft(1, Takt::Langsamer(10)).await;
+    w.p.app.popups.lock().unwrap().clear();
+    w.tipp(119).await;
+    assert!(w.sp.da_nach * 150 <= 150_000 + 150, "{} s", w.sp.da_nach * 150 / 1000);
+    assert_eq!((w.sp.spielt, w.sp.laut, w.p.app.now.status), (false, 100, Status::Paused));
+    assert_eq!(w.p.app.popups.lock().unwrap().as_slice(), [super::super::super::NICHT_GESCHAFFT]);
+    w.sp.takt = Takt::Langsam;
+    let gezeigt = w.tipp(20).await;
+    assert_eq!((w.sp.jetzt.as_str(), w.zeigt().track.as_str(), w.sp.laut, w.sp.spielt), ("Lied 21", "Lied 21", 100, true), "{gezeigt:?}");
+}
+
+/// Der langsamste richtige Sprung: ganz ans Ende, fünfmal langsamer, dazu 15 s Stillstand. Danach richtet sich `TIPP_MAX_MS`
+#[tokio::test(start_paused = true)]
+async fn weitester_sprung_langsam_und_stockt() {
+    sprung(0, Takt::Langsamer(5), 142).await;
+    sprung(1, Takt::LangsamUndStockt(true), 142).await;
 }
 
 /// Mittendrin geht eine Weile nichts: Die alten Schritte sind noch nicht durch, also schickt die Box keine neuen

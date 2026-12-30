@@ -80,6 +80,15 @@ impl Regler {
         self.s.getrennt();
     }
 
+    /// Hat die Box angehalten, weil das angetippte Lied nicht kam, tippt das Kind auf „Abspielen“
+    fn weiter_nach_absage(&mut self) {
+        if self.s.now.status == Status::Paused && self.s.pause != Pause::Nein {
+            self.befehl(SpotifyCmd::Resume);
+            self.meldung(json!({ "type": "playback_changed", "status": "playing" }));
+            self.vergeht(30);
+        }
+    }
+
     fn wechsel(&mut self) {
         self.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": "Lied" } } } }));
         self.meldung(json!({ "type": "playback_changed", "status": "playing" }));
@@ -181,6 +190,7 @@ fn kein_abbruch_laesst_die_box_stumm() {
                     ab(&mut r);
                     r.vergeht(60);
                     let noch_stumm = r.s.stumm();
+                    r.weiter_nach_absage();
                     // (abgemeldet spielt nichts. Es zählt, dass nach der nächsten Anmeldung alles zu hören ist)
                     if !r.s.logged_in {
                         r.meldung(json!({ "type": "auth_state", "logged_in": true }));
@@ -278,6 +288,7 @@ fn von_einem_stummen_weg_in_den_naechsten() {
                                 r.laut = 0;
                             }
                             r.vergeht(30);
+                            r.weiter_nach_absage();
                             if r.laut != 80 || r.s.stumm() {
                                 falsch.push(format!("{a}, {b}, {c}, je {pause} s, schweigt {schweigt}, spät {spaet}: {}", r.laut));
                             }
@@ -529,7 +540,8 @@ fn sprung_hat_immer_ein_ende() {
                     }
                 }
                 println!("alle {alle} s, Ziel {ziel}, {wie}: {nach} s");
-                assert!(nach < if alle <= 2 { 600 } else { 3_600 } && r.laut == 80, "alle {alle} s, Ziel {ziel}, {wie}: nach {nach} s, {}", r.laut);
+                assert!(r.s.now.status != Status::Loading, "alle {alle} s, Ziel {ziel}, {wie}: lädt noch");
+                assert!(nach <= (TIPP_MAX_MS / 1_000) as u32 && r.laut == 80, "alle {alle} s, Ziel {ziel}, {wie}: nach {nach} s, {}", r.laut);
             }
         }
     }

@@ -85,6 +85,7 @@ pub fn spawn_spotify(events: Events) -> SpotifyHandle {
                             fremd: None,
                             zufall: None,
                             nicht_da: false,
+                            nicht_geschafft: false,
                         };
                     }
                     Some(SpotifyCmd::Pause) if now.status == Status::Playing => now.status = Status::Paused,
