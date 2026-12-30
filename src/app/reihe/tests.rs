@@ -202,15 +202,17 @@ async fn gesamtzahl_einer_langen_fremden_playlist() {
         p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 2", 1, 82, Status::Playing)));
         let _ = alles(&mut rx);
         p.app.on_command(Command::Track(57)).await;
-        assert_eq!(alles(&mut rx), ["Track(57)"], "{zufall}");
-        // beim nächsten Mal steht sie gleich da, ohne die große Seite noch einmal zu lesen
+        assert_eq!(alles(&mut rx), [if zufall { "Track(57)" } else { r#"Lied(57, "Lied 58")"# }], "{zufall}");
+        // beim nächsten Mal steht sie gleich da, und nebenbei sieht die Box nach, ob sie noch stimmt (Playlists ändern sich)
         assert_eq!(crate::titel::tests::kopf_gefragt(), 1);
         p.app.stop_playing();
         p.app.play_item("p1", false, Screen::Home);
         p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 1", 0, 4, Status::Playing)));
         assert_eq!(anzeige(&mut p.app), ("1 / 143".into(), true));
-        bis(&mut p, |a| !a.titel.laedt).await;
-        assert_eq!((anzeige(&mut p.app).0, crate::titel::tests::kopf_gefragt()), ("1 / 143".into(), 1));
+        while crate::titel::tests::kopf_gefragt() < 2 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!((anzeige(&mut p.app).0, crate::titel::tests::kopf_gefragt()), ("1 / 143".into(), 2));
     }
 }
 
@@ -343,7 +345,7 @@ async fn gesamtzahl_stoert_die_musik_nicht() {
     assert!(alles(&mut rx).is_empty());
     assert_eq!(anzeige(&mut p.app), ("2 / 24".into(), true));
     p.app.on_command(Command::Track(8)).await;
-    assert_eq!(alles(&mut rx), ["Track(8)"]);
+    assert_eq!(alles(&mut rx), [r#"Lied(8, "Lied 9")"#]);
 }
 
 /// Spotify antwortet nie: Die Zahl kommt aus der Liste von Soloist, sobald sie vollständig ist
@@ -593,7 +595,7 @@ async fn neues_lied_in_der_playlist_zaehlt_mit() {
     assert_eq!(melden(&mut p, 1, 6, false), "1 / 6");
     alles(&mut rx);
     p.app.on_command(Command::Track(5)).await;
-    assert_eq!(alles(&mut rx), ["Track(5)"]);
+    assert_eq!(alles(&mut rx), [r#"Lied(5, "Lied 6")"#]);
     // (Soloist fängt dafür neu an und kennt erst wieder wenige Titel)
     for (bekannt, ganz) in [(0, false), (4, false), (5, false), (6, false), (6, true)] {
         assert_eq!(melden(&mut p, 6, bekannt, ganz), "6 / 6");
@@ -699,7 +701,7 @@ async fn veraltete_liste_ohne_spotify_nennt_keine_zahl() {
     assert_eq!(stimmig(&mut p.app), "3 / 5");
     let n = p.app.titelliste(true).0.iter().position(|t| t == "Lied 6").unwrap();
     p.app.on_command(Command::Track(n)).await;
-    assert_eq!(alles(&mut rx), ["Track(4)"], "das angetippte Lied");
+    assert_eq!(alles(&mut rx), [r#"Lied(4, "Lied 6")"#], "das angetippte Lied");
 }
 
 mod ablauf;

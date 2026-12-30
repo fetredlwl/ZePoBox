@@ -1504,7 +1504,12 @@ impl App {
             return self.spotify.send(SpotifyCmd::Track(dort as u32));
         }
         if !self.titel.gemischt || alle.is_empty() || (self.shuffle && n < self.now.tracks.len()) {
-            return self.spotify.send(SpotifyCmd::Track(n as u32));
+            // (das Lied zählt, nicht nur seine Nummer: Die Playlist kann sich geändert haben)
+            let name = self.titelliste(true).0.get(n).filter(|t| !self.titel.gemischt && **t != ohne_namen(n)).cloned();
+            return self.spotify.send(match name {
+                Some(name) if crate::titel::playlist_id(&self.titel.uri).is_some() => SpotifyCmd::Lied(n as u32, name),
+                _ => SpotifyCmd::Track(n as u32),
+            });
         }
         let platz = if self.shuffle {
             let gezeigt = crate::titel::zeigen(&self.now.tracks, alle, true);
@@ -1560,11 +1565,12 @@ impl App {
                 bei = n;
             }
         }
-        while l.len() <= bei {
-            l.push(if l.len() == bei && !name.is_empty() { name.clone() } else { ohne_namen(l.len()) });
+        l.resize(l.len().max(bei + 1), String::new());
+        for (n, t) in l.iter_mut().enumerate().filter(|(_, t)| t.is_empty()) {
+            *t = if n == bei && !name.is_empty() { name.clone() } else { ohne_namen(n) };
         }
         // (die Liste ist so lang wie die Zahl unter dem Cover; die übrigen nennt Soloist beim Hören)
-        if self.titel.playlist.is_none() && !self.titel.gemischt && !self.titel.laedt {
+        if self.titel.playlist.is_none() && !self.titel.gemischt && !self.titel.laedt && self.titel.soloist != Some(true) {
             for n in l.len()..self.titel.gesamt.unwrap_or(0) {
                 l.push(ohne_namen(n));
             }
@@ -1591,8 +1597,14 @@ impl App {
         }
         // (Spotify fehlt noch, und Soloist kennt alle: Das Gemerkte ist veraltet)
         let alle = if self.titel.unklar && self.now.tracks_ganz { &[][..] } else { alle };
+        // (eine fremde, noch nicht bestätigt, und Soloist nennt etwas anderes: Was er spielt, gilt)
+        if self.titel.unklar && !self.titel.gemischt && self.titel.playlist.as_ref().is_some_and(|p| !p.eigen) && !self.now.tracks.is_empty() {
+            let mut l = alle.to_vec();
+            crate::titel::einpflegen(&mut l, &self.now.tracks);
+            return (l, index);
+        }
         // (eine lange fremde Playlist: Nach einem Neustart nennt Soloist erst wieder wenige)
-        let alle = if alle.is_empty() && !self.titel.gemischt { &self.titel.namen[..] } else { alle };
+        let alle = if self.titel.alle.is_empty() && self.titel.playlist.is_none() && !self.titel.gemischt { &self.titel.namen[..] } else { alle };
         (crate::titel::zeigen(&self.now.tracks, alle, self.titel.gemischt), index)
     }
 
@@ -1601,7 +1613,11 @@ impl App {
     /// wieder wenige nennt
     fn playlist_abgleichen(&mut self) {
         let (t, da) = (&mut self.titel, &self.now.tracks);
-        t.namen_merken(da);
+        // (beim Vorspulen kommt vieles durcheinander: Gelernt wird nur, wenn ein Lied wirklich läuft)
+        if self.now.status != Status::Loading {
+            t.namen_merken(da);
+            t.namen_sichern(&self.config.cache_dir);
+        }
         if da.is_empty() || t.gemischt || t.sortiert.is_some() || !self.umzug.offen.is_empty() || crate::titel::playlist_id(&t.uri).is_none() {
             return;
         }
@@ -2305,6 +2321,7 @@ impl App {
                             self.am_schluss = (now.status == Status::Loading && schluss).then(Instant::now);
                         }
                     }
+                    let nicht_da = now.nicht_da;
                     self.now = now;
                     self.now_at = Instant::now();
                     self.playlist_abgleichen();
@@ -2327,6 +2344,9 @@ impl App {
                         self.beginnt = None;
                     }
                     self.push_now();
+                    if nicht_da {
+                        self.lied_nicht_mehr_da();
+                    }
                     // Nachlauf „Titel zu Ende“: der nächste Titel beginnt, jetzt ist Schluss
                     if next_track && self.playtime.track_ended(false).is_some() {
                         self.stop_remote();
@@ -2501,7 +2521,8 @@ impl App {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(120)).await;
             for id in playlists {
-                if crate::titel::playlist_gemerkt(&cache, &id).is_none() {
+                let frisch = crate::titel::lange_playlist(&cache, &id).is_some_and(|l| l.frisch(crate::state::now_secs()));
+                if !frisch && crate::titel::playlist_gemerkt(&cache, &id).is_none() {
                     // (nebenbei: nur solange das Budget reicht, sonst holt sie das erste Antippen)
                     let holen = async {
                         if crate::spotify_anfragen::frei() {

@@ -793,6 +793,24 @@ fn gleiche_liste(liste: Liste, alt: &ModelRc<StageItem>, neu: &[StageData]) -> b
 
 /// Titelliste auffrischen, ohne die Zeilen neu anzulegen: Beim Spielen kommt das jede Sekunde, und liegt gerade ein
 /// Finger auf einer Zeile, ginge sein Tippen sonst verloren. Zurück kommt sie nur, wenn es eine andere Liste ist.
+/// Höhe einer Zeile der Titelliste (`step` in app.slint)
+const ZEILE: f32 = 66.0;
+
+/// Vor der obersten sichtbaren Zeile kamen Lieder dazu oder weg: Um so viele Zeilen muss die offene Liste mit, damit unter
+/// dem Finger dasselbe Lied bleibt (0: nichts zu erkennen)
+fn rueckt(alt: &ModelRc<TrackRow>, neu: &[TrackRow], oben: usize) -> isize {
+    let hier: Vec<_> = (oben..oben + 4).map_while(|n| alt.row_data(n)).map(|z| z.name).collect();
+    let passt = |d: isize| hier.len() >= 3 && hier.iter().enumerate().all(|(n, name)| (oben + n).checked_add_signed(d).and_then(|n| neu.get(n)).is_some_and(|z| z.name == *name));
+    if passt(0) {
+        return 0;
+    }
+    let mut stellen = (-20..=20).filter(|d| passt(*d));
+    match (stellen.next(), stellen.next()) {
+        (Some(d), None) => d,
+        _ => 0,
+    }
+}
+
 fn zeilen_angleichen(alt: &ModelRc<TrackRow>, neu: Vec<TrackRow>) -> Option<Vec<TrackRow>> {
     if alt.row_count() != neu.len() {
         return Some(neu);
@@ -1022,8 +1040,13 @@ fn anzeigen(w: &AppWindow, msg: UiMsg) {
             });
             let current = n.track_index;
             let zeilen: Vec<TrackRow> = n.tracks.into_iter().enumerate().map(|(i, name)| TrackRow { name: name.into(), current: i == current }).collect();
+            let y = w.get_track_list_y();
+            let d = if w.get_track_list_open() { rueckt(&w.get_tracks(), &zeilen, (-y / ZEILE).max(0.0) as usize) } else { 0 };
             if let Some(neu) = zeilen_angleichen(&w.get_tracks(), zeilen) {
                 w.set_tracks(model(neu));
+            }
+            if d != 0 {
+                w.set_track_list_y((y - d as f32 * ZEILE).min(0.0));
             }
             w.set_track_index(current as i32);
             if neu {
@@ -1467,6 +1490,21 @@ mod keyboard_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offene_titelliste_bleibt_unter_dem_finger() {
+        let zeilen = |von: usize, bis: usize| (von..=bis).map(|n| TrackRow { name: format!("Lied {n}").into(), current: false }).collect::<Vec<_>>();
+        let da = model(zeilen(1, 40));
+        let mit = |mut l: Vec<TrackRow>, n: usize| {
+            l.insert(n, TrackRow { name: "Neu".into(), current: false });
+            l
+        };
+        assert_eq!(rueckt(&da, &mit(zeilen(1, 40), 0), 20), 1, "vorn dazu");
+        assert_eq!(rueckt(&da, &mit(zeilen(1, 40), 30), 20), 0, "weiter hinten dazu");
+        assert_eq!(rueckt(&da, &zeilen(3, 40), 20), -2, "vorn weg");
+        assert_eq!(rueckt(&da, &zeilen(100, 140), 20), 0, "ganz anders");
+        assert_eq!(rueckt(&model(vec![]), &zeilen(1, 4), 0), 0);
+    }
 
     #[test]
     fn titelzeilen_bleiben_stehen() {

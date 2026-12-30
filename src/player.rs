@@ -40,6 +40,8 @@ pub struct NowPlaying {
     pub fremd: Option<String>,
     /// Am Handy wurde „Zufall“ umgestellt (nur in der einen Meldung, die es sagt)
     pub zufall: Option<bool>,
+    /// Das angetippte Lied gibt es in der Playlist nicht mehr (nur in der einen Meldung, die es sagt)
+    pub nicht_da: bool,
 }
 
 /// Wie weit Spotify bereit ist
@@ -81,6 +83,8 @@ pub enum SpotifyCmd {
     Seek(u64),
     /// Titel Nummer n des Albums / der Playlist (0 = der erste)
     Track(u32),
+    /// Dieses Lied der Playlist: Es soll an Stelle n stehen. Kommt dort ein anderes, zählt der Name
+    Lied(u32, String),
     /// Diesen Titel des Albums, gezählt in dessen eigener Reihenfolge (auch wenn gerade gemischt wird)
     AlbumTitel(u32),
     /// Zufällige Reihenfolge an oder aus, die Wiedergabe läuft weiter

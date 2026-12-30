@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 use super::*;
 use crate::soloist::probe::Probe;
 
+mod lang;
+
 /// So enden Lieder, deren Namen noch niemand genannt hat (`ohne_namen`)
 const OHNE_NAMEN: &str = "(Name kommt noch)";
 /// So viele im normalen Testlauf (mehr würden zeitabhängige Tests daneben stören). Vor einer Version viele:
@@ -92,6 +94,17 @@ impl Wuerfel {
     }
 }
 
+/// Wie schnell Soloist einem weiten Sprung folgt
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Takt {
+    /// Alles sofort
+    Sofort,
+    /// Ein Titel nach dem anderen (ein Dritter maß auf einem Zero 2 W rund 0,15 s je Titel)
+    Langsam,
+    /// Die Warteschlange ist schon am Ziel, die Titelwechsel kommen nach und nach
+    Voraus,
+}
+
 /// Soloist, so weit die Box ihn sieht. Er spielt die Playlist so, wie sie beim Start war
 struct Spieler {
     id: String,
@@ -111,6 +124,11 @@ struct Spieler {
     antworten: VecDeque<String>,
     /// Was die Box verlangt hat, außer Nachfragen
     verlangt: Vec<String>,
+    takt: Takt,
+    /// Noch nicht ausgeführt (`Takt::Langsam`)
+    auftraege: VecDeque<Value>,
+    /// Titelwechsel, die noch nicht gemeldet sind (`Takt::Voraus`)
+    spaeter: VecDeque<String>,
 }
 
 impl Spieler {
@@ -131,6 +149,9 @@ impl Spieler {
             kennt: 0,
             antworten: VecDeque::new(),
             verlangt: vec![],
+            takt: Takt::Sofort,
+            auftraege: VecDeque::new(),
+            spaeter: VecDeque::new(),
         }
     }
 
@@ -162,7 +183,8 @@ impl Spieler {
             self.warteschlange(10);
         }
         let item = json!({ "decorations": { "identity": { "name": self.jetzt }, "playback": { "duration_ms": DAUER_MS } } });
-        self.antworten.push_back(json!({ "type": "track_changed", "item": item }).to_string());
+        let meldung = json!({ "type": "track_changed", "item": item }).to_string();
+        if self.takt == Takt::Voraus { self.spaeter.push_back(meldung) } else { self.antworten.push_back(meldung) }
         self.pos = 0;
     }
 

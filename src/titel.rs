@@ -154,24 +154,101 @@ pub fn playlist_merken(cache_dir: &Path, id: &str, p: &Playlist) {
     schreiben(&datei(cache_dir, &format!("playlist-{id}")), p);
 }
 
-/// Wie viele Titel eine Playlist hat, deren Liste die öffentliche Seite nicht ganz nennt
-#[derive(Serialize, Deserialize)]
-struct Anzahl {
-    anzahl: usize,
-    /// Die ersten Titel, die sie nennt
+/// Eine lange fremde Playlist, die niemand ganz nennt: DIE eine Liste, auf der Karte gemerkt. Jeder Platz gehört nur sich
+/// selbst; wer ihn füllen darf, steht bei [`einpflegen`]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Lang {
+    /// So viele sind es (0: unbekannt)
+    pub anzahl: usize,
+    /// Die Namen, so weit sie jemand genannt hat (leer: noch niemand)
     #[serde(default)]
-    namen: Vec<String>,
-    geprueft: u64,
+    pub namen: Vec<String>,
+    /// Zuletzt auf der öffentlichen Seite nachgesehen (Sekunden seit 1970, 0: noch nie)
+    pub geprueft: u64,
+}
+
+impl Lang {
+    pub fn frisch(&self, jetzt: u64) -> bool {
+        self.anzahl > 0 && jetzt.checked_sub(self.geprueft).is_some_and(|s| s < FRISCH_FREMDE)
+    }
 }
 
 pub fn playlist_anzahl(cache_dir: &Path, id: &str) -> Option<usize> {
-    lange_playlist(cache_dir, id).map(|a| a.0)
+    lange_playlist(cache_dir, id).map(|l| l.anzahl).filter(|n| *n > 0)
 }
 
-/// Wie viele Titel sie hat, und die Namen der ersten
-pub fn lange_playlist(cache_dir: &Path, id: &str) -> Option<(usize, Vec<String>)> {
-    let a: Anzahl = serde_json::from_slice(&std::fs::read(datei(cache_dir, &format!("anzahl-{id}"))).ok()?).ok()?;
-    crate::state::now_secs().checked_sub(a.geprueft).is_some_and(|s| s < FRISCH_FREMDE).then_some((a.anzahl, a.namen))
+/// Was auf der Karte steht, gleich wie alt: Altes zeigen und nebenbei nachsehen ist besser als nichts zeigen
+pub fn lange_playlist(cache_dir: &Path, id: &str) -> Option<Lang> {
+    serde_json::from_slice(&std::fs::read(datei(cache_dir, &format!("anzahl-{id}"))).ok()?).ok()
+}
+
+pub fn lange_merken(cache_dir: &Path, id: &str, l: &Lang) {
+    schreiben(&datei(cache_dir, &format!("anzahl-{id}")), l);
+}
+
+/// So viele Namen hintereinander müssen versetzt passen, damit der Rest mitrückt
+const BELEGT_AB: usize = 3;
+/// So weit rückt der Rest höchstens mit (Lieder dazu, heraus oder gesperrt)
+const RUECKT_HOECHSTENS: usize = 20;
+
+/// Derselbe Titel? Soloist und die öffentliche Seite schreiben manches verschieden: Leerzeichen, groß und klein, gekürzt,
+/// ein Zusatz wie „(Remastered)“
+pub fn gleicher_name(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let glatt = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let (a, b) = (glatt(a), glatt(b));
+    let (kurz, lang) = if a.len() < b.len() { (&a, &b) } else { (&b, &a) };
+    // (der Zusatz beginnt mit einem Leerzeichen: „Lied 1“ ist nicht „Lied 12“. Gekürzt wird erst ab 200 Zeichen)
+    a == b || kurz.chars().count() >= 3 && lang.strip_prefix(kurz.as_str()).is_some_and(|z| kurz.chars().count() >= 199 || z.starts_with(" (") || z.starts_with(" - ") || z.starts_with(" ["))
+}
+
+/// Neue Angaben (`neu`, ab Platz 0, leer: unbekannt) in die eine Liste einpflegen. Playlists verändern sich, und ein falscher
+/// Name ist schlimmer als keiner. Deshalb:
+/// 1. Wer einen Platz nennt, füllt genau diesen Platz. Das Jüngere gilt.
+/// 2. Der Rest dahinter bleibt, wenn die letzten genannten Namen dort stehen, wo sie bisher standen.
+/// 3. Stehen sie versetzt (vorn kam etwas dazu oder weg), rückt der Rest genauso weit mit.
+/// 4. Ist es nicht zu erkennen (ausgetauscht, umsortiert, lauter gleiche Namen), ist der Rest wieder unbekannt.
+///
+/// Ergebnis: so viele Plätze ist der Rest nach vorn gerückt (0: keinen, None: unbekannt)
+pub fn einpflegen(liste: &mut Vec<String>, neu: &[String]) -> Option<isize> {
+    let passen = |liste: &[String], d: isize| {
+        // Von hinten: so viele Namen passen, wenn der Rest um `d` versetzt ist (Unbekanntes zählt weder so noch so)
+        let mut mal = 0;
+        for (n, name) in neu.iter().enumerate().rev().filter(|(_, name)| !name.is_empty()) {
+            match n.checked_add_signed(d).and_then(|n| liste.get(n)) {
+                Some(da) if da.is_empty() => {}
+                Some(da) if gleicher_name(da, name) => mal += 1,
+                _ => break,
+            }
+        }
+        mal
+    };
+    let widerspruch = liste.iter().zip(neu).any(|(a, n)| !a.is_empty() && !n.is_empty() && !gleicher_name(a, n));
+    let weit = RUECKT_HOECHSTENS as isize;
+    let versatz = if !widerspruch {
+        Some(0)
+    } else {
+        let laengen: Vec<(isize, usize)> = (-weit..=weit).map(|d| (d, passen(liste, d))).collect();
+        let hoechste = laengen.iter().map(|l| l.1).max().unwrap_or(0);
+        let mut beste = laengen.iter().filter(|l| l.1 == hoechste);
+        match (beste.next(), beste.next()) {
+            (Some(&(d, mal)), None) if mal >= if d == 0 { 1 } else { BELEGT_AB } => Some(d),
+            _ => None,
+        }
+    };
+    let rest = |d: isize| neu.len().checked_add_signed(d).map(|ab| liste.get(ab..).unwrap_or_default().to_vec()).unwrap_or_default();
+    // (stände ein Lied danach einmal mehr da als vorher, ist es gewandert und nicht neu dazugekommen: Dann ist der Rest unklar)
+    let oft = |l: &[String], name: &String| l.iter().filter(|t| *t == name).count();
+    let gewandert = |r: &[String]| neu.iter().any(|name| !name.is_empty() && r.contains(name) && oft(neu, name) + oft(r, name) > oft(liste, name));
+    let versatz = versatz.filter(|d| !widerspruch || !gewandert(&rest(*d)));
+    let rest = versatz.map(rest).unwrap_or_default();
+    // (ein Platz, den `neu` nicht nennt, behält seinen Namen nur, wenn alles andere passt)
+    let kopf: Vec<String> = neu.iter().enumerate().map(|(n, name)| if name.is_empty() && !widerspruch { liste.get(n).cloned().unwrap_or_default() } else { name.clone() }).collect();
+    *liste = kopf;
+    liste.extend(rest);
+    versatz
 }
 
 /// Die Anzahl steht im Kopf der großen öffentlichen Seite; nur bis dahin lesen (die ganze hat fast 600 KB)
@@ -255,22 +332,31 @@ pub async fn fremde_playlist(http: &reqwest::Client, cache_dir: &Path, id: &str)
     if crate::spotify_api::simulated() {
         return None;
     }
-    playlist_seite(http, cache_dir, id, WARTEN_SEITE).await.ok()
+    // (steht sie schon auf der Karte, wartet niemand darauf)
+    let warten = if lange_playlist(cache_dir, id).is_some() { WARTEN } else { WARTEN_SEITE };
+    playlist_seite(http, cache_dir, id, warten).await.ok()
 }
 
 async fn playlist_seite(http: &reqwest::Client, cache_dir: &Path, id: &str, warten: Duration) -> Seite<Playlist> {
     let namen = match oeffentlich(http, "playlist", id, warten).await {
         Err(Fehlt::NurAnfang(namen)) => {
-            let bekannt = lange_playlist(cache_dir, id);
-            if bekannt.as_ref().is_none_or(|b| b.1 != namen) {
-                // (die Anzahl neu holen, wenn sie noch fehlt oder die Playlist jetzt anders beginnt)
-                let anzahl = match bekannt.filter(|b| b.1.is_empty()) {
-                    Some((anzahl, _)) => anzahl,
-                    None => anzahl_holen(http, id, warten).await?,
-                };
-                schreiben(&datei(cache_dir, &format!("anzahl-{id}")), &Anzahl { anzahl, namen, geprueft: crate::state::now_secs() });
+            let jetzt = crate::state::now_secs();
+            let mut l = lange_playlist(cache_dir, id).unwrap_or_default();
+            // (bei jedem Start: Dass weiter hinten etwas dazukam oder wegfiel, verrät nur die Anzahl)
+            let anzahl = anzahl_holen(http, id, warten).await;
+            // (inzwischen kann Soloist etwas genannt haben)
+            l = lange_playlist(cache_dir, id).unwrap_or(l);
+            let versatz = einpflegen(&mut l.namen, &namen);
+            if let Ok(n) = anzahl {
+                // (andere Zahl als erwartet: Geändert hat sich etwas hinter dem, was die Seite nennt. Wo, weiß niemand)
+                if l.anzahl > 0 && versatz.is_some_and(|d| l.anzahl.checked_add_signed(-d) != Some(n)) {
+                    l.namen.truncate(namen.len());
+                }
+                (l.anzahl, l.geprueft) = (n, jetzt);
+                l.namen.truncate(n.max(namen.len()));
             }
-            return Err(Fehlt::ZuLang);
+            lange_merken(cache_dir, id, &l);
+            return Err(anzahl.err().unwrap_or(Fehlt::ZuLang));
         }
         namen => namen?,
     };
@@ -324,40 +410,52 @@ pub struct Titel {
     /// Die Antwort steht noch aus: so lange keine Gesamtzahl zeigen (sie wäre zu klein)
     pub laedt: bool,
     pub alle: Vec<String>,
-    /// Fremde Playlist, die niemand ganz nennt: alle Namen, die bisher bekannt wurden (öffentliche Seite, Soloist)
+    /// Fremde Playlist, die niemand ganz nennt: alle Namen, die bisher bekannt wurden (Karte, öffentliche Seite, Soloist)
     pub namen: Vec<String>,
+    /// So steht es auf der Karte
+    pub auf_karte: Vec<String>,
     /// In diesem Abspielen war einmal „Zufall“ an: Dann gilt die Reihenfolge von Soloist
     pub gemischt: bool,
 }
 
 impl Titel {
-    /// Eine lange fremde Playlist: ihre Anzahl und die ersten Namen von der Karte. Was Soloist schon genannt hat, geht vor
-    pub fn lange_holen(&mut self, cache_dir: &Path, id: &str) {
-        let Some((anzahl, namen)) = lange_playlist(cache_dir, id) else { return self.gesamt = None };
-        self.gesamt = Some(anzahl);
-        let von_soloist = std::mem::replace(&mut self.namen, namen);
-        if von_soloist.iter().zip(&self.namen).any(|(a, b)| a != b && !a.is_empty() && !b.is_empty()) {
-            self.namen.clear();
-        }
-        self.namen_merken(&von_soloist);
+    /// Eine lange fremde Playlist: Anzahl und Namen von der Karte, dazu, was in diesem Abspielen schon jemand genannt hat.
+    /// Ergebnis: Es ist noch frisch, niemand muss nachsehen
+    pub fn lange_holen(&mut self, cache_dir: &Path, id: &str) -> bool {
+        let Some(l) = lange_playlist(cache_dir, id) else {
+            self.gesamt = None;
+            return false;
+        };
+        self.gesamt = Some(l.anzahl).filter(|n| *n > 0);
+        self.auf_karte.clone_from(&l.namen);
+        let frisch = l.frisch(crate::state::now_secs());
+        self.namen = l.namen;
+        frisch
     }
 
-    /// Was Soloist nennt, ergänzt das Bekannte. Passt es nicht dazu, hat sich die Playlist geändert: Dann gilt Soloist
+    /// Was Soloist nennt, füllt seine Plätze ([`einpflegen`])
     pub fn namen_merken(&mut self, da: &[String]) {
-        if da.is_empty() || self.gemischt || !self.alle.is_empty() || playlist_id(&self.uri).is_none() {
-            return;
-        }
-        let passt = da.iter().zip(&self.namen).all(|(a, b)| a == b || a.is_empty() || b.is_empty());
-        if !passt {
-            self.namen.clear();
-        }
-        for (n, name) in da.iter().enumerate() {
-            match self.namen.get_mut(n) {
-                Some(b) if b.is_empty() => b.clone_from(name),
-                Some(_) => {}
-                None => self.namen.push(name.clone()),
+        if !da.is_empty() && self.lernt() {
+            let versatz = einpflegen(&mut self.namen, da);
+            // (vorn kam ein Lied dazu oder weg: Dann sind es auch so viele mehr oder weniger, bis die Seite es genau sagt)
+            if let (Some(d), Some(n)) = (versatz, self.gesamt) {
+                self.gesamt = n.checked_add_signed(-d);
             }
         }
+    }
+
+    /// Eine Playlist in ihrer Reihenfolge, deren ganze Liste niemand kennt
+    fn lernt(&self) -> bool {
+        !self.gemischt && self.alle.is_empty() && playlist_id(&self.uri).is_some()
+    }
+
+    /// Gelernte Namen auf die Karte, wenn neue dazukamen
+    pub fn namen_sichern(&mut self, cache_dir: &Path) {
+        let Some(id) = playlist_id(&self.uri).filter(|_| self.lernt() && self.gesamt.is_some() && self.namen.len() > ANFANGS_BEKANNT && self.namen != self.auf_karte) else { return };
+        let alt = lange_playlist(cache_dir, id).unwrap_or_default();
+        let l = Lang { namen: self.namen.clone(), anzahl: self.gesamt.unwrap_or(alt.anzahl), ..alt };
+        lange_merken(cache_dir, id, &l);
+        self.auf_karte = l.namen;
     }
 }
 
@@ -587,6 +685,88 @@ pub mod tests {
     pub fn fremd(titel: usize, anzahl: Option<&str>) {
         seiten((0..4).map(|_| Some((1..=titel.min(SEITE_HOECHSTENS)).map(|n| format!("Lied {n}")).collect())).collect());
         KOPF.set(Some((anzahl.map(|n| format!(r#"<head><meta property="og:type"/><meta name="music:song_count" content="{n}"/></head>"#)), 0)));
+    }
+
+    /// Eine fremde Playlist mit genau diesen Titeln; so nennen sie die kleine und die große Seite
+    pub fn fremd_mit(titel: &[String]) {
+        seiten((0..4).map(|_| Some(titel.iter().take(SEITE_HOECHSTENS).cloned().collect())).collect());
+        KOPF.set(Some((Some(format!(r#"<head><meta name="music:song_count" content="{}"/></head>"#, titel.len())), 0)));
+    }
+
+    fn lieder_bis(n: usize) -> Vec<String> {
+        (1..=n).map(|n| format!("Lied {n}")).collect()
+    }
+
+    /// Jede Änderung, auf jede bekannte Länge: Nie steht danach ein falscher Name da, und was sicher ist, bleibt
+    #[test]
+    fn nach_jeder_aenderung_steht_kein_falscher_name_da() {
+        type Aendern = fn(&mut Vec<String>, usize);
+        let aendern: [(&str, Aendern); 5] = [
+            ("dazu", |l, n| l.insert(n, "Neu".into())),
+            ("zwei dazu", |l, n| l.splice(n..n, ["Neu".to_string(), "Neuer".to_string()]).for_each(drop)),
+            ("weg", |l, n| drop(l.remove(n))),
+            ("ausgetauscht", |l, n| l[n] = "Neu".into()),
+            ("nach vorn", |l, n| {
+                let t = l.remove(n);
+                l.insert(0, t);
+            }),
+        ];
+        for nennt in [4, 10, 81] {
+            for (was, aendern) in &aendern {
+                for n in 0..nennt {
+                    let mut dort = lieder_bis(143);
+                    aendern(&mut dort, n);
+                    let mut liste = lieder_bis(143);
+                    let versatz = einpflegen(&mut liste, &dort[..nennt]);
+                    for (i, t) in liste.iter().enumerate() {
+                        assert!(t.is_empty() || dort.get(i) == Some(t), "{was} an {n}, genannt {nennt}: Platz {i} heißt {t}, nicht {:?}", dort.get(i));
+                    }
+                    if n + 4 < nennt {
+                        assert!(versatz.is_some() && liste == dort, "{was} an {n}, genannt {nennt}: der Rest ist bekannt");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn umsortiert_oder_ausgetauscht_ist_der_rest_unbekannt() {
+        let mut anders = lieder_bis(143);
+        anders.reverse();
+        let neu: Vec<String> = (1..=81).map(|n| format!("Neues {n}")).collect();
+        for dort in [&anders[..81], &neu] {
+            let mut liste = lieder_bis(143);
+            assert_eq!(einpflegen(&mut liste, dort), None);
+            assert_eq!(liste, dort);
+        }
+    }
+
+    #[test]
+    fn gleiche_namen_und_leere() {
+        // (lauter gleiche: Wohin der Rest gerückt ist, verrät niemand)
+        let mut liste = [lieder_bis(1), vec!["Pause".to_string(); 20], lieder_bis(3)].concat();
+        let dort = vec!["Pause".to_string(); 10];
+        assert_eq!(einpflegen(&mut liste, &dort), None);
+        assert_eq!(liste, dort);
+        // (doppelt, aber mit anderen dazwischen: eindeutig)
+        let mut liste = [lieder_bis(20), lieder_bis(20)].concat();
+        let dort = liste[1..].to_vec();
+        assert_eq!(einpflegen(&mut liste, &dort[..30]), Some(1));
+        assert_eq!(liste, dort);
+        // (ein Platz ohne Namen behält den bekannten)
+        let mut liste = lieder_bis(20);
+        assert_eq!(einpflegen(&mut liste, &["Lied 1".into(), String::new(), "Lied 3".into()]), Some(0));
+        assert_eq!(liste, lieder_bis(20));
+    }
+
+    #[test]
+    fn schreibweisen() {
+        for (a, b) in [("Lied 2", "Lied 2 "), ("Das  Lied", "das lied"), ("Mond", "Mond (Remastered)"), ("Mond", "Mond - Radio Edit")] {
+            assert!(gleicher_name(a, b) && gleicher_name(b, a), "{a} {b}");
+        }
+        for (a, b) in [("Lied 1", "Lied 12"), ("Mond", "Mondschein"), ("Mond", "Mond und Sterne"), ("", "Mond")] {
+            assert!(!gleicher_name(a, b), "{a} {b}");
+        }
     }
 
     pub(super) fn fremde() -> bool {
