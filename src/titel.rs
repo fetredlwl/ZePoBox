@@ -273,7 +273,10 @@ pub fn einpflegen(liste: &mut Vec<Platz>, neu: &[Platz]) -> Option<isize> {
         // Von hinten: so viele Namen passen, wenn der Rest um `d` versetzt ist (Unbekanntes zählt weder so noch so)
         let mut mal = 0;
         for (n, neu) in neu.iter().enumerate().rev().filter(|(_, neu)| !neu.name.is_empty()) {
-            match n.checked_add_signed(d).and_then(|n| liste.get(n)) {
+            let Some(n) = n.checked_add_signed(d) else { break };
+            match liste.get(n) {
+                // (hinter dem Bekannten ist es ebenso unbekannt: Soloist nennt beim Hören immer mehr)
+                None => {}
                 Some(da) if da.name.is_empty() => {}
                 Some(da) if da.gleich(neu) => mal += 1,
                 _ => break,

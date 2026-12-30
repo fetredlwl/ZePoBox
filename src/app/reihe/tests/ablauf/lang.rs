@@ -546,3 +546,65 @@ async fn andere_sprache_gleiche_kennung() {
     assert_eq!(namen(&w), VIELE);
     assert_eq!(w.p.app.titel.quellen.widersprueche, 0);
 }
+
+/// Beim Hören ändert sich etwas vor dem laufenden Lied, und Soloist nennt es sofort: Kein alter Name bleibt falsch stehen
+#[tokio::test(start_paused = true)]
+async fn vor_dem_laufenden_lied_geaendert() {
+    let faelle: [Aenderung; 6] = [
+        ("vorn weg", |l| drop(l.remove(0))),
+        ("mitten weg", |l| drop(l.remove(30))),
+        ("vorn dazu", |l| l.insert(0, "Neu".into())),
+        ("mitten dazu", |l| l.insert(30, "Neu".into())),
+        ("ausgetauscht", |l| l[30] = "Neu".into()),
+        ("verschoben", |l| {
+            let t = l.remove(10);
+            l.insert(40, t);
+        }),
+    ];
+    let mut fehler = vec![];
+    let mut nr = 0;
+    for anzahl in [81, VIELE] {
+        for (was, aendern) in faelle {
+            // (hingekommen durch einen Tipp, oder Lied für Lied gehört)
+            for getippt in [true, false] {
+                nr += 1;
+                let mut w = fremde_mit(nr, anzahl).await;
+                if getippt {
+                    w.p.app.on_command(Command::Track(60)).await;
+                    w.ruhe(true).await;
+                } else {
+                    for _ in 0..60 {
+                        w.sp.weiter();
+                        w.sp.titel();
+                        w.ruhe(true).await;
+                    }
+                }
+                assert_eq!(w.sp.jetzt, "Lied 61");
+                aendern(&mut w.sp.fremd);
+                w.sp.lieder = w.sp.dort();
+                let bei = w.sp.lieder.iter().position(|l| *l == w.sp.jetzt).unwrap();
+                (w.sp.davor, w.sp.danach) = (w.sp.lieder[..bei].to_vec(), w.sp.lieder[bei + 1..].to_vec().into());
+                // Das nächste Lied beginnt
+                w.sp.weiter();
+                w.sp.titel();
+                w.ruhe(true).await;
+                let da = w.zeigt();
+                if was == "verschoben" && getippt {
+                    // Nicht zu unterscheiden: Nach einem Sprung nennt Soloist das Gehörte vielleicht in der Reihenfolge des Hörens.
+                    // Die Namen bleiben, wie sie waren; angetippt kommt trotzdem das gezeigte Lied
+                    let soll = da.tracks[20].clone();
+                    w.p.app.on_command(Command::Track(20)).await;
+                    w.ruhe(true).await;
+                    assert_eq!((&w.sp.jetzt, &w.zeigt().track, w.sp.laut), (&soll, &soll, 100), "{was}, {anzahl}");
+                    continue;
+                }
+                let falsch: Vec<_> = da.tracks.iter().enumerate().filter(|(n, t)| !t.ends_with(OHNE_NAMEN) && w.sp.fremd.get(*n) != Some(t)).collect();
+                let ende = (da.tracks.len(), da.track.as_str(), da.track_index);
+                if !falsch.is_empty() || ende != (w.sp.fremd.len(), "Lied 62", bei + 1) || namen(&w) < 60 {
+                    fehler.push(format!("{was}, {anzahl} Lieder, getippt {getippt}: {} falsch, {:?}, {ende:?}, {} bekannt", falsch.len(), falsch.first(), namen(&w)));
+                }
+            }
+        }
+    }
+    assert!(fehler.is_empty(), "{}", fehler.join("\n"));
+}

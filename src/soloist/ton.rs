@@ -500,3 +500,37 @@ fn spruenge_werden_gezaehlt() {
     let text = serde_json::to_string(&sprung(Tipp, Weit, 3_210)).unwrap();
     assert!(text.contains("SOLOIST_SPRUNG") && text.contains("WEIT") && text.contains("3210"), "{text}");
 }
+
+/// Soloist kommt nie beim gewählten Lied an, meldet aber ohne Ende neue Titel: Das Laden hört trotzdem auf, und der Ton ist wieder an
+#[test]
+fn sprung_hat_immer_ein_ende() {
+    // (alle so viele Sekunden ein neuer Titel)
+    for alle in [1, 2, 5, 11] {
+        for ziel in [3, 77, 142] {
+            // (die Warteschlange bleibt stehen, läuft im Kreis oder nennt das Ziel, aber es läuft ein anderes Lied)
+            for wie in ["steht", "kreis", "falsches Lied"] {
+                let mut r = Regler::neu(0);
+                r.befehl(SpotifyCmd::Track(ziel));
+                let mut nach = 0;
+                while (r.s.sprung.is_some() || r.s.resume.is_some() || r.s.stumm()) && nach < 7_200 {
+                    r.vergeht(1);
+                    nach += 1;
+                    if nach % alle == 0 {
+                        let name = format!("Kreis {}", nach % 7);
+                        r.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": name } } } }));
+                    }
+                    if r.s.queue_requested {
+                        let bei = match wie {
+                            "steht" => 1,
+                            "kreis" => nach as usize % 3,
+                            _ => ziel as usize,
+                        };
+                        r.meldung(schlange(bei, 143));
+                    }
+                }
+                println!("alle {alle} s, Ziel {ziel}, {wie}: {nach} s");
+                assert!(nach < if alle <= 2 { 600 } else { 3_600 } && r.laut == 80, "alle {alle} s, Ziel {ziel}, {wie}: nach {nach} s, {}", r.laut);
+            }
+        }
+    }
+}

@@ -526,6 +526,9 @@ struct Sprung {
     fragen: u64,
     /// So viele Schritte sind abgeschickt, und ihr Titelwechsel ist noch nicht gemeldet
     offen: u32,
+    /// So nah am Ziel war Soloist laut Warteschlange schon, und seit wann ist er nicht näher gekommen
+    naechst: u32,
+    naeher_seit: u64,
     /// So oft schon nachgebessert
     versuche: u8,
     /// Soloist hat die Playlist dafür gerade neu geladen: Steht das Lied nicht darin, gibt es dort keins mehr
@@ -806,9 +809,16 @@ struct Ganz {
     /// des Albums. Wird die Liste danach länger, kann ein Titel doppelt darin stehen
     gesprungen: bool,
     danach_gewachsen: bool,
+    /// Die Nummer sprang, ohne dass die Box es verlangt hat (am Handy)
+    fremder_sprung: bool,
 }
 
 impl Ganz {
+    /// Der Reihe nach gehört: Dann ist „zuletzt gespielt“ der Anfang der Liste
+    fn der_reihe_nach(&self) -> bool {
+        !self.gesprungen && !self.fremder_sprung
+    }
+
     /// Eine erfragte Antwort mit so vielen vorherigen und kommenden Titeln ist da; `liste` zeigt die Box
     fn antwort(&mut self, davor: usize, voraus: usize, liste: &[String]) -> bool {
         if std::mem::take(&mut self.offen) {
@@ -832,6 +842,41 @@ impl Ganz {
         }
         self.bestaetigt.is_some()
     }
+}
+
+/// Hat sich die Playlist beim Hören geändert? `alt`: bisher bekannt, `davor`, `hier` und `danach`: was Soloist jetzt nennt. Ergebnis:
+/// die neue Liste; ein Platz ohne sicheren Namen ist leer. None: nichts geändert, oder es ist nicht zu erkennen (nach Sprüngen
+/// steht „zuletzt gespielt“ vielleicht nur in der Reihenfolge des Hörens)
+fn geaendert(alt: &[Platz], davor: &[Platz], hier: &Platz, danach: &[Platz], der_reihe_nach: bool) -> Option<(Vec<Platz>, Option<isize>)> {
+    let anders = |a: &Platz, b: &Platz| !a.name.is_empty() && !b.name.is_empty() && !a.gleich(b);
+    let done = davor.len();
+    if alt.len() <= done {
+        return None;
+    }
+    // Ab dem laufenden Lied ist die Reihenfolge sicher: Um so viele Plätze ist sie verrutscht
+    let ab_hier: Vec<Platz> = std::iter::once(hier).chain(danach).cloned().collect();
+    let kopf = |davor: Vec<Platz>| [davor, ab_hier.clone()].concat();
+    let versatz = crate::titel::einpflegen(&mut alt.to_vec(), &kopf(vec![Platz::default(); done]));
+    let alle = kopf(davor.to_vec());
+    let bekannt = !alt.iter().any(|a| a.name.is_empty());
+    let neues = bekannt && alle.iter().any(|d| !d.name.is_empty() && !alt.iter().any(|a| a.gleich(d)));
+    // (so weit reichten die alten Plätze, die Soloist jetzt nennt: Steht dort ein Lied öfter als bei ihm, ist es weg)
+    let oft = |l: &[Platz], p: &Platz| l.iter().filter(|a| a.gleich(p)).count();
+    let reichte = versatz.filter(|d| *d > 0).and_then(|d| alt.get(..alle.len() + d as usize)).unwrap_or_default();
+    let fehlt = !alle.iter().any(|p| p.name.is_empty()) && reichte.iter().any(|p| !p.name.is_empty() && oft(reichte, p) > oft(&alle, p));
+    let widerspruch = versatz != Some(0) || davor.iter().zip(alt).any(|(d, a)| anders(d, a));
+    // (dieselben Lieder, nur anders gereiht: Nach einem Sprung ist das vielleicht bloß die Reihenfolge des Hörens)
+    if !widerspruch || !(der_reihe_nach || neues || fehlt) {
+        return None;
+    }
+    let sicher = |n: usize, d: &Platz| {
+        let dort = |v: isize| n.checked_add_signed(v).and_then(|n| alt.get(n)).is_some_and(|a| a.gleich(d));
+        der_reihe_nach || dort(0) || versatz.is_some_and(dort) || neues && !alt.iter().any(|a| a.gleich(d))
+    };
+    let vorn = davor.iter().enumerate().map(|(n, d)| if sicher(n, d) { d.clone() } else { Platz::default() }).collect();
+    let mut liste = alt.to_vec();
+    crate::titel::einpflegen(&mut liste, &kopf(vorn));
+    Some((liste, versatz))
 }
 
 /// Jeder Titel hat einen Namen und kommt nur einmal vor
@@ -1235,10 +1280,17 @@ impl Session {
             self.emit();
             return vec![self.laut(laut)];
         }
-        if !std::mem::take(&mut s.gefragt) {
+        // (Soloist meldet Titel um Titel, kommt dem Ziel aber nicht näher: Das ist kein Vorankommen, sonst lüde die Box ohne Ende.
+        // Ist er laut Warteschlange da, fehlen nur noch die Titelwechsel)
+        let weit = bei.abs_diff(s.ziel);
+        if weit < s.naechst || weit == 0 && s.offen > 0 {
+            (s.naechst, s.naeher_seit) = (weit, now_ms());
+        }
+        let kreist = now_ms().saturating_sub(s.naeher_seit) >= SPRUNG_MAX_MS;
+        if !std::mem::take(&mut s.gefragt) && !kreist {
             return vec![];
         }
-        let still = now_ms().saturating_sub(s.seit) >= SPRUNG_MAX_MS;
+        let still = kreist || now_ms().saturating_sub(s.seit) >= SPRUNG_MAX_MS;
         // (am Ziel oder am Ende der Liste sind sie durch, auch wenn Soloist nicht jeden Titelwechsel gemeldet hat)
         if s.offen > 0 && bei != s.ziel && !still && !(ende && s.ziel > bei) {
             // (die alten Schritte sind noch nicht durch: nur weiter fragen)
@@ -1250,7 +1302,8 @@ impl Session {
         let ziel = if falsch && (bei == s.ziel || am_ende) { dort } else { (!am_ende).then_some(s.ziel) };
         if let Some(ziel) = ziel.filter(|_| s.versuche < SPRUNG_VERSUCHE) {
             log::info!("Spotify: Sprung zum Titel, {}. Nachbessern", s.versuche + 1);
-            (s.ziel, s.versuche, s.seit, s.fragen, s.offen) = (ziel, s.versuche + 1, now_ms(), 0, bei.abs_diff(ziel));
+            (s.ziel, s.versuche, s.seit, s.fragen, s.offen) = (ziel, s.versuche + 1, now_ms(), 0, s.offen + bei.abs_diff(ziel));
+            (s.naechst, s.naeher_seit) = (u32::MAX, now_ms());
             return self.schritte(bei, ziel);
         }
         if !s.neu_geladen {
@@ -1677,7 +1730,7 @@ impl Session {
                     self.ganz.gesprungen = true;
                     let lied = self.gesucht.take().or_else(|| Some(self.now.platz(n as usize)).filter(|p| !p.name.is_empty()));
                     self.bild.clone_from(&self.now.cover);
-                    self.sprung = Some(Sprung { ziel: n, lied, restore_volume, seit: now_ms(), gefragt: false, fragen: 0, offen: bei.abs_diff(n), versuche: 0, neu_geladen: false });
+                    self.sprung = Some(Sprung { ziel: n, lied, restore_volume, seit: now_ms(), gefragt: false, fragen: 0, offen: bei.abs_diff(n), naechst: u32::MAX, naeher_seit: now_ms(), versuche: 0, neu_geladen: false });
                     self.emit();
                     out.push(self.laut(0));
                     out.extend(self.schritte(bei, n));
@@ -1690,6 +1743,7 @@ impl Session {
                     (s.lied, s.seit, s.gefragt) = (self.gesucht.take().or_else(|| Some(self.now.platz(n as usize)).filter(|p| !p.name.is_empty())), now_ms(), false);
                     (s.neu_geladen, s.fragen) = (false, 0);
                     s.offen += von.abs_diff(n);
+                    (s.naechst, s.naeher_seit) = (u32::MAX, now_ms());
                     self.emit();
                     return if von == n { vec![] } else { self.schritte(von, n) };
                 }
@@ -1849,9 +1903,10 @@ impl Session {
                 if let Some(item) = v.get("item").filter(|i| !i.is_null()) {
                     self.set_item(item);
                 }
-                // (es geht voran: Ein weiter Sprung dauert auf der Box länger als `SPRUNG_MAX_MS`, das zählt erst ab dem letzten Titel)
-                if let Some(s) = &mut self.sprung {
-                    (s.seit, s.gefragt, s.fragen, s.offen) = (now_ms(), false, 0, s.offen.saturating_sub(1));
+                // (es geht voran: Ein weiter Sprung dauert auf der Box länger als `SPRUNG_MAX_MS`, das zählt erst ab dem letzten Titel.
+                // Nur so oft, wie Schritte offen sind: Sonst lüde die Box ohne Ende, wenn Soloist immer neue Titel meldet)
+                if let Some(s) = self.sprung.as_mut().filter(|s| s.offen > 0) {
+                    (s.seit, s.gefragt, s.fragen, s.offen) = (now_ms(), false, 0, s.offen - 1);
                 }
                 self.now.position_ms = 0;
                 self.position_anchor = (0, now_ms(), self.position_anchor.2);
@@ -1936,6 +1991,9 @@ impl Session {
                 let nachzuegler = !titel.is_empty() && davor.contains(titel);
                 let passt = !nachzuegler && (titel.is_empty() || danach.first() != Some(titel));
                 let mut changed = false;
+                if trusted && self.sprung.is_none() && self.resume.is_none() {
+                    self.ganz.fremder_sprung |= self.now.track_index.is_some_and(|n| done.abs_diff(n as usize) > 1);
+                }
                 if trusted && self.now.track_index != Some(done as u32) {
                     self.now.track_index = Some(done as u32);
                     changed = true;
@@ -1944,6 +2002,16 @@ impl Session {
                 // (beim Vorspulen nicht aus Zwischenständen: erst am Ziel, oder wenn die Box ausdrücklich nachgesehen hat)
                 let unterwegs = self.sprung.as_ref().is_some_and(|s| done != s.ziel as usize && !s.gefragt) || self.resume.as_ref().is_some_and(|r| r.nachsehen);
                 if !unterwegs && (requested || (previous.len() < 10 && upcoming.len() < 10)) {
+                    let hier = if passt || self.shuffle { Platz { name: self.now.title.clone(), kennung: self.kennung.clone() } } else { self.now.platz(done) };
+                    // (zehn davor: vielleicht eine gekürzte, die mitten in der Liste beginnt)
+                    let vielleicht_gekuerzt = previous.len() == UNGEFRAGT_HOECHSTENS && upcoming.len() <= UNGEFRAGT_HOECHSTENS;
+                    let neu = if self.shuffle || self.now.tracks.is_empty() || vielleicht_gekuerzt {
+                        None
+                    } else {
+                        let (davor, danach) = (Platz::liste(&davor, &kennungen), Platz::liste(&danach, &danach_kennungen));
+                        geaendert(&self.now.plaetze(), &davor, &hier, &danach, self.ganz.der_reihe_nach())
+                    };
+                    let anzahl = done + 1 + danach.len();
                     let mut tracks = davor;
                     if !self.shuffle {
                         // („zuletzt gespielt“ steht nach Sprüngen in der Reihenfolge des Hörens: Was schon einen Namen hat, behält ihn)
@@ -1954,13 +2022,18 @@ impl Session {
                             }
                         }
                     }
-                    let hier = if passt || self.shuffle { Platz { name: self.now.title.clone(), kennung: self.kennung.clone() } } else { self.now.platz(done) };
                     tracks.push(hier.name);
                     tracks.extend(danach);
                     kennungen.push(hier.kennung);
                     kennungen.extend(danach_kennungen);
-                    let anzahl = tracks.len();
-                    if let Some(tracks) = liste_uebernehmen(&self.now.tracks, tracks, self.shuffle) {
+                    if let Some((neu, versatz)) = neu {
+                        log::info!("Spotify: Die Playlist hat sich beim Hören geändert");
+                        (self.now.tracks, self.now.kennungen) = Platz::trennen(neu);
+                        // (war es die ganze Liste, ist es auch die verrutschte)
+                        let ganz = versatz.is_some() && self.ganz.bestaetigt.is_some();
+                        (self.ganz.bestaetigt, self.ganz.hoechste) = (ganz.then_some(self.now.tracks.len()), 0);
+                        changed = true;
+                    } else if let Some(tracks) = liste_uebernehmen(&self.now.tracks, tracks, self.shuffle) {
                         if self.now.tracks.is_empty() {
                             self.ganz.erste = anzahl;
                         }
@@ -2023,7 +2096,7 @@ impl Session {
         let laeuft = Platz { name: self.now.title.clone(), kennung: self.kennung.clone() };
         let falsch = lied.as_ref().is_some_and(|l| !laeuft.name.is_empty() && !l.gleich(&laeuft));
         if (falsch || r.nachsehen) && !self.shuffle {
-            self.sprung = Some(Sprung { ziel: r.ziel, lied, restore_volume: r.restore_volume, seit: now_ms(), gefragt: false, fragen: 0, offen: 0, versuche: 0, neu_geladen: true });
+            self.sprung = Some(Sprung { ziel: r.ziel, lied, restore_volume: r.restore_volume, seit: now_ms(), gefragt: false, fragen: 0, offen: 0, naechst: u32::MAX, naeher_seit: now_ms(), versuche: 0, neu_geladen: true });
             return vec![];
         }
         let mut out = Vec::new();
@@ -2706,6 +2779,7 @@ mod tests {
         assert_eq!(s.now.tracks, album);
         let e = |n: usize| json!({ "source": "context", "item": { "decorations": { "identity": { "name": format!("Titel {n}") } } } });
         // „zuletzt gespielt“ in der Reihenfolge des Hörens: nach 0 → 5 → 1
+        s.ganz.gesprungen = true;
         s.now.title = "Titel 1".into();
         s.on_message(&json!({ "type": "queue_changed", "previous": [e(0)], "upcoming": [e(5), e(2), e(3), e(4)] }).to_string());
         assert_eq!(s.now.tracks, album, "verdreht");

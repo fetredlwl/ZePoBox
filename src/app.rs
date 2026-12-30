@@ -2342,6 +2342,13 @@ impl App {
                         }
                     }
                     let nicht_da = now.nicht_da;
+                    // (eine fremde: Soloist nannte bisher genau unsere Liste und jetzt eine andere. Dann hat sie sich beim Hören
+                    // geändert, und er hängt nicht nach)
+                    let t = &self.titel;
+                    let fremd = t.playlist.as_ref().is_some_and(|p| !p.eigen) && !t.gemischt && !self.shuffle;
+                    if fremd && self.now.tracks_ganz && now.tracks_ganz && self.now.tracks == t.alle && now.tracks != t.alle {
+                        self.titel.soloist = Some(true);
+                    }
                     self.now = now;
                     self.now_at = Instant::now();
                     self.playlist_abgleichen();
