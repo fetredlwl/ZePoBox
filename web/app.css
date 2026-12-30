@@ -757,6 +757,14 @@ details.more > * + * { margin-top: 12px; }
   .topbar { gap: 6px; }
   .topbar .title { font-size: 14px; line-height: 1.15; -webkit-line-clamp: 3; }
 }
+/* Sehr schmale Handys, Bibliothek: Das Schild steht unter dem Namen, sonst bricht der Name mitten im Wort */
+@media (max-width: 359px) {
+  #lib-list .lib-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 4px; }
+  #lib-list .lib-thumb, #lib-list .chev { grid-row: 1 / 3; }
+  #lib-list .chip { grid-area: 2 / 2; justify-self: start; }
+  #lib-list .chev { grid-column: 3; }
+  .lib-add .btn { padding: 0 4px; gap: 6px; }
+}
 /* Startseite sortieren: Griff zum Ziehen, Pfeile daneben */
 .order .grip { flex: none; display: grid; place-items: center; width: 44px; height: 48px; margin: 0 -6px 0 -10px; color: var(--mp-muted); cursor: grab; touch-action: none; }
 .order .entry { background: var(--mp-surface); user-select: none; -webkit-user-select: none; }

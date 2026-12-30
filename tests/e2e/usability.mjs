@@ -205,6 +205,35 @@ try {
     return [lagen.every((m) => m.liste < 500 && m.gleich && m.wunsch && m.oben && m.passt && !m.quer) && zeile.split('Ivo').length === 2, JSON.stringify({ lagen, zeile })]
   })
 
+  await fall('E-09 Bibliothek auf schmalen Handys: kein Name bricht mitten im Wort, „Neuer Ordner“ steht in einer Zeile', async () => {
+    const lagen = []
+    for (const breite of [320, 340, 360, 390]) {
+      await page.setViewportSize({ width: breite, height: 700 })
+      await geh('start', 300)
+      await geh('bibliothek', 1000)
+      lagen.push(
+        await page.evaluate(() => {
+          // (steht ein Wort in zwei Zeilen, hat es zwei Kästen auf verschiedener Höhe)
+          const zeilen = (knoten, von, bis) => {
+            const r = document.createRange()
+            r.setStart(knoten, von)
+            r.setEnd(knoten, bis)
+            return new Set([...r.getClientRects()].map((k) => Math.round(k.top))).size
+          }
+          const zerteilt = []
+          for (const e of document.querySelectorAll('#lib-list .lbl b, #lib-list .lbl small'))
+            for (const k of e.childNodes)
+              if (k.nodeType === 3) for (const w of k.data.matchAll(/[\p{L}\p{N}]+/gu)) if (w[0].length <= 14 && zeilen(k, w.index, w.index + w[0].length) > 1) zerteilt.push(w[0])
+          const raus = [...document.querySelectorAll('#lib-list .lib-row > *')].filter((e) => e.getBoundingClientRect().right > innerWidth - 16).length
+          const ordner = [...document.querySelector('#folder-new').childNodes].find((k) => k.nodeType === 3)
+          return { breite: innerWidth, zerteilt, raus, ordner: zeilen(ordner, 0, ordner.length), schilder: document.querySelectorAll('#lib-list .chip').length === document.querySelectorAll('#lib-list .lib-row').length }
+        }),
+      )
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    return [lagen.every((m) => !m.zerteilt.length && !m.raus && m.ordner === 1 && m.schilder), JSON.stringify(lagen)]
+  })
+
   await fall('E-09 Bibliothek: jeder Weg führt auf seine Seite und mit „Zurück“ wieder in die Bibliothek', async () => {
     const wo = () => page.evaluate(() => location.hash.replace('#/', ''))
     await geh('bibliothek', 1000)
