@@ -940,6 +940,46 @@ mod tests {
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
     }
 
+    /// Lange auf das Cover drücken öffnet die Titelliste: Album und Playlist (ohne bekannte Gesamtzahl), spielend und
+    /// angehalten, auch wenn der Finger wackelt und die Box dabei ständig Neues meldet. Zu früh losgelassen: bleibt zu
+    #[test]
+    fn cover_halten_oeffnet_die_titelliste() {
+        let (window, ui, _rx) = fenster();
+        let button = PointerEventButton::Left;
+        for (counter, state) in [("3 / 8", NowState::Playing), ("3 / 8", NowState::Paused), ("120", NowState::Playing), ("120", NowState::Paused)] {
+            let meldung = |n: u64| UiMsg::Now(NowData { counter: counter.into(), state, progress: 0.3 + n as f32 / 1000.0, ..now("spotify") });
+            for m in base().into_iter().chain([meldung(0), UiMsg::Screen(Screen::Player)]) {
+                apply_now(&ui, m);
+            }
+            let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+            frames(&window, &mut buffer, 50);
+            window.dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(190.0, 270.0), button });
+            let start = Instant::now();
+            let mut n = 0;
+            while !ui.get_track_list_open() && start.elapsed() < Duration::from_secs(6) {
+                n += 1;
+                let (dx, dy) = ((n % 7) as f32 - 3.0, (n % 5) as f32 - 2.0);
+                window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(190.0 + dx, 270.0 + dy) });
+                apply_now(&ui, meldung(n));
+                warten(40);
+            }
+            let dauer = start.elapsed();
+            assert!(ui.get_track_list_open(), "„{counter}“ {:?}: bleibt zu", state as i32);
+            assert!(dauer >= Duration::from_millis(2400) && dauer < Duration::from_millis(4000), "„{counter}“: offen nach {dauer:?}");
+            window.dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(190.0, 270.0), button });
+            warten(50);
+            assert!(ui.get_track_list_open(), "bleibt nach dem Loslassen offen");
+        }
+        ui.set_track_list_open(false);
+        halten(&window, 190.0, 270.0, 1500);
+        warten(1500);
+        assert!(!ui.get_track_list_open(), "zu früh losgelassen");
+        // Radio hat keine Titelliste
+        apply_now(&ui, UiMsg::Now(now("radio")));
+        halten(&window, 190.0, 270.0, 2800);
+        assert!(!ui.get_track_list_open());
+    }
+
     /// Tippt das ganze Display ab und misst so jeden Knopf: mindestens 88 × 80, mindestens 12 Abstand
     #[test]
     fn einfach_knoepfe_gross_genug() {
