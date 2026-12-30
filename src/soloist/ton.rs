@@ -18,6 +18,7 @@ struct Regler {
 
 impl Regler {
     fn neu(verliert: u8) -> Regler {
+        diagnose::NICHT_MITSCHREIBEN.set(true);
         let (tx, rx) = unbounded_channel();
         let mut r = Regler { s: Session::new(tx), _rx: rx, laut: 80, spielt: false, verliert, schweigt: false, getrennt: false };
         r.meldung(json!({ "type": "auth_state", "logged_in": true, "is_active": false, "device_name": "Test" }));
@@ -43,7 +44,7 @@ impl Regler {
     }
 
     fn befehl(&mut self, c: SpotifyCmd) {
-        let out = self.s.on_command(c);
+        let out = self.s.befehl(c);
         self.ausfuehren(out);
     }
 
@@ -355,4 +356,137 @@ fn haengt_nach_skip_next() {
             }
         }
     }
+}
+
+fn laut_befehle(out: &[Value]) -> Vec<&str> {
+    out.iter().filter_map(|v| v["command"].as_str()).collect()
+}
+
+/// „play“ ist unterwegs, Spotify antwortet nicht, und jemand drückt Pause oder wählt etwas anderes: Der Start ist zurückgenommen.
+/// Die Box schickt ihn nicht noch einmal, startet deshalb nichts neu, und kommt er doch noch an, hält sie ihn an
+#[test]
+fn pause_nimmt_einen_offenen_start_zurueck() {
+    for (was, start) in [("von vorn", play("neu", 0, 0)), ("Weiterhören", play("neu", 4, 42_000))] {
+        for nach in [0, 3, 12] {
+            let mut r = Regler::neu(0);
+            r.schweigt = true;
+            r.befehl(start.clone());
+            r.vergeht(nach);
+            let out = r.s.on_command(SpotifyCmd::Pause);
+            assert_eq!(laut_befehle(&out).first(), Some(&"pause"), "{was}: als Erstes anhalten");
+            r.ausfuehren(out);
+            let mut danach = Vec::new();
+            for _ in 0..40 {
+                VORGESTELLT.set(VORGESTELLT.get() + 1_000);
+                danach.extend(r.s.on_tick());
+            }
+            assert!(!laut_befehle(&danach).iter().any(|c| ["play", "skip_next"].contains(c)), "{was}, Pause nach {nach} s: {danach:?}");
+            assert!(r.s.neustart.is_none() && r.s.weiter().is_none(), "{was}: auch kein Neustart, der ihn nachholt");
+            assert!(!r.s.stumm() && r.laut == 80, "{was}: nicht stumm zurückgelassen");
+            // Kommt er doch noch an: anhalten, und es war niemand am Handy
+            let mut spaet = r.s.on_message(&json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": "Lied" } } } }).to_string());
+            spaet.extend(r.s.on_message(&json!({ "type": "playback_changed", "status": "playing" }).to_string()));
+            assert!(laut_befehle(&spaet).contains(&"pause") && !laut_befehle(&spaet).contains(&"skip_next"), "{was}, Pause nach {nach} s: {spaet:?}");
+            r.s.on_message(&r.stand().to_string());
+            assert!(r.s.now.fremd.is_none());
+            // Danach darf das Handy wieder
+            r.meldung(json!({ "type": "playback_changed", "status": "paused" }));
+            let out = r.s.on_message(&json!({ "type": "playback_changed", "status": "playing" }).to_string());
+            assert!(!laut_befehle(&out).contains(&"pause") && r.s.now.fremd.is_some(), "{was}: beim zweiten Mal war es das Handy");
+        }
+    }
+}
+
+/// Pause gedrückt, und bevor Soloist es bestätigt, stürzt er ab: Danach spielt nichts von selbst weiter
+#[test]
+fn absturz_gleich_nach_der_pause() {
+    let mut r = Regler::neu(0);
+    assert!(r.s.weiter().is_some());
+    r.befehl(SpotifyCmd::Pause);
+    assert!(r.s.weiter().is_none());
+    r.befehl(SpotifyCmd::Resume);
+    assert!(r.s.weiter().is_some());
+}
+
+/// Nach der Pause wieder „Weiter“ (oder die Ansage ist zu Ende): Der zurückgenommene Start kommt von vorn, mit seiner Stelle
+#[test]
+fn weiter_holt_den_zurueckgenommenen_start_nach() {
+    for wechsel in [0, 2] {
+        let mut r = Regler::neu(0);
+        r.befehl(play("neu", 4, 42_000));
+        (0..wechsel).for_each(|_| r.wechsel());
+        r.befehl(SpotifyCmd::Pause);
+        assert_eq!(r.s.now.status, Status::Paused);
+        // (Soloist nennt noch, wo das Vorspulen gerade war: Gezeigt und gemerkt wird der gewählte Titel)
+        while r._rx.try_recv().is_ok() {}
+        r.meldung(schlange(wechsel, 20));
+        r.meldung(r.stand());
+        while let Ok(e) = r._rx.try_recv() {
+            let EngineEvent::Now(_, now) = e else { continue };
+            assert_eq!((now.status, now.track_index, now.position_ms), (Status::Paused, Some(4), 42_000));
+        }
+        r.vergeht(5);
+        let out = r.s.on_command(SpotifyCmd::Resume);
+        let ziel = out.iter().find(|v| v["command"] == "play").unwrap();
+        assert_eq!(ziel["uri"], "spotify:playlist:neu");
+        assert_eq!(r.s.resume.as_ref().map(|x| (x.ziel, x.skips_left, x.position_ms)), Some((4, 4, 42_000)), "nach {wechsel} Wechseln");
+    }
+}
+
+/// Noch nicht angemeldet: Auch der Wunsch aus dem Lauf davor ist mit „Pause“ vom Tisch
+#[test]
+fn pause_vor_der_anmeldung() {
+    let (tx, _rx) = unbounded_channel();
+    let mut s = Session::new(tx);
+    s.nachholen = Some(play("neu", 0, 0));
+    s.on_command(SpotifyCmd::Pause);
+    let out = s.on_message(&json!({ "type": "auth_state", "logged_in": true }).to_string());
+    assert!(!laut_befehle(&out).contains(&"play"), "{out:?}");
+}
+
+/// Wie weit und wie lange wurde vorgespult? Nur Klassen und Millisekunden, und nur, was jemand ausgelöst hat
+#[test]
+fn spruenge_werden_gezaehlt() {
+    use {SprungWeg::*, SprungWeite::*};
+    let sprung = |weg, weite, ms| D::SoloistSprung { weg, weite, ms };
+    // Tipp in der Titelliste, bis Soloist dort ist
+    for (n, weite) in [(9, Nah), (10, Mittel), (29, Mittel), (30, Weit), (77, Weit)] {
+        let mut r = Regler::neu(0);
+        assert!(r.s.gemessen.is_empty(), "von vorn ist kein Sprung");
+        r.befehl(SpotifyCmd::Track(n));
+        assert!(r.s.gemessen.is_empty(), "noch still");
+        VORGESTELLT.set(VORGESTELLT.get() + 2_500);
+        r.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": format!("Titel {n}") } } } }));
+        r.meldung(schlange(n as usize, 143));
+        r.vergeht(5);
+        let [D::SoloistSprung { weg: Tipp, weite: w, ms }] = r.s.gemessen[..] else { panic!("{:?}", r.s.gemessen) };
+        assert!(w == weite && (2_500..2_900).contains(&ms), "{n}: {w:?}, {ms} ms");
+    }
+    // Weiterhören, Titel für Titel
+    let mut r = Regler::neu(0);
+    r.befehl(play("neu", 12, 42_000));
+    for _ in 0..13 {
+        VORGESTELLT.set(VORGESTELLT.get() + 200);
+        r.wechsel();
+    }
+    r.vergeht(5);
+    assert!(matches!(r.s.gemessen[..], [D::SoloistSprung { weg: Weiterhoeren, weite: Mittel, ms: 2_600..3_000 }]), "{:?}", r.s.gemessen);
+    // Nur an eine Stelle im ersten Titel, denselben Titel noch einmal, angehalten, etwas anderes gewählt: nichts
+    for tun in [vec![play("neu", 0, 42_000)], vec![SpotifyCmd::Track(0)], vec![SpotifyCmd::Track(40), SpotifyCmd::Pause], vec![play("neu", 5, 0), play("anderes", 0, 0)]] {
+        let mut r = Regler::neu(0);
+        tun.iter().cloned().for_each(|c| r.befehl(c));
+        (0..3).for_each(|_| r.wechsel());
+        r.vergeht(60);
+        assert!(r.s.gemessen.is_empty(), "{tun:?}: {:?}", r.s.gemessen);
+    }
+    // Ihre eigenen Neustarts zählt die Box nicht
+    let mut r = Regler::neu(0);
+    r.meldung(schlange(20, 143));
+    let out = r.s.neu_laden();
+    r.ausfuehren(out);
+    (0..21).for_each(|_| r.wechsel());
+    r.vergeht(5);
+    assert!(r.s.gemessen.is_empty(), "{:?}", r.s.gemessen);
+    let text = serde_json::to_string(&sprung(Tipp, Weit, 3_210)).unwrap();
+    assert!(text.contains("SOLOIST_SPRUNG") && text.contains("WEIT") && text.contains("3210"), "{text}");
 }

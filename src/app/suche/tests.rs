@@ -322,6 +322,36 @@ async fn child_sorts_the_start_page() {
     p.cmd(Command::SortReset).await;
     assert_eq!(home(&p), ["Lumi", "Tilo"]);
 }
+
+/// Die Eltern schalten das Sortieren ab, während die Cover wackeln: Das Kind verschiebt nichts mehr, seine Reihenfolge
+/// bleibt stehen; und was die Eltern sortieren, steht so am Display
+#[tokio::test]
+async fn eltern_uebernehmen_das_sortieren() {
+    let mut p = play("sort-eltern", all_on());
+    let home = |p: &Play| p.app.home.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+    p.app.build_home();
+    p.cmd(Command::SortStart(0)).await;
+    let vorher = home(&p);
+    p.cmd(Command::SortMove(0, 1)).await;
+    let vom_kind = home(&p);
+    assert_ne!(vorher, vom_kind);
+    p.app.suche.order_uebernehmen();
+    let mut neu = p.app.config.clone();
+    neu.search.sort_start = false;
+    std::fs::write(neu.parent_settings_file(), serde_json::to_vec(&ParentSettings::from_config(&neu)).unwrap()).unwrap();
+    p.app.on_remote(Remote::Reload).await;
+    assert!(!p.app.config.search.sort_start && !p.app.search.sorting, "das Wackeln ist zu Ende");
+    p.cmd(Command::SortMove(0, 1)).await;
+    p.cmd(Command::SortReset).await;
+    assert_eq!(home(&p), vom_kind);
+    let tab = p.app.sort_keys().0;
+    let mut keys: Vec<String> = p.app.home.iter().map(Artist::key).collect();
+    keys.reverse();
+    assert!(p.app.suche.set_order_eltern(&tab, keys));
+    p.app.build_home();
+    assert_eq!(home(&p), vorher);
+}
+
 /// Tester-Befund: Während „Wünschen“ noch läuft, geht das Kind zurück und öffnet etwas anderes.
 /// Die späte Antwort darf die neue Seite nicht schließen.
 #[tokio::test]

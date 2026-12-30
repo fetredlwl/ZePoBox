@@ -52,6 +52,7 @@ export const KAPITEL = [
         '<b>Zufall</b> (gekreuzte Pfeile): mischt die Titel. Zu sehen bei Spotify in Musik und Radio & Podcasts, nicht bei Hörspielen.',
         '<b>Hören mit</b>: Ein Tipp auf das Zeichen oder die Prozente oben rechts öffnet die Auswahl zwischen Box und Bluetooth-Kopfhörern, mit Zustand und Akkustand (wenn der Kopfhörer ihn meldet). Dafür muss ein Gerät gekoppelt sein.',
         '<b>Zurück</b>: Ob die Musik dabei weiterläuft oder aufhört, stellst du unter Einstellungen › Helligkeit &amp; Bedienung ein.',
+        '<b>„Vom Handy gestartet“</b>: Jemand hat in der Spotify-App etwas auf der Box gestartet, das nicht in der Bibliothek steht. Spielzeit und Ruhezeit gelten auch dafür.',
       ) +
       h('Zeichen und Sperren') +
       li('Bei Tageslimit oder Ruhezeit erscheint ein schlafendes Maskottchen. Pause und Lautstärke gehen weiter, etwas Neues starten nicht.', 'Ab 10 Minuten Rest zeigt das Display die verbleibende Zeit.'),
@@ -131,6 +132,7 @@ export const KAPITEL = [
       li('<b>Kind darf eigene Playlists sortieren</b>: Das Kind öffnet im Player die Titelliste, drückt lange auf ein Lied und zieht es an seinen Platz. „Fertig“ beendet das Sortieren. Die neue Reihenfolge gilt auch bei Spotify, das laufende Lied spielt zu Ende.', 'Das geht nur mit Playlists, die dem Spotify-Konto der Box gehören. Bei Podcasts, Alben, fremden Playlists und bei „Zufall“ sagt die Box dem Kind freundlich, warum nicht.', 'Beim ersten Einschalten fragt die Eltern-App nach einer neuen Anmeldung bei Spotify: Die Box braucht das Recht, Playlists zu ändern.') +
       h('Startseite sortieren') +
       p('Lange auf ein Cover drücken, dann an seinen Platz ziehen. „A–Z“ sortiert wieder alphabetisch. Neues kommt nach vorne.') +
+      p('Darf dein Kind nicht sortieren, oder ist die Einfache Ansicht an, sortierst du: <b>Bibliothek › Startseite sortieren</b>. Beim Umschalten bleibt die Reihenfolge stehen.') +
       h('Selbst Geholtes wegnehmen') +
       p('Drückt dein Kind auf der Startseite lange auf etwas, das es sich selbst geholt hat, erscheint daran ein rotes Kreuz. Nach der Frage „Entfernen?“ ist es weg. Was du hinzugefügt hast, bekommt kein Kreuz: Tippt dein Kind darauf, sagt die Box, dass es dich fragen soll. Liegt es in einem Ordner mit anderem, sucht das Kind erst aus, was weg soll. Das geht immer, nur nicht in der Einfachen Ansicht.'),
   ],
@@ -149,6 +151,7 @@ export const KAPITEL = [
       p('Alles unter Einstellungen › Lautstärke.') +
       h('Kopfhörer koppeln') +
       ol('Den Kopfhörer in den Kopplungsmodus bringen (meist lange drücken, bis er blinkt).', 'Einstellungen › Kopfhörer &amp; Bluetooth › <b>Suchen</b>, dann <b>Koppeln</b>. Geht auch am Display.', 'Im Player zwischen Lautsprecher und Kopfhörer wechseln.') +
+      p('Steht bei der Suche „Unbekanntes Tongerät 44:55“, hat der Kopfhörer seinen Namen noch nicht genannt. Koppeln geht trotzdem.') +
       p('„Automatisch verbinden“ (ab Werk an): Geht ein gekoppelter Kopfhörer oder Lautsprecher in Reichweite an, verbindet die Box ihn spätestens nach 30 Sekunden.') +
       p('Am Display öffnet ein Tipp auf die Lautstärke oben im Player „Hören mit“, sobald ein Gerät gekoppelt ist.') +
       p('Soll das Kind das nicht selbst können: Einstellungen › Kopfhörer &amp; Bluetooth › „Box oder Kopfhörer am Display wählen“ ausschalten.'),
@@ -167,7 +170,7 @@ export const KAPITEL = [
         '<b>Tageslimit erreicht</b>: Tippt dein Kind auf die Figur, liest die Box den Text vor.',
         '<b>Ohne Cover</b>: Die Box malt ein einfaches Bild, für jeden Eintrag immer dasselbe.',
       ) +
-      p('Suche, Sortieren, Wegnehmen, Titelliste und Spulen sind dann auf der Box ausgeblendet. In der Eltern-App fehlen solange die Einstellungen, die nicht wirken: die Schalter für Suche, Wünsche und Sortieren, „Cover im Bogen“ und die Scrollleiste. Offene Wünsche kannst du weiter freigeben.') +
+      p('Suche, Sortieren, Wegnehmen, Titelliste und Spulen sind dann auf der Box ausgeblendet. In der Eltern-App fehlen solange die Einstellungen, die nicht wirken: die Schalter für Suche, Wünsche und Sortieren, „Cover im Bogen“ und die Scrollleiste. Offene Wünsche kannst du weiter freigeben. Die Startseite sortierst solange du: Bibliothek › Startseite sortieren.') +
       p('Alles bleibt gespeichert und kommt zurück, sobald du die Einfache Ansicht ausschaltest.'),
   ],
   [

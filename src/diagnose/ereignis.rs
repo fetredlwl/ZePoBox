@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 14;
+pub const FORMAT: u32 = 15;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -262,6 +262,39 @@ pub enum Massnahme {
     /// Den stummen Abspieler wieder aufgedreht (seit Format 13)
     Aufgedreht,
     Keine,
+}
+
+/// Wodurch die Box zu einem Titel vorgespult hat
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SprungWeg {
+    /// In der Titelliste angetippt
+    Tipp,
+    Weiterhoeren,
+}
+
+/// Über wie viele Titel
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SprungWeite {
+    /// 1 bis 9
+    Nah,
+    /// 10 bis 29
+    Mittel,
+    /// Ab 30
+    Weit,
+}
+
+impl SprungWeite {
+    /// None: kein Sprung
+    pub fn aus(titel: u32) -> Option<SprungWeite> {
+        match titel {
+            0 => None,
+            1..=9 => Some(SprungWeite::Nah),
+            10..=29 => Some(SprungWeite::Mittel),
+            _ => Some(SprungWeite::Weit),
+        }
+    }
 }
 
 /// Hat die Suche das zuletzt entfernte Bluetooth-Gerät wieder gesehen?
@@ -761,6 +794,9 @@ pub enum Ereignis {
         titel_offen: u32,
     },
     SoloistHaengt { wie: Haengt },
+    /// Zu einem anderen Titel vorgespult: die Weite nur in drei Klassen, und wie lange es bis zum Ton dauerte (seit Format 15).
+    /// Nur, was jemand ausgelöst hat: Was die Box von selbst neu lädt, zählt nicht
+    SoloistSprung { weg: SprungWeg, weite: SprungWeite, ms: u64 },
     /// Meldung von Soloist oder mpv: bekannt (muster) oder als Abdruck (nur Wörter aus der Wortliste)
     Meldung {
         von: Herkunft,
@@ -1129,6 +1165,8 @@ pub enum AbsageGrund {
     LaedtNoch,
     /// Während eines Updates schaltet die Box nicht aus
     Update,
+    /// Nachgesehen, weil nichts kam: Das Internet fehlt
+    KeinInternet,
     // was die Eltern so wollen
     Spielzeit,
     Grenze,

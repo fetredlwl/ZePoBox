@@ -355,3 +355,63 @@ async fn eigener_start_ist_nie_vom_handy() {
         }
     }
 }
+
+/// Das Kind ordnet gerade Cover, da startet jemand am Handy etwas: Das Wackeln ist zu Ende, und „Zurück“ im Player geht
+/// beim ersten Tipp
+#[tokio::test]
+async fn wackeln_endet_wenn_das_handy_startet() {
+    let mut b = Paar::eigene("handy-wackeln");
+    b.p.app.go(Screen::Home);
+    b.p.app.config.search.sort_start = true;
+    b.p.app.build_home();
+    b.p.app.on_command(Command::SortStart(0)).await;
+    assert!(b.p.app.search.sorting && b.p.app.screen == Screen::Home);
+    b.handy(FREMD);
+    b.laeuft("Handy", 7, 30);
+    assert_eq!(b.p.app.screen, Screen::Player);
+    assert!(!b.p.app.search.sorting);
+    b.p.app.on_command(Command::Back).await;
+    assert_eq!(b.p.app.screen, Screen::Home);
+}
+
+/// Ohne Internet, App und Soloist zusammen: Nach dem Hinweis bestellt die Box nichts mehr nach. Kommt das Internet und der
+/// alte Start doch noch an, hält sie ihn an; tippt das Kind dann selbst, spielt es
+#[tokio::test(start_paused = true)]
+async fn nach_dem_hinweis_spielt_nichts_von_selbst() {
+    netz::INTERNET.set(Some(false));
+    let mut a = Paar::neu("handy-ohne-netz");
+    let play = |a: &Paar| a.gesendet.iter().filter(|v| v["command"] == "play").count();
+    a.p.app.screen = Screen::Home;
+    a.p.app.play_item("p1", false, Screen::Home);
+    a.ruhe();
+    assert_eq!(play(&a), 1);
+    let ende = tokio::time::Instant::now() + Duration::from_secs(5);
+    while let Ok(Some(m)) = tokio::time::timeout_at(ende, a.p.inbox.internal.recv()).await {
+        if !matches!(m, Internal::Search(_)) {
+            a.p.app.on_internal(m);
+        }
+    }
+    assert_eq!(*a.p.app.popups.lock().unwrap(), [netz::KEIN_INTERNET]);
+    a.ruhe();
+    a.gesendet.clear();
+    for _ in 0..40 {
+        a.vor(1_000);
+    }
+    assert_eq!(play(&a), 0, "{:?}", a.gesendet);
+    netz::INTERNET.set(Some(true));
+    a.p.app.selbst = None;
+    a.gesendet.clear();
+    a.laeuft("Eigen", 0, 20);
+    assert!(a.gesendet.iter().any(|v| v["command"] == "pause"), "{:?}", a.gesendet);
+    assert!(a.p.app.current.is_none() && a.p.app.screen == Screen::Home, "am Display ändert sich nichts");
+    a.gesendet.clear();
+    a.p.app.play_item("p1", false, Screen::Home);
+    a.ruhe();
+    a.laeuft("Eigen", 0, 20);
+    a.handy(EIGEN);
+    a.zustand("Eigen", 0, false);
+    assert!(play(&a) == 1 && !a.gesendet.iter().any(|v| v["command"] == "pause"), "{:?}", a.gesendet);
+    assert_eq!(a.p.app.now.status, Status::Playing);
+    let laut = a.gesendet.iter().rev().find(|v| v["command"] == "set_volume").map(|v| v["volume"].clone());
+    assert_eq!(laut, Some(json!(100)), "nicht stumm zurückgelassen");
+}

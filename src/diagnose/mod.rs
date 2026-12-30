@@ -625,8 +625,17 @@ fn puffer_text(d: &Diagnose) -> String {
     d.mit(|i, _| i.puffer.iter().filter_map(|z| serde_json::to_string(z).ok()).map(|z| z + "\n").collect()).unwrap_or_default()
 }
 
+// (Tests, die Tausende Abläufe von Soloist durchspielen: Alle Tests teilen sich eine Tagesdatei, und war sie voll, fehlte
+// `lockvoegel_kommen_nie_in_die_datei` manchmal ein Eintrag)
+#[cfg(test)]
+thread_local!(pub static NICHT_MITSCHREIBEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 /// Ein Ereignis aufzeichnen
 pub fn ereignis(e: Ereignis) {
+    #[cfg(test)]
+    if NICHT_MITSCHREIBEN.get() {
+        return;
+    }
     if let Some(d) = D.get() {
         d.mit(|i, t| d.aufnehmen(i, t, e));
     }
@@ -768,6 +777,10 @@ pub fn spotify_zustand(s: &SpotifyState) {
 
 /// Meldung von Soloist oder mpv (freier Text): als Muster oder Abdruck, nie im Wortlaut
 pub fn meldung(von: Herkunft, text: &str) {
+    #[cfg(test)]
+    if NICHT_MITSCHREIBEN.get() {
+        return;
+    }
     if von == Herkunft::Soloist && !muster::wichtig(text) {
         return;
     }

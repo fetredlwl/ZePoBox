@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-const ARD_ENDPOINT: &str = "https://api.ardaudiothek.de/graphql";
+pub(crate) const ARD_ENDPOINT: &str = "https://api.ardaudiothek.de/graphql";
 /// So viele Folgen holt die Box höchstens
 pub(crate) const MAX_EPISODES: usize = 300;
 /// Breite der ARD-Bilder in Pixeln (die Kacheln sind kleiner)

@@ -552,6 +552,7 @@ export function mehrPages({ $, $$, esc, api, errText, toast, card, note, confirm
   }
   // Wörter, mit denen Eltern suchen, und frühere Namen: Der Treffer zeigt nur die Seite
   const ALLTAG = {
+    reihenfolge: 'Reihenfolge der Cover|verschieben|ordnen|alphabetisch',
     lautstaerke: 'leiser|lauter|Ton|zu laut|Gehör',
     bluetooth: 'Akku|Batterie|Lautsprecher',
     display: 'dunkel|dunkler|hell|Bildschirm|Nacht|Ansicht',

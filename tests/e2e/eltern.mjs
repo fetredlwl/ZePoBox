@@ -40,7 +40,10 @@ await page.route((u) => u.protocol.startsWith('http') && u.hostname !== HIER, (r
 page.on('pageerror', (e) => fehler.push(`JavaScript-Fehler: ${e.message}`))
 // (nur solange eine Prüfung selbst mit einem Fehler der Box antwortet)
 let absicht = ''
+// (nur solange eine Prüfung die Leitung selbst kappt)
+let gekappt = false
 page.on('console', (m) => {
+  if (gekappt && /ERR_FAILED|Die Box antwortet nicht/.test(m.text())) return
   // (abgewiesene Anfragen 4xx gehören zu den Prüfungen; alles andere ist ein Fehler)
   // (die übergroße Anfrage unten: die Box darf die Leitung trennen, bevor alles gesendet ist)
   const getrennt = m.location().url.endsWith('/api/media/resolve') && /ERR_CONNECTION/.test(m.text())
@@ -352,6 +355,76 @@ try {
   await warte(500)
   pruefe((await meldung('Die Box spricht')), 'Sprachausgabe: Probe')
 
+  // Startseite sortieren: Pfeil, Ziehen am Griff, A bis Z; darf das Kind sortieren, zeigt die Seite nur an
+  const ordnung = () => page.evaluate(async () => (await (await fetch('/api/startseite')).json()).tabs)
+  const zeigt = () => page.locator('#order-list .entry').evaluateAll((l) => l.map((e) => e.dataset.key))
+  const viele = (await ordnung()).sort((a, b) => b.covers.length - a.covers.length)[0]
+  const az = viele.covers.map((c) => c.key)
+  pruefe(az.length >= 3, `Startseite sortieren: genug Cover zum Prüfen (${az.length})`)
+  const ordnungIst = async (soll) => {
+    for (let i = 0; i < 25; i++) {
+      if ((await ordnung()).find((t) => t.tab === viele.tab).covers.map((c) => c.key).join() === soll.join()) return true
+      await warte(200)
+    }
+    return false
+  }
+  await oeffne('reihenfolge')
+  if (await page.locator(`[data-order-cat="${viele.tab}"]`).count()) await page.click(`[data-order-cat="${viele.tab}"]`)
+  await page.waitForFunction((n) => document.querySelectorAll('#order-list .entry').length === n, az.length)
+  const dort = await page.locator('#order-list .lib-thumb > b').first().evaluate((e) => getComputedStyle(e).color, null, { timeout: 3000 }).catch(() => 'fehlt')
+  pruefe(dort === 'rgb(27, 39, 51)', `Startseite sortieren: dunkle Buchstaben auf hellen Farben, wie in der Bibliothek (${dort})`)
+  await page.locator('#order-list [data-down]').first().click()
+  pruefe(await ordnungIst([az[1], az[0], ...az.slice(2)]), 'Startseite sortieren: Pfeil nach unten')
+  const griff = await page.locator('#order-list .grip').nth(0).boundingBox()
+  const dritte = await page.locator('#order-list .entry').nth(2).boundingBox()
+  await page.mouse.move(griff.x + griff.width / 2, griff.y + griff.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(griff.x + griff.width / 2, dritte.y + dritte.height * 0.8, { steps: 8 })
+  await page.mouse.up()
+  const gezogen = [az[0], az[2], az[1], ...az.slice(3)]
+  pruefe(await ordnungIst(gezogen), 'Startseite sortieren: am Griff gezogen')
+  if (process.env.BILDER) await page.screenshot({ path: `${process.env.BILDER}/sortieren.png` })
+  // Die Box ist weg: Was nicht gespeichert ist, darf nicht stehen bleiben, als gälte es
+  gekappt = true
+  const kappen = (r) => r.abort()
+  await page.route('**/api/**', kappen)
+  await page.locator('#order-list [data-down]').first().click()
+  const nochmal = page.locator('#content #again')
+  await nochmal.waitFor({ timeout: 5000 }).catch(() => {})
+  pruefe((await zeigt()).length === 0 && /Die Box antwortet nicht/.test(await page.locator('#content').innerText()), 'Startseite sortieren: Box nicht erreichbar, klare Meldung statt der falschen Reihenfolge')
+  await page.unroute('**/api/**', kappen)
+  gekappt = false
+  if (await nochmal.count()) await nochmal.click()
+  await page.waitForSelector('#order-list .entry', { timeout: 5000 }).catch(() => {})
+  pruefe((await zeigt()).join() === gezogen.join() && (await ordnungIst(gezogen)), 'Startseite sortieren: „Nochmal“ zeigt den wirklichen Stand')
+  // Die Box lehnt ab (volle Karte): Meldung, danach der wirkliche Stand
+  absicht = '/api/startseite'
+  const voll = (r) => (r.request().method() === 'POST' ? r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Erfundener Grund' }) }) : r.continue())
+  await page.route('**/api/startseite', voll)
+  await page.locator('#order-list [data-down]').first().click()
+  pruefe(await meldung('Erfundener Grund'), 'Startseite sortieren: abgelehnt, Meldung')
+  await page.waitForFunction((soll) => [...document.querySelectorAll('#order-list .entry')].map((e) => e.dataset.key).join() === soll, gezogen.join(), { timeout: 5000 }).catch(() => {})
+  pruefe((await zeigt()).join() === gezogen.join(), 'Startseite sortieren: abgelehnt, danach der wirkliche Stand')
+  await page.unroute('**/api/startseite', voll)
+  absicht = ''
+  await oeffne('suche')
+  await page.locator('label.switch:has([data-s="sort_start"])').click()
+  await meldung('Gespeichert')
+  await oeffne('reihenfolge')
+  await page.waitForSelector('#order-switch')
+  pruefe((await page.locator('#order-list button, #order-list .grip, #order-az').count()) === 0 && (await zeigt()).length > 0, 'Startseite sortieren: Das Kind sortiert, hier nur ansehen')
+  if (process.env.BILDER) await page.screenshot({ path: `${process.env.BILDER}/sortieren-kind.png` })
+  await page.click('#order-switch')
+  await page.waitForSelector('[data-s="sort_start"]', { state: 'attached' })
+  await page.locator('label.switch:has([data-s="sort_start"])').click()
+  await warte(500)
+  pruefe(await ordnungIst(gezogen), 'Startseite sortieren: Reihenfolge bleibt beim Umschalten')
+  await oeffne('reihenfolge')
+  if (await page.locator(`[data-order-cat="${viele.tab}"]`).count()) await page.click(`[data-order-cat="${viele.tab}"]`)
+  await page.click('#order-az')
+  await page.locator('#sheet .btn', { hasText: 'Von A bis Z' }).click()
+  pruefe(await ordnungIst(az), 'Startseite sortieren: wieder von A bis Z')
+
   // Eintrag: eigenes Cover vom Handy, Reihenfolge, Auswahl der Folgen
   await oeffne('bibliothek')
   const podcast = await page.evaluate(async () => (await (await fetch('/api/media')).json()).items.find((i) => i.source.kind === 'podcast'))
@@ -471,12 +544,16 @@ try {
   pruefe((await page.locator('#sp-stand').count()) === 1 || (await text()).includes('Schlüssel'), 'Spotify: Einrichtung sichtbar')
 
   // Spotify wie auf der MuPiBox: Hinzufügen › Auf Spotify suchen (die Antworten von Spotify sind erfunden)
+  let gelesen = false
   const inhalte = async () => {
     const a = await page.evaluate(async () => {
       const r = await fetch('/api/media')
       return { status: r.status, body: await r.json().catch(() => null) }
     })
-    pruefe(Array.isArray(a.body?.items), `Medienliste während des Abgleichs lesbar (${a.status})`)
+    // (gezählt nur einmal: Wie oft hier gewartet wird, hängt von der Zeit ab, und die Zahl der Prüfungen soll vergleichbar sein)
+    const gut = Array.isArray(a.body?.items)
+    if (!gut || !gelesen) pruefe(gut, `Medienliste während des Abgleichs lesbar (${a.status})`)
+    gelesen = true
     return a.body?.items ?? []
   }
   // (bis zu 20 s warten, bis der Abgleich fertig ist)
