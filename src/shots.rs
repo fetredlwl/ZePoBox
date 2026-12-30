@@ -56,7 +56,23 @@ pub fn run(dir: &Path, only: &[String]) -> anyhow::Result<()> {
             ui.set_confirm_text(if name == "wlan-loeschen" { "„Nachbar-WLAN“ löschen?".into() } else { "".into() });
             ui.set_form_password(if name == "wlan-passwort" { "geheim12".into() } else { "".into() });
             let path = dir.join(format!("{w}x{h}-{name}.png"));
+            // (der Finger liegt so lange auf dem Cover; die Haltezeit der Szene ist eine Sekunde)
+            let halten = [("player-ring-voll", 120), ("player-ring-halb", 500)].into_iter().find(|(n, _)| *n == name);
+            let (position, button) = (slint::LogicalPosition::new(190.0, 270.0), slint::platform::PointerEventButton::Left);
+            if let Some((_, ms)) = halten {
+                // (einmal vorher zeichnen: Erst dann gibt es die Seite, auf die der Finger drückt)
+                render(&window, w, h, &path)?;
+                window.dispatch_event(slint::platform::WindowEvent::PointerPressed { position, button });
+                let bis = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+                while std::time::Instant::now() < bis {
+                    slint::platform::update_timers_and_animations();
+                    std::thread::sleep(std::time::Duration::from_millis(4));
+                }
+            }
             render(&window, w, h, &path)?;
+            if halten.is_some() {
+                window.dispatch_event(slint::platform::WindowEvent::PointerReleased { position, button });
+            }
             written += 1;
         }
     }
@@ -384,6 +400,8 @@ fn scenes() -> Vec<(String, Vec<UiMsg>)> {
         ("folgen", vec![UiMsg::List { title: "Beispiel-Podcast".into(), items: episodes, loading: false, reset: true }, UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::List)]),
         ("weiterhoeren", vec![UiMsg::Resume(resume), UiMsg::Screen(Screen::Resume)]),
         ("player", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
+        ("player-ring-voll", vec![look(|d| d.list_hold = 10), UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
+        ("player-ring-halb", vec![look(|d| d.list_hold = 10), UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
         ("titelliste", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player)]),
         ("sortieren-titelliste", vec![UiMsg::Now(now("spotify")), UiMsg::Screen(Screen::Player), UiMsg::TrackSortable(true), UiMsg::TrackSorting(true)]),
         ("player-radio", vec![UiMsg::Now(now("radio")), UiMsg::Screen(Screen::Player)]),
@@ -938,6 +956,121 @@ mod tests {
         window.dispatch_event(WindowEvent::PointerPressed { position, button });
         warten(ms);
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    /// Lange auf das Cover drücken öffnet die Titelliste: Album und Playlist (ohne bekannte Gesamtzahl), spielend und
+    /// angehalten, auch wenn der Finger wackelt und die Box dabei ständig Neues meldet. Zu früh losgelassen: bleibt zu
+    #[test]
+    fn cover_halten_oeffnet_die_titelliste() {
+        let (window, ui, _rx) = fenster();
+        let button = PointerEventButton::Left;
+        for (counter, state) in [("3 / 8", NowState::Playing), ("3 / 8", NowState::Paused), ("120", NowState::Playing), ("120", NowState::Paused)] {
+            let meldung = |n: u64| UiMsg::Now(NowData { counter: counter.into(), state, progress: 0.3 + n as f32 / 1000.0, ..now("spotify") });
+            for m in base().into_iter().chain([meldung(0), UiMsg::Screen(Screen::Player)]) {
+                apply_now(&ui, m);
+            }
+            let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+            frames(&window, &mut buffer, 50);
+            window.dispatch_event(WindowEvent::PointerPressed { position: LogicalPosition::new(190.0, 270.0), button });
+            let start = Instant::now();
+            let mut n = 0;
+            while !ui.get_track_list_open() && start.elapsed() < Duration::from_secs(6) {
+                n += 1;
+                let (dx, dy) = ((n % 7) as f32 - 3.0, (n % 5) as f32 - 2.0);
+                window.dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(190.0 + dx, 270.0 + dy) });
+                apply_now(&ui, meldung(n));
+                warten(40);
+            }
+            let dauer = start.elapsed();
+            assert!(ui.get_track_list_open(), "„{counter}“ {:?}: bleibt zu", state as i32);
+            assert!(dauer >= Duration::from_millis(1900) && dauer < Duration::from_millis(3500), "„{counter}“: offen nach {dauer:?}");
+            window.dispatch_event(WindowEvent::PointerReleased { position: LogicalPosition::new(190.0, 270.0), button });
+            warten(50);
+            assert!(ui.get_track_list_open(), "bleibt nach dem Loslassen offen");
+        }
+        ui.set_track_list_open(false);
+        halten(&window, 190.0, 270.0, 1200);
+        warten(1200);
+        assert!(!ui.get_track_list_open(), "zu früh losgelassen");
+        // Radio hat keine Titelliste
+        apply_now(&ui, UiMsg::Now(now("radio")));
+        halten(&window, 190.0, 270.0, 2800);
+        assert!(!ui.get_track_list_open());
+    }
+
+    /// Der Ring auf dem Cover: da, solange der Finger liegt, läuft in der eingestellten Haltezeit leer, beim Loslassen
+    /// sofort weg. Danach und davor zeichnet er nichts, und ohne Titelliste (Radio) gibt es ihn nicht
+    #[test]
+    fn ring_beim_halten_des_covers() {
+        let (window, ui, _rx) = fenster();
+        let (position, button) = (LogicalPosition::new(190.0, 270.0), PointerEventButton::Left);
+        let mut buffer = vec![Rgb8Pixel { r: 0, g: 0, b: 0 }; 800 * 480];
+        let bild = |buffer: &mut Vec<Rgb8Pixel>| {
+            slint::platform::update_timers_and_animations();
+            window.request_redraw();
+            window.draw_if_needed(|r| {
+                r.render(buffer, 800);
+            });
+            buffer.clone()
+        };
+        // Mitte des Covers 192 / 274, der Ring liegt 48 davon weg: rechts bei einem Viertel, links bei drei Vierteln
+        let (rechts, links) = (274 * 800 + 240, 274 * 800 + 144);
+        let seite = |quelle: &str| [look(|d| d.list_hold = 40), UiMsg::Now(now(quelle)), UiMsg::Screen(Screen::Player)];
+        for m in base().into_iter().chain(seite("spotify")) {
+            apply_now(&ui, m);
+        }
+        frames(&window, &mut buffer, 700);
+        let vorher = bild(&mut buffer);
+        let zeichnet = |ms: u64| {
+            let bis = Instant::now() + Duration::from_millis(ms);
+            let mut n = 0;
+            while Instant::now() < bis {
+                slint::platform::update_timers_and_animations();
+                n += u32::from(window.draw_if_needed(|_| ()));
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            n
+        };
+        assert_eq!(zeichnet(400), 0, "im Ruhezustand");
+
+        // (die Box ruhte: Der Ring fängt trotzdem voll an)
+        std::thread::sleep(Duration::from_millis(1500));
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        let start = Instant::now();
+        warten(60);
+        let voll = bild(&mut buffer);
+        assert!(voll[rechts] != vorher[rechts] && voll[rechts] == voll[links], "fast voll: {:?} {:?}", voll[rechts], voll[links]);
+        // nach der Hälfte ist die linke Seite leer, die rechte noch da
+        while start.elapsed() < Duration::from_millis(2000) {
+            warten(20);
+        }
+        let halb = bild(&mut buffer);
+        assert!(halb[rechts] == voll[rechts] && halb[links] != voll[links], "halb: {:?} {:?}", halb[rechts], halb[links]);
+        assert!(!ui.get_track_list_open());
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert!(bild(&mut buffer) == vorher, "losgelassen: sofort weg");
+        assert_eq!(zeichnet(400), 0, "nach dem Loslassen");
+
+        // bis zum Ende: Die Liste geht auf, und auch mit liegendem Finger zeichnet nichts weiter
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        let start = Instant::now();
+        while !ui.get_track_list_open() && start.elapsed() < Duration::from_secs(8) {
+            warten(20);
+        }
+        assert!(ui.get_track_list_open());
+        bild(&mut buffer);
+        assert_eq!(zeichnet(300), 0, "die Liste ist offen, der Finger liegt noch");
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+
+        // Radio: kein Ring
+        for m in base().into_iter().chain(seite("radio")) {
+            apply_now(&ui, m);
+        }
+        frames(&window, &mut buffer, 700);
+        let radio = bild(&mut buffer);
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        warten(300);
+        assert!(bild(&mut buffer) == radio, "Radio: kein Ring");
     }
 
     /// Tippt das ganze Display ab und misst so jeden Knopf: mindestens 88 × 80, mindestens 12 Abstand

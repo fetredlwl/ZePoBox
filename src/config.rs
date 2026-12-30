@@ -373,7 +373,7 @@ impl Default for DisplayConfig {
             header_band: true,
             player_panel: true,
             resume_count: 9,
-            list_hold: 25,
+            list_hold: 20,
             settings_hold: 30,
             episode_resume: true,
             episode_days: 180,
