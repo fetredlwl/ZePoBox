@@ -10,6 +10,7 @@ pub(crate) struct Probe {
 impl Probe {
     pub(crate) fn neu() -> Probe {
         diagnose::NICHT_MITSCHREIBEN.set(true);
+        crate::player::ANGEHALTEN.set(Some(now_ms()));
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let mut s = Session::new(tx);
         s.on_message(r#"{"type":"auth_state","logged_in":true,"is_active":false,"device_name":"Test"}"#);
@@ -39,8 +40,8 @@ impl Probe {
         }
         if let Some(j) = &mut s.sprung {
             j.seit = j.seit.saturating_sub(ms);
-            j.naeher_seit = j.naeher_seit.saturating_sub(ms);
         }
+        s.schritte_seit = s.schritte_seit.saturating_sub(ms);
         s.tipp_seit = s.tipp_seit.map(|t| t.saturating_sub(ms));
         // (die Stelle im Lied folgt der echten Uhr und kommt hier kaum voran: Dauert ein Lauf auf einem vollen Rechner lange,
         // hielte die Box den Titel für hängen geblieben und lüde ihn neu)

@@ -793,6 +793,8 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     let mut start_ms: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut ws_ms = Vec::new();
     let mut sprung_ms: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    // (wie ein Sprung ausging, und wie viele vorige und kommende Titel Soloist dabei höchstens nannte)
+    let mut sprung_ende: BTreeMap<String, (usize, u32, u32)> = BTreeMap::new();
     let mut messungen: BTreeMap<String, u32> = BTreeMap::new();
     let mut meldungen: BTreeMap<String, usize> = BTreeMap::new();
     let mut geraete: BTreeMap<String, usize> = BTreeMap::new();
@@ -830,6 +832,10 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
                         Ereignis::WiedergabeLaeuft { quelle, ms } => start_ms.entry(name(quelle)).or_default().push(*ms),
                         Ereignis::SoloistWsAdresse { ms } => ws_ms.push(*ms),
                         Ereignis::SoloistSprung { weg, weite, ms, neustart } => sprung_ms.entry(format!("{} · {}{}", name(weg), name(weite), if *neustart { " · neu begonnen" } else { "" })).or_default().push(*ms),
+                        Ereignis::SoloistSprungEnde { davor, danach, ende, .. } => {
+                            let e = sprung_ende.entry(name(ende)).or_default();
+                            *e = (e.0 + 1, e.1.max(*davor), e.2.max(*danach));
+                        }
                         Ereignis::Meldung { von, muster, abdruck } => {
                             *meldungen.entry(format!("{} · {} · {}", name(von), name(muster), abdruck.clone().unwrap_or_default())).or_default() += 1;
                         }
@@ -1081,6 +1087,12 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
         let _ = writeln!(o, "\nVorspulen bei Spotify bis zum Ton (NAH 1–9 Titel, MITTEL 10–29, WEIT ab 30):\n");
         for (was, v) in &sprung_ms {
             let _ = writeln!(o, "- {was}: {}", median(v.clone()));
+        }
+    }
+    if !sprung_ende.is_empty() {
+        let _ = writeln!(o, "\nWie Sprünge ausgingen, und wie viele Titel Soloist dabei höchstens nannte:\n");
+        for (was, (n, davor, danach)) in &sprung_ende {
+            let _ = writeln!(o, "- {was}: {n}-mal, höchstens {davor} vorige und {danach} kommende");
         }
     }
     let _ = writeln!(o, "\n## Meldungen von Soloist und mpv\n");

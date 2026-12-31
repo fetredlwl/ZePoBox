@@ -178,6 +178,7 @@ async fn sprung_zum_falschen_lied_faellt_auf() {
     a.ruhe();
     a.gesendet.clear();
     // Nummer 6 ist erreicht, es läuft aber „Eigen 15“
+    (2..=5).for_each(|n| a.sagt(json!({ "type": "track_changed", "item": lied("Eigen", n)["item"] })));
     a.sagt(json!({ "type": "track_changed", "item": lied("Eigen", 15)["item"] }));
     a.schlange("Eigen", 5, 20);
     a.vor(3_100);
@@ -192,6 +193,7 @@ async fn name_kommt_spaeter() {
     a.p.app.on_command(Command::Track(5)).await;
     a.ruhe();
     a.gesendet.clear();
+    (2..=5).for_each(|n| a.sagt(json!({ "type": "track_changed", "item": lied("Eigen", n)["item"] })));
     a.schlange("Eigen", 5, 20);
     a.sagt(json!({ "type": "track_changed", "item": lied("Eigen", 6)["item"] }));
     a.schlange("Eigen", 5, 20);

@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 17;
+pub const FORMAT: u32 = 18;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -293,6 +293,34 @@ impl SprungWeite {
             1..=9 => Some(SprungWeite::Nah),
             10..=29 => Some(SprungWeite::Mittel),
             _ => Some(SprungWeite::Weit),
+        }
+    }
+}
+
+/// Wie ein Sprung zu einem anderen Titel zu Ende ging
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SprungEnde {
+    /// Angekommen: Das gewählte Lied läuft
+    Lied,
+    /// Angekommen, der Nummer nach (der Name des Lieds war unbekannt)
+    Nummer,
+    /// Aufgegeben: Es dauerte zu lange
+    ZuLange,
+    /// Aufgegeben: Das Lied steht nicht mehr in der Playlist
+    Fehlt,
+    /// Aufgegeben: Bei Zufall kam es nicht an, es läuft, was gerade kommt
+    KamNichtAn,
+}
+
+impl SprungEnde {
+    pub fn text(self) -> &'static str {
+        match self {
+            SprungEnde::Lied => "angekommen, das gewählte Lied läuft",
+            SprungEnde::Nummer => "angekommen, die Nummer stimmt",
+            SprungEnde::ZuLange => "aufgegeben, es dauerte zu lange",
+            SprungEnde::Fehlt => "aufgegeben, das Lied steht nicht mehr in der Playlist",
+            SprungEnde::KamNichtAn => "aufgegeben, bei Zufall kam es nicht an",
         }
     }
 }
@@ -818,6 +846,16 @@ pub enum Ereignis {
         /// lesbar bleiben)
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         neustart: bool,
+    },
+    /// Ein Sprung ist zu Ende (seit Format 18): zu welcher Nummer, bei welcher die Box nach eigenem Zählen ist (fehlt: unbekannt), und
+    /// wie viele vorige und kommende Titel Soloist dort nennt. Zeigt, ob er die Liste kürzt. Nie Titel oder Adressen
+    SoloistSprungEnde {
+        ziel: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gezaehlt: Option<u32>,
+        davor: u32,
+        danach: u32,
+        ende: SprungEnde,
     },
     /// Eine lange fremde Playlist lief (seit Format 16): Nennen Soloist und die öffentliche Seite je Lied eine Kennung (fehlt: nicht
     /// gesehen), und an wie vielen Plätzen widersprachen sich die Namen? Nie Titel, Adressen oder Kennungen

@@ -253,11 +253,23 @@ pub fn gleicher_name(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    let glatt = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    let (a, b) = (glatt(a), glatt(b));
-    let (kurz, lang) = if a.len() < b.len() { (&a, &b) } else { (&b, &a) };
+    // (Zeichen für Zeichen: Die Titelliste vergleicht viele Namen, und die meisten unterscheiden sich früh)
+    fn glatt(s: &str) -> impl Iterator<Item = char> + '_ {
+        s.split_whitespace().enumerate().flat_map(|(n, wort)| (n > 0).then_some(' ').into_iter().chain(wort.chars().flat_map(char::to_lowercase)))
+    }
+    let (mut a, mut b) = (glatt(a), glatt(b));
+    let mut gleich = 0;
+    let zusatz: String = loop {
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) if x == y => gleich += 1,
+            (Some(_), Some(_)) => return false,
+            (None, None) => return true,
+            (Some(x), None) => break std::iter::once(x).chain(a).take(3).collect(),
+            (None, Some(x)) => break std::iter::once(x).chain(b).take(3).collect(),
+        }
+    };
     // (der Zusatz beginnt mit einem Leerzeichen: „Lied 1“ ist nicht „Lied 12“. Gekürzt wird erst ab 200 Zeichen)
-    a == b || kurz.chars().count() >= 3 && lang.strip_prefix(kurz.as_str()).is_some_and(|z| kurz.chars().count() >= 199 || z.starts_with(" (") || z.starts_with(" - ") || z.starts_with(" ["))
+    gleich >= 199 || gleich >= 3 && (zusatz.starts_with(" (") || zusatz.starts_with(" - ") || zusatz.starts_with(" ["))
 }
 
 /// Neue Angaben (`neu`, ab Platz 0, leer: unbekannt) in die eine Liste einpflegen. Playlists verändern sich, und ein falscher
@@ -734,11 +746,16 @@ async fn mit_zugang(http: &reqwest::Client, keys: &Keys, id: &str) -> Result<Vec
     tokio::time::timeout(WARTEN, alles).await.map_err(|_| ApiError::Offline)?
 }
 
+/// `liste`, und wo sie noch keinen Namen hat, der aus `alle`
+pub fn ergaenzt(liste: &[String], alle: &[String]) -> Vec<String> {
+    liste.iter().enumerate().map(|(n, t)| if t.is_empty() { alle.get(n).cloned().unwrap_or_default() } else { t.clone() }).collect()
+}
+
 /// Was die Titelliste zeigt: `gemeldet` von Soloist (anfangs unvollständig), `alle` vom Album
 pub fn zeigen(gemeldet: &[String], alle: &[String], gemischt: bool) -> Vec<String> {
     let ganz = gemeldet.len() >= alle.len() && (alle.is_empty() || gemeldet.len() > alle.len() || !gemeldet.iter().any(String::is_empty));
     if ganz {
-        return gemeldet.to_vec();
+        return if gemischt { gemeldet.to_vec() } else { ergaenzt(gemeldet, alle) };
     }
     if !gemischt {
         return alle.to_vec();

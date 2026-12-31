@@ -867,6 +867,8 @@ impl App {
         let dur = self.now.duration_ms;
         let item_title = item.as_ref().map(|i| i.title.clone()).unwrap_or_default();
         let (tracks, index) = self.titelliste(current.list);
+        // (ohne sichere Nummer steht keine da, und keine Zeile ist markiert)
+        let nummer = self.now.track_index.is_some() || self.titel.sortiert.is_some() || tracks.get(index).is_some_and(|t| *t == self.now.title);
         let (album, mut track) = match &current.episode {
             Some(e) => (if current.show_title.is_empty() { item_title } else { current.show_title.clone() }, e.title.clone()),
             None => (if item.is_none() { current.show_title.clone() } else { item_title }, self.track_name(&current)),
@@ -877,11 +879,11 @@ impl App {
             _ => NowKind::Cover,
         };
         // (beim Vorspulen kennt der Abspieler den Namen des Ziels nicht immer)
-        if track.is_empty() && let Some(name) = tracks.get(index) {
+        if track.is_empty() && nummer && let Some(name) = tracks.get(index) {
             track.clone_from(name);
         }
         let total = self.gesamtzahl(tracks.len(), index);
-        let counter = if current.engine == EngineKind::Spotify && current.list {
+        let counter = if current.engine == EngineKind::Spotify && current.list && nummer {
             if total == 0 { format!("{}", index + 1) } else { format!("{} / {total}", index + 1) }
         } else {
             String::new()
@@ -905,7 +907,7 @@ impl App {
             counter,
             total,
             tracks,
-            track_index: index,
+            track_index: if nummer { index } else { usize::MAX },
             can_skip: current.engine == EngineKind::Spotify && current.list,
             // (wie im Fork: nicht bei Hörspielen, da zählt die Reihenfolge)
             shuffle: (current.engine == EngineKind::Spotify && current.list && item.as_ref().is_some_and(|i| i.category != "audiobook")).then_some(self.shuffle),
@@ -1537,6 +1539,23 @@ impl App {
         [soloist, playlist, lang].into_iter().flatten().find(|k| !k.is_empty()).unwrap_or_default()
     }
 
+    /// Soloist weiß nicht, das wievielte Lied läuft: Steht es genau einmal in einer Liste, die die Box selbst kennt? Sonst zählt sie
+    /// vom Ende her: Anzahl minus die kommenden (`noch`)
+    fn nummer_von(&self, name: &str, noch: Option<u32>) -> Option<u32> {
+        if self.shuffle || name.is_empty() {
+            return None;
+        }
+        let t = &self.titel;
+        let liste = if t.alle.is_empty() { &t.namen } else { &t.alle };
+        let mut dort = liste.iter().enumerate().filter(|(_, l)| *l == name).map(|(n, _)| n as u32);
+        if let Some(n) = dort.next() {
+            return dort.next().is_none().then_some(n);
+        }
+        let alle = if t.alle.is_empty() { t.gesamt? } else { t.alle.len() };
+        // (steht dort ein anderer Name, stimmt die Anzahl nicht)
+        alle.checked_sub(1 + noch? as usize).filter(|n| liste.get(*n).is_none_or(String::is_empty)).map(|n| n as u32)
+    }
+
     /// Weder Spotify noch Soloist sagen sicher, wie viele Titel es sind: Dann steht dort keine Zahl
     fn gesamtzahl_unklar(&self) -> bool {
         let t = &self.titel;
@@ -1576,7 +1595,7 @@ impl App {
         }
         l.resize(l.len().max(bei + 1), String::new());
         for (n, t) in l.iter_mut().enumerate().filter(|(_, t)| t.is_empty()) {
-            *t = if n == bei && !name.is_empty() { name.clone() } else { ohne_namen(n) };
+            *t = if n == bei && !name.is_empty() && self.now.track_index.is_some() { name.clone() } else { ohne_namen(n) };
         }
         // (die Liste ist so lang wie die Zahl unter dem Cover; die übrigen nennt Soloist beim Hören)
         if self.titel.playlist.is_none() && !self.titel.gemischt && !self.titel.laedt && self.titel.soloist != Some(true) {
@@ -1600,6 +1619,15 @@ impl App {
         if self.soloist_haengt_nach() {
             return (alle.clone(), alle.iter().position(|t| *t == self.now.title).unwrap_or(index));
         }
+        // (eine lange fremde Playlist: so viel davon, wie die Box kennt)
+        let mut namen = Vec::new();
+        if alle.is_empty() && self.titel.playlist.is_none() && !self.shuffle {
+            namen.clone_from(&self.titel.namen);
+            if !namen.is_empty() && self.titel.gemischt {
+                namen.resize(namen.len().max(self.titel.gesamt.unwrap_or(0)), String::new());
+            }
+        }
+        let alle = if namen.is_empty() { alle } else { &namen };
         if self.titel.gemischt && !self.shuffle && !alle.is_empty() {
             // „Zufall“ ist wieder aus: das Album in seiner Reihenfolge
             return (alle.clone(), alle.iter().position(|t| *t == self.now.title).unwrap_or(index));
@@ -1613,8 +1641,6 @@ impl App {
             crate::titel::einpflegen(&mut l, &self.now.plaetze());
             return (crate::titel::Platz::trennen(l).0, index);
         }
-        // (eine lange fremde Playlist: Nach einem Neustart nennt Soloist erst wieder wenige)
-        let alle = if self.titel.alle.is_empty() && self.titel.playlist.is_none() && !self.titel.gemischt { &self.titel.namen[..] } else { alle };
         (crate::titel::zeigen(&self.now.tracks, alle, self.titel.gemischt), index)
     }
 
@@ -1636,7 +1662,7 @@ impl App {
         if self.now.tracks_ganz {
             // (gleich viele, aber anders sortiert, und Spotify hat seine Liste bestätigt: Dann hängt Soloist nach)
             if !gleich && (t.unklar || t.soloist.is_some() || da.len() != t.alle.len()) {
-                t.alle.clone_from(da);
+                t.alle = if passt { crate::titel::ergaenzt(da, &t.alle) } else { da.clone() };
                 t.soloist = Some(true);
             } else if gleich && (t.unklar || t.soloist.is_some()) {
                 t.soloist = Some(true);
@@ -1645,7 +1671,7 @@ impl App {
             // (das Gemerkte und Soloist sagen unabhängig dasselbe)
             t.soloist = Some(true);
         } else if passt && da.len() > t.alle.len() && !t.alle.is_empty() {
-            t.alle.clone_from(da);
+            t.alle = crate::titel::ergaenzt(da, &t.alle);
             t.soloist = Some(false);
         }
     }
@@ -2307,6 +2333,10 @@ impl App {
                 if kind == EngineKind::Spotify && self.vom_handy(&now) {
                     return;
                 }
+                let mut now = now;
+                if kind == EngineKind::Spotify && now.track_index.is_none() {
+                    now.track_index = self.nummer_von(&now.title, now.noch);
+                }
                 if let Some(an) = now.zufall {
                     self.zufall_vom_handy(an);
                 }
@@ -2654,6 +2684,10 @@ impl App {
         let Some(c) = &self.current else { return };
         // (ohne Eintrag: vom Handy, „Weiterhören“ bleibt unberührt)
         if c.live || c.item.is_empty() || !matches!(self.now.status, Status::Playing | Status::Paused) {
+            return;
+        }
+        // (ohne sichere Nummer bleibt die Stelle von vorher; sonst begänne „Weiterhören“ mit einem anderen Lied)
+        if c.engine == EngineKind::Spotify && c.list && self.now.track_index.is_none() && !self.shuffle && self.titel.sortiert.is_none() {
             return;
         }
         if self.spotify_ausgehoert() {
