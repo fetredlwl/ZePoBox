@@ -77,7 +77,7 @@ impl Regler {
         tun(self);
         VORGESTELLT.set(VORGESTELLT.get() + 1_000);
         self.getrennt = false;
-        self.s.getrennt();
+        self.s.getrennt(vec![]);
     }
 
     /// Hat die Box angehalten, weil das angetippte Lied nicht kam, tippt das Kind auf „Abspielen“

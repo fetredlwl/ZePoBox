@@ -4,6 +4,7 @@
 //! Schlüssel der Eltern und steuert es über seine WebSocket-Schnittstelle. Ein Build läuft 90 Tage;
 //! danach beendet sich Soloist mit Code 10 und die Box holt einen neuen.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -355,15 +356,22 @@ async fn run_once(
 
     let mut session = Session::new(events.clone());
     session.nachholen = wunsch;
+    // (was kam, während die Verbindung weg war)
+    let mut wartend: VecDeque<SpotifyCmd> = VecDeque::new();
     loop {
         let (ws, _) = match tokio_tungstenite::connect_async(url.as_str()).await {
             Ok(ok) => ok,
             Err(e) => {
                 log::warn!("Soloist-Verbindung: {e}");
+                while let Ok(c) = rx.try_recv() {
+                    wartend.push_back(c);
+                }
+                session.noch_getrennt(&wartend);
                 tokio::select! {
                     status = child.wait() => {
                         let code = beendet(status?, start);
                         session.nach_absturz(code, nachholen);
+                        neuestes(&mut wartend, nachholen);
                         return Ok(code);
                     }
                     _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
@@ -372,19 +380,25 @@ async fn run_once(
         };
         diagnose::ereignis(D::SoloistWsVerbunden);
         let (mut sink, mut stream) = ws.split();
-        loop {
+        while let Ok(c) = rx.try_recv() {
+            wartend.push_back(c);
+        }
+        if wartend.iter().any(|c| matches!(c, SpotifyCmd::Play { .. } | SpotifyCmd::Weiter { .. } | SpotifyCmd::Resume)) {
+            crate::system::TON.warten().await;
+        }
+        let mut offen = senden(&mut sink, session.verbunden(&mut wartend)).await;
+        while offen.is_empty() {
             tokio::select! {
                 status = child.wait() => {
                     state(events, SpotifyState::Starting);
                     let code = beendet(status?, start);
                     session.nach_absturz(code, nachholen);
+                    neuestes(&mut wartend, nachholen);
                     return Ok(code);
                 }
                 msg = stream.next() => match msg {
                     Some(Ok(Message::Text(text))) => {
-                        for out in session.on_message(text.as_str()) {
-                            sink.send(Message::text(out.to_string())).await?;
-                        }
+                        offen = senden(&mut sink, session.on_message(text.as_str())).await;
                     }
                     Some(Ok(Message::Close(_))) => { diagnose::ereignis(D::SoloistWsGetrennt { wie: crate::diagnose::ereignis::WsEnde::Close }); break; }
                     None => { diagnose::ereignis(D::SoloistWsGetrennt { wie: crate::diagnose::ereignis::WsEnde::Ende }); break; }
@@ -396,7 +410,7 @@ async fn run_once(
                         break;
                     }
                 },
-                cmd = rx.recv() => match cmd {
+                cmd = naechster(&mut wartend, rx) => match cmd {
                     None => { let _ = child.kill().await; return Ok(Some(0)); }
                     Some(SpotifyCmd::Restart(grund)) => {
                         log::info!("Soloist startet neu ({grund:?})");
@@ -409,17 +423,14 @@ async fn run_once(
                         if matches!(cmd, SpotifyCmd::Play { .. } | SpotifyCmd::Weiter { .. } | SpotifyCmd::Resume) {
                             crate::system::TON.warten().await;
                         }
-                        for out in session.befehl(cmd) {
-                            sink.send(Message::text(out.to_string())).await?;
-                        }
+                        offen = senden(&mut sink, session.befehl(cmd)).await;
                     }
                 },
                 _ = tokio::time::sleep(Duration::from_secs(1)), if session.needs_tick() => {
-                    for out in session.on_tick() {
-                        sink.send(Message::text(out.to_string())).await?;
-                    }
-                    if std::mem::take(&mut session.ping) {
-                        sink.send(Message::Ping(Default::default())).await?;
+                    offen = senden(&mut sink, session.on_tick()).await;
+                    if offen.is_empty() && std::mem::take(&mut session.ping) && let Err(e) = sink.send(Message::Ping(Default::default())).await {
+                        senden_scheitert(&e);
+                        break;
                     }
                     // Mitten im Lied stehen geblieben: ohne Internet hilft kein Neustart, dann nur abwarten
                     if let Some(stufe) = session.steht_faellig.take() {
@@ -427,9 +438,7 @@ async fn run_once(
                             session.steht = None;
                         } else if stufe == 0 {
                             log::warn!("Spotify: ein Titel steht mitten im Lied, lade ihn neu");
-                            for out in session.neu_laden() {
-                                sink.send(Message::text(out.to_string())).await?;
-                            }
+                            offen.extend(senden(&mut sink, session.neu_laden()).await);
                         } else {
                             session.tot = Some(Haengt::Steht);
                         }
@@ -455,9 +464,45 @@ async fn run_once(
                 }
             }
         }
-        session.getrennt();
+        session.getrennt(offen);
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+/// Schickt alles der Reihe nach. Ergebnis: was nicht mehr hinausging, weil die Verbindung weg ist
+async fn senden(sink: &mut (impl futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin), out: Vec<Value>) -> Vec<Value> {
+    for (n, v) in out.iter().enumerate() {
+        if let Err(e) = sink.send(Message::text(v.to_string())).await {
+            senden_scheitert(&e);
+            return out[n..].to_vec();
+        }
+    }
+    vec![]
+}
+
+fn senden_scheitert(e: &tokio_tungstenite::tungstenite::Error) {
+    log::warn!("Soloist-Verbindung beim Senden: {e}");
+    diagnose::ereignis(D::SoloistWsGetrennt { wie: crate::diagnose::ereignis::WsEnde::Fehler });
+}
+
+/// Der nächste Befehl: erst, was ohne Verbindung liegen blieb
+async fn naechster(wartend: &mut VecDeque<SpotifyCmd>, rx: &mut UnboundedReceiver<SpotifyCmd>) -> Option<SpotifyCmd> {
+    match wartend.pop_front() {
+        Some(c) => Some(c),
+        None => rx.recv().await,
+    }
+}
+
+/// Soloist ist aus, und inzwischen kam noch etwas: Es gilt das Neueste, und nur ein Start wird nachgeholt
+fn neuestes(wartend: &mut VecDeque<SpotifyCmd>, nachholen: &mut Option<(SpotifyCmd, std::time::Instant)>) {
+    for c in wartend.drain(..) {
+        *nachholen = matches!(c, SpotifyCmd::Play { .. } | SpotifyCmd::Weiter { .. }).then(|| (c, std::time::Instant::now()));
+    }
+}
+
+/// Danach gilt nicht mehr, was vorher spielen sollte
+fn ueberholt(c: &SpotifyCmd) -> bool {
+    matches!(c, SpotifyCmd::Play { .. } | SpotifyCmd::Weiter { .. } | SpotifyCmd::Pause | SpotifyCmd::Restart(_))
 }
 
 /// Ist Spotify im Internet erreichbar? (sonst liegt es nicht an Soloist)
@@ -800,6 +845,8 @@ struct Session {
     handy_davor: Vec<Platz>,
     /// Soloist nennt als vorige noch Lieder von vor dem Start am Handy: Ihre Anzahl sagt nichts über die Nummer
     vorige_von_davor: bool,
+    /// Am Handy gestartet, und Soloist nannte dazu keine vorigen: Es kann Lied 1 sein oder mitten in der Liste
+    handy_ohne_vorige: bool,
     /// Dieses Lied lief vor dem jetzigen, egal in welche Richtung
     vorher: Platz,
     /// Von diesem Lied kam die Box eben genau eins vorwärts
@@ -855,6 +902,9 @@ struct Session {
     zurueckgenommen: Option<(SpotifyCmd, bool)>,
     /// Auf dieses „play“ (ms) hatte Soloist noch nicht geantwortet: Kommt es doch noch an, hält ihn die Box wieder an
     spaeter_start: Option<u64>,
+    /// Was beim Abriss der Verbindung nicht mehr hinausging, und seit wann es wartet
+    nochmal: Vec<Value>,
+    abriss: Option<u64>,
     /// Nach dem Anmelden nachholen (aus einem Neustart wegen „keine Antwort“)
     nachholen: Option<SpotifyCmd>,
     haenger: Option<Haenger>,
@@ -1022,6 +1072,7 @@ impl Session {
             handy_titel_fehlt: false,
             handy_davor: vec![],
             vorige_von_davor: false,
+            handy_ohne_vorige: false,
             vorher: Platz::default(),
             zuvor: None,
             naechstes: None,
@@ -1052,6 +1103,8 @@ impl Session {
             berichtet: Vec::new(),
             zurueckgenommen: None,
             spaeter_start: None,
+            nochmal: vec![],
+            abriss: None,
             nachholen: None,
             haenger: None,
             letzte: Instant::now(),
@@ -1114,8 +1167,72 @@ impl Session {
 
     /// Die Verbindung zu Soloist war weg, er selbst lief weiter: Das letzte „lauter“ kann verloren sein, samt der Meldung, dass er
     /// auf 0 steht. Also nachfragen (läuft gerade ein stummer Weg, fragt die Box nach dessen Ende ohnehin)
-    fn getrennt(&mut self) {
+    /// `offen`: was dabei nicht mehr hinausging
+    fn getrennt(&mut self, offen: Vec<Value>) {
         self.laut_fragen = Some(now_ms());
+        self.nochmal.extend(offen);
+        if self.warte.is_some() || !self.nochmal.is_empty() {
+            self.abriss.get_or_insert(now_ms());
+        }
+    }
+
+    /// Kam inzwischen Pause oder ein anderer Start, gilt das Neuere: Der alte Wunsch ist vorbei
+    fn wunsch_ueberholt(&mut self, neu: &VecDeque<SpotifyCmd>) {
+        if neu.iter().any(ueberholt) {
+            self.abriss = None;
+            self.nochmal.clear();
+        }
+    }
+
+    /// Der Wunsch von vor dem Abriss ist zu alt: nicht mehr von selbst losspielen, sondern es sagen
+    fn wunsch_verfallen(&mut self) {
+        if self.abriss.is_none_or(|t| now_ms().saturating_sub(t) < TIPP_MAX_MS) {
+            return;
+        }
+        self.abriss = None;
+        let start = self.warte.is_some() || self.nochmal.iter().any(|v| v["command"] == "play");
+        // (eine Pause gilt weiter)
+        self.nochmal.retain(|v| v["command"] == "pause");
+        if start {
+            self.nochmal = self.nicht_geschafft();
+        }
+    }
+
+    /// Es gibt noch keine neue Verbindung
+    fn noch_getrennt(&mut self, neu: &VecDeque<SpotifyCmd>) {
+        self.wunsch_ueberholt(neu);
+        self.wunsch_verfallen();
+    }
+
+    /// Wieder verbunden: Was beim Abriss verloren ging, noch einmal. Ein Start beginnt ganz neu, denn auch schon Verschicktes kann
+    /// verloren sein. `neu`: was inzwischen kam. Verschickt wird davon nur, was ab der letzten Pause oder dem letzten Start gilt
+    fn verbunden(&mut self, neu: &mut VecDeque<SpotifyCmd>) -> Vec<Value> {
+        self.noch_getrennt(neu);
+        let mut out = self.wunsch_nachholen();
+        // (vor einem Neustart ist alles andere gleich)
+        if neu.iter().any(|c| matches!(c, SpotifyCmd::Restart(_))) {
+            return out;
+        }
+        for c in neu.drain(..) {
+            if ueberholt(&c) {
+                out.clear();
+            }
+            out.extend(self.befehl(c));
+        }
+        out
+    }
+
+    fn wunsch_nachholen(&mut self) -> Vec<Value> {
+        let nochmal = std::mem::take(&mut self.nochmal);
+        if self.abriss.is_some() && let Some((_, befehl, _)) = self.warte.clone() {
+            log::info!("Spotify: Wunsch nach dem Abriss nachgeholt");
+            let (tipp, seit) = (self.tipp.take(), self.tipp_seit);
+            let out = self.on_command(befehl);
+            (self.tipp, self.tipp_seit) = (tipp, seit);
+            return out;
+        }
+        self.abriss = None;
+        nochmal
     }
 
     /// Die Lautstärke stellen, die gelten soll (nicht, solange die Box mit Absicht stumm vorspult oder leiser ist)
@@ -1257,7 +1374,7 @@ impl Session {
         let (d, bei) = (f.davor.len(), self.now.track_index.map(|n| n as usize).filter(|_| self.erstes == 0));
         // (so wenige kürzt Soloist nie: Hat die Box nicht selbst gezählt, ist das wohl der Anfang)
         // (am Handy gestartet: Nicht, solange der neue Titel fehlt, und nicht, wenn die vorigen noch die der Liste davor sind)
-        let vom_anfang = bei.is_none() && self.genannt.0 < UNGEFRAGT_HOECHSTENS && !self.handy_titel_fehlt && !self.vorige_von_davor;
+        let vom_anfang = bei.is_none() && self.genannt.0 < UNGEFRAGT_HOECHSTENS && !self.handy_titel_fehlt && !self.vorige_von_davor && !(self.now.fremd.is_some() && self.handy_ohne_vorige);
         if self.shuffle {
             // (gemischt zählt nur, was Soloist nennt; dasselbe Lied kann schon einmal dran gewesen sein)
             let von_davor = !hier.name.is_empty() && (f.davor.last().is_some_and(|p| p.gleich(&hier)) || f.danach.iter().any(|p| p.gleich(&hier)));
@@ -1476,7 +1593,7 @@ impl Session {
             self.shuffle = self.mischt.unwrap_or(false);
             self.now.zufall = Some(self.shuffle);
             // (ohne Adresse fiel es am laufenden Titel auf, dann ist er schon der neue)
-            (self.handy_titel_fehlt, self.handy_davor) = (anderes, self.now.plaetze());
+            (self.handy_titel_fehlt, self.handy_davor, self.handy_ohne_vorige) = (anderes, self.now.plaetze(), false);
             (self.now.tracks_ganz, self.now.track_index, self.ganz) = (false, None, Ganz::default());
             self.now.tracks.clear();
             self.geordnet.clear();
@@ -1930,6 +2047,7 @@ impl Session {
     /// Soloist hat geantwortet: nicht mehr warten
     fn antwort(&mut self) {
         if self.warte.take().is_some() {
+            self.abriss = None;
             diagnose::signal(crate::diagnose::regeln::Signal::SpotifyAntwort);
         }
     }
@@ -2449,6 +2567,7 @@ impl Session {
                     self.queue_requested = std::mem::take(&mut requested);
                 }
                 self.genannt = (f.davor.len(), f.danach.len());
+                self.handy_ohne_vorige |= self.now.fremd.is_some() && f.davor.is_empty();
                 self.vorige_von_davor = self.now.fremd.is_some() && f.davor.iter().any(|p| !p.name.is_empty() && self.handy_davor.iter().any(|a| a.gleich(p)));
                 self.am_letzten = self.schritte.is_empty() && f.danach.is_empty();
                 if requested && self.schritte.is_empty() {
@@ -3690,5 +3809,100 @@ mod tests {
             saw |= matches!(e, EngineEvent::Spotify(SpotifyState::NotPaired));
         }
         assert!(saw);
+    }
+
+    /// Soloist, wie ihn `run_once` sieht: Die erste Verbindung reißt ab, und im selben Moment kommt „Play“. `danach` kommt, solange sie
+    /// weg ist. Ergebnis: was auf der zweiten ankommt („play“ mit Adresse)
+    #[cfg(unix)]
+    async fn abriss_beim_senden(danach: Vec<SpotifyCmd>) -> Vec<String> {
+        use std::os::unix::fs::PermissionsExt;
+        diagnose::NICHT_MITSCHREIBEN.set(true);
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        let ordner = std::env::temp_dir().join(format!("zepobox-abriss-{}-{port}", std::process::id()));
+        std::fs::create_dir_all(&ordner).unwrap();
+        let binary = ordner.join("soloist");
+        std::fs::write(&binary, format!("#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --data-dir ] && d=\"$2\"; shift; done\necho 127.0.0.1 > \"$d/ws.addr\"; echo {port} > \"$d/ws.port\"\nexec sleep 60\n")).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = Settings { device_name: "Test".into(), binary, key_file: ordner.join("key"), data_dir: ordner.join("d"), cache_dir: ordner.join("c"), auto_update: false };
+        let (events, _ereignisse) = unbounded_channel();
+        let (tx, mut rx) = unbounded_channel();
+        let box_ = async { run_once(&settings, "erfunden", &events, &mut rx, None, &mut None).await.map(|_| ()) };
+        let play = |uri: &str| SpotifyCmd::Play { uri: uri.into(), track: 0, position_ms: 0, shuffle: false };
+        let anmeldung = || Message::text(r#"{"type":"auth_state","logged_in":true,"is_active":false,"device_name":"Test"}"#);
+        let soloist = async {
+            let mut ws = tokio_tungstenite::accept_async(server.accept().await.unwrap().0).await.unwrap();
+            ws.send(anmeldung()).await.unwrap();
+            ws.next().await.unwrap().unwrap();
+            let leitung = ws.into_inner();
+            leitung.set_zero_linger().unwrap();
+            drop(leitung);
+            tx.send(play("spotify:album:gewuenscht")).unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            danach.into_iter().for_each(|c| tx.send(c).unwrap());
+            let mut ws = tokio_tungstenite::accept_async(server.accept().await.unwrap().0).await.unwrap();
+            ws.send(anmeldung()).await.unwrap();
+            let mut da = vec![];
+            while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_millis(600), ws.next()).await {
+                if let Ok(v) = serde_json::from_str::<Value>(m.to_text().unwrap_or("")) {
+                    da.push(format!("{} {}", v["command"].as_str().unwrap_or(""), v["uri"].as_str().unwrap_or("")));
+                }
+            }
+            da
+        };
+        let da = tokio::select! {
+            r = box_ => panic!("Soloist aufgegeben: {r:?}"),
+            da = tokio::time::timeout(Duration::from_secs(20), soloist) => da.expect("keine zweite Verbindung").into_iter().filter(|c| c.starts_with("play ") || c.starts_with("pause")).collect(),
+        };
+        let _ = std::fs::remove_dir_all(&ordner);
+        da
+    }
+
+    /// Gemessen 31.12.2026: Reißt die Verbindung beim Senden ab, blieb die Box stumm bei „lädt“. Der Wunsch kommt genau einmal
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn abriss_beim_senden_holt_den_wunsch_einmal_nach() {
+        // (mal bemerkt sie es beim Senden, mal beim Lesen)
+        for _ in 0..8 {
+            assert_eq!(abriss_beim_senden(vec![]).await, ["play spotify:album:gewuenscht"]);
+        }
+    }
+
+    /// Pause oder etwas anderes, während die Verbindung weg war: Das Neuere gilt, nichts spielt von selbst los
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn abriss_beim_senden_das_neuere_gilt() {
+        for _ in 0..4 {
+            let da = abriss_beim_senden(vec![SpotifyCmd::Pause]).await;
+            assert!(!da.iter().any(|c| c.starts_with("play")), "{da:?}");
+            let anderes = SpotifyCmd::Play { uri: "spotify:album:anderes".into(), track: 0, position_ms: 0, shuffle: false };
+            assert_eq!(abriss_beim_senden(vec![anderes]).await, ["play spotify:album:anderes"]);
+        }
+    }
+
+    /// Kommt die Verbindung lange nicht wieder, spielt nichts mehr von selbst los: Die Box sagt es
+    #[test]
+    fn wunsch_nach_dem_abriss_verfaellt() {
+        for (her, spielt) in [(TIPP_MAX_MS - 1_000, true), (TIPP_MAX_MS, false)] {
+            let (mut s, mut rx) = session();
+            let out = s.befehl(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
+            s.getrennt(out);
+            s.abriss = s.abriss.map(|t| t - her);
+            while rx.try_recv().is_ok() {}
+            let out = names(&s.verbunden(&mut VecDeque::new()));
+            assert_eq!(out.iter().filter(|n| *n == "play").count(), usize::from(spielt), "{her}: {out:?}");
+            let mut hinweis = false;
+            while let Ok(e) = rx.try_recv() {
+                hinweis |= matches!(e, EngineEvent::Now(_, n) if n.nicht_geschafft && n.status == Status::Paused);
+            }
+            assert_eq!(hinweis, !spielt, "{her}");
+            assert!(!names(&s.verbunden(&mut VecDeque::new())).contains(&"play".into()) || spielt);
+        }
+        // Eine Pause, die nicht mehr hinausging, gilt auch nach langer Zeit
+        let (mut s, _rx) = album(1);
+        let out = s.befehl(SpotifyCmd::Pause);
+        s.getrennt(out);
+        s.abriss = s.abriss.map(|t| t - 2 * TIPP_MAX_MS);
+        assert!(names(&s.verbunden(&mut VecDeque::new())).contains(&"pause".into()));
     }
 }
