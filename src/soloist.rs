@@ -1866,6 +1866,9 @@ impl Session {
             log::debug!("Soloist: unlesbare Nachricht");
             return vec![];
         };
+        // (Messlauf im Selbsttest: hört nur mit)
+        #[cfg(feature = "poweruser")]
+        crate::poweruser::messung::mitlesen(&v, self.queue_requested);
         let kind = v["type"].as_str().unwrap_or("");
         let nachgefragt = self.gefragt.is_some();
         self.lebt();

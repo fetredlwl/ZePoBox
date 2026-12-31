@@ -112,7 +112,7 @@ impl Ablage {
         let mut text = String::new();
         let mut verworfen = 0;
         for z in zeilen {
-            let wichtig = matches!(z.inhalt, Inhalt::Kopf(_) | Inhalt::Befund(_) | Inhalt::Zaehler(_) | Inhalt::Leistung(_) | Inhalt::Ereignis(Ereignis::Test { .. } | Ereignis::TestTon { .. } | Ereignis::TestRunde { .. } | Ereignis::UiSteht { .. } | Ereignis::KernSteht | Ereignis::ImStillstandAus { .. }));
+            let wichtig = matches!(z.inhalt, Inhalt::Kopf(_) | Inhalt::Befund(_) | Inhalt::Zaehler(_) | Inhalt::Leistung(_) | Inhalt::Ereignis(Ereignis::Test { .. } | Ereignis::TestTon { .. } | Ereignis::SoloistMisst { .. } | Ereignis::TestRunde { .. } | Ereignis::UiSteht { .. } | Ereignis::KernSteht | Ereignis::ImStillstandAus { .. }));
             let Ok(zeile) = serde_json::to_string(z) else { continue };
             if !wichtig && groesse + text.len() as u64 + zeile.len() as u64 > MAX_TAG {
                 verworfen += 1;

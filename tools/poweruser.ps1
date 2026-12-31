@@ -13,6 +13,8 @@
     -Status                          Ergebnisse je Test und was das Display zeigt
     -Befehl runde                    jetzt eine Testrunde
     -Befehl 'test radio_spielt'      nur dieser Test
+    -Befehl 'test titel_lang'        lange Playlists (bis 15 Minuten; das Display dabei nicht anfassen)
+    -Befehl 'test titel_lang ADRESSE'   … mit dieser Spotify-Playlist (Adresse oder Link; sie landet in keinem Bericht)
     -Befehl stopp                    nach dem laufenden Test aufhören
     -Befehl 'stunden 9 18'           nur in dieser Zeit von selbst testen (es ist zu hören)
     -Befehl 'tippe 400 230'          am Display tippen, 'halte x y ms', 'wische x1 y1 x2 y2'
@@ -131,7 +133,12 @@ if ($Befehl) {
   $t = @($Befehl.Trim() -split '\s+')
   $z = @($t | Select-Object -Skip 1 | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
   $inhalt = switch ($t[0]) {
-    'test' { if ($t.Count -ne 2) { throw 'test <Name>' }; @{ test = $t[1] } }
+    'test' {
+      if ($t.Count -eq 3 -and $t[1] -eq 'titel_lang') {
+        if ($t[2] -notmatch '^(spotify:playlist:|https://open\.spotify\.com/(intl-[a-z]+/)?playlist/)[A-Za-z0-9]+(\?\S*)?$') { throw 'Das ist keine Spotify-Playlist.' }
+        @{ lang = $t[2] }
+      } elseif ($t.Count -eq 2) { @{ test = $t[1] } } else { throw 'test <Name>' }
+    }
     'stunden' { @{ stunden = $z } }
     'tippe' { @{ tippe = $z } }
     'halte' { @{ halte = $z } }

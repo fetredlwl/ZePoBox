@@ -11,7 +11,7 @@ Auswertung macht daraus Verbesserungen, und die Box holt sich die verbesserte Ve
 ```
  04:10 / 12:10   Box holt das neueste Testpaket (und nach jedem Einschalten)
       │
- rund um die Uhr alle 4 Stunden eine Runde: 42 Tests, danach Neustart mitten im Hören (jedes zweite Mal
+ rund um die Uhr alle 4 Stunden eine Runde: 43 Tests, danach Neustart mitten im Hören (jedes zweite Mal
       │          fährt die ganze Box neu hoch)
       │          (die erste 10 Minuten nach dem Einschalten; Töne leise, höchstens 20 % und nie lauter
       │          als die Höchstlautstärke der Familie; nie, solange etwas spielt, das ein Mensch gestartet hat)
@@ -53,10 +53,18 @@ nur der Pegel als Zahl, eine Aufnahme entsteht nicht.
 |---|---|
 | `titel_liste` | Titel mit dem Finger wählen: vor, weit nach hinten, zurück, denselben noch einmal, aus der Pause. Richtiger Titel, zu hören, und wie lange es bis zum Ton dauert (vorläufige Grenze: 5 Sekunden) |
 | `titel_reihenfolge` | Nach jedem Sprung steht das Album noch in seiner Reihenfolge da |
+| `titel_lang` | Lange Playlists: ab 130 Liedern auf 10, 21, 5, 22, 38, 78, 101, 120, 22 und 5; zwei Lieder schnell hintereinander, aus der Pause, „Weiterhören“ hinter Lied 21, der kleine Player auf der Startseite während des Sprungs, zwölfmal schnell „Weiter“, „Zufall“ an, Lied wählen, aus; dazu eine Liste mit rund 40. Jedes Mal: richtiges Lied, Nummer und Name, Liste nicht verdreht, die nächsten zehn haben Namen, kein Hinweis, Zeit bis zum Ton (vorläufig 5 Sekunden und je Lied dazwischen ¼ Sekunde). „Zu spät“ steht getrennt von „falsch“. Ein Fehler hält nichts auf, die Playlist beginnt danach von vorn; je Schritt stehen die Zahlen von Soloist im Bericht. Höchstens 15 Minuten, kein zweiter Versuch |
 | `vorspulen` | Spotify spult stumm vor, und das Kind wählt schon ein anderes Album |
 | `aufwachen` | Radio, Spotify und Podcast nach je 16 Sekunden Stille, jede Quelle nach jeder |
 | `nach_hochfahren` | Der erste Ton nach dem Einschalten (läuft seit 24.12.2026 nicht mehr von selbst: Nach dem Einschalten will die Familie hören) |
 | `ton_messbar` | Geht das Messen selbst? Sonst sähe „nicht gemessen“ aus wie „alles gut“ |
+
+`titel_lang` sucht seine Playlists selbst (zwei Anfragen je Lauf). Eine eigene Playlist gibt man mit
+`tools/poweruser.ps1 -Befehl 'test titel_lang ADRESSE'` an; sie steht in keinem Bericht und fliegt danach aus der Bibliothek.
+**Das prüft er nicht:** ein Ton, der kurz falsch zu hören ist, bevor das richtige Lied kommt; ob der Name zum gehörten Lied passt
+(er vergleicht nur, was Soloist nennt); eine Playlist, die sich gerade ändert, mit doppelten oder nicht spielbaren Liedern;
+Playlists mit mehreren hundert Liedern; schlechtes WLAN und Abbrüche; den Weg nach einem Neustart der Box; Bedienung am Handy;
+Bluetooth-Kopfhörer; eigene Playlists beim Sortieren.
 
 **Grenze:** Gemessen wird am **digitalen** Ausgang. Bleibt der Verstärker oder der Lautsprecher stumm, merkt es die Box
 nicht; das hört nur ein Mensch. So steht es auch im Bericht.

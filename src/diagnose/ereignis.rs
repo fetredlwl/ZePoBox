@@ -949,6 +949,45 @@ pub enum Ereignis {
         zeile: Option<u32>,
         ms: u64,
     },
+    /// Ein Schritt von `titel_lang`: was Soloist nannte (src/poweruser/messung.rs). Alle Nummern ab 1, nur Zahlen und ja/nein
+    SoloistMisst {
+        schritt: MessSchritt,
+        /// Zu diesem Lied (bei der Auswahl: der wievielte Kandidat)
+        ziel: u32,
+        /// Zeile in src/poweruser/pruefungen.rs, an der der Schritt nicht stimmte
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zeile: Option<u32>,
+        /// Später zu hören als die geschätzte Grenze (für sich allein kein falsches Lied)
+        #[serde(default)]
+        zu_spaet: bool,
+        /// Welches Lied wirklich läuft, laut der Reihenfolge der Playlist (None: unbekannt)
+        laeuft: Option<u32>,
+        richtig: Option<bool>,
+        /// Welche Nummer die Box anzeigt
+        box_nummer: u32,
+        hinweis: bool,
+        /// Vom Tippen bis zum Ton; beim Start, bis die Box „spielt“ meldet (None: nicht gemessen)
+        ms: Option<u64>,
+        /// So oft meldete Soloist ein neues Lied
+        wechsel: u32,
+        /// Die längste erfragte Antwort zum laufenden Lied: vorige und kommende
+        davor: Option<u32>,
+        danach: Option<u32>,
+        /// So viele der vorigen, vom laufenden an, stehen wie in der Playlist und wie gehört
+        wie_liste: Option<u32>,
+        wie_gehoert: Option<u32>,
+        /// Einträge, die nicht aus der Playlist kommen, und solche ohne Namen
+        andere: Option<u32>,
+        ohne_namen: Option<u32>,
+        davor_max: u32,
+        danach_max: u32,
+        /// Antworten auf eine Frage der Box, und ungefragte (davon die meisten vorigen)
+        erfragt: u32,
+        ungefragt: u32,
+        ungefragt_davor: u32,
+        /// (vorige, kommende) je erfragter Antwort: die ersten drei und die letzten sechs
+        folge: Vec<(u32, u32)>,
+    },
     /// Kam am digitalen Ausgang wirklich Ton? (src/poweruser/hoeren.rs; ob der Lautsprecher tönt, weiß die Box nicht)
     TestTon {
         schritt: TonSchritt,
@@ -984,6 +1023,8 @@ pub enum Test {
     TitelListe,
     /// Die Titelliste bleibt in der Reihenfolge des Albums
     TitelReihenfolge,
+    /// Lange Playlists: weit springen, zurück, schnell hintereinander, Weiterhören und Zufall
+    TitelLang,
     /// Etwas anderes antippen, während Spotify noch stumm vorspult
     Vorspulen,
     SucheTippen,
@@ -1034,6 +1075,35 @@ pub enum Test {
     NachHochfahren,
 }
 
+/// Schritte von `titel_lang`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessSchritt {
+    /// Playlist aus dem Befehl, aus der Suche oder aus der festen Liste: Nennt Soloist genug kommende?
+    AuswahlBefehl,
+    AuswahlSuche,
+    AuswahlFest,
+    /// Die Liste mit rund 40 Liedern
+    AuswahlKurz,
+    Sprung,
+    /// Zwei Lieder schnell hintereinander
+    Doppelt,
+    AusPause,
+    Weiterhoeren,
+    /// Springen und gleich zur Startseite: Was sagt der kleine Player oben?
+    KleinerPlayer,
+    /// Zwölfmal schnell „Weiter“
+    Weiterdruecken,
+    ZufallAn,
+    ZufallTitel,
+    ZufallAus,
+    /// Ein Lied wählen, nachdem „Zufall“ wieder aus ist
+    NachZufall,
+    KurzeListe,
+    /// Dieselbe Playlist noch einmal von vorn
+    Neustart,
+}
+
 /// Wobei der Ton gemessen wurde
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1046,6 +1116,13 @@ pub enum TonSchritt {
     Titel2,
     TitelNochmal,
     TitelAusPause,
+    /// Lange Playlists (`titel_lang`)
+    LangVor,
+    LangZurueck,
+    LangDoppelt,
+    LangAusPause,
+    LangWeiterhoeren,
+    LangZufall,
     /// Beim stummen Vorspulen etwas anderes gewählt
     StattTitel,
     StattWeiterhoeren,

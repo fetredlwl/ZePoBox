@@ -329,6 +329,7 @@ fn poweruser(berichte: &[Bericht]) -> String {
     // je Schritt: was kam heraus, wie laut, wie lange bis zum Ton
     type Ton = (BTreeMap<TonErgebnis, usize>, Vec<i8>, Vec<u64>);
     let mut ton: BTreeMap<TonSchritt, Ton> = BTreeMap::new();
+    let (mut messung, mut tabelle) = (Vec::new(), Vec::new());
     for b in berichte {
         let mut versionen: HashMap<u32, String> = HashMap::new();
         let mut beginn: HashMap<u32, usize> = HashMap::new();
@@ -344,6 +345,18 @@ fn poweruser(berichte: &[Bericht]) -> String {
                     // (der Pegel zählt nur, wo es zu hören war: Er zeigt, wie nah die Grenze ist)
                     t.1.extend(pegel_db.filter(|_| *ergebnis == TonErgebnis::Hoerbar));
                     t.2.extend(*bis_ton_ms);
+                }
+                Inhalt::Ereignis(e @ Ereignis::SoloistMisst { schritt, ziel, zeile, zu_spaet, laeuft, box_nummer, hinweis, ms, davor, danach, .. }) => {
+                    let zahl = |n: &Option<u32>| n.map_or_else(|| "?".into(), |n| n.to_string());
+                    let urteil = match (zeile, zu_spaet) {
+                        (Some(z), false) => format!("**falsch** (Zeile {z})"),
+                        (Some(z), true) => format!("**falsch** (Zeile {z}), zu spät"),
+                        (None, true) => "richtig, aber zu spät".into(),
+                        (None, false) => "ok".into(),
+                    };
+                    let zeit = ms.map_or_else(|| "–".into(), |ms| format!("{:.1} s", ms as f64 / 1000.0));
+                    tabelle.push(format!("| {} | {ziel} | {} | {box_nummer} | {} | {zeit} | {} / {} | {urteil} |", name(schritt), zahl(laeuft), if *hinweis { "ja" } else { "nein" }, zahl(davor), zahl(danach)));
+                    messung.push(serde_json::to_string(e).unwrap_or_default());
                 }
                 Inhalt::Ereignis(Ereignis::TestStart { .. }) => {
                     beginn.insert(z.lauf, n);
@@ -408,6 +421,9 @@ fn poweruser(berichte: &[Bericht]) -> String {
             };
             let _ = writeln!(o, "| {} | {ergebnisse} | {pegel} | {zeit} |", name(schritt));
         }
+    }
+    if !messung.is_empty() {
+        let _ = writeln!(o, "\n### Lange Playlists: Schritt für Schritt\n\n| Schritt | Lied gewählt | läuft wirklich | Box zeigt | Hinweis | bis zum Ton | Soloist nennt davor / danach | Urteil |\n|---|---:|---:|---:|---|---:|---:|---|\n{}\n\nAlle Zahlen. Bedeutung der Zahlen: src/diagnose/ereignis.rs, `SoloistMisst`.\n\n```\n{}\n```", tabelle.join("\n"), messung.join("\n"));
     }
     let _ = writeln!(o);
     for (t, z) in liste.iter().filter(|(_, z)| schlecht(z) > 0).take(12) {
