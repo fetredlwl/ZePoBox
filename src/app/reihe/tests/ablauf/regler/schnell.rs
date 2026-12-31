@@ -1,6 +1,8 @@
 //! Nur schnelle Tipps: 2 bis 5 kurz nacheinander, dazwischen Weiter, Zurück, Zufall und die Kachel noch einmal. Danach muss
 //! das zuletzt angetippte Lied laufen und alles Gezeigte stimmen. Rotes wird von selbst gekürzt.
-//! `SCHNELL=1000 cargo test schnelle_tipps`, `SCHNELL_AB=1000` beginnt weiter hinten, `SCHNELL_NR=17` spielt nur eine
+//! `SCHNELL=1000 cargo test schnelle_tipps`, `SCHNELL_AB=1000` beginnt weiter hinten, `SCHNELL_NR=17` spielt nur eine.
+//! `SCHNELL_GRUPPE=a` (nur Tipps), `b` (mit Weiter, Zurück, Pause), `c` (mit Zufall), `d` (ein Tipp in Ruhe, lange Listen),
+//! ohne: alles gemischt. Für eine Version müssen FALSCHES LIED und BLEIBT STEHEN null sein
 
 use super::*;
 
@@ -12,6 +14,7 @@ enum Tut {
     Zurueck,
     Zufall,
     Kachel,
+    Pause,
 }
 
 /// Erst warten (Schritte zu 0,15 s; `RUHE`: bis nichts mehr geschieht), dann das tun
@@ -26,6 +29,38 @@ struct Plan {
     lange_fremde: Option<usize>,
     r: Regler,
     zuege: Vec<Zug>,
+}
+
+/// Eine Gruppe allein. In b und c kommt die Taste, während der Sprung noch läuft
+fn plan_gruppe(nr: u64, gruppe: char) -> Plan {
+    let mut p = plan(nr);
+    let mut w = Wuerfel(nr.wrapping_mul(15_485_863) ^ u64::from(u32::from(gruppe)));
+    w.wurf(9);
+    p.zuege.clear();
+    if gruppe == 'd' {
+        p.lange_fremde = Some([45, 81, 200][(nr % 3) as usize]);
+        p.zuege = (0..6).map(|_| Zug(RUHE, Tut::Tipp(w.wurf(5000)))).collect();
+        return p;
+    }
+    let abstand = |w: &mut Wuerfel| if w.prozent(35) { 0 } else { w.wurf(21) };
+    for _ in 0..6 {
+        p.zuege.push(Zug(RUHE, Tut::Tipp(w.wurf(5000))));
+        for _ in 0..1 + w.wurf(4) {
+            let taste = match gruppe {
+                'b' => Some([Tut::Weiter, Tut::Zurueck, Tut::Pause][w.wurf(3)]),
+                'c' => Some(Tut::Zufall),
+                _ => None,
+            };
+            if let Some(taste) = taste.filter(|_| w.prozent(60)) {
+                p.zuege.push(Zug(w.wurf(7), taste));
+            }
+            p.zuege.push(Zug(abstand(&mut w), Tut::Tipp(w.wurf(5000))));
+        }
+        if gruppe == 'c' && w.prozent(30) {
+            p.zuege.push(Zug(w.wurf(7), Tut::Zufall));
+        }
+    }
+    p
 }
 
 fn plan(nr: u64) -> Plan {
@@ -113,12 +148,15 @@ fn falsch(w: &Welt, soll: &Option<String>) -> Vec<String> {
     if let Some(s) = soll && s != jetzt {
         f.push(format!("FALSCHES LIED: es läuft {jetzt}, angetippt war {s}"));
     }
-    if !w.sp.spielt || w.sp.laut != 100 || w.p.app.now.status != Status::Playing {
-        f.push(format!("KEIN TON: spielt {}, laut {}, {:?}", w.sp.spielt, w.sp.laut, w.p.app.now.status));
+    if !w.sp.spielt || w.sp.laut != 100 {
+        f.push(format!("BLEIBT STEHEN: spielt {}, laut {}, {:?}", w.sp.spielt, w.sp.laut, w.p.app.now.status));
     }
     let hinweise = w.p.app.popups.lock().unwrap().clone();
     if !hinweise.is_empty() {
-        f.push(format!("HINWEIS: {hinweise:?}"));
+        f.push(format!("ANZEIGE Hinweis: {hinweise:?}"));
+    }
+    if w.sp.spielt && w.p.app.now.status != Status::Playing {
+        f.push(format!("ANZEIGE Zustand: {:?}, aber es spielt", w.p.app.now.status));
     }
     if z.track != *jetzt {
         f.push(format!("ANZEIGE Name: oben steht {}, es läuft {jetzt}", z.track));
@@ -178,6 +216,7 @@ async fn spiele(p: &Plan, laut: bool) -> Vec<(usize, Vec<String>)> {
                 w.sp.pos = 0;
                 w.p.app.on_command(Command::Prev).await;
             }
+            Tut::Pause => w.p.app.on_command(Command::TogglePlay).await,
             // (das Lied bleibt)
             Tut::Zufall => w.p.app.on_command(Command::Shuffle).await,
             Tut::Kachel => {
@@ -190,7 +229,9 @@ async fn spiele(p: &Plan, laut: bool) -> Vec<(usize, Vec<String>)> {
             println!("  nach {} {was}", if *pause == RUHE { "Ruhe".into() } else { format!("{:.2} s", *pause as f64 * 0.15) });
         }
         if p.zuege.get(i + 1).is_none_or(|z| z.0 == RUHE) {
+            // (alte Befehle, die erst nach der Ankunft wirken, schoben schon zum falschen Lied: noch 21 s zusehen)
             w.treiben().await;
+            w.schritte(140).await;
             w.treiben().await;
             let f = falsch(&w, &soll);
             if laut {
@@ -266,14 +307,8 @@ fn kuerzen(mut p: Plan, bis: usize, was: &str) -> (Plan, Vec<String>) {
     (p, f)
 }
 
-#[test]
-fn schnelle_tipps() {
-    let zahl = |k: &str| std::env::var(k).ok().and_then(|n| n.parse::<u64>().ok());
-    if let Some(nr) = zahl("SCHNELL_NR") {
-        let f = allein(&plan(nr), true);
-        return assert!(f.is_empty(), "{f:?}");
-    }
-    let (ab, viele) = (zahl("SCHNELL_AB").unwrap_or(0), zahl("SCHNELL").unwrap_or(40));
+/// Welche Startzahlen rot sind, nach Art
+fn suchen(gruppe: Option<char>, ab: u64, viele: u64, kurz: bool) -> BTreeMap<String, Vec<(usize, u64)>> {
     let naechste = std::sync::atomic::AtomicU64::new(ab);
     let rot = std::sync::Mutex::new(BTreeMap::<String, Vec<(usize, u64)>>::new());
     std::thread::scope(|s| {
@@ -284,13 +319,13 @@ fn schnelle_tipps() {
                     if nr >= ab + viele {
                         return;
                     }
-                    let p = plan(nr);
+                    let p = gruppe.map_or_else(|| plan(nr), |g| plan_gruppe(nr, g));
                     for (bis, f) in allein(&p, false) {
                         let was = art(&f);
                         // (von jeder Art die ersten, sonst dauert es zu lange)
                         let schon = rot.lock().unwrap().get(&was).map_or(0, Vec::len);
-                        let (k, g) = if zahl("SCHNELL").is_some() && schon < 10 { kuerzen(p.clone(), bis, &was) } else { (p.clone(), f.clone()) };
-                        println!("ROT {nr} | {was} | {} Züge | {:?} {:?} meldet {} fremd {:?} | {:?} | {g:?}", k.zuege.len(), k.r.vorige, k.r.takt, k.r.meldet, k.lange_fremde, k.zuege);
+                        let (k, g) = if kurz && schon < 10 { kuerzen(p.clone(), bis, &was) } else { (p.clone(), f.clone()) };
+                        println!("ROT {nr} | {was} | {} Züge | {:?} {:?} meldet {} fremd {:?} | {:?} | {g:?} | Gruppe {}", k.zuege.len(), k.r.vorige, k.r.takt, k.r.meldet, k.lange_fremde, k.zuege, gruppe.unwrap_or('-'));
                         rot.lock().unwrap().entry(was).or_default().push((k.zuege.len(), nr));
                     }
                 }
@@ -299,7 +334,29 @@ fn schnelle_tipps() {
     });
     let mut rot = rot.into_inner().unwrap();
     rot.values_mut().for_each(|v| v.sort());
-    println!("SCHNELL {viele} ab {ab}: {:?}", rot.iter().map(|(k, v)| (k, v.len())).collect::<Vec<_>>());
+    let zahl = |k: &str| {
+        let mut n: Vec<u64> = rot.iter().filter(|(a, _)| a.starts_with(k)).flat_map(|(_, v)| v.iter().map(|x| x.1)).collect();
+        n.sort();
+        n.dedup();
+        n.len()
+    };
+    println!("SCHNELL Gruppe {} | {viele} ab {ab} | falsches Lied {} | bleibt stehen {} | nur Anzeige {} | Absturz {}", gruppe.unwrap_or('-'), zahl("FALSCHES LIED"), zahl("BLEIBT STEHEN"), zahl("ANZEIGE"), zahl("ABSTURZ"));
+    rot
+}
+
+#[test]
+fn schnelle_tipps() {
+    let zahl = |k: &str| std::env::var(k).ok().and_then(|n| n.parse::<u64>().ok());
+    let gruppen: Vec<Option<char>> = match std::env::var("SCHNELL_GRUPPE") {
+        Ok(g) => g.chars().map(Some).collect(),
+        Err(_) => vec![None],
+    };
+    if let Some(nr) = zahl("SCHNELL_NR") {
+        let f = allein(&gruppen[0].map_or_else(|| plan(nr), |g| plan_gruppe(nr, g)), true);
+        return assert!(f.is_empty(), "{f:?}");
+    }
+    let (ab, viele) = (zahl("SCHNELL_AB").unwrap_or(0), zahl("SCHNELL").unwrap_or(40));
+    let rot: Vec<_> = gruppen.into_iter().map(|g| (g, suchen(g, ab, viele, zahl("SCHNELL").is_some()))).filter(|(_, r)| !r.is_empty()).collect();
     assert!(rot.is_empty(), "{rot:?}");
 }
 
@@ -351,45 +408,45 @@ const GEFUNDEN: &[Fest] = &[
     (57, None, Vorige::Gehoert, Takt::Voraus, true, &[(RUHE, Zufall), (RUHE, Zufall), (RUHE, Tipp(322)), (RUHE, Tipp(2793)), (0, Zufall)]),
     // ANZEIGE Länge
     (68, None, Vorige::Playlist, Takt::Langsam, false, &[(RUHE, Tipp(873)), (0, Zufall), (0, Tipp(3645))]),
-    // KEIN TON
+    // BLEIBT STEHEN
     (59, None, Vorige::Gehoert, Takt::Voraus, false, &[(RUHE, Zufall), (RUHE, Zufall), (RUHE, Zufall), (0, Tipp(1064)), (0, Tipp(4680)), (5, Tipp(3597))]),
     // ANZEIGE Länge
     (56, Some(45), Vorige::Playlist, Takt::Sofort, true, &[(RUHE, Tipp(2490)), (1, Tipp(2862)), (0, Zufall), (0, Tipp(1594))]),
     // ANZEIGE Länge
     (46, Some(45), Vorige::Playlist, Takt::Voraus, true, &[(RUHE, Tipp(4521)), (0, Zurueck)]),
-    // KEIN TON
+    // BLEIBT STEHEN
     (104, None, Vorige::Playlist, Takt::Voraus, true, &[(RUHE, Tipp(1865)), (2, Tipp(237)), (0, Tipp(1605)), (0, Zufall), (0, Tipp(1401)), (RUHE, Tipp(18))]),
-    // KEIN TON
+    // BLEIBT STEHEN
     (196, None, Vorige::Playlist, Takt::Sofort, false, &[(RUHE, Tipp(787)), (0, Weiter)]),
-    // HINWEIS
+    // ANZEIGE Hinweis
     (177, None, Vorige::Gehoert, Takt::Voraus, false, &[(RUHE, Tipp(1062)), (0, Tipp(4375)), (4, Zufall), (RUHE, Tipp(2448)), (0, Tipp(1787))]),
-    // HINWEIS
+    // ANZEIGE Hinweis
     (200, Some(45), Vorige::Playlist, Takt::Sofort, false, &[(RUHE, Tipp(4355)), (RUHE, Tipp(3242)), (1, Tipp(2587)), (0, Zufall), (0, Tipp(4090)), (RUHE, Tipp(3415)), (0, Tipp(422))]),
-    // KEIN TON
+    // BLEIBT STEHEN
     (219, Some(143), Vorige::Gehoert, Takt::Langsam, true, &[(RUHE, Tipp(3705)), (0, Zufall), (0, Tipp(965)), (RUHE, Tipp(3982))]),
-    // HINWEIS
+    // ANZEIGE Hinweis
     (203, None, Vorige::Gehoert, Takt::Langsam, false, &[(RUHE, Tipp(3894)), (RUHE, Tipp(3088)), (3, Zufall), (3, Tipp(3069)), (10, Tipp(1415)), (0, Tipp(1557))]),
-    // KEIN TON
+    // BLEIBT STEHEN
     (233, None, Vorige::Gehoert, Takt::Sofort, false, &[(RUHE, Tipp(3139)), (0, Tipp(3576)), (RUHE, Tipp(2819)), (0, Tipp(4464)), (RUHE, Tipp(2877)), (RUHE, Tipp(4995)), (0, Zufall), (1, Tipp(1111))]),
-    // HINWEIS
+    // ANZEIGE Hinweis
     (260, None, Vorige::Playlist, Takt::Sofort, false, &[(RUHE, Tipp(1090)), (0, Zufall), (1, Tipp(2829)), (RUHE, Tipp(4571)), (0, Tipp(3643))]),
-    // HINWEIS
+    // ANZEIGE Hinweis
     (269, None, Vorige::Gehoert, Takt::Langsam, true, &[(RUHE, Tipp(2431)), (0, Zufall), (5, Tipp(1638)), (0, Tipp(4881))]),
-    // HINWEIS
+    // ANZEIGE Hinweis
     (265, None, Vorige::Gehoert, Takt::Voraus, false, &[(RUHE, Tipp(2959)), (0, Zufall), (0, Tipp(2303)), (0, Tipp(210)), (RUHE, Tipp(4341)), (0, Tipp(305))]),
-    // KEIN TON
+    // BLEIBT STEHEN
     (289, None, Vorige::Gehoert, Takt::Langsam, false, &[(RUHE, Tipp(2343)), (0, Weiter)]),
-    // HINWEIS
+    // ANZEIGE Hinweis
     (266, None, Vorige::Playlist, Takt::Voraus, true, &[(RUHE, Tipp(4916)), (0, Zufall), (RUHE, Tipp(4237)), (0, Tipp(4058))]),
-    // HINWEIS
+    // ANZEIGE Hinweis
     (318, None, Vorige::Playlist, Takt::Sofort, true, &[(RUHE, Tipp(3734)), (0, Zufall), (1, Tipp(1991)), (0, Tipp(890))]),
-    // HINWEIS
+    // ANZEIGE Hinweis
     (429, Some(45), Vorige::Gehoert, Takt::Langsam, false, &[(RUHE, Tipp(1111)), (0, Zufall), (0, Tipp(1043)), (6, Tipp(2916)), (2, Weiter), (1, Tipp(3691)), (RUHE, Tipp(2858)), (0, Tipp(2936))]),
-    // KEIN TON
+    // BLEIBT STEHEN
     (545, None, Vorige::Gehoert, Takt::Sofort, false, &[(RUHE, Tipp(4363)), (RUHE, Tipp(4566)), (0, Tipp(3643)), (0, Zufall), (RUHE, Tipp(3273))]),
-    // KEIN TON
+    // BLEIBT STEHEN
     (650, None, Vorige::Playlist, Takt::Voraus, false, &[(RUHE, Tipp(1810)), (2, Zufall), (20, Tipp(785))]),
-    // KEIN TON
+    // BLEIBT STEHEN
     (636, Some(45), Vorige::Playlist, Takt::Voraus, true, &[(RUHE, Tipp(4946)), (4, Tipp(2611)), (0, Zufall), (0, Tipp(2652)), (17, Tipp(3789)), (12, Tipp(2885)), (RUHE, Tipp(1675))]),
 ];
 
@@ -400,6 +457,10 @@ fn schnelle_tipps_gefunden() {
         let p = Plan { nr: *nr, lange_fremde: *lange_fremde, r: Regler { vorige: *vorige, takt: *takt, meldet: *meldet, ..NORMAL }, zuege: zuege.iter().map(|z| Zug(z.0, z.1)).collect() };
         rot.extend(allein(&p, false).into_iter().map(|(_, f)| format!("{nr} {zuege:?}: {f:?}")));
     }
-    println!("GEFUNDEN: {} Fehler in {} Abfolgen", rot.len(), GEFUNDEN.len());
+    // (in der 0.0.24 spielten diese ungekürzt richtig, auf be6b8ca nicht)
+    for nr in [22, 60, 63, 104, 118, 120, 140, 196] {
+        rot.extend(allein(&plan(nr), false).into_iter().map(|(_, f)| format!("ganz {nr}: {f:?}")));
+    }
+    println!("GEFUNDEN: {} Fehler in {} Abfolgen", rot.len(), GEFUNDEN.len() + 8);
     assert!(rot.is_empty(), "{} rot:\n{}", rot.len(), rot.join("\n"));
 }
