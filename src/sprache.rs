@@ -33,7 +33,17 @@ struct Setup {
 
 static SETUP: RwLock<Option<Setup>> = RwLock::new(None);
 /// Es spricht gerade jemand (Ansagen laufen nacheinander, nie durcheinander)
-static SPEAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+#[cfg(not(test))]
+fn spricht() -> &'static tokio::sync::Mutex<()> {
+    static SPEAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    &SPEAKING
+}
+// (jeder Test spricht für sich: Sonst wartet er auf die Ansagen der anderen, bis seine eigene verfallen ist)
+#[cfg(test)]
+fn spricht() -> &'static tokio::sync::Mutex<()> {
+    thread_local!(static SPEAKING: &'static tokio::sync::Mutex<()> = Box::leak(Box::default()));
+    SPEAKING.with(|s| *s)
+}
 
 /// Nach dem Start und nach jeder Änderung der Eltern. `dir`: hier liegen die gemerkten Ansagen
 pub fn configure(dir: PathBuf, level: u8) {
@@ -43,7 +53,7 @@ pub fn configure(dir: PathBuf, level: u8) {
 }
 
 pub fn speaking() -> bool {
-    SPEAKING.try_lock().is_err()
+    spricht().try_lock().is_err()
 }
 
 fn setup() -> Setup {
@@ -218,7 +228,7 @@ pub async fn say(http: &reqwest::Client, text: &str, gong: bool, simulated: bool
 }
 
 async fn sagen(http: &reqwest::Client, text: &str, gong: bool, simulated: bool, gilt: Gilt) -> bool {
-    let _turn = SPEAKING.lock().await;
+    let _turn = spricht().lock().await;
     if text.trim().is_empty() || !gilt.noch() {
         return false;
     }
