@@ -23,6 +23,9 @@ struct Zug(usize, Tut);
 
 const RUHE: usize = usize::MAX;
 
+/// Die beiden Tests hier nacheinander: Dieselbe Startzahl hat denselben Ordner
+static NACHEINANDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Debug, Clone)]
 struct Plan {
     nr: u64,
@@ -346,6 +349,7 @@ fn suchen(gruppe: Option<char>, ab: u64, viele: u64, kurz: bool) -> BTreeMap<Str
 
 #[test]
 fn schnelle_tipps() {
+    let _einer = NACHEINANDER.lock().unwrap_or_else(|e| e.into_inner());
     let zahl = |k: &str| std::env::var(k).ok().and_then(|n| n.parse::<u64>().ok());
     let gruppen: Vec<Option<char>> = match std::env::var("SCHNELL_GRUPPE") {
         Ok(g) => g.chars().map(Some).collect(),
@@ -452,6 +456,7 @@ const GEFUNDEN: &[Fest] = &[
 
 #[test]
 fn schnelle_tipps_gefunden() {
+    let _einer = NACHEINANDER.lock().unwrap_or_else(|e| e.into_inner());
     let mut rot = vec![];
     for (nr, lange_fremde, vorige, takt, meldet, zuege) in GEFUNDEN {
         let p = Plan { nr: *nr, lange_fremde: *lange_fremde, r: Regler { vorige: *vorige, takt: *takt, meldet: *meldet, ..NORMAL }, zuege: zuege.iter().map(|z| Zug(z.0, z.1)).collect() };
