@@ -84,7 +84,7 @@ pub fn spawn_spotify(events: Events) -> SpotifyHandle {
             tokio::select! {
                 cmd = rx.recv() => match cmd {
                     None => return,
-                    Some(SpotifyCmd::Play { uri: _, track, position_ms, shuffle: _ }) => {
+                    Some(SpotifyCmd::Play { track, position_ms, .. } | SpotifyCmd::Weiter { track, position_ms, .. }) => {
                         if fehler("vorspulen") {
                             stumm = track == 0 && spult.is_some_and(|b| Instant::now() < b);
                             spult = (track > 0).then(|| Instant::now() + Duration::from_secs(2));

@@ -17,6 +17,16 @@ impl Probe {
         Probe { s, rx }
     }
 
+    /// Soloist ist beim Spielen abgestürzt und wieder da. Ergebnis: was die Box dem neuen schickt
+    pub(crate) fn neu_gestartet(&mut self) -> Vec<Value> {
+        let mut nachholen = None;
+        self.s.nach_absturz(Some(1), &mut nachholen);
+        let tx = self.s.events.clone();
+        self.s = Session::new(tx);
+        self.s.nachholen = nachholen.map(|(c, _)| c);
+        self.s.on_message(r#"{"type":"auth_state","logged_in":true,"is_active":false,"device_name":"Test"}"#)
+    }
+
     pub(crate) fn befehl(&mut self, c: SpotifyCmd) -> Vec<Value> {
         self.s.befehl(c)
     }

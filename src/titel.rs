@@ -172,6 +172,10 @@ pub struct Lang {
     /// Nennt die öffentliche Seite Kennungen? (None: noch nicht gesehen; nur für die Diagnose)
     #[serde(default)]
     pub seite_nennt: Option<bool>,
+    /// Die Plätze sind selbst gezählt. Bis dev-0.0.24 kamen sie aus der Zahl der vorigen Lieder, ab dem 21. stehen dort falsche
+    /// Namen: Ohne dieses Feld gilt die Datei nicht. Die alte Version übergeht es und schreibt sie wieder ohne
+    #[serde(default)]
+    pub gezaehlt: bool,
     /// Zuletzt auf der öffentlichen Seite nachgesehen (Sekunden seit 1970, 0: noch nie)
     pub geprueft: u64,
 }
@@ -235,11 +239,13 @@ pub fn playlist_anzahl(cache_dir: &Path, id: &str) -> Option<usize> {
 
 /// Was auf der Karte steht, gleich wie alt: Altes zeigen und nebenbei nachsehen ist besser als nichts zeigen
 pub fn lange_playlist(cache_dir: &Path, id: &str) -> Option<Lang> {
-    serde_json::from_slice(&std::fs::read(datei(cache_dir, &format!("anzahl-{id}"))).ok()?).ok()
+    let l: Lang = serde_json::from_slice(&std::fs::read(datei(cache_dir, &format!("anzahl-{id}"))).ok()?).ok()?;
+    // (von der alten Version: Nur die Anzahl kam nie aus dem Fenster von Soloist. Die Namen nennt die Seite gleich neu)
+    Some(if l.gezaehlt { l } else { Lang { anzahl: l.anzahl, ..Lang::default() } })
 }
 
 pub fn lange_merken(cache_dir: &Path, id: &str, l: &Lang) {
-    schreiben(&datei(cache_dir, &format!("anzahl-{id}")), l);
+    schreiben(&datei(cache_dir, &format!("anzahl-{id}")), &Lang { gezaehlt: true, ..l.clone() });
 }
 
 /// So viele Namen hintereinander müssen versetzt passen, damit der Rest mitrückt

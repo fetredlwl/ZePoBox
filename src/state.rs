@@ -45,6 +45,11 @@ pub struct EpisodeMark {
 pub struct Resume {
     /// Spotify: Nummer des Titels im Album / in der Playlist (0 = der erste)
     pub track: u32,
+    /// … und welches Lied das war (Name, Spotifys Kennung): Die Playlist kann sich ändern. Fehlt bei älteren Ständen
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lied: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub kennung: String,
     /// Podcast / ARD: welche Folge
     pub episode: Option<String>,
     /// … und so viel von ihr, dass „Weiterhören“ sie ohne den Feed spielen kann

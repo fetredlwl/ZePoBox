@@ -161,11 +161,12 @@ async fn zufall_am_handy_gilt_auch_auf_der_box() {
     let e = |n: usize| lied("Eigen", n);
     a.sagt(json!({ "type": "queue_changed", "previous": [e(2), e(1)], "upcoming": [e(17), e(5), e(9), e(12)] }));
     assert!(a.p.app.shuffle);
+    // (die gemischte Reihenfolge beginnt mit dem laufenden Lied: Was Soloist davor nennt, kann bloß das zuletzt Gehörte sein)
     let (liste, bei) = a.p.app.titelliste(true);
-    assert_eq!((bei, &liste[2..6]), (2, &["Eigen 3".to_string(), "Eigen 17".into(), "Eigen 5".into(), "Eigen 9".into()][..]));
+    assert_eq!((bei, &liste[..4]), (0, &["Eigen 3".to_string(), "Eigen 17".into(), "Eigen 5".into(), "Eigen 9".into()][..]));
     assert!(!a.p.app.media.item("p1").unwrap().options.shuffle, "die Einstellung der Eltern bleibt");
     a.gesendet.clear();
-    a.p.app.on_command(Command::Track(4)).await;
+    a.p.app.on_command(Command::Track(2)).await;
     a.ruhe();
     assert_eq!(a.gesendet.iter().filter(|v| v["command"] == "skip_next").count(), 2);
 }

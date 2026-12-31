@@ -46,7 +46,7 @@ impl Welt {
     pub(super) async fn treiben(&mut self) -> Vec<(String, usize)> {
         let mut gezeigt: Vec<(String, usize)> = vec![];
         let mut ruhig = 0;
-        while ruhig < 70 || !self.sp.auftraege.is_empty() || self.probe.unterwegs() && ruhig < 1000 {
+        while ruhig < 70 || !self.sp.auftraege.is_empty() || !self.sp.von_selbst.is_empty() || self.probe.unterwegs() && ruhig < 1000 {
             while let Ok(c) = self.rx.try_recv() {
                 for v in self.probe.befehl(c) {
                     self.auftrag(v);
@@ -62,15 +62,16 @@ impl Welt {
                 self.p.app.ui.gesendet.lock().unwrap().retain({ let mut da = false; move |m| !matches!(m, UiMsg::Popup(_)) || std::mem::replace(&mut da, true) });
             }
             if let Some(m) = self.sp.antworten.pop_front() {
-                for v in self.probe.meldung(&m) {
-                    self.auftrag(v);
-                }
+                let out = self.probe.meldung(&m);
+                mitschreiben(&m, &out);
+                out.into_iter().for_each(|v| self.auftrag(v));
                 ruhig = 0;
                 continue;
             }
             // 0,15 s vergehen
             ruhig += 1;
             self.sp.uhr += 1;
+            self.sp.scheitern();
             if self.probe.unterwegs() {
                 self.sp.da_nach = self.sp.uhr;
             }
@@ -88,6 +89,10 @@ impl Welt {
                 self.sp.befehl(&v);
                 if v["command"].as_str().is_some_and(|c| c.starts_with("skip")) {
                     self.sp.gegangen += 1;
+                    if self.sp.von_selbst.is_empty() && self.sp.springt.is_some_and(|n| self.sp.gegangen.is_multiple_of(n)) {
+                        let lieder = 1 + self.sp.gegangen % 3;
+                        self.sp.von_selbst.push_back((SCHEITERT_NACH, lieder));
+                    }
                     self.sp.wartet = match self.sp.takt {
                         Takt::Langsamer(n) => n - 1,
                         Takt::LangsamUndStockt(_) => if self.sp.gegangen == 40 { 15_000 / 150 } else { 4 },
@@ -580,6 +585,7 @@ async fn andere_sprache_gleiche_kennung() {
     assert!(w.p.app.popups.lock().unwrap().is_empty());
     let q = w.p.app.titel.quellen;
     assert_eq!((q.soloist, q.seite, q.widersprueche), (Some(true), Some(true), 0));
+    assert_eq!(namen(&w), VIELE, "am Ziel kennt sie alle");
     // … und nach einem Neustart sind die Kennungen noch da
     neu_gestartet(&mut w, 1).await;
     w.sp.nennt = Some(|lied| (lied.to_string(), format!("K{}", lied.rsplit(' ').next().unwrap())));
@@ -634,8 +640,9 @@ async fn vor_dem_laufenden_lied_geaendert() {
                 w.sp.titel();
                 w.ruhe(true).await;
                 let da = w.zeigt();
-                if was == "verschoben" && getippt || was == "vorn weg" {
-                    // Nicht zu unterscheiden: Fehlt das erste Lied, sieht es aus wie ein gekürzter Ausschnitt. Und nicht zu unterscheiden: Nach einem Sprung nennt Soloist das Gehörte vielleicht in der Reihenfolge des Hörens.
+                if was == "verschoben" && getippt || was == "vorn weg" || was == "vorn dazu" {
+                    // Nicht zu unterscheiden: Fehlt das erste Lied, sieht es aus wie ein gekürzter Ausschnitt. Nennt Soloist vorn eins mehr, als
+                    // die Box selbst gegangen ist, kann es ein Rest von vorher sein. Und nicht zu unterscheiden: Nach einem Sprung nennt Soloist das Gehörte vielleicht in der Reihenfolge des Hörens.
                     // Die Namen bleiben, wie sie waren; angetippt kommt trotzdem das gezeigte Lied
                     let soll = da.tracks[20].clone();
                     w.p.app.on_command(Command::Track(20)).await;
