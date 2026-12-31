@@ -302,6 +302,14 @@ mod tests {
             p.app.settings.last_bt_auto = vor(abstand);
             assert!(p.app.bt_faellig(), "nach {abstand} s");
         }
+        // Spielt etwas, höchstens eine Minute: Das Kind hört über den Lautsprecher und schaltet nur den Kopfhörer ein
+        for (status, abstand) in [(Status::Playing, 60), (Status::Loading, 60), (Status::Paused, 300), (Status::Idle, 300)] {
+            p.app.now.status = status;
+            p.app.settings.last_bt_auto = vor(abstand - 2);
+            assert!(!p.app.bt_faellig(), "noch keine {abstand} s");
+            p.app.settings.last_bt_auto = vor(abstand);
+            assert!(p.app.bt_faellig(), "nach {abstand} s");
+        }
         // Der Stand alle 15 s ändert daran nichts
         p.app.settings.last_bt_auto = vor(60);
         p.app.on_settings(SettingsMsg::Bt(frei.clone())).await;

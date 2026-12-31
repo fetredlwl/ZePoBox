@@ -2811,8 +2811,12 @@ function drawBt(main, bt, found, scanning = false) {
   // (überall nur im eigenen Feld suchen: Die Antwort der Box kann kommen, wenn längst eine andere Seite offen ist)
   $('#bt-on', main).onchange = async (e) => {
     const r = await api('/api/bt', { method: 'POST', body: { action: e.target.checked ? 'on' : 'off' } })
-    if (r.ok) drawBt(main, r.body, [])
-    else toast(errText(r), 'info')
+    if (r.ok) return drawBt(main, r.body, [])
+    toast(errText(r), 'info')
+    // (nicht geklappt: der Schalter zeigt wieder, wie es wirklich ist)
+    e.target.checked = bt.powered
+    const jetzt = await api('/api/bt')
+    if (jetzt.ok) drawBt(main, jetzt.body, found)
   }
   $('#bt-scan', main)?.addEventListener('click', async () => {
     drawBt(main, bt, [], true)

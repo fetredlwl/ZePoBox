@@ -200,7 +200,8 @@ nach Kinder-Podcasts und Kinderradio darf es sich selbst bedienen, sobald du sie
 
 1. Bringe den Kopfhörer in den Kopplungsmodus. Meist hältst du dafür seine Taste gedrückt, bis er blinkt.
 2. Tippe in der Eltern-App unter **Einstellungen › Kopfhörer & Bluetooth** auf „Suchen“ und dann auf „Koppeln“.
-3. Beim nächsten Mal verbindet sich der Kopfhörer von selbst, spätestens nach 30 Sekunden.
+3. Beim nächsten Mal verbindet sich der Kopfhörer von selbst. Klappt es nicht gleich, tippe ihn im Player unter
+   „Hören mit“ an.
 
 Im Player wechselt ein Tipp auf die Lautstärke oben rechts zwischen Box und Kopfhörer. Der Hörschutz gilt für beide.
 

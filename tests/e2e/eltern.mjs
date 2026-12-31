@@ -1172,6 +1172,25 @@ try {
   await page.fill('#hb-q', 'kopfhörer koppeln')
   await page.locator('[data-kap="ton"]').click()
   pruefe((await text()).includes('Kopplungsmodus'), 'Handbuch: Suche führt zum Kapitel')
+  const kapitel = await text()
+  pruefe(!kapitel.includes('spätestens nach 30 Sekunden') && /Verbindet er sich nicht gleich, tippe .*„Hören mit“/.test(kapitel), 'Handbuch: Kopfhörer sonst über „Hören mit“')
+
+  // Bluetooth: Scheitert das Schalten, zeigt der Schalter wieder, wie es wirklich ist
+  let btAn = true
+  const btStand = () => ({ antwort: true, powered: btAn, paired: [] })
+  await page.route('**/api/bt', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: btStand() }) : r.fulfill({ status: 400, json: { error: 'Das hat nicht geklappt.' } })))
+  const btSchalter = async () => {
+    await page.locator('#bt-on').evaluate((el) => el.click())
+    await warte(700)
+    return page.locator('#bt-on').isChecked()
+  }
+  await oeffne('bluetooth')
+  pruefe((await btSchalter()) === true, 'Bluetooth: Ausschalten ging nicht, der Schalter steht wieder auf an')
+  pruefe(await meldung('nicht geklappt'), 'Bluetooth: und die Seite sagt es')
+  btAn = false
+  pruefe((await btSchalter()) === false && !(await text()).includes('Neue Kopfhörer finden'), 'Bluetooth: ist es inzwischen aus, zeigt die Seite das')
+  pruefe((await btSchalter()) === false, 'Bluetooth: Einschalten ging nicht, der Schalter steht wieder auf aus')
+  await page.unroute('**/api/bt')
 
   // Backup für eine MuPiBox laden und hier wieder einspielen: Es bleibt alles, wie es war
   const vorher = (await inhalte()).map((i) => i.title).sort()

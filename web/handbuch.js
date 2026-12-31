@@ -152,7 +152,7 @@ export const KAPITEL = [
       h('Kopfhörer koppeln') +
       ol('Den Kopfhörer in den Kopplungsmodus bringen (meist lange drücken, bis er blinkt).', 'Einstellungen › Kopfhörer &amp; Bluetooth › <b>Suchen</b>, dann <b>Koppeln</b>. Geht auch am Display.', 'Im Player zwischen Lautsprecher und Kopfhörer wechseln.') +
       p('Steht bei der Suche „Unbekanntes Tongerät 44:55“, hat der Kopfhörer seinen Namen noch nicht genannt. Koppeln geht trotzdem.') +
-      p('„Automatisch verbinden“ (ab Werk an): Geht ein gekoppelter Kopfhörer oder Lautsprecher in Reichweite an, verbindet die Box ihn spätestens nach 30 Sekunden.') +
+      p('„Automatisch verbinden“ (ab Werk an): Geht ein gekoppelter Kopfhörer oder Lautsprecher in der Nähe an, verbindet er sich von selbst. Verbindet er sich nicht gleich, tippe ihn im Player unter „Hören mit“ an.') +
       p('Am Display öffnet ein Tipp auf die Lautstärke oben im Player „Hören mit“, sobald ein Gerät gekoppelt ist.') +
       p('Soll das Kind das nicht selbst können: Einstellungen › Kopfhörer &amp; Bluetooth › „Box oder Kopfhörer am Display wählen“ ausschalten.'),
   ],

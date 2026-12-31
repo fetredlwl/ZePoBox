@@ -653,8 +653,11 @@ impl App {
         if !self.config.bt_auto || busy || !s.bt.antwort || !s.bt.powered || s.bt.paired.is_empty() || s.bt.verbunden() {
             return false;
         }
+        // (spielt etwas, hört das Kind vielleicht über den Lautsprecher und schaltet nur den Kopfhörer ein)
+        let spielt = matches!(self.now.status, crate::player::Status::Playing | crate::player::Status::Loading);
         let abstand = match s.bt_vergeblich {
             0 | 1 => 30,
+            _ if spielt => 60,
             2 => 60,
             3 => 120,
             _ => 300,
@@ -669,7 +672,8 @@ impl App {
     }
 
     /// „Automatisch verbinden“: ist kein Gerät verbunden, die gekoppelten der Reihe nach versuchen. Ist keines an, werden
-    /// die Abstände größer (30 s, 1, 2, dann 5 Minuten): Ein Kopfhörer, der angeht, kann sich auch selbst melden
+    /// die Abstände größer (30 s, 1, 2, dann 5 Minuten; solange etwas spielt, höchstens 1 Minute).
+    /// Ein Kopfhörer, der angeht, kann sich auch selbst melden
     pub(super) fn bt_auto(&mut self) {
         if self.bt.gleich() || !self.config.bt_auto {
             self.bt_bald();
