@@ -58,6 +58,11 @@ pub fn throttled(text: &str) -> Option<(bool, bool, bool)> {
     Some((bits & 0x1 != 0, bits & 0x10000 != 0, bits & 0x4 != 0 || bits & 0x8 != 0))
 }
 
+/// War der Strom seit dem Start einmal zu schwach? (None: nicht zu messen)
+pub async fn unterspannung() -> Option<bool> {
+    gedrosselt().await.map(|(jetzt, seit_start, _)| jetzt || seit_start)
+}
+
 async fn gedrosselt() -> Option<(bool, bool, bool)> {
     if !cfg!(target_os = "linux") {
         return None;

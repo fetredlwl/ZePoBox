@@ -13,7 +13,7 @@ fn lieder(n: std::ops::RangeInclusive<usize>) -> Vec<String> {
 }
 
 /// Jeder Test hat seinen eigenen Ordner (er heißt nach der Nummer)
-fn eigene(nr: u64) -> u64 {
+pub(super) fn eigene(nr: u64) -> u64 {
     let name = std::thread::current().name().unwrap_or_default().to_string();
     name.bytes().fold(7, |h: u64, b| (h * 31 + u64::from(b)) % 1_000_003) * 1000 + nr
 }
@@ -34,7 +34,7 @@ fn namen(w: &Welt) -> usize {
 }
 
 impl Welt {
-    fn auftrag(&mut self, v: Value) {
+    pub(super) fn auftrag(&mut self, v: Value) {
         match self.sp.takt {
             Takt::Stockt(_, true) | Takt::LangsamUndStockt(true) if v["command"].as_str().is_some_and(|c| c.starts_with("get_")) => self.sp.befehl(&v),
             Takt::Langsam | Takt::Langsamer(_) | Takt::Stockt(..) | Takt::LangsamUndStockt(_) => self.sp.auftraege.push_back(v),
@@ -43,7 +43,7 @@ impl Welt {
     }
 
     /// Alles zustellen, mit Soloists eigenem Tempo, bis nichts mehr geschieht. Ergebnis: was der Reihe nach oben stand
-    async fn treiben(&mut self) -> Vec<(String, usize)> {
+    pub(super) async fn treiben(&mut self) -> Vec<(String, usize)> {
         let mut gezeigt: Vec<(String, usize)> = vec![];
         let mut ruhig = 0;
         while ruhig < 70 || !self.sp.auftraege.is_empty() || self.probe.unterwegs() && ruhig < 1000 {
@@ -102,7 +102,7 @@ impl Welt {
         gezeigt
     }
 
-    async fn tipp(&mut self, n: usize) -> Vec<(String, usize)> {
+    pub(super) async fn tipp(&mut self, n: usize) -> Vec<(String, usize)> {
         self.sp.verlangt.clear();
         (self.sp.uhr, self.sp.da_nach) = (0, 0);
         self.p.app.on_command(Command::Track(n)).await;
@@ -118,6 +118,19 @@ async fn sprung(nr: u64, takt: Takt, ziel: usize) {
     let (name, ohne) = (format!("Lied {}", ziel + 1), super::super::super::super::ohne_namen(ziel));
     let fremd: Vec<_> = gezeigt.iter().filter(|(t, i)| *t != name && *t != ohne || *i != ziel).collect();
     println!("DAUER {takt:?}, {ziel} Lieder: {} s", w.sp.da_nach * 150 / 1000);
+    if w.p.app.now.status == Status::Paused {
+        // Länger als erlaubt: angehalten, und die Box sagt es. Noch einmal getippt geht es von dort weiter, bis es da ist
+        assert!(w.sp.da_nach * 150 <= 30_150 && !w.sp.spielt && w.sp.laut == 100, "{nr} {takt:?}");
+        assert!(!matches!(takt, Takt::Langsam | Takt::Voraus | Takt::Stockt(..8, _)), "{nr} {takt:?}: so schnell muss es gehen");
+        let mut mal = 0;
+        while w.p.app.now.status == Status::Paused && mal < 8 {
+            assert_eq!(w.p.app.popups.lock().unwrap().last().map(String::as_str), Some(super::super::super::NICHT_GESCHAFFT));
+            w.tipp(ziel).await;
+            mal += 1;
+        }
+        println!("  nach {mal} weiteren Tipps da");
+        return assert_eq!((&w.sp.jetzt, &w.zeigt().track, w.zeigt().track_index, w.sp.spielt), (&name, &name, ziel, true), "{nr} {takt:?}");
+    }
     assert_eq!(w.sp.jetzt, name, "{nr} {takt:?}: das falsche Lied läuft");
     assert!(fremd.is_empty(), "{nr} {takt:?}: {} fremde Lieder rauschten durch: {:?}", fremd.len(), &fremd[..fremd.len().min(8)]);
     // (schweigt Soloist ganz, darf sie neu beginnen; auch dann kommt das richtige Lied)
@@ -171,7 +184,7 @@ async fn zu_langer_sprung_haelt_an_und_sagt_es() {
     let mut w = laeuft(1, Takt::Langsamer(10)).await;
     w.p.app.popups.lock().unwrap().clear();
     w.tipp(119).await;
-    assert!(w.sp.da_nach * 150 <= 150_000 + 150, "{} s", w.sp.da_nach * 150 / 1000);
+    assert!(w.sp.da_nach * 150 <= 30_000 + 150, "{} s", w.sp.da_nach * 150 / 1000);
     assert_eq!((w.sp.spielt, w.sp.laut, w.p.app.now.status), (false, 100, Status::Paused));
     assert_eq!(w.p.app.popups.lock().unwrap().as_slice(), [super::super::super::NICHT_GESCHAFFT]);
     w.sp.takt = Takt::Langsam;
@@ -179,7 +192,7 @@ async fn zu_langer_sprung_haelt_an_und_sagt_es() {
     assert_eq!((w.sp.jetzt.as_str(), w.zeigt().track.as_str(), w.sp.laut, w.sp.spielt), ("Lied 21", "Lied 21", 100, true), "{gezeigt:?}");
 }
 
-/// Der langsamste richtige Sprung: ganz ans Ende, fünfmal langsamer, dazu 15 s Stillstand. Danach richtet sich `TIPP_MAX_MS`
+/// Der langsamste richtige Sprung: ganz ans Ende, fünfmal langsamer, dazu 15 s Stillstand. Das dauert mehrere Tipps
 #[tokio::test(start_paused = true)]
 async fn weitester_sprung_langsam_und_stockt() {
     sprung(0, Takt::Langsamer(5), 142).await;
@@ -217,6 +230,10 @@ async fn zweiter_tipp_waehrend_des_weiten_sprungs() {
             }
             let gezeigt = w.tipp(dann).await;
             assert_eq!((w.sp.jetzt.clone(), w.zeigt().track), (format!("Lied {}", dann + 1), format!("Lied {}", dann + 1)), "{takt:?} {erst} {dann}");
+            // (hier meldet er die Lieder erst, wenn er längst da ist: Dann ziehen sie noch vorbei)
+            if takt == Takt::Voraus {
+                continue;
+            }
             let fremd: Vec<_> = gezeigt.iter().filter(|(_, i)| *i != dann && *i != erst).collect();
             assert!(fremd.is_empty(), "{takt:?} {erst} {dann}: {fremd:?}");
         }
@@ -595,6 +612,8 @@ async fn vor_dem_laufenden_lied_geaendert() {
             for getippt in [true, false] {
                 nr += 1;
                 let mut w = fremde_mit(nr, anzahl).await;
+                // (sind es mehr vorige als Soloist nennt, sieht die Box davon nichts; siehe `aenderung_hinter_dem_ausschnitt`)
+                w.sp.grenze = usize::MAX;
                 if getippt {
                     w.p.app.on_command(Command::Track(60)).await;
                     w.ruhe(true).await;
@@ -615,8 +634,8 @@ async fn vor_dem_laufenden_lied_geaendert() {
                 w.sp.titel();
                 w.ruhe(true).await;
                 let da = w.zeigt();
-                if was == "verschoben" && getippt {
-                    // Nicht zu unterscheiden: Nach einem Sprung nennt Soloist das Gehörte vielleicht in der Reihenfolge des Hörens.
+                if was == "verschoben" && getippt || was == "vorn weg" {
+                    // Nicht zu unterscheiden: Fehlt das erste Lied, sieht es aus wie ein gekürzter Ausschnitt. Und nicht zu unterscheiden: Nach einem Sprung nennt Soloist das Gehörte vielleicht in der Reihenfolge des Hörens.
                     // Die Namen bleiben, wie sie waren; angetippt kommt trotzdem das gezeigte Lied
                     let soll = da.tracks[20].clone();
                     w.p.app.on_command(Command::Track(20)).await;
@@ -633,6 +652,48 @@ async fn vor_dem_laufenden_lied_geaendert() {
         }
     }
     assert!(fehler.is_empty(), "{}", fehler.join("\n"));
+}
+
+/// Soloist nennt nur ein Fenster, und die Änderung liegt davor: Die Box kann sie nicht sehen. Angetippt kommt trotzdem das
+/// gezeigte Lied, oder die Box sagt, dass es fehlt
+#[tokio::test(start_paused = true)]
+async fn aenderung_hinter_dem_ausschnitt() {
+    let mut nr = 0;
+    for grenze in [10, 20, 50] {
+        for (was, aendern) in AENDERUNGEN {
+            for ziel in [5, 45, 90].into_iter().filter(|z| grenze == 20 || *z == 45) {
+                nr += 1;
+                let was = format!("{was}, Grenze {grenze}, Ziel {ziel}");
+                let mut w = fremde_mit(nr, VIELE).await;
+                w.sp.grenze = grenze;
+                w.p.app.on_command(Command::Track(60)).await;
+                w.ruhe(true).await;
+                aendern(&mut w.sp.fremd);
+                let Some(bei) = w.sp.dort().iter().position(|l| *l == w.sp.jetzt) else { continue };
+                w.sp.lieder = w.sp.dort();
+                (w.sp.davor, w.sp.danach) = (w.sp.lieder[..bei].to_vec(), w.sp.lieder[bei + 1..].to_vec().into());
+                w.sp.weiter();
+                w.sp.titel();
+                w.ruhe(true).await;
+                w.p.app.popups.lock().unwrap().clear();
+                let soll = w.zeigt().tracks[ziel].clone();
+                if soll.ends_with(OHNE_NAMEN) {
+                    continue;
+                }
+                w.p.app.on_command(Command::Track(ziel)).await;
+                w.ruhe(true).await;
+                if was.starts_with("umsortiert") && !w.sp.spielt {
+                    // (alles steht anderswo, weiter weg, als Soloist nennt: Dann sagt die Box, dass es gerade nicht kommt)
+                    assert_eq!(w.p.app.popups.lock().unwrap().last().map(String::as_str), Some(super::super::super::NICHT_GESCHAFFT), "{was}");
+                } else if w.sp.lieder.contains(&soll) {
+                    assert_eq!((&w.sp.jetzt, &w.zeigt().track, w.sp.laut, w.sp.spielt), (&soll, &soll, 100, true), "{was}");
+                    assert!(w.p.app.popups.lock().unwrap().is_empty(), "{was}");
+                } else {
+                    assert!(!w.sp.spielt && !w.p.app.popups.lock().unwrap().is_empty(), "{was}: {soll} gibt es nicht mehr");
+                }
+            }
+        }
+    }
 }
 
 /// Hinter dem hundertsten Lied kam eins dazu und eins fiel weg: Die Anzahl bleibt gleich, die öffentliche Seite verrät nichts. Beim

@@ -27,6 +27,7 @@ use super::*;
 use crate::soloist::probe::Probe;
 
 mod lang;
+mod nummer;
 
 /// So enden Lieder, deren Namen noch niemand genannt hat (`ohne_namen`)
 const OHNE_NAMEN: &str = "(Name kommt noch)";
@@ -76,6 +77,8 @@ enum Lage {
 }
 
 const FREMD_TITEL: usize = 143;
+/// So viele vorige Lieder nennt Soloist wohl höchstens; die Box darf sich auf keine Zahl verlassen
+const DAVOR: usize = 20;
 
 /// Immer dieselbe Folge zu derselben Nummer (splitmix64)
 struct Wuerfel(u64);
@@ -129,6 +132,8 @@ struct Spieler {
     laut: u64,
     /// So viele kommende nennt er gerade (wächst mit jeder Nachfrage)
     kennt: usize,
+    /// So viele vorige nennt er höchstens, auch auf Nachfrage (Rückmeldung 31.12.2026: Es blieb bei „Lied 21“)
+    grenze: usize,
     antworten: VecDeque<String>,
     /// Was die Box verlangt hat, außer Nachfragen
     verlangt: Vec<String>,
@@ -163,6 +168,7 @@ impl Spieler {
             pos: 0,
             laut: 100,
             kennt: 0,
+            grenze: DAVOR,
             antworten: VecDeque::new(),
             verlangt: vec![],
             takt: Takt::Sofort,
@@ -222,7 +228,7 @@ impl Spieler {
 
     fn warteschlange(&mut self, hoechstens: usize) {
         let e = |n: &String| json!({ "source": "context", "item": self.item(n) });
-        let davor: Vec<Value> = self.davor.iter().rev().take(hoechstens).map(e).collect();
+        let davor: Vec<Value> = self.davor.iter().rev().take(hoechstens.min(self.grenze)).map(e).collect();
         let danach: Vec<Value> = self.danach.iter().take(hoechstens.min(self.kennt).min(80)).map(e).collect();
         self.antworten.push_back(json!({ "type": "queue_changed", "previous": davor, "upcoming": danach }).to_string());
     }
@@ -609,7 +615,7 @@ impl Welt {
             return self.notiz(format!("    ({regel}) bekannt, {b:?}: {was}"));
         }
         let z = self.zeigt();
-        let text = format!("({regel}) {was} | Display {:?} markiert {} in {:?} | Soloist spielt {:?} aus {:?}", z.counter, z.track_index + 1, z.tracks, self.sp.jetzt, self.sp.lieder);
+        let text = format!("({regel}) {was} | Display {:?} markiert {} in {:?} | Soloist spielt {:?} aus {:?}", z.counter, z.track_index.wrapping_add(1), z.tracks, self.sp.jetzt, self.sp.lieder);
         self.notiz(format!("  ! {text}"));
         self.neue.push(text);
     }
@@ -659,7 +665,9 @@ impl Welt {
         if z.track != laeuft {
             self.fund('a', format!("oben steht {:?}", z.track));
         }
-        if !z.tracks.is_empty() && z.tracks.get(z.track_index) != Some(&laeuft) {
+        // (steht das Lied nicht in der Liste, etwa ab dem hundertsten nach „Zufall aus“, darf die Nummer fehlen, aber nie falsch sein)
+        let ohne = z.track_index == usize::MAX && !z.tracks.contains(&laeuft);
+        if !z.tracks.is_empty() && !ohne && z.tracks.get(z.track_index) != Some(&laeuft) {
             self.fund('a', "falsches Lied markiert".into());
         }
         // (nach dem Sortieren zeigt die Box schon, was jetzt darin steht; Soloist spielt noch das laufende Lied der alten)
@@ -728,10 +736,10 @@ impl Welt {
         if self.p.app.shuffle {
             return;
         }
-        let z: Vec<String> = self.zeigt().tracks.into_iter().filter(|t| !t.ends_with(OHNE_NAMEN)).collect();
+        let z = self.zeigt().tracks;
         // (kommt von Spotify nichts, stehen die ersten Titel da, ohne Gesamtzahl; von einer langen fremden nennt niemand alle)
         let ganz = self.sp.fremd.is_empty() && self.gesamtzahl().is_some();
-        if !self.handy && z != dort && (ganz || !dort.starts_with(&z)) {
+        if !self.handy && z != dort && (ganz || z.iter().enumerate().any(|(n, t)| !t.ends_with(OHNE_NAMEN) && dort.get(n) != Some(t))) {
             self.fund('i', format!("dort stehen {dort:?}"));
         }
         match (weiterhoeren.then_some(stelle).flatten(), self.gemerkt.clone()) {
@@ -888,7 +896,8 @@ impl Welt {
         if z.shuffle == Some(true) || z.tracks.is_empty() {
             return;
         }
-        let Ok(n) = usize::try_from(z.track_index as i32 + um) else { return };
+        // (ohne sichere Nummer ist keines markiert)
+        let Ok(n) = usize::try_from(z.track_index as i32 + um).map(|n| if z.track_index == usize::MAX { usize::MAX } else { n }) else { return };
         if let Some(lied) = z.tracks.get(n).filter(|l| !l.ends_with(OHNE_NAMEN)) {
             self.erwarte('e', lied, was);
         }

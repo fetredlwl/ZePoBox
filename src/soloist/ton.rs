@@ -346,7 +346,7 @@ fn neuer_stream_meldet_100_mitten_im_vorspulen() {
 }
 
 /// Soloist-Fehler 46: Nach skip_next kommt nichts mehr, er sagt aber weiter „spielt“ oder „lädt“. Der Ton kommt trotzdem
-/// wieder, nach 16 s (Weiterhören) oder 22 s (Sprung: erst der Sprung, dann noch einmal von vorn)
+/// wieder, nach 16 s (Weiterhören) oder 30 s (Sprung: erst der Sprung, dann noch einmal von vorn, höchstens `TIPP_MAX_MS`)
 #[test]
 fn haengt_nach_skip_next() {
     for status in ["playing", "buffering"] {
@@ -363,7 +363,7 @@ fn haengt_nach_skip_next() {
                     r.vergeht(1);
                     nach += 1;
                 }
-                assert!(!r.s.stumm() && r.laut == 80 && nach <= 22, "{status}, {weg:?}, {wechsel}: {nach} s, {}", r.laut);
+                assert!(!r.s.stumm() && r.laut == 80 && nach <= 30, "{status}, {weg:?}, {wechsel}: {nach} s, {}", r.laut);
             }
         }
     }
@@ -467,7 +467,9 @@ fn spruenge_werden_gezaehlt() {
         r.befehl(SpotifyCmd::Track(n));
         assert!(r.s.gemessen.is_empty(), "noch still");
         VORGESTELLT.set(VORGESTELLT.get() + 2_500);
-        r.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": format!("Titel {n}") } } } }));
+        for n in 1..=n {
+            r.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": format!("Titel {n}") } } } }));
+        }
         r.meldung(schlange(n as usize, 143));
         r.vergeht(5);
         let [D::SoloistSprung { weg: Tipp, weite: w, ms, neustart: false }] = r.s.gemessen[..] else { panic!("{:?}", r.s.gemessen) };
@@ -476,7 +478,7 @@ fn spruenge_werden_gezaehlt() {
     // Er kam nicht an, die Playlist begann neu
     let mut r = Regler::neu(0);
     r.befehl(SpotifyCmd::Track(77));
-    r.vergeht(12);
+    r.vergeht(20);
     (0..77).for_each(|_| r.wechsel());
     r.meldung(json!({ "type": "track_changed", "item": { "decorations": { "identity": { "name": "Titel 77" } } } }));
     r.vergeht(3);

@@ -30,6 +30,8 @@ pub struct NowPlaying {
     pub duration_ms: u64,
     /// Spotify: Nummer des Titels im Album / in der Playlist
     pub track_index: Option<u32>,
+    /// So viele Titel kommen danach noch (nur, wenn `track_index` unbekannt und das Ende der Liste zu sehen ist)
+    pub noch: Option<u32>,
     /// Spotify: die Titel des Albums / der Playlist (für die Titelliste), leer = unbekannt
     pub tracks: Vec<String>,
     /// Spotifys Kennungen dazu (nur zum Vergleichen; gilt nur, wenn es gleich viele sind)
@@ -133,10 +135,13 @@ pub enum MpvCmd {
 pub fn now_ms() -> u64 {
     let jetzt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     #[cfg(test)]
-    let jetzt = jetzt + VORGESTELLT.get();
+    let jetzt = ANGEHALTEN.get().unwrap_or(jetzt) + VORGESTELLT.get();
     jetzt
 }
 
 // (im Test die Uhr vorstellen statt warten; jeder Test hat seinen eigenen Faden)
 #[cfg(test)]
 thread_local!(pub static VORGESTELLT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+// (die echte Uhr steht: Auf einem vollen Rechner dauert ein Test lange, und die Fristen der Box liefen zu früh ab)
+#[cfg(test)]
+thread_local!(pub static ANGEHALTEN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) });

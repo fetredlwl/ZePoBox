@@ -21,8 +21,8 @@ pub enum SettingsMsg {
     /// Bluetooth an/aus oder Entfernen ging nicht: neuer Stand und was das Display sagt
     BtFehler(BtStatus, &'static str),
     Bt(BtStatus),
-    /// Ein Versuch, von selbst zu verbinden, ist zu Ende
-    BtAuto(BtStatus),
+    /// Ein Versuch, von selbst zu verbinden, ist zu Ende. Hat er geklappt? (None: jemand sucht, koppelt, schaltet oder verbindet gerade selbst)
+    BtAuto(BtStatus, Option<bool>),
     Found(Result<Vec<Device>, String>),
     /// Ok(false): gekoppelt, aber nicht verbunden
     Paired { result: Result<bool, String> },
@@ -65,6 +65,8 @@ pub struct SettingsState {
     /// Bluetooth von selbst verbinden: letzter Versuch, und ob einer läuft
     pub last_bt_auto: Option<Instant>,
     pub bt_auto_runs: bool,
+    /// So oft hintereinander war es vergeblich: Danach richtet sich der Abstand
+    pub bt_vergeblich: u32,
     /// WPS läuft: seit wann, und wie man es abbricht
     pub wps: Option<(Instant, tokio::sync::oneshot::Sender<()>)>,
 }
@@ -476,6 +478,7 @@ impl App {
         if self.settings.switching {
             return;
         }
+        self.bt_bald();
         self.settings.missing_mac.clear();
         self.push_output();
         let bt = self.bt.clone();
@@ -488,8 +491,9 @@ impl App {
         if let SettingsMsg::BtFehler(_, text) = &msg {
             self.popup(text);
         }
-        if matches!(msg, SettingsMsg::BtAuto(_)) {
+        if let SettingsMsg::BtAuto(_, geklappt) = &msg {
             self.settings.bt_auto_runs = false;
+            self.settings.bt_vergeblich = if *geklappt == Some(false) { self.settings.bt_vergeblich.saturating_add(1) } else { 0 };
         }
         match msg {
             SettingsMsg::Net(status) => {
@@ -565,9 +569,16 @@ impl App {
                 self.refresh_net();
                 self.load_networks(false);
             }
-            SettingsMsg::Bt(status) | SettingsMsg::BtAuto(status) | SettingsMsg::BtFehler(status, _) => {
-                let was_connected = self.settings.bt.paired.iter().any(|d| d.connected);
-                let connected = status.paired.iter().any(|d| d.connected);
+            SettingsMsg::Bt(status) | SettingsMsg::BtAuto(status, _) | SettingsMsg::BtFehler(status, _) => {
+                let (was_connected, connected) = (self.settings.bt.verbunden(), status.verbunden());
+                if status.von_allein(&self.settings.bt) {
+                    log::info!("Bluetooth: Der Kopfhörer hat sich selbst gemeldet");
+                    diagnose::zaehle(|z| z.bt_von_allein += 1);
+                }
+                // (gerade getrennt oder eingeschaltet: gleich wieder versuchen)
+                if connected != was_connected || (status.powered && !self.settings.bt.powered) {
+                    self.bt_bald();
+                }
                 self.settings.bt = status;
                 if connected {
                     self.settings.missing_mac.clear();
@@ -635,14 +646,39 @@ impl App {
         }
     }
 
-    /// „Automatisch verbinden“: ist kein Gerät verbunden, alle 30 s die gekoppelten der Reihe nach versuchen
-    pub(super) fn bt_auto(&mut self) {
+    /// Ist es Zeit, von selbst einen Kopfhörer zu rufen?
+    pub(super) fn bt_faellig(&self) -> bool {
         let s = &self.settings;
         let busy = s.switching || s.scanning || s.pairing.is_some() || s.bt_auto_runs || self.bt.parted();
-        if !self.config.bt_auto || busy || !s.bt.powered || s.bt.paired.is_empty() || s.bt.paired.iter().any(|d| d.connected) {
-            return;
+        if !self.config.bt_auto || busy || !s.bt.antwort || !s.bt.powered || s.bt.paired.is_empty() || s.bt.verbunden() {
+            return false;
         }
-        if s.last_bt_auto.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+        // (spielt etwas, hört das Kind vielleicht über den Lautsprecher und schaltet nur den Kopfhörer ein)
+        let spielt = matches!(self.now.status, crate::player::Status::Playing | crate::player::Status::Loading);
+        let abstand = match s.bt_vergeblich {
+            0 | 1 => 30,
+            _ if spielt => 60,
+            2 => 60,
+            3 => 120,
+            _ => 300,
+        };
+        s.last_bt_auto.is_none_or(|t| t.elapsed() >= Duration::from_secs(abstand))
+    }
+
+    /// Jemand bedient die Box, oder der Kopfhörer ging gerade aus: nicht erst nach Minuten wieder rufen (der letzte Versuch
+    /// muss trotzdem 30 s her sein)
+    pub(super) fn bt_bald(&mut self) {
+        self.settings.bt_vergeblich = 0;
+    }
+
+    /// „Automatisch verbinden“: ist kein Gerät verbunden, die gekoppelten der Reihe nach versuchen. Ist keines an, werden
+    /// die Abstände größer (30 s, 1, 2, dann 5 Minuten; solange etwas spielt, höchstens 1 Minute).
+    /// Ein Kopfhörer, der angeht, kann sich auch selbst melden
+    pub(super) fn bt_auto(&mut self) {
+        if self.bt.gleich() || !self.config.bt_auto {
+            self.bt_bald();
+        }
+        if !self.bt_faellig() {
             return;
         }
         self.settings.last_bt_auto = Some(Instant::now());
@@ -650,8 +686,10 @@ impl App {
         let (bt, paired) = (self.bt.clone(), self.settings.bt.paired.clone());
         self.spawn_settings(async move {
             // (das zuletzt gekoppelte zuerst; ist keins an, ist das kein Fehler)
+            let mut geklappt = None;
             for d in paired.iter().rev() {
-                let Some(ok) = bt.von_selbst(&d.mac).await else { break };
+                geklappt = bt.von_selbst(&d.mac).await;
+                let Some(ok) = geklappt else { break };
                 diagnose::zaehle(|z| {
                     z.bt_versucht += 1;
                     if ok { z.bt_verbunden += 1 } else { z.bt_vergeblich += 1 }
@@ -661,7 +699,7 @@ impl App {
                     break;
                 }
             }
-            SettingsMsg::BtAuto(bt.status().await)
+            SettingsMsg::BtAuto(bt.status().await, geklappt)
         });
     }
 

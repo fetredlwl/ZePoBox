@@ -164,6 +164,7 @@ static ENDET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 
 /// Aus der Schleife des Kerns, mindestens jede Sekunde: Er lebt
 pub fn kern_lebt() {
+    crate::gesund::kern_lebt();
     if let Some(d) = D.get() {
         KERN.store(d.t().max(1), std::sync::atomic::Ordering::Relaxed);
     }
@@ -260,6 +261,7 @@ fn stelle_aus(n: u8) -> UiStelle {
 
 /// Aus dem Slint-Timer: Die Oberfläche lebt
 pub fn herzschlag() {
+    crate::gesund::oberflaeche_lebt();
     ui_stelle(UiStelle::Sonstiges);
     if let Some(d) = D.get() {
         let arbeit = ARBEIT.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -426,6 +428,9 @@ pub async fn laufen(config: Config, shared: Shared) {
                     }
                 });
             }
+        }
+        if n == 30 {
+            crate::system_update::melden();
         }
         if n % 60 == 30 {
             if let Some(g) = geraet::messen() {

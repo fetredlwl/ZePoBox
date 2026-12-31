@@ -31,7 +31,7 @@ use crate::state::{self, State as BoxState};
 
 mod backup;
 mod bilder;
-mod entwickler;
+pub(crate) mod entwickler;
 #[cfg(feature = "poweruser")]
 mod poweruser;
 mod folgen;
@@ -42,6 +42,8 @@ mod tls;
 const COOKIE: &str = "zepobox";
 /// Mit „Nur sichere Verbindung“: Dieses Cookie schickt der Browser nie unverschlüsselt
 const COOKIE_SECURE: &str = "__Host-zepobox";
+const COOKIE_WEG: &str = "zepobox=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0";
+const COOKIE_SECURE_WEG: &str = "__Host-zepobox=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0";
 const SESSION_MAX_AGE: u64 = 180 * 86400;
 const MAX_ITEMS: usize = 2000;
 pub const REPO: &str = "fetredlwl/ZePoBox";
@@ -102,8 +104,11 @@ fn cookie_tokens(headers: &HeaderMap) -> impl Iterator<Item = String> {
     })
 }
 
+/// Die Sitzung dieser Anfrage. Sind es zwei, zählt die Anmeldung der Eltern und nicht der Gast: Wer nach „Nur sichere
+/// Verbindung“ kurz über http da war, hat dort eine Gast-Sitzung bekommen
 fn session_token(web: &Web, headers: &HeaderMap) -> Option<String> {
-    cookie_tokens(headers).find(|t| web.auth.check(t))
+    let gueltig = || cookie_tokens(headers).filter(|t| web.auth.check(t));
+    gueltig().find(|t| web.auth.angemeldet(t)).or_else(|| gueltig().next())
 }
 
 /// Angemeldet? Bei Änderungen (`write`) muss auch das CSRF-Token stimmen.
@@ -140,11 +145,24 @@ fn session_cookie(token: &str, secure: bool) -> HeaderValue {
 }
 
 /// Sitzungs-Cookies löschen
-fn clear_cookies(res: &mut Response, plain_only: bool) {
-    res.headers_mut().append(header::SET_COOKIE, HeaderValue::from_static("zepobox=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"));
-    if !plain_only {
-        res.headers_mut().append(header::SET_COOKIE, HeaderValue::from_static("__Host-zepobox=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"));
+fn clear_cookies(res: &mut Response) {
+    for weg in [COOKIE_WEG, COOKIE_SECURE_WEG] {
+        res.headers_mut().append(header::SET_COOKIE, HeaderValue::from_static(weg));
     }
+}
+
+/// Das Cookie, das zu „Nur sichere Verbindung“ passt, und das andere weg: So bleibt angemeldet, wer umschaltet. Nur für
+/// Anfragen über https, über http darf der Browser das sichere nicht anfassen
+fn cookie_tauschen(res: &mut Response, token: &str, only: bool) {
+    let weg = if only { COOKIE_WEG } else { COOKIE_SECURE_WEG };
+    res.headers_mut().insert(header::SET_COOKIE, session_cookie(token, only));
+    res.headers_mut().append(header::SET_COOKIE, HeaderValue::from_static(weg));
+}
+
+/// Schickt dieses Gerät noch das Cookie von „Nur sichere Verbindung“?
+fn sicheres_cookie(headers: &HeaderMap) -> bool {
+    let teile = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'));
+    teile.filter_map(|t| t.trim().split_once('=')).any(|(name, _)| name == COOKIE_SECURE)
 }
 
 fn logged_in(token: String, web: &Web, headers: &HeaderMap) -> Response {
@@ -160,10 +178,10 @@ async fn session(State(web): Ctx, headers: HeaderMap) -> Response {
     match session_token(&web, &headers) {
         Some(token) => {
             let mut res = Json(json!({ "loggedIn": true, "guest": !web.auth.angemeldet(&token), "csrf": auth::csrf_of(&token), "hasPassword": web.auth.has_password() })).into_response();
-            // „Nur sichere Verbindung“ ist an: das bisherige Cookie gegen eines tauschen, das nur verschlüsselt mitgeht
-            if web.https.only() {
-                res.headers_mut().insert(header::SET_COOKIE, session_cookie(&token, true));
-                clear_cookies(&mut res, true);
+            // „Nur sichere Verbindung“ ist an: das bisherige Cookie gegen eines tauschen, das nur verschlüsselt mitgeht.
+            // Wieder aus: zurücktauschen, sonst wären die Eltern über http nicht mehr angemeldet
+            if web.https.only() || sicheres_cookie(&headers) {
+                cookie_tauschen(&mut res, &token, web.https.only());
             }
             res
         }
@@ -251,7 +269,7 @@ async fn logout(State(web): Ctx, headers: HeaderMap) -> Response {
     };
     web.auth.logout(&token);
     let mut res = ok();
-    clear_cookies(&mut res, false);
+    clear_cookies(&mut res);
     res
 }
 
@@ -930,7 +948,7 @@ async fn get_spotify(State(web): Ctx, headers: HeaderMap) -> Response {
         // (ruhen nur einzelne Bereiche: welche; leer: alles oder nichts)
         "pausen": pausen(),
         // (wie viele Anfragen es waren und was der jüngsten Pause vorausging: nur Art, Anlass, Anzahl)
-        "anfragen": crate::spotify_anfragen::uebersicht(),
+        "anfragen": crate::spotify_anfragen::uebersicht(web.suche.freigegebene_kuenstler()),
     }))
     .into_response()
 }
@@ -1365,6 +1383,8 @@ async fn wifi_forget(State(web): Ctx, headers: HeaderMap, Json(b): Json<NameBody
 
 fn bt_json(s: &bt::BtStatus) -> Value {
     json!({
+        // (false: keine Antwort, der Rest ist der letzte bekannte Stand)
+        "antwort": s.antwort,
         "powered": s.powered,
         "paired": s.paired.iter().map(|d| json!({ "mac": d.mac, "name": d.name, "connected": d.connected, "battery": d.battery })).collect::<Vec<_>>(),
     })
@@ -1504,7 +1524,7 @@ async fn get_update(State(web): Ctx, headers: HeaderMap, query: axum::extract::Q
         Err(crate::kanal::Fehler::Gebremst(bis)) => bis,
         _ => 0,
     };
-    let crate::kanal::Angebot { neueste: kanaele, vorige } = found.unwrap_or_default();
+    let crate::kanal::Angebot { neueste: kanaele, vorige, neu } = found.unwrap_or_default();
     // (ein Hinweis kommt nur für den Kanal, aus dem die Box ihre Updates bekommt)
     let own = kanaele.iter().find(|v| v.kanal == eigener);
     let published = own.map(|v| v.datum.as_str()).unwrap_or_default();
@@ -1531,6 +1551,8 @@ async fn get_update(State(web): Ctx, headers: HeaderMap, query: axum::extract::Q
         "channels": kanaele,
         // (der Rückweg, wenn die installierte nichts taugt; null: keine ältere)
         "previous": vorige,
+        // („Was ist neu?“: vor dem Update, was es bringt, danach, was es gebracht hat)
+        "news": neu,
         "result": ergebnis,
         "result_time": ergebnis_zeit,
     }))
@@ -1553,6 +1575,10 @@ async fn start_update(State(web): Ctx, headers: HeaderMap, Json(b): Json<UpdateB
     let Some(wahl) = crate::kanal::Wahl::lesen(&b.channel, &b.name) else {
         return bad("Diese Version gibt es nicht.");
     };
+    // (update.sh wartete sonst stumm auf dieselbe Sperre)
+    if crate::system_update::laeuft(&web.config).await {
+        return bad("Das System wird gerade aktualisiert. Bitte in ein paar Minuten noch einmal.");
+    }
     // (im Poweruser-Modus holt das Update nichts, es führt zurück)
     if !self::entwickler::testmodus() && crate::kanal::nur_stabil() && wahl.kanal != crate::kanal::Kanal::Stabil {
         return bad("Diese Box nimmt nur stabile Versionen.");
@@ -1575,14 +1601,22 @@ async fn get_system_update(State(web): Ctx, headers: HeaderMap) -> Response {
     if let Err(r) = guard(&web, &headers, false) {
         return r;
     }
-    Json(crate::system_update::stand(web.config.simulate).await).into_response()
+    Json(crate::system_update::stand(&web.config).await).into_response()
 }
 
 async fn start_system_update(State(web): Ctx, headers: HeaderMap) -> Response {
     if let Err(r) = guard_eltern(&web, &headers) {
         return r;
     }
-    match crate::system_update::starten(web.config.simulate).await {
+    if self::entwickler::testmodus() {
+        return bad("Im Testmodus wird das Betriebssystem nicht aktualisiert.");
+    }
+    // (läuft es schon, gibt es nichts anzustoßen)
+    if crate::system_update::laeuft(&web.config).await {
+        return ok();
+    }
+    // (die Box startet gleich; läuft ein Update der ZePoBox, direkt danach)
+    match crate::system_update::vormerken(&web.config.data_dir) {
         Ok(()) => ok(),
         Err(e) => internal(e),
     }
@@ -2277,6 +2311,18 @@ mod tests {
 
     fn item(source: Source) -> MediaItem {
         MediaItem { id: "a1".into(), artist: String::new(), title: "Titel".into(), category: "audiobook".into(), cover: String::new(), options: Default::default(), source, sync: String::new(), kid: None }
+    }
+
+    /// Während das System aktualisiert wird, wartete ein Update der ZePoBox stumm: lieber gleich sagen, warum nicht
+    #[tokio::test]
+    async fn waehrend_des_system_updates_kein_zepobox_update() {
+        let b = test_box("system-laeuft");
+        let (session, csrf) = log_in(&b);
+        std::fs::write(b.dir.join("sim-system-update"), "").unwrap();
+        let (status, _, text) = send(&b, req("POST", "/api/update", Some(&session), Some(&csrf), Some(r#"{"channel":"dev","name":""}"#))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(text.contains("Das System wird gerade aktualisiert"), "{text}");
+        let _ = std::fs::remove_dir_all(&b.dir);
     }
 
     #[test]
@@ -3342,9 +3388,26 @@ mod tests {
         let mut r = secure(req("GET", "/api/state", None, None, None));
         r.headers_mut().insert(header::COOKIE, HeaderValue::from_str(&format!("__Host-zepobox={session}")).unwrap());
         assert_eq!(send(&b, r).await.0, StatusCode::OK);
-        // zurück
-        let off = secure(req("POST", "/api/tls", Some(&session), Some(&csrf), Some(r#"{"action":"only","on":false}"#)));
-        assert_eq!(send(&b, off).await.0, StatusCode::OK);
+        // zurück: Das Handy behält seine Anmeldung, auch über http und auch, wenn es dort schon als Gast galt
+        let mut off = secure(req("POST", "/api/tls", None, Some(&csrf), Some(r#"{"action":"only","on":false}"#)));
+        off.headers_mut().insert(header::COOKIE, HeaderValue::from_str(&format!("__Host-zepobox={session}")).unwrap());
+        let (status, headers, _) = send(&b, off).await;
+        assert_eq!(status, StatusCode::OK);
+        let cookies: Vec<&str> = headers.get_all(header::SET_COOKIE).iter().map(|v| v.to_str().unwrap()).collect();
+        assert!(cookies[0].starts_with(&format!("zepobox={session};")) && !cookies[0].contains("Secure"), "{cookies:?}");
+        assert!(cookies[1].starts_with("__Host-zepobox=;") && cookies[1].contains("Max-Age=0"));
+        b.web.auth.set_open(true).unwrap();
+        let gast = b.web.auth.guest().unwrap();
+        for paar in [format!("zepobox={gast}; __Host-zepobox={session}"), format!("__Host-zepobox={session}; zepobox={gast}")] {
+            let mut r = secure(req("GET", "/api/session", None, None, None));
+            r.headers_mut().insert(header::COOKIE, HeaderValue::from_str(&paar).unwrap());
+            let (_, headers, body) = send(&b, r).await;
+            assert!(body.contains("\"guest\":false"), "{body}");
+            assert!(headers[header::SET_COOKIE].to_str().unwrap().starts_with(&format!("zepobox={session};")), "das Gast-Cookie ist ersetzt");
+        }
+        // (ein Gast bleibt ein Gast)
+        assert!(send(&b, req("GET", "/api/session", Some(&gast), None, None)).await.2.contains("\"guest\":true"));
+        b.web.auth.set_open(false).unwrap();
         assert_eq!(send(&b, post(r#"{"action":"box"}"#)).await.0, StatusCode::OK);
         assert_eq!(send(&b, named("box.example.de")).await.0, StatusCode::MISDIRECTED_REQUEST);
         let _ = std::fs::remove_dir_all(&b.dir);

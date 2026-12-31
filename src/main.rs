@@ -19,6 +19,7 @@ mod covers;
 mod diagnose;
 mod entwickler;
 mod episodes;
+mod gesund;
 mod ha;
 mod headless;
 mod history;
@@ -228,6 +229,7 @@ fn main() -> anyhow::Result<()> {
     });
     let links = app::Links { auth, shared, remote: remote_rx, net, bt, ha, suche, https, http };
     let abstuerze = config.data_dir.join("absturz.json");
+    runtime.spawn(gesund::melden(gesund::datei(config.simulate, &config.runtime_dir), web::installed_version()));
     let kern = runtime.spawn(app::run(config, handle, command_rx, command_tx, links));
     // (ohne `diagnose::beenden`: Der nächste Start soll wissen, dass es kein sauberes Ende war)
     runtime.spawn(absturz::waechter(kern, abstuerze, || std::process::exit(70)));

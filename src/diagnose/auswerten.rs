@@ -563,6 +563,7 @@ fn kinder(berichte: &[Bericht]) -> String {
                         summe.bt_versucht += n.bt_versucht;
                         summe.bt_verbunden += n.bt_verbunden;
                         summe.bt_vergeblich += n.bt_vergeblich;
+                        summe.bt_von_allein += n.bt_von_allein;
                         summe.bild_fehler += n.bild_fehler;
                     }
                     _ if testet => {}
@@ -685,6 +686,9 @@ fn kinder(berichte: &[Bericht]) -> String {
     if summe.bt_versucht > 0 {
         let _ = writeln!(o, "\nKopfhörer von selbst verbinden: {} Versuche, {} mal verbunden, {} mal vergeblich.", summe.bt_versucht, summe.bt_verbunden, summe.bt_vergeblich);
     }
+    if summe.bt_von_allein > 0 {
+        let _ = writeln!(o, "\n{} mal hat sich ein Kopfhörer selbst gemeldet, ohne dass die Box ihn rief.", summe.bt_von_allein);
+    }
     if !gewollt.is_empty() {
         let _ = writeln!(o, "\nVon den Eltern so gewollt: {}", gewollt.iter().map(|(g, n)| format!("{g} ({n})")).collect::<Vec<_>>().join(", "));
     }
@@ -789,6 +793,8 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
     let mut start_ms: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut ws_ms = Vec::new();
     let mut sprung_ms: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    // (wie ein Sprung ausging, und wie viele vorige und kommende Titel Soloist dabei höchstens nannte)
+    let mut sprung_ende: BTreeMap<String, (usize, u32, u32)> = BTreeMap::new();
     let mut messungen: BTreeMap<String, u32> = BTreeMap::new();
     let mut meldungen: BTreeMap<String, usize> = BTreeMap::new();
     let mut geraete: BTreeMap<String, usize> = BTreeMap::new();
@@ -826,13 +832,17 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
                         Ereignis::WiedergabeLaeuft { quelle, ms } => start_ms.entry(name(quelle)).or_default().push(*ms),
                         Ereignis::SoloistWsAdresse { ms } => ws_ms.push(*ms),
                         Ereignis::SoloistSprung { weg, weite, ms, neustart } => sprung_ms.entry(format!("{} · {}{}", name(weg), name(weite), if *neustart { " · neu begonnen" } else { "" })).or_default().push(*ms),
+                        Ereignis::SoloistSprungEnde { davor, danach, ende, .. } => {
+                            let e = sprung_ende.entry(name(ende)).or_default();
+                            *e = (e.0 + 1, e.1.max(*davor), e.2.max(*danach));
+                        }
                         Ereignis::Meldung { von, muster, abdruck } => {
                             *meldungen.entry(format!("{} · {} · {}", name(von), name(muster), abdruck.clone().unwrap_or_default())).or_default() += 1;
                         }
-                        Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::WlanWaechter { .. } | Ereignis::SystemUpdate { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } | Ereignis::LautstaerkeUnlesbar | Ereignis::KernHaengt { .. } | Ereignis::ImStillstandAus { .. } => {
+                        Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::BtEinschalten { .. } | Ereignis::WlanWaechter { .. } | Ereignis::SystemUpdate { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } | Ereignis::LautstaerkeUnlesbar | Ereignis::KernHaengt { .. } | Ereignis::ImStillstandAus { .. } => {
                             *stoerungen.entry(kurz(e)).or_default() += 1;
                         }
-                        Ereignis::StartZeiten { .. } | Ereignis::BtSuche { .. } | Ereignis::VomHandy { .. } | Ereignis::TitelListe { .. } => *messungen.entry(kurz(e)).or_default() += 1,
+                        Ereignis::StartZeiten { .. } | Ereignis::ErstesLied { .. } | Ereignis::VorDemProgramm { .. } | Ereignis::SpotifyTag { .. } | Ereignis::BtSuche { .. } | Ereignis::VomHandy { .. } | Ereignis::TitelListe { .. } | Ereignis::SystemStand { .. } => *messungen.entry(kurz(e)).or_default() += 1,
                         Ereignis::SpotifyBremst { minuten, davor, genau } => bremsen.push((version.clone(), *minuten, davor.clone(), genau.clone())),
                         Ereignis::SpotifyPauseEnde { abgewiesen } => nach_pausen.push(*abgewiesen),
                         Ereignis::SpotifyTrotzPause { ruht, geht } => *trotz_pause.entry(format!("{} ruht, {} geht", name(ruht), name(geht))).or_default() += 1,
@@ -1079,6 +1089,12 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
             let _ = writeln!(o, "- {was}: {}", median(v.clone()));
         }
     }
+    if !sprung_ende.is_empty() {
+        let _ = writeln!(o, "\nWie Sprünge ausgingen, und wie viele Titel Soloist dabei höchstens nannte:\n");
+        for (was, (n, davor, danach)) in &sprung_ende {
+            let _ = writeln!(o, "- {was}: {n}-mal, höchstens {davor} vorige und {danach} kommende");
+        }
+    }
     let _ = writeln!(o, "\n## Meldungen von Soloist und mpv\n");
     let mut m: Vec<_> = meldungen.into_iter().collect();
     m.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
@@ -1247,6 +1263,21 @@ mod tests {
         assert!(o.contains("Musik stockte von allein: 2 mal, längste Pause 5 s (ohne Netz: 1, Tonausgang gewechselt: 1)."), "{o}");
         assert!(o.contains("nach einer Bedienung spät: 1 mal, längste Pause 6 s"), "{o}");
         assert!(o.contains("7 Versuche, 2 mal verbunden, 5 mal vergeblich"), "{o}");
+        assert!(!o.contains("selbst gemeldet, ohne"), "das zählen erst neuere Boxen: {o}");
+    }
+
+    #[test]
+    fn bluetooth_ging_nicht_an_im_bericht() {
+        let text = [
+            r#"{"lauf":1,"t":1000,"art":"ereignis","e":"BT_EINSCHALTEN","grund":"KEINE_ANTWORT","unterspannung":true}"#,
+            r#"{"lauf":1,"t":9000,"art":"ereignis","e":"BT_EINSCHALTEN","grund":"ABGELEHNT"}"#,
+            r#"{"lauf":1,"t":20000,"art":"zaehler","verworfen":0,"wiederholt":0,"meldungen_wiederholt":0,"bt_von_allein":3}"#,
+        ];
+        let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
+        let o = bericht(&[Bericht { name: "s.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new());
+        assert!(o.contains("BT_EINSCHALTEN grund=KEINE_ANTWORT unterspannung=true"), "{o}");
+        assert!(o.contains("BT_EINSCHALTEN grund=ABGELEHNT"), "{o}");
+        assert!(o.contains("3 mal hat sich ein Kopfhörer selbst gemeldet"), "{o}");
     }
 
     #[test]

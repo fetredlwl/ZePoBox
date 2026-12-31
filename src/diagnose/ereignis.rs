@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 16;
+pub const FORMAT: u32 = 19;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -297,6 +297,48 @@ impl SprungWeite {
     }
 }
 
+/// Wie ein Sprung zu einem anderen Titel zu Ende ging
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SprungEnde {
+    /// Angekommen: Das gewählte Lied läuft
+    Lied,
+    /// Angekommen, der Nummer nach (der Name des Lieds war unbekannt)
+    Nummer,
+    /// Aufgegeben: Es dauerte zu lange
+    ZuLange,
+    /// Aufgegeben: Das Lied steht nicht mehr in der Playlist
+    Fehlt,
+    /// Aufgegeben: Bei Zufall kam es nicht an, es läuft, was gerade kommt
+    KamNichtAn,
+}
+
+impl SprungEnde {
+    pub fn text(self) -> &'static str {
+        match self {
+            SprungEnde::Lied => "angekommen, das gewählte Lied läuft",
+            SprungEnde::Nummer => "angekommen, die Nummer stimmt",
+            SprungEnde::ZuLange => "aufgegeben, es dauerte zu lange",
+            SprungEnde::Fehlt => "aufgegeben, das Lied steht nicht mehr in der Playlist",
+            SprungEnde::KamNichtAn => "aufgegeben, bei Zufall kam es nicht an",
+        }
+    }
+}
+
+/// Warum sich Bluetooth nicht einschalten ließ
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BtGrund {
+    /// Der Funk ist gesperrt (rfkill)
+    Gesperrt,
+    /// Der Bluetooth-Dienst oder der Chip antwortet nicht
+    KeineAntwort,
+    /// Bluetooth hat geantwortet, blieb aber aus
+    Abgelehnt,
+    /// Es ist kein Bluetooth-Chip da
+    KeinChip,
+}
+
 /// Hat die Suche das zuletzt entfernte Bluetooth-Gerät wieder gesehen?
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -456,6 +498,41 @@ pub enum UpdateErgebnis {
     Laden,
     Einspielen,
     Zurueck,
+}
+
+/// Tage seit den letzten erfolgreichen Sicherheits-Updates
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemAlter {
+    Nie,
+    Bis7,
+    Bis30,
+    Bis90,
+    Aelter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemErgebnis {
+    Ok,
+    Uhr,
+    Platz,
+    Netz,
+    Paket,
+    /// Ein Update der ZePoBox lief zu lange
+    Belegt,
+    /// Entwickler-Box im Testmodus
+    Testmodus,
+}
+
+/// Zahl der heiklen Pakete, die noch warten
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemWartend {
+    Keine,
+    Bis5,
+    Bis20,
+    Mehr,
 }
 
 /// Dienste im Internet, die die Box fragt (nur welcher, nie wonach)
@@ -638,6 +715,34 @@ pub enum Ereignis {
         hochgefahren: Option<bool>,
     },
     AppEnde { grund: Grund },
+    /// Einmal nach dem Hochfahren das erste Lied, das läuft. `nach_tipp`: so lange nach dem letzten Antippen am Display
+    /// (fehlt: ohne Antippen, z. B. vom Handy aus gestartet); seit Format 19
+    ErstesLied {
+        seit_start: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nach_tipp: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quelle: Option<Quelle>,
+    },
+    /// Einmal nach dem Hochfahren: wann das System vor der ZePoBox was fertig hatte, in Millisekunden seit dem Start des
+    /// Kernels; seit Format 19
+    VorDemProgramm {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        initrd: Option<u64>,
+        /// Der Kernel ist fertig, die Dienste beginnen
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kern: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        netzwerk: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        online: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nutzer: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dienst: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cloud: Option<u64>,
+    },
     /// Einmal nach dem Hochfahren: wann was so weit war, in Millisekunden seit dem Einschalten des Systems (seit Format 14;
     /// was fehlt, war nach zwei Minuten noch nicht so weit)
     StartZeiten {
@@ -656,6 +761,12 @@ pub enum Ereignis {
         /// Alles zusammen: voll nutzbar
         #[serde(default, skip_serializing_if = "Option::is_none")]
         alles: Option<u64>,
+        /// Das Programm Soloist ist gestartet (seit Format 19)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        soloist_start: Option<u64>,
+        /// Soloist ist geladen: Die Box ist mit ihm verbunden (seit Format 19)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        soloist_da: Option<u64>,
     },
     Panik {
         /// Stelle im Quellcode, z. B. "src/soloist.rs" (Code außerhalb: "extern")
@@ -805,6 +916,16 @@ pub enum Ereignis {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         neustart: bool,
     },
+    /// Ein Sprung ist zu Ende (seit Format 18): zu welcher Nummer, bei welcher die Box nach eigenem Zählen ist (fehlt: unbekannt), und
+    /// wie viele vorige und kommende Titel Soloist dort nennt. Zeigt, ob er die Liste kürzt. Nie Titel oder Adressen
+    SoloistSprungEnde {
+        ziel: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gezaehlt: Option<u32>,
+        davor: u32,
+        danach: u32,
+        ende: SprungEnde,
+    },
     /// Eine lange fremde Playlist lief (seit Format 16): Nennen Soloist und die öffentliche Seite je Lied eine Kennung (fehlt: nicht
     /// gesehen), und an wie vielen Plätzen widersprachen sich die Namen? Nie Titel, Adressen oder Kennungen
     TitelListe {
@@ -872,12 +993,28 @@ pub enum Ereignis {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entferntes: Option<Wiedergefunden>,
     },
+    /// Bluetooth ließ sich nicht einschalten (seit Format 17)
+    BtEinschalten {
+        grund: BtGrund,
+        /// Seit dem Start war der Strom einmal zu schwach (fehlt: nicht zu messen)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unterspannung: Option<bool>,
+    },
     WlanVerbinden { ergebnis: WlanErgebnis, ms: u64 },
     Wps { ergebnis: WpsErgebnis },
     /// Der WLAN-Wächter hat neu verbunden (der Router antwortete nicht mehr)
     WlanWaechter { geholfen: bool },
     /// Das Betriebssystem wurde aktualisiert
     SystemUpdate { geklappt: bool },
+    /// Wie alt der Stand des Betriebssystems ist, wie der letzte Lauf ausging und wie viele heikle Pakete warten, alles
+    /// nur in Stufen (seit Format 19; einmal je Start und nach jedem Lauf)
+    SystemStand {
+        alter: SystemAlter,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ergebnis: Option<SystemErgebnis>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wartend: Option<SystemWartend>,
+    },
     /// Ein Dienst im Internet antwortete nicht wie erwartet
     DienstFehler {
         dienst: Dienst,
@@ -895,6 +1032,8 @@ pub enum Ereignis {
     },
     /// Die erste Anfrage nach einer Pause. `abgewiesen`: So oft kam ein Kind am Display deswegen nicht weiter (seit Format 9)
     SpotifyPauseEnde { abgewiesen: u32 },
+    /// Die Anfragen an Spotify vom vorigen Tag, einmal je Tag (seit Format 19)
+    SpotifyTag { zahl: Vec<SpotifyAnfragen> },
     /// Während ein Bereich ruht, hat Spotify eine Anfrage aus einem anderen beantwortet: Die Kontingente sind getrennt
     /// (einmal je Pause; seit Format 10)
     SpotifyTrotzPause { ruht: SpotifyBereich, geht: SpotifyBereich },
@@ -1363,6 +1502,9 @@ pub struct Zaehler {
     pub bt_verbunden: u32,
     #[serde(default, skip_serializing_if = "null")]
     pub bt_vergeblich: u32,
+    /// Ein Kopfhörer war verbunden, ohne dass die Box ihn gerufen hat (seit Format 17)
+    #[serde(default, skip_serializing_if = "null")]
+    pub bt_von_allein: u32,
     /// Bilder, die sich nicht laden ließen
     #[serde(default, skip_serializing_if = "null")]
     pub bild_fehler: u32,

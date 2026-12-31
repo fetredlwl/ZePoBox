@@ -152,7 +152,7 @@ export const KAPITEL = [
       h('Kopfhörer koppeln') +
       ol('Den Kopfhörer in den Kopplungsmodus bringen (meist lange drücken, bis er blinkt).', 'Einstellungen › Kopfhörer &amp; Bluetooth › <b>Suchen</b>, dann <b>Koppeln</b>. Geht auch am Display.', 'Im Player zwischen Lautsprecher und Kopfhörer wechseln.') +
       p('Steht bei der Suche „Unbekanntes Tongerät 44:55“, hat der Kopfhörer seinen Namen noch nicht genannt. Koppeln geht trotzdem.') +
-      p('„Automatisch verbinden“ (ab Werk an): Geht ein gekoppelter Kopfhörer oder Lautsprecher in Reichweite an, verbindet die Box ihn spätestens nach 30 Sekunden.') +
+      p('„Automatisch verbinden“ (ab Werk an): Geht ein gekoppelter Kopfhörer oder Lautsprecher in der Nähe an, verbindet er sich von selbst. Verbindet er sich nicht gleich, tippe ihn im Player unter „Hören mit“ an.') +
       p('Am Display öffnet ein Tipp auf die Lautstärke oben im Player „Hören mit“, sobald ein Gerät gekoppelt ist.') +
       p('Soll das Kind das nicht selbst können: Einstellungen › Kopfhörer &amp; Bluetooth › „Box oder Kopfhörer am Display wählen“ ausschalten.'),
   ],
@@ -227,6 +227,7 @@ export const KAPITEL = [
       p('In dieser Datei stehen wie bei der MuPiBox auch die Spotify-Zugangsdaten. Bitte sicher aufheben. Einzelne Lieder nimmt sie nicht mit, und Podcasts liegen dort nicht mehr in einem Ordner. Was das bei dir betrifft, steht vor dem Herunterladen da.') +
       h('Updates') +
       p('Gibt es eine neue Version, steht das auf der Startseite. Einstellungen › Updates › „Aktualisieren“: Das dauert 5 bis 15 Minuten, dabei nicht ausschalten. Startet die neue Version nicht, kommt die vorige von selbst zurück. Läuft sie, macht aber Ärger: siehe „Wenn etwas nicht geht“.') +
+      p('„Aktualisieren“ holt auch die <b>Sicherheits-Updates</b> des Betriebssystems, und zwar sofort, bei einer neuen ZePoBox gleich nach dieser. Musik kann dabei weiterlaufen. Bitte nicht den Stecker ziehen. Schaltest du die Box aus, während gerade eingespielt wird, geht sie danach aus (spätestens nach 15 Minuten). Unter Updates steht der „System-Stand“. Ist er älter als 30 Tage, erinnert dich die Startseite. Von selbst holt die Box nichts.') +
       p('Unter „Andere Versionen“ wählst du, woher die Box ihre Versionen holt:') +
       li('<b>Stabil</b>: die geprüfte Version für den Alltag. Sie heißt v1.0, v1.1 …', '<b>Entwicklung</b>: der allerneueste Stand, kann Fehler haben.', '<b>Fester Entwicklungsstand</b>: ein festgehaltener Entwicklungsstand mit Datum im Namen.') +
       p('Die nächsten Updates kommen aus dem Kanal, den du zuletzt installiert hast. Manche Boxen bieten nur „Stabil“ an: Das wurde beim Bau ihrer SD-Karte so festgelegt.'),
@@ -243,7 +244,7 @@ export const KAPITEL = [
       p('Bibliothek, Hörstände und Einstellungen bleiben. Die Box meldet sich, sobald es eine neuere Version gibt als die mit dem Fehler. Nur wenn du zu dev-0.0.18 oder älter zurückgehst, bietet sie die mit dem Fehler gleich wieder an: Dann nicht „Aktualisieren“ antippen, sondern auf eine Version mit späterem Datum warten.') +
       p('Fehlt die Zeile „Seit dem Update stimmt etwas nicht?“, ist die Box gerade nicht im Internet, es läuft schon die Version von vorher, oder es gibt keine ältere.') +
       h('Kein Ton') +
-      li('Lautstärke und Maximum ansehen.', 'Im Player prüfen, ob „Hören mit“ auf einem Kopfhörer steht.', 'Die Box neu starten.') +
+      li('Lautstärke und Maximum ansehen.', 'Im Player prüfen, ob „Hören mit“ auf einem Kopfhörer steht.', 'Läuft etwas und bleibt trotzdem stumm: noch nicht neu starten, sondern unter Einstellungen › Protokolle zuerst „Ton“ herunterladen.', 'Dann die Box neu starten.') +
       h('Spotify spielt nicht') +
       li('Hat das Konto Premium, und spielt es gerade nicht auf einem anderen Gerät? Spotify spielt immer nur an einer Stelle.', 'Einstellungen › Neu starten › „Spotify neu starten“.', 'Steht auf der Startseite ein Hinweis zu Spotify? Antippen, er führt zur richtigen Stelle.') +
       h('Ein Podcast lädt nicht') +

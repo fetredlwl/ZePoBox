@@ -3613,7 +3613,7 @@ export component AppWindow inherits Window {
                 Text {
                     x: 200px;
                     y: 14px;
-                    text: root.track-sorting ? "Zieh die Lieder an ihren Platz" : "Titel " + (root.track-index + 1) + (root.tracks-total > 0 ? " von " + root.tracks-total : "");
+                    text: root.track-sorting ? "Zieh die Lieder an ihren Platz" : root.track-index < 0 ? (root.tracks-total > 0 ? root.tracks-total + " Titel" : "Titel") : "Titel " + (root.track-index + 1) + (root.tracks-total > 0 ? " von " + root.tracks-total : "");
                     font-size: 15px;
                     font-weight: 600;
                     color: T.legacy ? T.on-bg : T.on-band-2;

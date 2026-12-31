@@ -61,10 +61,11 @@ warten_auf() { local ende=$((SECONDS + $1)); shift; until "$@" > /dev/null 2>&1;
 
 # Der Abschnitt aus install.sh, der WirePlumber einstellt, in diesem Ordner statt auf der Box
 einrichten() {
-	sed -n '/^# Bluetooth-Kopfhörer auch ohne/,/^# BlueZ einstellen/p' "${HIER}/packaging/install.sh" | sed "s#/var/lib/zepobox#${HOME}#g; s#-o zepobox -g zepobox##" > "${W}/abschnitt.sh"
+	sed -n '/^# Bluetooth-Kopfhörer auch ohne/,/^# BlueZ einstellen/p' "${HIER}/packaging/install.sh" | sed "s#/var/lib/zepobox#${HOME}#g; s#/etc/wireplumber#${XDG_CONFIG_HOME}/wireplumber#g; s#-o zepobox -g zepobox##" > "${W}/abschnitt.sh"
 	grep -q 'WP_CONF=' "${W}/abschnitt.sh" || aufhoeren "Abschnitt in install.sh nicht gefunden"
 	(
 		chown() { :; }
+		setpriv() { while [[ "$1" == --* ]]; do shift; done; "$@"; }
 		warnung() { echo "!! $*"; }
 		systemctl() { # --user -M zepobox@ stop|start|try-restart wireplumber.service
 			case "$4" in stop) wp_aus ;; start) [ ! -S "${XDG_RUNTIME_DIR}/pipewire-0" ] || wp_an ;; try-restart | restart) [ ! -f "${W}/pid.wp" ] || { wp_aus; wp_an; } ;; esac

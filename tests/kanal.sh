@@ -75,5 +75,38 @@ if [ -e "${W}/eingespielt" ]; then echo "FEHLER: ein Entwicklungspaket kam auf e
 paket "stabil v1.0"
 if [ ! -e "${W}/eingespielt" ]; then echo "FEHLER: das stabile Paket wurde nicht eingespielt"; FEHLER=1; fi
 
+# Nach dem Update: Die Eltern-App allein genügt nicht, die neue Version muss „gesund“ melden. Ältere Pakete melden nichts
+gesundheit() { # Meldung in /run | update.sh des Pakets | Soll: „bleibt“ oder „zurueck“
+	rm -rf "${W}/run"; mkdir -p "${W}/run/zepobox"
+	[ -z "$1" ] || printf '%s' "$1" > "${W}/run/zepobox/gesund"
+	ist=$(
+		. packaging/update.sh
+		ergebnis() { :; }
+		holen() { mkdir -p "${ARBEIT}/inhalt"; printf '%s\n' "${KENNUNG:-bbbbbbb}" > "${ARBEIT}/inhalt/VERSION"; echo dev > "${ARBEIT}/inhalt/KANAL"; echo true > "${ARBEIT}/inhalt/install.sh"; printf '%b' "$PAKET_UPDATE" > "${ARBEIT}/inhalt/update.sh"; }
+		zurueck() { echo zurueck > "${W}/weg"; }
+		# (die Uhr der Attrappe: „gesund“ kommt erst nach SPAET Sekunden)
+		UHR=0
+		sleep() { UHR=$((UHR + $1)); [ -z "${SPAET:-}" ] || [ "${UHR}" -lt "${SPAET}" ] || printf 'bbbbbbb' > "${W}/run/zepobox/gesund"; }
+		curl() { :; }
+		systemctl() { case "$1" in show) echo 0 ;; is-system-running) echo "${SYSTEM:-running}" ;; esac; }
+		PAKET_UPDATE=$2
+		rm -f "${W}/weg"
+		(aktualisieren) > /dev/null 2>&1 || true
+		cat "${W}/weg" 2>/dev/null || echo bleibt
+	)
+	if [ "${ist}" != "$3" ]; then echo "FEHLER: gesund=„$1“, Paket „$2“: ${ist} statt $3"; FEHLER=1; fi
+}
+echo aaaaaaa > "${W}/opt/zepobox/VERSION"
+neu='# MELDET-GESUND\n'
+gesundheit bbbbbbb "${neu}" bleibt
+gesundheit "" "${neu}" zurueck
+gesundheit aaaaaaa "${neu}" zurueck
+gesundheit "" '# (ältere Version)\n' bleibt
+# Kein falsches Zurück: ganze Commit-Kennung, langsamer Start (vier Minuten), während der Prüfung ausgeschaltet
+lang=0123456789abcdef0123456789abcdef01234567
+KENNUNG=$lang gesundheit "$lang" "${neu}" bleibt
+SPAET=240 gesundheit "" "${neu}" bleibt
+SYSTEM=stopping gesundheit "" "${neu}" bleibt
+
 if [ "${FEHLER}" = 0 ]; then echo "Kanalwahl: alles in Ordnung"; fi
 exit "${FEHLER}"

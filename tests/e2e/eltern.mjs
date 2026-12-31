@@ -167,6 +167,8 @@ try {
     const vorher = fehler.length
     await page.evaluate((s) => (location.hash = `#/${s}`), id)
     await warte(900)
+    // (auf einem vollen Rechner antwortet die Box später)
+    for (let i = 0; i < 40 && (await text()).trim().length <= 20; i++) await warte(250)
     const t = await text()
     pruefe(t.trim().length > 20, `Seite ${id}: zeigt Inhalt`)
     // (GitHub lässt nur 60 Anfragen je Stunde zu: Dann sagt die Seite das zu Recht)
@@ -196,6 +198,27 @@ try {
   await warte(900)
   // (eine Gruppe je Künstler; „Ivo“ hat nur einen Eintrag, der öffnet sich gleich)
   pruefe((await page.locator('#lib-list [data-group]').count()) > 5 && (await text('#lib-count')).trim() === '14 Einträge', 'Bibliothek: Einträge sichtbar')
+  {
+  // Abspiel-Zeichen: an Zeilen mit genau einem abspielbaren Eintrag, mit Vorlesetext; die Zeile öffnet nur, es startet nichts
+  const mitZeichen = page.locator('#lib-list [data-group]', { has: page.locator('.lib-spielt') })
+  const anzahl = await mitZeichen.count()
+  pruefe(anzahl > 0 && anzahl < (await page.locator('#lib-list [data-group]').count()) && (await mitZeichen.first().textContent()).includes('zum Abspielen öffnen'), `Bibliothek: Abspiel-Zeichen (${anzahl})`)
+  const spielt = () => page.evaluate(async () => (await (await fetch('/api/state')).json()).state)
+  const davor = await spielt()
+  await mitZeichen.first().click()
+  await warte(700)
+  pruefe((await page.locator('#i-play').isVisible()) && (await spielt()) === davor && davor !== 'playing', 'Bibliothek: Tipp auf die Zeile öffnet nur den Eintrag')
+  await page.keyboard.press('Escape')
+  await warte(400)
+  // … auf einem schmalen Handy passen lange Namen samt Zeichen in die Zeile
+  const groesse = page.viewportSize()
+  await page.setViewportSize({ width: 320, height: 640 })
+  await warte(400)
+  const abgeschnitten = await page.evaluate(() => [...document.querySelectorAll('#lib-list .lib-row, #lib-list .lib-row .lbl b')].filter((e) => e.scrollWidth > e.clientWidth + 1).length)
+  pruefe(abgeschnitten === 0, `Bibliothek: schmales Handy, nichts abgeschnitten (${abgeschnitten})`)
+  if (process.env.BILDER) await page.screenshot({ path: `${process.env.BILDER}/bibliothek-320.png` })
+  await page.setViewportSize(groesse)
+  }
   await page.locator('#lib-list [data-group]', { hasText: 'Lumi' }).click()
   pruefe((await page.locator('#sheet [data-entry]').count()) === 3, 'Bibliothek: Künstler öffnet seine drei Folgen')
   await page.locator('#sheet [data-entry]').first().click()
@@ -732,8 +755,11 @@ try {
   pruefe((await meldung('Spotify startet neu')), 'Spotify neu starten')
   await page.evaluate(() => (location.hash = '#/updates'))
   await page.waitForSelector('#upd-box .card', { timeout: 20000 })
-  await warte(600)
-  pruefe(!/Betriebssystem/.test(await text()), 'Updates: nur die ZePoBox, kein Betriebssystem')
+  // (auch „Frage GitHub …“ ist schon eine Karte: erst auf den System-Stand warten)
+  await page.waitForSelector('#upd-box #sys-teil .help', { timeout: 60000 }).catch(() => {})
+  // (vom Betriebssystem kommen nur die Sicherheits-Updates: Die Seite nennt ihren Stand und verspricht nicht mehr)
+  const seite = await text()
+  pruefe(/System-Stand/.test(seite) && !/Betriebssystem/.test(seite.replaceAll('Sicherheits-Updates des Betriebssystems', '')), 'Updates: vom Betriebssystem nur die Sicherheits-Updates')
 
   // Start- und Wartungsbilder: alle Bilder laden, Auswahl bleibt, eigenes Foto hin und wieder weg
   await page.evaluate(() => (location.hash = '#/startbilder'))
@@ -747,7 +773,7 @@ try {
   await warte(900)
   await page.selectOption('#boot-maint', 'mond')
   // (auf einem vollen Rechner dauert das Speichern länger)
-  await page.waitForFunction(async () => (await (await fetch('/api/settings')).json()).display?.maintenance_picture === 'mond', null, { timeout: 10000, polling: 500 }).catch(() => {})
+  await page.waitForFunction(async () => (await (await fetch('/api/settings')).json()).display?.maintenance_picture === 'mond', null, { timeout: 30000, polling: 500 }).catch(() => {})
   const bilder = await page.evaluate(async () => (await (await fetch('/api/settings')).json()).display)
   pruefe(bilder?.start_picture === 'burg' && bilder?.maintenance_picture === 'mond', `Startbilder: gespeichert (${bilder?.start_picture}, ${bilder?.maintenance_picture})`)
   pruefe(bilder?.start_category === 'music', 'Startbilder: andere Einstellungen bleiben')
@@ -768,13 +794,14 @@ try {
   let verlassen = false
   let kaputt = ''
   let ziel = 'dev-0.0.7'
+  let neues = { versionen: [], weitere: 0 }
   await page.route('**/api/update', (r) => {
     if (r.request().method() === 'POST') {
       gewaehlt = r.request().postDataJSON()
       return r.fulfill({ status: 400, json: { error: 'Nur ein Test' } })
     }
     if (gebremst !== null) return r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: '', latest_name: '', published: '', available: false, reachable: false, blocked_until: gebremst, broken: false, broken_version: '', channel: 'dev', only_stable: false, installed_from: { kanal: 'dev', name: '' }, channels: [] } })
-    return r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: 'bbbbbbb', latest_name: '', published: '2026-12-15T12:00:00Z', available: true, reachable: true, broken: kaputt === 'bbbbbbb', broken_version: kaputt, left: verlassen, channel: 'dev', only_stable: nurStabil, installed_from: { kanal: 'dev', name: '' }, result: ergebnis, result_time: Date.now() / 1000 - 60, previous: nurStabil ? null : { kanal: 'tag', name: ziel, version: 'eeeeeee', datum: '2026-11-25T12:00:00Z' }, channels: nurStabil ? [STABIL] : [STABIL, { kanal: 'dev', name: '', version: 'bbbbbbb', datum: '2026-12-15T12:00:00Z' }, { kanal: 'tag', name: 'dev-2026-12-10-probe', version: 'ddddddd', datum: '2026-12-10T12:00:00Z' }] } })
+    return r.fulfill({ json: { installed: 'aaaaaaa', installed_date: '2026-12-01T12:00:00Z', latest: 'bbbbbbb', latest_name: '', published: '2026-12-15T12:00:00Z', news: neues, available: true, reachable: true, broken: kaputt === 'bbbbbbb', broken_version: kaputt, left: verlassen, channel: 'dev', only_stable: nurStabil, installed_from: { kanal: 'dev', name: '' }, result: ergebnis, result_time: Date.now() / 1000 - 60, previous: nurStabil ? null : { kanal: 'tag', name: ziel, version: 'eeeeeee', datum: '2026-11-25T12:00:00Z' }, channels: nurStabil ? [STABIL] : [STABIL, { kanal: 'dev', name: '', version: 'bbbbbbb', datum: '2026-12-15T12:00:00Z' }, { kanal: 'tag', name: 'dev-2026-12-10-probe', version: 'ddddddd', datum: '2026-12-10T12:00:00Z' }] } })
   })
   await page.evaluate(() => (location.hash = '#/start'))
   await warte(500)
@@ -802,6 +829,26 @@ try {
   await page.click('#c-yes')
   await warte(400)
   pruefe(gewaehlt?.channel === 'tag' && gewaehlt.name === 'dev-0.0.7', 'Updates: Zurück holt die vorige Version')
+  // „Was ist neu?“: keine, eine und mehrere Versionen; zugeklappt, und was von GitHub kommt, ist nur Text
+  pruefe((await page.locator('[data-fold="neu"]').count()) === 0, 'Was ist neu: ohne Text keine Zeile')
+  const zeigNeues = async (n) => {
+    neues = n
+    // (die Meldung „Nur ein Test“ von vorhin liegt sonst über dem Knopf und fängt den Tipp ab)
+    await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => t.remove()))
+    await page.click('#chk')
+    // (auf den letzten Punkt der neuen Antwort warten)
+    await page.locator('[data-fold="neu"] li', { hasText: n.versionen.at(-1).punkte.at(-1).slice(-12) }).waitFor({ state: 'attached', timeout: 5000 }).catch(() => {})
+    const fold = page.locator('[data-fold="neu"]')
+    const zu = (await fold.getAttribute('open')) === null
+    if (zu) await fold.locator('summary').click()
+    return [zu, await fold.innerText(), await fold.locator('img').count()]
+  }
+  const eine = await zeigNeues({ versionen: [{ name: 'dev-0.0.9', datum: '2026-12-12T12:00:00Z', punkte: ['Eins geht besser.', '<img src=x> bleibt Text'] }], weitere: 0 })
+  pruefe(eine[0] && eine[1].includes('Eins geht besser.') && !eine[1].includes('dev-0.0.9'), 'Was ist neu: eine Version, zugeklappt und ohne Überschrift')
+  pruefe(eine[1].includes('<img src=x> bleibt Text') && eine[2] === 0, 'Was ist neu: nur Text, nie HTML')
+  const zwei = await zeigNeues({ versionen: [{ name: 'dev-0.0.9', datum: '2026-12-12T12:00:00Z', punkte: ['Neu A'] }, { name: 'dev-0.0.8', datum: '2026-12-11T12:00:00Z', punkte: ['Neu B', 'Neu C'] }], weitere: 3 })
+  pruefe(/dev-0\.0\.9 · 12\.12\.2026[\s\S]*Neu A[\s\S]*dev-0\.0\.8 · 11\.12\.2026[\s\S]*Neu C[\s\S]*aus 3 älteren Versionen/.test(zwei[1]), 'Was ist neu: mehrere Versionen mit Überschrift, die neueste oben')
+  neues = { versionen: [], weitere: 0 }
   nurStabil = true
   await page.click('#chk')
   await page.waitForFunction(() => document.querySelectorAll('[data-kanal]').length === 1, null, { timeout: 5000 }).catch(() => {})
@@ -911,6 +958,9 @@ try {
   const anfragen = {
     tag: [{ was: 'suche', von: 'wunsch', n: 7 }],
     start: { um: vorhin - 3000, kuenstler: 5, offen: 2 },
+    freigegeben: { kuenstler: 7, offen: 1 },
+    grenze: 30,
+    grenze_bis: sperre + 86400,
     pausen: [
       { seit: vorhin, bis: sperre, sekunden: 86400, abgewiesen: 3, davor: [{ was: 'kuenstler_alben', von: 'vorrat', n: 240 }], genau: { grund: 'kontingent', was: 'kuenstler_alben', von: 'vorrat', seite: 12, in_30_s: 38, in_5_min: 120, in_60_min: 251, in_24_h: 252, kuenstler_60_min: 4 } },
       { seit: 0, bis: vorhin - 9000, sekunden: null, abgewiesen: 0, davor: [], genau: null },
@@ -992,7 +1042,8 @@ try {
   const wofuer = await text('#sp-anfragen')
   const drin = (...teile) => teile.every((t) => wofuer.replace(/\s+/g, ' ').includes(t))
   pruefe(drin('Laufende Pause Beginn heute, 1:15 Uhr Ende morgen, 1:15 Uhr', 'Grund laut Spotify Kontingent aufgebraucht', 'Alben von Künstlern (von selbst geholt, für Künstler), Seite 12', 'in den 30 Sekunden davor 38', 'Am Display abgewiesen 3-mal', '7 Anfragen'), 'Spotify bremst: wofür die Box gefragt hat')
-  pruefe(drin('Künstler, die du für die Suche freigegeben hast: 5, davon noch nicht ganz gelesen: 2'), 'Spotify bremst: seit wann die Box an ist')
+  pruefe(drin('Zuletzt eingeschaltet:', 'Künstler, die du für die Suche freigegeben hast: 7, davon noch nicht ganz gelesen: 1'), 'Spotify bremst: Künstler von jetzt, nicht vom Einschalten')
+  pruefe(drin('höchstens 30-mal am Tag, nach der letzten Pause weniger als sonst (bis '), 'Spotify bremst: die Grenze, die gerade gilt')
   await page.locator('#sp-pausen summary').click({ timeout: 3000 }).catch(() => {})
   await page.locator('#sp-verlauf summary').click({ timeout: 3000 }).catch(() => {})
   const einzeln = (await text('#sp-anfragen')).replace(/\s+/g, ' ')
@@ -1172,6 +1223,25 @@ try {
   await page.fill('#hb-q', 'kopfhörer koppeln')
   await page.locator('[data-kap="ton"]').click()
   pruefe((await text()).includes('Kopplungsmodus'), 'Handbuch: Suche führt zum Kapitel')
+  const kapitel = await text()
+  pruefe(!kapitel.includes('spätestens nach 30 Sekunden') && /Verbindet er sich nicht gleich, tippe .*„Hören mit“/.test(kapitel), 'Handbuch: Kopfhörer sonst über „Hören mit“')
+
+  // Bluetooth: Scheitert das Schalten, zeigt der Schalter wieder, wie es wirklich ist
+  let btAn = true
+  const btStand = () => ({ antwort: true, powered: btAn, paired: [] })
+  await page.route('**/api/bt', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: btStand() }) : r.fulfill({ status: 400, json: { error: 'Das hat nicht geklappt.' } })))
+  const btSchalter = async () => {
+    await page.locator('#bt-on').evaluate((el) => el.click())
+    await warte(700)
+    return page.locator('#bt-on').isChecked()
+  }
+  await oeffne('bluetooth')
+  pruefe((await btSchalter()) === true, 'Bluetooth: Ausschalten ging nicht, der Schalter steht wieder auf an')
+  pruefe(await meldung('nicht geklappt'), 'Bluetooth: und die Seite sagt es')
+  btAn = false
+  pruefe((await btSchalter()) === false && !(await text()).includes('Neue Kopfhörer finden'), 'Bluetooth: ist es inzwischen aus, zeigt die Seite das')
+  pruefe((await btSchalter()) === false, 'Bluetooth: Einschalten ging nicht, der Schalter steht wieder auf aus')
+  await page.unroute('**/api/bt')
 
   // Backup für eine MuPiBox laden und hier wieder einspielen: Es bleibt alles, wie es war
   const vorher = (await inhalte()).map((i) => i.title).sort()

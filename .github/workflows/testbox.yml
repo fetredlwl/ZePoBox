@@ -105,6 +105,10 @@ jobs:
         if: matrix.teil == 'wechsel'
         run: sudo bash tests/testbox/testbox.sh pakete zepobox-aarch64.tar.gz
 
+      - name: Sicherheits-Updates des Betriebssystems (eigenes Paketarchiv)
+        if: inputs.paket && matrix.teil == 'betrieb'
+        run: sudo bash tests/testbox/testbox.sh system zepobox-aarch64.tar.gz
+
       - name: Protokoll der Testbox
         if: failure()
         run: sudo bash tests/testbox/testbox.sh protokoll

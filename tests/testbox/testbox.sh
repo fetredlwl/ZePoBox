@@ -14,6 +14,7 @@
 #   sudo bash tests/testbox/testbox.sh schutz PAKET.tar.gz       (Lautstärke-Grenze, Tageslimit, Ruhezeit)
 #   sudo bash tests/testbox/testbox.sh pakete PAKET.tar.gz       (ein Update erneuert keine Programme des Systems)
 #   sudo bash tests/testbox/testbox.sh speicher BISHER.tar.gz NEU.tar.gz NAME    (zuletzt; Vergleich, wird nie rot)
+#   sudo bash tests/testbox/testbox.sh system PAKET.tar.gz       (zuletzt: Sicherheits-Updates gegen ein eigenes Paketarchiv)
 #   sudo bash tests/testbox/testbox.sh gegenprobe PAKET.tar.gz
 #   sudo bash tests/testbox/testbox.sh protokoll
 #
@@ -226,7 +227,8 @@ aktualisieren() { # Paket Name
 abwarten() { # Paket Name
 	local soll
 	soll=$(kennung "$1") || { echo "${soll}"; exit 1; }
-	warten_auf 420 fertig_mit_update "${soll}" || {
+	# (ein Paket, das nie „gesund“ meldet, hält update.sh fünf Minuten auf)
+	warten_auf 540 fertig_mit_update "${soll}" || {
 		{ drin systemctl list-jobs --no-pager; drin systemctl status zepobox-update --no-pager -n 0; update_protokoll; } | hinweis "Protokoll des Updates" || true
 		schlecht "Das Update wird nicht fertig (Ergebnis: $(wort update-ergebnis), Kennung: $(wort VERSION))"
 	}
@@ -320,6 +322,16 @@ leiser_start() { # wann
 	! steht_in protokoll_seit_start 'Ausgang vorgefunden.*nicht zu lesen' || schlecht "$1: Der Ausgang lässt sich nicht lesen (pw-dump)"
 	! steht_in protokoll_seit_start 'Ausgang wecken: ' || schlecht "$1: Die Stille zum Wecken läuft nicht (pw-play)"
 }
+# Legt die neue Version die Ton-Einstellung nach /etc, dann muss WirePlumber sie wirklich von dort lesen: Die alte Datei
+# beim Benutzer ist weg, und die leise Vorgabe (0,003375 statt 0,064 ab Werk) kennt WirePlumber trotzdem, also nur aus /etc
+aus_etc() { # wann
+	local datei=wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf
+	grep -q '/etc/wireplumber' "${WURZEL}/root/neu/install.sh" || return 0
+	[ -f "${WURZEL}/etc/${datei}" ] || schlecht "$1: /etc/${datei} fehlt"
+	[ ! -e "${WURZEL}/var/lib/zepobox/.config/${datei}" ] || schlecht "$1: Die alte Datei beim Benutzer ist noch da, sie hätte Vorrang"
+	leise_vorgabe || schlecht "$1: WirePlumber liest /etc/${datei} nicht"
+	echo "$1: WirePlumber liest die Ton-Einstellung aus /etc" | tee -a "${ARBEIT}/gemessen.txt"
+}
 frueher() { steht_in protokoll_seit_start "Ausgang bei früherem Start: .*$1"; }
 # Der erste Ton nach dem Einschalten, sofort angetippt: Er kommt, und kein Stück davon ist lauter als eingestellt
 erster_ton() {
@@ -360,7 +372,11 @@ stumm_merken() {
 	sed -i 's/monitor.channel-volumes = false/monitor.channel-volumes = true/' "${WURZEL}/var/lib/zepobox/.config/pipewire/pipewire.conf.d/testton.conf"
 	# (nach einem Rückweg bleibt die Reparatur eingerichtet und nichts wird gemerkt: hierfür wie eine Box davor,
 	# das Update richtet sie wieder ein)
-	sed -i 's/state.restore-props = false/state.restore-props = true/' "${WURZEL}/var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf"
+	# (je nach Version liegt die Datei in /etc oder noch beim Benutzer)
+	local f
+	for f in "${WURZEL}"{/etc,/var/lib/zepobox/.config}/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf; do
+		[ ! -f "${f}" ] || sed -i 's/state.restore-props = false/state.restore-props = true/' "${f}"
+	done
 	neu_starten
 	gesund || schlecht "Vor dem Stummstellen nicht gesund"
 	spielen
@@ -578,6 +594,19 @@ quellen() { # weg|da
 	fi
 }
 
+# Ein Paket, dessen Eltern-App antwortet, das aber nie „gesund“ meldet: So verhält sich eine Version, deren Kern gleich nach
+# dem Start abstürzt (src/absturz.rs lässt die Eltern-App dann laufen). Die Meldung selbst prüfen die Programmtests (src/gesund.rs)
+ohne_kern() { # Paket Kennung Ziel
+	kaputt "$1"
+	printf '#!/bin/sh\ncase "$1" in --*) exit 0 ;; esac\nexec python3 -m http.server 80 --directory /tmp\n' > "${ARBEIT}/kaputt/zepobox"
+	echo "$2" > "${ARBEIT}/kaputt/VERSION"
+	tar -czf "$3" -C "${ARBEIT}/kaputt" .
+}
+unbestaetigt() { [ -f "${WURZEL}/opt/zepobox/unbestaetigt" ]; }
+ein_start_gezaehlt() { [ "$(cat "${WURZEL}/opt/zepobox/unbestaetigt" 2> /dev/null)" = 1 ]; }
+laeuft_ohne_kern() { [ "$(wort VERSION)" = "$1" ] && drin pgrep -f 'http.server 80' > /dev/null; } # Kennung
+wieder_da() { [ "$(wort VERSION)" = "$1" ] && ! unbestaetigt; } # Kennung
+
 case "${1:-}" in
 	einrichten) einrichten ;;
 	pruefen)
@@ -592,6 +621,7 @@ case "${1:-}" in
 		echo "Der Dienst läuft, die Eltern-App antwortet"
 		# (die vorige Version kennt das vielleicht noch nicht; nach dem Update gilt es ohne Wenn)
 		if grep -q default-sink-volume "${WURZEL}/root/neu/install.sh"; then leiser_start "Nach der Installation"; fi
+		aus_etc "Nach der Installation"
 		sage "Radio"
 		radio
 		sage "Alles in Ordnung"
@@ -608,14 +638,18 @@ case "${1:-}" in
 		[ "$(wort update-ergebnis)" = ok ] || schlecht "Das Update ist nicht gelungen: $(wort update-ergebnis)"
 		cmp -s "${ARBEIT}/neu/VERSION" "${WURZEL}/opt/zepobox/VERSION" || schlecht "Nach dem Update läuft nicht die neue Version"
 		gesund || schlecht "Nach dem Update nicht gesund"
+		! unbestaetigt || schlecht "Nach einem guten Update steht der Merker „unbestätigt“ noch da"
+		drin test -s /run/zepobox/gesund || schlecht "Die neue Version hat nicht „gesund“ gemeldet"
 		behalten "Nach dem Update"
 		leiser_start "Nach dem Update"
+		aus_etc "Nach dem Update"
 		! gemerkte_null || schlecht "Nach dem Update steht die gemerkte 0 noch da"
 		nicht_zu_laut "Nach dem Update, vorher stumm"
 		neu_starten
 		gesund || schlecht "Nach Update und Neustart nicht gesund"
 		behalten "Nach Update und Neustart"
 		leiser_start "Nach Update und Neustart"
+		aus_etc "Nach Update und Neustart"
 		nicht_zu_laut "Nach Update und Neustart, vorher stumm"
 		frueher 'nach dem Stellen: bestätigt' || schlecht "Der vorige Start steht nicht im Protokoll"
 		radio
@@ -636,6 +670,29 @@ case "${1:-}" in
 		radio
 		diagnose "nach dem kaputten Update" UPDATE_FEHLER=1
 		startseite_ruhig "Nach dem kaputten Update"
+
+		sage "Kern tot gleich nach dem Start, die Eltern-App antwortet: Die vorige Version kommt zurück"
+		ohne_kern "$2" 0123456789abcde1 "${ARBEIT}/ohnekern.tar.gz"
+		aktualisieren "${ARBEIT}/ohnekern.tar.gz" dev-9.9.10
+		[ "$(wort update-ergebnis)" = zurueck ] || schlecht "Kern tot: Ergebnis „$(wort update-ergebnis)“ statt „zurueck“"
+		cmp -s "${ARBEIT}/neu/VERSION" "${WURZEL}/opt/zepobox/VERSION" || schlecht "Kern tot: Die vorige Version ist nicht zurück"
+		! unbestaetigt || schlecht "Kern tot: Der Merker steht noch da"
+		gesund || schlecht "Kern tot: danach nicht gesund"
+
+		sage "Neustart mitten in der Prüfung, danach zweiter Start: Die vorige Version kommt zurück"
+		ohne_kern "$2" 0123456789abcde2 "${ARBEIT}/ohnekern2.tar.gz"
+		github_hier "${ARBEIT}/ohnekern2.tar.gz"
+		sitzung
+		hol -o /dev/null -d '{"channel":"tag","name":"dev-9.9.11"}' "${SEITE}/api/update" || schlecht "Die Eltern-App startet das Update nicht"
+		warten_auf 300 laeuft_ohne_kern 0123456789abcde2 || schlecht "Das Paket ohne Kern kommt nicht zum Laufen"
+		unbestaetigt || schlecht "Während der Prüfung fehlt der Merker"
+		neu_starten
+		warten_auf 260 ein_start_gezaehlt || schlecht "Der erste Start ohne „gesund“ wird nicht gezählt"
+		[ "$(wort VERSION)" = 0123456789abcde2 ] || schlecht "Schon beim ersten Start zurück"
+		neu_starten
+		warten_auf 300 wieder_da "$(cat "${ARBEIT}/neu/VERSION")" || schlecht "Beim zweiten Start kommt die vorige Version nicht zurück: $(wort VERSION)"
+		gesund || schlecht "Nach dem zweiten Start nicht gesund"
+		behalten "Nach dem Rückweg beim Start"
 		hinweis "Update" < "${ARBEIT}/gemessen.txt"
 		;;
 	erstes) # Paket Name der installierten Version
@@ -1108,6 +1165,22 @@ json.dump(s, open(sys.argv[2], "w"))' "${ARBEIT}/startseite-nachher.json" "${ARB
 		drin dpkg-query -W -f='${Version}' rfkill | grep -q . || schlecht "Das fehlende Paket ist nicht gekommen"
 		[ "$(paketstand)" = "${vor}" ] || schlecht "Das Update hat Programme des Systems verändert"
 		;;
+	system)
+		# Das Skript aus dem Paket gegen echtes apt mit erfundenen Paketen (ersetzt die Paketquellen: nur als Letztes)
+		P="${WURZEL}/opt/pruefung"
+		mkdir -p "${P}"
+		tar -xzf "$2" -C "${P}" ./system-update.sh ./zepobox-system-nachholen.service
+		cp "${HIER}/../system-update-apt.sh" "${P}/"
+		drin env ZEPOBOX_WEGWERF=ja bash /opt/pruefung/system-update-apt.sh /opt/pruefung/system-update.sh || schlecht "Sicherheits-Updates verhalten sich nicht wie erwartet"
+		# Unterbrochen: Der Dienst beim Start räumt den Merker weg
+		drin install -D -m 0755 /opt/pruefung/system-update.sh /opt/zepobox/system-update.sh
+		drin install -m 0644 /opt/pruefung/zepobox-system-nachholen.service /etc/systemd/system/zepobox-system-nachholen.service
+		drin systemctl daemon-reload
+		drin touch /var/lib/zepobox-system/laeuft
+		drin systemctl start zepobox-system-nachholen.service || schlecht "Der Dienst zum Nachholen läuft nicht"
+		drin test ! -e /var/lib/zepobox-system/laeuft || schlecht "Nach dem Nachholen steht das Update noch als angefangen da"
+		sage "Sicherheits-Updates: nur die Sicherheitsquelle, heikle Pakete bleiben, nichts entfernt, Unterbrochenes nachgeholt"
+		;;
 	gegenprobe)
 		# Ein Programm, das gleich wieder endet: Die Prüfung muss es merken
 		kaputt "$2"
@@ -1126,5 +1199,5 @@ json.dump(s, open(sys.argv[2], "w"))' "${ARBEIT}/startseite-nachher.json" "${ARB
 		grep -v 'systemd\[1\]' "${ARBEIT}/protokoll.txt" | cut -c1-200 | hinweis "Protokoll der Testbox" || true
 		drin systemctl --failed --no-pager || true
 		;;
-	*) sed -n '2,19p' "$0"; exit 2 ;;
+	*) sed -n '2,20p' "$0"; exit 2 ;;
 esac

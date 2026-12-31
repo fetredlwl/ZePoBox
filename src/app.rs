@@ -223,6 +223,18 @@ pub struct App {
     pictures: crate::bilder::Bilder,
     /// Ausschalten oder neu starten, sobald das Betriebssystem fertig aktualisiert ist: (warum, neu starten, zuletzt nachgesehen)
     shutdown_later: Option<(String, bool, Instant)>,
+    /// Wann zuletzt nachgesehen wurde, dass das System-Update dem Selbst-Ausschalten vorgeht
+    system_gefragt: Option<Instant>,
+    /// Wann zuletzt nachgesehen wurde, ob das angeforderte System-Update starten kann
+    system_nachsehen: Option<Instant>,
+    /// Seit wann das System-Update das Selbst-Ausschalten aufschiebt, und wie lange es das höchstens darf
+    system_haelt_seit: Option<Instant>,
+    system_hoechstens: Duration,
+    /// Die Obergrenze ist erreicht: Das Ausschalten wartet nicht mehr auf das System-Update
+    system_nicht_abwarten: bool,
+    /// Seit wann „Ausschalten“ auf das System-Update wartet, und wie lange höchstens
+    system_wartet_seit: Option<Instant>,
+    system_von_hand: Duration,
     net: Net,
     bt: Bt,
     auth: Auth,
@@ -391,6 +403,13 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         shutting_down: false,
         pictures,
         shutdown_later: None,
+        system_gefragt: None,
+        system_nachsehen: None,
+        system_haelt_seit: None,
+        system_hoechstens: SYSTEM_HOECHSTENS,
+        system_nicht_abwarten: false,
+        system_wartet_seit: None,
+        system_von_hand: SYSTEM_VON_HAND,
         net,
         bt,
         auth,
@@ -476,18 +495,24 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
     app.save_history();
 }
 
+/// So lange hält ein System-Update die unbenutzte Box höchstens wach
+const SYSTEM_HOECHSTENS: Duration = Duration::from_secs(45 * 60);
+
 const UPDATE_TEXT: &str = "Die Box bekommt gerade ein Update.\nDanach geht sie von selbst aus.";
 
-/// Spielt ein Dienst gerade ein Update ein (ZePoBox oder Betriebssystem)?
-async fn update_laeuft(config: &Config) -> Option<&'static str> {
+const SYSTEM_TEXT: &str = "Die Box aktualisiert gerade ihr Betriebssystem.\nDanach geht sie von selbst aus.";
+/// So lange wartet „Ausschalten“ von Hand höchstens auf das System-Update
+const SYSTEM_VON_HAND: Duration = Duration::from_secs(15 * 60);
+
+/// Muss das Ausschalten auf ein Update warten? `system`: seit wann es schon auf das Betriebssystem wartet und wie lange
+/// es das höchstens tut (`None`: gar nicht)
+async fn update_haelt_auf(config: &Config, system: Option<(Instant, Duration)>) -> Option<&'static str> {
     // (nach dem Neustart in die neue Version prüft update.sh noch eine Weile, ob sie läuft: nicht abschneiden)
     if wizard::update_dienst_laeuft(config).await {
-        Some(UPDATE_TEXT)
-    } else if crate::system_update::laeuft(config.simulate).await {
-        Some("Die Box aktualisiert gerade ihr Betriebssystem.\nDanach geht sie von selbst aus.")
-    } else {
-        None
+        return Some(UPDATE_TEXT);
     }
+    let (seit, hoechstens) = system?;
+    crate::system_update::haelt_ausschalten_auf(config, seit, hoechstens).await.then_some(SYSTEM_TEXT)
 }
 
 /// Hier merkt sich die Box, dass sie nach dem Update ausgehen soll
@@ -867,6 +892,8 @@ impl App {
         let dur = self.now.duration_ms;
         let item_title = item.as_ref().map(|i| i.title.clone()).unwrap_or_default();
         let (tracks, index) = self.titelliste(current.list);
+        // (ohne sichere Nummer steht keine da, und keine Zeile ist markiert)
+        let nummer = self.now.track_index.is_some() || self.titel.sortiert.is_some() || tracks.get(index).is_some_and(|t| *t == self.now.title);
         let (album, mut track) = match &current.episode {
             Some(e) => (if current.show_title.is_empty() { item_title } else { current.show_title.clone() }, e.title.clone()),
             None => (if item.is_none() { current.show_title.clone() } else { item_title }, self.track_name(&current)),
@@ -877,11 +904,11 @@ impl App {
             _ => NowKind::Cover,
         };
         // (beim Vorspulen kennt der Abspieler den Namen des Ziels nicht immer)
-        if track.is_empty() && let Some(name) = tracks.get(index) {
+        if track.is_empty() && nummer && let Some(name) = tracks.get(index) {
             track.clone_from(name);
         }
         let total = self.gesamtzahl(tracks.len(), index);
-        let counter = if current.engine == EngineKind::Spotify && current.list {
+        let counter = if current.engine == EngineKind::Spotify && current.list && nummer {
             if total == 0 { format!("{}", index + 1) } else { format!("{} / {total}", index + 1) }
         } else {
             String::new()
@@ -905,7 +932,7 @@ impl App {
             counter,
             total,
             tracks,
-            track_index: index,
+            track_index: if nummer { index } else { usize::MAX },
             can_skip: current.engine == EngineKind::Spotify && current.list,
             // (wie im Fork: nicht bei Hörspielen, da zählt die Reihenfolge)
             shuffle: (current.engine == EngineKind::Spotify && current.list && item.as_ref().is_some_and(|i| i.category != "audiobook")).then_some(self.shuffle),
@@ -1537,6 +1564,23 @@ impl App {
         [soloist, playlist, lang].into_iter().flatten().find(|k| !k.is_empty()).unwrap_or_default()
     }
 
+    /// Soloist weiß nicht, das wievielte Lied läuft: Steht es genau einmal in einer Liste, die die Box selbst kennt? Sonst zählt sie
+    /// vom Ende her: Anzahl minus die kommenden (`noch`)
+    fn nummer_von(&self, name: &str, noch: Option<u32>) -> Option<u32> {
+        if self.shuffle || name.is_empty() {
+            return None;
+        }
+        let t = &self.titel;
+        let liste = if t.alle.is_empty() { &t.namen } else { &t.alle };
+        let mut dort = liste.iter().enumerate().filter(|(_, l)| *l == name).map(|(n, _)| n as u32);
+        if let Some(n) = dort.next() {
+            return dort.next().is_none().then_some(n);
+        }
+        let alle = if t.alle.is_empty() { t.gesamt? } else { t.alle.len() };
+        // (steht dort ein anderer Name, stimmt die Anzahl nicht)
+        alle.checked_sub(1 + noch? as usize).filter(|n| liste.get(*n).is_none_or(String::is_empty)).map(|n| n as u32)
+    }
+
     /// Weder Spotify noch Soloist sagen sicher, wie viele Titel es sind: Dann steht dort keine Zahl
     fn gesamtzahl_unklar(&self) -> bool {
         let t = &self.titel;
@@ -1576,7 +1620,7 @@ impl App {
         }
         l.resize(l.len().max(bei + 1), String::new());
         for (n, t) in l.iter_mut().enumerate().filter(|(_, t)| t.is_empty()) {
-            *t = if n == bei && !name.is_empty() { name.clone() } else { ohne_namen(n) };
+            *t = if n == bei && !name.is_empty() && self.now.track_index.is_some() { name.clone() } else { ohne_namen(n) };
         }
         // (die Liste ist so lang wie die Zahl unter dem Cover; die übrigen nennt Soloist beim Hören)
         if self.titel.playlist.is_none() && !self.titel.gemischt && !self.titel.laedt && self.titel.soloist != Some(true) {
@@ -1600,6 +1644,15 @@ impl App {
         if self.soloist_haengt_nach() {
             return (alle.clone(), alle.iter().position(|t| *t == self.now.title).unwrap_or(index));
         }
+        // (eine lange fremde Playlist: so viel davon, wie die Box kennt)
+        let mut namen = Vec::new();
+        if alle.is_empty() && self.titel.playlist.is_none() && !self.shuffle {
+            namen.clone_from(&self.titel.namen);
+            if !namen.is_empty() && self.titel.gemischt {
+                namen.resize(namen.len().max(self.titel.gesamt.unwrap_or(0)), String::new());
+            }
+        }
+        let alle = if namen.is_empty() { alle } else { &namen };
         if self.titel.gemischt && !self.shuffle && !alle.is_empty() {
             // „Zufall“ ist wieder aus: das Album in seiner Reihenfolge
             return (alle.clone(), alle.iter().position(|t| *t == self.now.title).unwrap_or(index));
@@ -1613,8 +1666,6 @@ impl App {
             crate::titel::einpflegen(&mut l, &self.now.plaetze());
             return (crate::titel::Platz::trennen(l).0, index);
         }
-        // (eine lange fremde Playlist: Nach einem Neustart nennt Soloist erst wieder wenige)
-        let alle = if self.titel.alle.is_empty() && self.titel.playlist.is_none() && !self.titel.gemischt { &self.titel.namen[..] } else { alle };
         (crate::titel::zeigen(&self.now.tracks, alle, self.titel.gemischt), index)
     }
 
@@ -1636,7 +1687,7 @@ impl App {
         if self.now.tracks_ganz {
             // (gleich viele, aber anders sortiert, und Spotify hat seine Liste bestätigt: Dann hängt Soloist nach)
             if !gleich && (t.unklar || t.soloist.is_some() || da.len() != t.alle.len()) {
-                t.alle.clone_from(da);
+                t.alle = if passt { crate::titel::ergaenzt(da, &t.alle) } else { da.clone() };
                 t.soloist = Some(true);
             } else if gleich && (t.unklar || t.soloist.is_some()) {
                 t.soloist = Some(true);
@@ -1645,7 +1696,7 @@ impl App {
             // (das Gemerkte und Soloist sagen unabhängig dasselbe)
             t.soloist = Some(true);
         } else if passt && da.len() > t.alle.len() && !t.alle.is_empty() {
-            t.alle.clone_from(da);
+            t.alle = crate::titel::ergaenzt(da, &t.alle);
             t.soloist = Some(false);
         }
     }
@@ -2167,6 +2218,7 @@ impl App {
 
     /// Diagnose: dieselbe Kachel dreimal in 20 s
     fn diag_tippen(&mut self, item: &str) {
+        crate::startzeiten::tipp();
         let n = match &self.diag_tipp {
             Some((id, seit, n)) if id == item && seit.elapsed() < Duration::from_secs(20) => n + 1,
             _ => 1,
@@ -2187,6 +2239,7 @@ impl App {
     }
 
     fn begin(&mut self, current: Current, from: Screen) {
+        self.bt_bald();
         if let Some(quelle) = self.diag_quelle(&current.item) {
             diagnose::ereignis(diagnose::ereignis::Ereignis::WiedergabeAngefordert { quelle });
         }
@@ -2255,6 +2308,9 @@ impl App {
         }
         self.von_hand = playing;
         self.speech_leaves_music();
+        if !playing {
+            self.bt_bald();
+        }
         if playing {
             diagnose::start_abgebrochen();
         } else if self.now.status == Status::Paused
@@ -2303,6 +2359,10 @@ impl App {
                 if kind == EngineKind::Spotify && self.vom_handy(&now) {
                     return;
                 }
+                let mut now = now;
+                if kind == EngineKind::Spotify && now.track_index.is_none() {
+                    now.track_index = self.nummer_von(&now.title, now.noch);
+                }
                 if let Some(an) = now.zufall {
                     self.zufall_vom_handy(an);
                 }
@@ -2316,6 +2376,9 @@ impl App {
                     if was_playing != (now.status == Status::Playing) {
                         let quelle = self.current.as_ref().and_then(|c| self.diag_quelle(&c.item));
                         diagnose::wiedergabe_status(now.status == Status::Playing, quelle);
+                        if now.status == Status::Playing {
+                            crate::startzeiten::spielt(quelle);
+                        }
                         if now.status == Status::Playing && !self.config.simulate {
                             crate::starts::ton(if kind == EngineKind::Spotify { "Spotify" } else { "mpv" });
                         }
@@ -2652,6 +2715,10 @@ impl App {
         if c.live || c.item.is_empty() || !matches!(self.now.status, Status::Playing | Status::Paused) {
             return;
         }
+        // (ohne sichere Nummer bleibt die Stelle von vorher; sonst begänne „Weiterhören“ mit einem anderen Lied)
+        if c.engine == EngineKind::Spotify && c.list && self.now.track_index.is_none() && !self.shuffle && self.titel.sortiert.is_none() {
+            return;
+        }
         if self.spotify_ausgehoert() {
             // Zu Ende gehört: beim nächsten Mal von vorn (wie EngineEvent::Ended bei mpv)
             let (item, folge) = (c.item.clone(), c.episode.as_ref().map(|e| e.id.clone()));
@@ -2739,6 +2806,7 @@ impl App {
 
     async fn on_tick(&mut self) {
         crate::startzeiten::tick();
+        crate::spotify_anfragen::tageswechsel();
         if self.shutting_down {
             return;
         }
@@ -2753,6 +2821,12 @@ impl App {
                 self.shutdown(&why, reboot).await;
                 return;
             }
+        }
+        // Sicherheits-Updates, die die Eltern angefordert haben: sofort, auch während etwas spielt (nach einer ZePoBox)
+        if crate::system_update::vorgemerkt(&self.config.data_dir) && self.system_nachsehen.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+            self.system_nachsehen = Some(Instant::now());
+            let zepobox = wizard::update_dienst_laeuft(&self.config).await;
+            crate::system_update::los(&self.config, zepobox).await;
         }
         self.update_brightness();
         self.search_tick();
@@ -2827,8 +2901,10 @@ impl App {
             && self.sleep.is_none()
             && self.last_touch.elapsed() >= Duration::from_secs(u64::from(idle_after) * 60)
             && self.last_playing.elapsed() >= Duration::from_secs(u64::from(idle_after) * 60)
+            && !self.system_update_zuerst().await
         {
             self.shutdown("nichts lief", false).await;
+            self.system_nicht_abwarten = false;
             return;
         }
 
@@ -2996,12 +3072,36 @@ impl App {
     }
 
     /// Läuft gerade ein Update (ZePoBox oder Betriebssystem)? Dann der Hinweis fürs Display.
-    async fn update_laeuft(&self) -> Option<&'static str> {
+    async fn update_laeuft(&mut self) -> Option<&'static str> {
         if self.wizard.updating {
-            Some(UPDATE_TEXT)
-        } else {
-            update_laeuft(&self.config).await
+            return Some(UPDATE_TEXT);
         }
+        let seit = *self.system_wartet_seit.get_or_insert_with(Instant::now);
+        let system = (!self.system_nicht_abwarten).then_some((seit, self.system_von_hand));
+        let text = update_haelt_auf(&self.config, system).await;
+        if text.is_none() {
+            self.system_wartet_seit = None;
+        }
+        text
+    }
+
+    /// Vorgemerkte Sicherheits-Updates gehen dem Selbst-Ausschalten vor. Kein Ausschalt-Wunsch wird gemerkt: Wer die
+    /// Box währenddessen benutzt, benutzt sie ganz normal
+    async fn system_update_zuerst(&mut self) -> bool {
+        if self.system_gefragt.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return true;
+        }
+        let zepobox = wizard::update_dienst_laeuft(&self.config).await;
+        let mut bleibt = crate::system_update::vor_dem_ausschalten(&self.config, zepobox).await;
+        // (wurde die Box inzwischen benutzt, zählt die Zeit neu)
+        self.system_haelt_seit = self.system_haelt_seit.filter(|s| *s >= self.last_touch && *s >= self.last_playing);
+        if bleibt && self.system_haelt_seit.get_or_insert_with(Instant::now).elapsed() >= self.system_hoechstens {
+            log::warn!("System-Update dauert zu lange: Die Box geht trotzdem aus, der nächste Start bringt es zu Ende");
+            self.system_nicht_abwarten = true;
+            bleibt = false;
+        }
+        self.system_gefragt = bleibt.then(Instant::now);
+        bleibt
     }
 
     /// Hier merkt sich die Box, dass sie nach dem Update ausgehen soll

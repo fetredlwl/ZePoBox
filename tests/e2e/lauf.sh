@@ -2,7 +2,9 @@
 # Browser-Tests der Eltern-App: startet für jedes Prüfskript eine frische Box ohne Display mit erfundenen Daten.
 #   eltern.mjs   jede Seite, die wichtigsten Abläufe, Schutz der Schnittstellen
 #   befunde.mjs  behobene Fehler (jeder soll nur einmal vorkommen)
+#   gast.mjs     „Nur sichere Verbindung“ an und aus: Eltern bleiben angemeldet
 #   usability.mjs  Punkte aus dem Usability-Report (Eltern-App)
+#   system.mjs   Sicherheits-Updates des Betriebssystems: Karte „Updates“ und Hinweis auf der Startseite
 # Aufruf im Projektordner: tests/e2e/lauf.sh PROGRAMM [PORT]   (Playwright liegt in tests/e2e/node_modules)
 set -euo pipefail
 PROGRAMM=$1
@@ -51,6 +53,6 @@ ENDE
 }
 
 # (NUR=befunde.mjs: nur dieses Skript)
-for skript in ${NUR:-eltern.mjs befunde.mjs usability.mjs}; do
+for skript in ${NUR:-eltern.mjs befunde.mjs gast.mjs usability.mjs system.mjs}; do
   pruefen "$skript"
 done

@@ -2,7 +2,7 @@
 # Der Benutzer zepobox darf genau diesen Dienst starten (polkit-Regel aus install.sh), sonst nichts.
 
 [Unit]
-Description=ZePoBox: Betriebssystem aktualisieren
+Description=ZePoBox: Sicherheits-Updates des Betriebssystems
 Wants=network-online.target
 After=network-online.target
 

@@ -133,9 +133,13 @@ LimitNICE=-19
 LimitMEMLOCK=64M
 EOF
 # Bluetooth-Kopfhörer auch ohne angemeldeten Benutzer am Display (WirePlumber prüft sonst den „Sitz“)
-install -d -o zepobox -g zepobox -m 0755 /var/lib/zepobox/.config /var/lib/zepobox/.config/wireplumber /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d
-WP_CONF=/var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf
+# Die Ton-Einstellung liegt in /etc.
+# Die alte Stelle (bis 0.0.24, hätte Vorrang) räumt der Benutzer zepobox selbst weg.
+WP_CONF=/etc/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf
 WP_VORHER=$(cat "${WP_CONF}" 2>/dev/null || true)
+setpriv --reuid=zepobox --regid=zepobox --clear-groups rm -f -- /var/lib/zepobox/.config/wireplumber/wireplumber.conf.d/80-zepobox-bluetooth.conf \
+	|| warnung "Alte Einstellung für WirePlumber ließ sich nicht entfernen"
+install -d -m 0755 /etc/wireplumber/wireplumber.conf.d
 cat > "${WP_CONF}" <<'EOF'
 # ZePoBox: Bluetooth-Ton ohne Anmeldung (die Box läuft als Dienst)
 wireplumber.profiles = {
@@ -169,14 +173,15 @@ stream.rules = [
   }
 ]
 EOF
-chown zepobox:zepobox "${WP_CONF}"
+chmod 0644 "${WP_CONF}"
 # (WirePlumber liest das nur beim Start; ein Update startet die Box nicht immer neu)
 if [ "${ABBILD}" != 1 ] && [ "${WP_VORHER}" != "$(cat "${WP_CONF}")" ]; then
 	# (die schon gemerkte 0 der Abspieler auch löschen, sonst wäre eine ältere Version gleich wieder stumm. Dabei muss WirePlumber
 	# stehen, es schreibt die Datei beim Beenden)
 	WP_GEMERKT=/var/lib/zepobox/.local/state/wireplumber/stream-properties
 	systemctl --user -M zepobox@ stop wireplumber.service 2>/dev/null || true
-	[ ! -f "${WP_GEMERKT}" ] || sed -i '/^Output\/Audio:/d' "${WP_GEMERKT}" || true
+	# (ebenfalls als zepobox: Die Datei liegt in seinem Ordner)
+	[ ! -f "${WP_GEMERKT}" ] || setpriv --reuid=zepobox --regid=zepobox --clear-groups sed -i '/^Output\/Audio:/d' "${WP_GEMERKT}" || true
 	systemctl --user -M zepobox@ start wireplumber.service 2>/dev/null \
 		|| warnung "WirePlumber nicht neu gestartet: Die Bluetooth-Lautstärke stimmt erst nach dem nächsten Einschalten"
 fi
@@ -222,34 +227,54 @@ else
 fi
 mkdir "${ARBEIT}/inhalt"
 tar -xzf "${ARBEIT}/paket.tar.gz" -C "${ARBEIT}/inhalt"
-install -m 0755 "${ARBEIT}/inhalt/zepobox" /opt/zepobox/zepobox.neu
-mv -f /opt/zepobox/zepobox.neu /opt/zepobox/zepobox
-install -m 0644 "${ARBEIT}/inhalt/config.example.toml" "${ARBEIT}/inhalt/media.example.json" /opt/zepobox/
-install -m 0755 "${ARBEIT}/inhalt/update.sh" /opt/zepobox/update.sh
-install -m 0644 "${ARBEIT}/inhalt/zepobox-update.service" /etc/systemd/system/zepobox-update.service
+# Jede Datei erst daneben schreiben, auf die Karte bringen und dann umbenennen: Fällt mitten im Update der Strom aus,
+# ist sie noch ganz alt oder schon ganz neu (sonst startet die Box nicht mehr oder kann sich nicht mehr aktualisieren)
+ersetzen() { # Rechte Quelle Ziel
+	install -m "$1" "$2" "$3.neu"
+	sync "$3.neu"
+	mv -f "$3.neu" "$3"
+}
+# Prüfdienst für ein Update, das Strom oder Neustart unterbricht (packaging/pruefen.sh). Er und der Merker kommen vor dem
+# Programm: Beim ersten Mal läuft noch ein update.sh, das beides nicht kennt
+if [ -f "${ARBEIT}/inhalt/pruefen.sh" ]; then
+	ersetzen 0755 "${ARBEIT}/inhalt/pruefen.sh" /opt/zepobox/pruefen.sh
+	ersetzen 0644 "${ARBEIT}/inhalt/zepobox-pruefen.service" /etc/systemd/system/zepobox-pruefen.service
+	systemctl daemon-reload
+	systemctl enable zepobox-pruefen.service
+	# (nur wenn das gesicherte Programm wirklich das bisherige ist, also gerade eben gesichert wurde)
+	if [ "${UPDATE}" = 1 ] && [ ! -f /opt/zepobox/unbestaetigt ] && cmp -s /opt/zepobox/zepobox /opt/zepobox/zepobox.vorher; then
+		echo 0 > /opt/zepobox/unbestaetigt
+	fi
+fi
+ersetzen 0755 "${ARBEIT}/inhalt/zepobox" /opt/zepobox/zepobox
+ersetzen 0644 "${ARBEIT}/inhalt/config.example.toml" /opt/zepobox/config.example.toml
+ersetzen 0644 "${ARBEIT}/inhalt/media.example.json" /opt/zepobox/media.example.json
+ersetzen 0755 "${ARBEIT}/inhalt/update.sh" /opt/zepobox/update.sh
+ersetzen 0644 "${ARBEIT}/inhalt/zepobox-update.service" /etc/systemd/system/zepobox-update.service
 if [ -f "${ARBEIT}/inhalt/system-update.sh" ]; then
-	install -m 0755 "${ARBEIT}/inhalt/system-update.sh" /opt/zepobox/system-update.sh
-	install -m 0644 "${ARBEIT}/inhalt/zepobox-system-update.service" /etc/systemd/system/zepobox-system-update.service
+	ersetzen 0755 "${ARBEIT}/inhalt/system-update.sh" /opt/zepobox/system-update.sh
+	ersetzen 0644 "${ARBEIT}/inhalt/zepobox-system-update.service" /etc/systemd/system/zepobox-system-update.service
 fi
 if [ -f "${ARBEIT}/inhalt/poweruser.sh" ]; then
 	# (Testmodus des Entwicklers: Der Dienst tut nur mit einer von ihm unterschriebenen Freigabe etwas. Der Zeitgeber
 	# wird hier nicht eingeschaltet, das macht poweruser.sh selbst)
-	install -m 0755 "${ARBEIT}/inhalt/poweruser.sh" /opt/zepobox/poweruser.sh
-	install -m 0644 "${ARBEIT}/inhalt/zepobox-poweruser.service" "${ARBEIT}/inhalt/zepobox-poweruser.timer" /etc/systemd/system/
+	ersetzen 0755 "${ARBEIT}/inhalt/poweruser.sh" /opt/zepobox/poweruser.sh
+	ersetzen 0644 "${ARBEIT}/inhalt/zepobox-poweruser.service" /etc/systemd/system/zepobox-poweruser.service
+	ersetzen 0644 "${ARBEIT}/inhalt/zepobox-poweruser.timer" /etc/systemd/system/zepobox-poweruser.timer
 fi
-if [ -f "${ARBEIT}/inhalt/POWERUSER" ]; then install -m 0644 "${ARBEIT}/inhalt/POWERUSER" /opt/zepobox/POWERUSER; else rm -f /opt/zepobox/POWERUSER; fi
-if [ -f "${ARBEIT}/inhalt/VERSION" ]; then install -m 0644 "${ARBEIT}/inhalt/VERSION" /opt/zepobox/VERSION; fi
+if [ -f "${ARBEIT}/inhalt/POWERUSER" ]; then ersetzen 0644 "${ARBEIT}/inhalt/POWERUSER" /opt/zepobox/POWERUSER; else rm -f /opt/zepobox/POWERUSER; fi
+if [ -f "${ARBEIT}/inhalt/VERSION" ]; then ersetzen 0644 "${ARBEIT}/inhalt/VERSION" /opt/zepobox/VERSION; fi
 # Woher diese Version kommt (steht im Paket: „dev“, „stabil v1.0“ oder „tag dev-2026-12-23“)
-if [ -f "${ARBEIT}/inhalt/KANAL" ]; then install -m 0644 "${ARBEIT}/inhalt/KANAL" /opt/zepobox/KANAL; fi
+if [ -f "${ARBEIT}/inhalt/KANAL" ]; then ersetzen 0644 "${ARBEIT}/inhalt/KANAL" /opt/zepobox/KANAL; fi
 echo "Version: $(cat /opt/zepobox/VERSION 2>/dev/null || echo unbekannt), Kanal: $(cat /opt/zepobox/KANAL 2>/dev/null || echo dev), erlaubt: ${KANAELE}"
 
-[ -f /etc/zepobox/config.toml ] || install -m 0644 /opt/zepobox/config.example.toml /etc/zepobox/config.toml
+[ -f /etc/zepobox/config.toml ] || ersetzen 0644 /opt/zepobox/config.example.toml /etc/zepobox/config.toml
 
 # ------------------------------------------------------------------------------------------------
 schritt "Kacheln"
 if [ -n "${IMPORT}" ]; then
 	/opt/zepobox/zepobox --import-mupibox "${IMPORT}" /var/lib/zepobox/media.json
-	chown zepobox:zepobox /var/lib/zepobox/media.json
+	chown -h zepobox:zepobox /var/lib/zepobox/media.json
 elif [ ! -f /var/lib/zepobox/media.json ]; then
 	install -o zepobox -g zepobox -m 0644 /opt/zepobox/media.example.json /var/lib/zepobox/media.json
 	warnung "Noch keine eigenen Kacheln: /var/lib/zepobox/media.json ist nur ein Muster."
@@ -370,13 +395,13 @@ fi
 rm -f "${NEU}" "${BLOCK}"
 # Adresse der Box im Heimnetz (Eltern-App › Über die Box)
 if [ -f "${ARBEIT}/inhalt/adresse.sh" ]; then
-	install -m 0755 "${ARBEIT}/inhalt/adresse.sh" /opt/zepobox/adresse.sh
-	install -m 0644 "${ARBEIT}/inhalt/zepobox-adresse.service" /etc/systemd/system/zepobox-adresse.service
+	ersetzen 0755 "${ARBEIT}/inhalt/adresse.sh" /opt/zepobox/adresse.sh
+	ersetzen 0644 "${ARBEIT}/inhalt/zepobox-adresse.service" /etc/systemd/system/zepobox-adresse.service
 fi
 # Lampe im Ein-/Ausschalter: eigener Block, den auch die Eltern-App ändern kann (led.sh)
 if [ -f "${ARBEIT}/inhalt/led.sh" ]; then
-	install -m 0755 "${ARBEIT}/inhalt/led.sh" /opt/zepobox/led.sh
-	install -m 0644 "${ARBEIT}/inhalt/zepobox-led.service" /etc/systemd/system/zepobox-led.service
+	ersetzen 0755 "${ARBEIT}/inhalt/led.sh" /opt/zepobox/led.sh
+	ersetzen 0644 "${ARBEIT}/inhalt/zepobox-led.service" /etc/systemd/system/zepobox-led.service
 	if [ "$(BOOT_CONFIG="${BOOT_CONFIG}" sh /opt/zepobox/led.sh --config)" = geaendert ]; then
 		NEUSTART=1
 		echo "Lampe im Schalter eingetragen"
@@ -439,7 +464,8 @@ fi
 
 # ------------------------------------------------------------------------------------------------
 schritt "Dienst"
-sed "s/@UID@/${ZUID}/g" "${ARBEIT}/inhalt/zepobox.service" > /etc/systemd/system/zepobox.service
+sed "s/@UID@/${ZUID}/g" "${ARBEIT}/inhalt/zepobox.service" > "${ARBEIT}/zepobox.service"
+ersetzen 0644 "${ARBEIT}/zepobox.service" /etc/systemd/system/zepobox.service
 # WLAN und Bluetooth beim Hochfahren freigeben: Ein noch gesperrter Funk (rfkill) ließe die Box
 # sonst ohne Netz, und am Display gäbe es keinen Weg, das zu lösen.
 cat > /etc/systemd/system/zepobox-funk.service <<'ENDE'
@@ -458,8 +484,8 @@ WantedBy=multi-user.target
 ENDE
 # Startbild: so früh wie möglich beim Hochfahren (das erste malt das Programm hier, danach immer das für das nächste Mal)
 if [ -f "${ARBEIT}/inhalt/startbild.sh" ]; then
-	install -m 0755 "${ARBEIT}/inhalt/startbild.sh" /opt/zepobox/startbild.sh
-	install -m 0644 "${ARBEIT}/inhalt/zepobox-startbild.service" /etc/systemd/system/zepobox-startbild.service
+	ersetzen 0755 "${ARBEIT}/inhalt/startbild.sh" /opt/zepobox/startbild.sh
+	ersetzen 0644 "${ARBEIT}/inhalt/zepobox-startbild.service" /etc/systemd/system/zepobox-startbild.service
 	if [ ! -f /var/lib/zepobox/bilder/naechstes ]; then
 		runuser -u zepobox -- /opt/zepobox/zepobox --startbilder /var/lib/zepobox/bilder || warnung "Startbild ließ sich nicht malen"
 	fi
@@ -467,6 +493,11 @@ if [ -f "${ARBEIT}/inhalt/startbild.sh" ]; then
 fi
 systemctl daemon-reload
 systemctl enable zepobox-funk.service
+# Ein unterbrochenes Update des Betriebssystems beim nächsten Start zu Ende bringen
+if [ -f "${ARBEIT}/inhalt/zepobox-system-nachholen.service" ]; then
+	ersetzen 0644 "${ARBEIT}/inhalt/zepobox-system-nachholen.service" /etc/systemd/system/zepobox-system-nachholen.service
+	systemctl enable zepobox-system-nachholen.service
+fi
 [ -f /etc/systemd/system/zepobox-led.service ] && systemctl enable zepobox-led.service
 # Auf dem Handy reicht „http://zepobox.local“ (Avahi ist auf Raspberry Pi OS dabei)
 einschalten avahi-daemon.service 2>/dev/null || true
@@ -481,12 +512,14 @@ systemctl mask getty@tty1.service autovt@tty1.service 2>/dev/null || true
 # Bericht für die Fehlersuche ohne Netz: alle paar Minuten eine Textdatei auf der Boot-Partition
 # (am PC lesbar; WLAN-Namen und Adressen geschwärzt)
 if [ -f "${ARBEIT}/inhalt/bericht.sh" ]; then
-	install -m 0755 "${ARBEIT}/inhalt/bericht.sh" /opt/zepobox/bericht.sh
-	install -m 0644 "${ARBEIT}/inhalt/zepobox-bericht.service" "${ARBEIT}/inhalt/zepobox-bericht.timer" /etc/systemd/system/
+	ersetzen 0755 "${ARBEIT}/inhalt/bericht.sh" /opt/zepobox/bericht.sh
+	ersetzen 0644 "${ARBEIT}/inhalt/zepobox-bericht.service" /etc/systemd/system/zepobox-bericht.service
+	ersetzen 0644 "${ARBEIT}/inhalt/zepobox-bericht.timer" /etc/systemd/system/zepobox-bericht.timer
 	systemctl daemon-reload
 	einschalten zepobox-bericht.timer 2>/dev/null || true
 fi
 
+sync
 if [ "${ABBILD}" = 1 ]; then
 	echo
 	echo "Fertig fürs Abbild."

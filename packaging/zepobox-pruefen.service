@@ -1,0 +1,11 @@
+[Unit]
+Description=ZePoBox: nach einem abgebrochenen Update prüfen, ob die neue Version läuft
+After=zepobox.service
+ConditionPathExists=/opt/zepobox/unbestaetigt
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /opt/zepobox/pruefen.sh
+
+[Install]
+WantedBy=multi-user.target

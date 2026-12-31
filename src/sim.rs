@@ -78,6 +78,7 @@ pub fn spawn_spotify(events: Events) -> SpotifyHandle {
                             position_ms,
                             duration_ms: SIM_TRACK_MS,
                             track_index: Some(track),
+                            noch: None,
                             tracks: (1..=SIM_TRACKS).map(|n| format!("{n:02} Kapitel {n}")).collect(),
                             kennungen: vec![],
                             tracks_ganz: true,
