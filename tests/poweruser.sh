@@ -93,7 +93,7 @@ export PAKET="$T/paket.tar.gz"
 lauf() { bash "$W/opt/zepobox/$1" ${2:-} > "$T/ausgabe" 2>&1; }
 freigabe() { echo "$1" > "$W/var/lib/zepobox/poweruser-freigabe.json"; }
 
-if [ -z "${STROM_AB:-}" ]; then
+if [ -z "${STROM_AB:-}${VOLL:-}" ]; then
 # Die Abbruchstellen (5.) laufen nebenher in mehreren Teilen, jeder mit eigenem Ordner
 TEILE=${TEILE:-$(nproc)}
 for i in $(seq 1 "$TEILE"); do STROM_AB=$i SCHRITT=$TEILE bash "$HIER/tests/poweruser.sh" > "$T/teil-$i" 2>&1 & done
@@ -132,10 +132,70 @@ box d; vor=$(stand); touch "$W/kaputt"; freigabe gut; lauf poweruser.sh
 rm "$W/opt/zepobox/VERSION.fehlerhaft" 2> /dev/null
 pruefe "Testpaket startet nicht: zurück" '[ "$vor" = "$(stand)" ]'
 
+# ---------- 4b. Zu wenig Platz für alles, was kopiert wird: vorher abgelehnt, nichts ändert sich
+box g; vor=$(stand)
+cat > "$T/bin/du" <<'A'
+#!/bin/bash
+# (der Spotify-Zugang ist hier 1 GB groß)
+case "${*: -1}" in */soloist-data) printf '1048576\t%s\n' "${*: -1}" ;; *) printf '4\t%s\n' "${*: -1}" ;; esac
+A
+chmod +x "$T/bin/du"; printf '#!/bin/bash\necho Avail; echo 1200\n' > "$T/bin/df"
+freigabe gut; lauf poweruser.sh
+pruefe "Karte zu voll für die Kopie: abgelehnt" 'grep -q "Zu wenig Platz" "$T/ausgabe"'
+pruefe "Karte zu voll für die Kopie: nichts ändert sich" '[ "$vor" = "$(stand)" ] && [ ! -e "$W/var/lib/zepobox-vorher" ] && ! grep -q "stop zepobox" "$PROTOKOLL"'
+rm "$T/bin/du"; printf '#!/bin/bash\necho Avail; echo 9000\n' > "$T/bin/df"
+
 # Die Sicherung des Programms ist weg: Daten bleiben trotzdem liegen
 box f; freigabe gut; lauf poweruser.sh; rm "$W/var/lib/zepobox-vorher/system.tar"; lauf update.sh
 pruefe "Sicherung des Programms fehlt: Daten bleiben" '[ -e "$W/var/lib/zepobox-vorher/daten/media.json" ]'
 wait
+fi
+
+# ---------- 6. Volle Karte an jeder Stelle beim Einschalten: Ab dem n-ten Befehl, der Platz braucht, scheitert jeder, bis
+# etwas gelöscht wird. Ohne einen weiteren Anstoß muss die Box wie vorher sein und wieder laufen.
+if [ -n "${VOLL:-}" ]; then
+for n in cp mv tar mkdir install touch rm; do
+	echt=$(PATH=${PATH#"$T/bin:"} command -v $n)
+	[ $n != install ] || echt="$T/install.echt"
+	[ $n != install ] || { cp "$T/bin/install" "$echt"; chmod +x "$echt"; }
+	if [ $n = rm ]; then
+		attrappe rm <<A
+#!/bin/bash
+case "\$*" in *-rf*"\$ZEPOBOX_WURZEL"/var/*) [ ! -e "$T/voll" ] || "$echt" -f "$T/voll" ;; esac
+exec "$echt" "\$@"
+A
+		continue
+	fi
+	attrappe $n <<A
+#!/bin/bash
+if [ -n "\${VOLL_AB:-}" ]; then
+	z=\$(( \$(cat "$T/zaehler") + 1 )); echo \$z > "$T/zaehler"
+	[ \$z != "\$VOLL_AB" ] || : > "$T/voll"
+	[ ! -e "$T/voll" ] || { echo "$n: No space left on device" >&2; exit 1; }
+fi
+exec "$echt" "\$@"
+A
+done
+stellen=0; schlecht=0; n=1
+while [ $n -lt 200 ]; do
+	box v; vor=$(stand); freigabe gut
+	echo 0 > "$T/zaehler"; "$(PATH=${PATH#"$T/bin:"} command -v rm)" -f "$T/voll"
+	VOLL_AB=$n lauf poweruser.sh
+	[ "$(cat "$T/zaehler")" -ge $n ] || break
+	stellen=$((stellen + 1))
+	# wie vorher (ist der Modus trotz voller Karte an, weil nur Nebensächliches scheiterte, zählt das nicht)
+	if ! grep -q "Poweruser-Modus ist an" "$T/ausgabe"; then
+		angehalten=$(grep -n "^stop zepobox.service" "$PROTOKOLL" | tail -n 1 | cut -d: -f1)
+		an=$(grep -nE "^(start zepobox.service|--no-block reboot|restart zepobox.service)" "$PROTOKOLL" | tail -n 1 | cut -d: -f1)
+		if [ "$vor" != "$(stand | grep -v '\.zurueck \|\.vorher \|VERSION.fehlerhaft ')" ] || [ "${an:-0}" -lt "${angehalten:-0}" ]; then
+			schlecht=$((schlecht + 1)); echo "--- volle Karte ab Befehl $n (angehalten ${angehalten:-nie}, wieder an ${an:-nie}):"
+			diff <(echo "$vor") <(stand) | head -6
+		fi
+	fi
+	n=$((n + 1))
+done
+pruefe "Volle Karte an $stellen Stellen: die Box ist wie vorher und läuft" '[ $stellen -gt 10 ] && [ $schlecht = 0 ]'
+[ $FEHLER = 0 ]; exit
 fi
 
 # ---------- 5. Stromausfall an jeder Stelle: Der n-te Befehl, der etwas ändert, beendet alles
@@ -177,6 +237,7 @@ echo "STELLEN $stellen $verloren"
 exit 0
 fi
 grep -hv '^STELLEN' "$T"/teil-*
+VOLL=1 bash "$HIER/tests/poweruser.sh" || FEHLER=$((FEHLER + 1))
 fertig=$(grep -hc '^STELLEN' "$T"/teil-* | awk '{s+=$1} END {print s}')
 stellen=$(awk '/^STELLEN/ {s+=$2} END {print s+0}' "$T"/teil-*); verloren=$(awk '/^STELLEN/ {s+=$3} END {print s+0}' "$T"/teil-*)
 pruefe "Stromausfall an $stellen Stellen: immer wieder der Stand davor" '[ "$fertig" = "$TEILE" ] && [ $stellen -gt 20 ] && [ $verloren = 0 ]'

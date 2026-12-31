@@ -16,6 +16,7 @@
     -Befehl 'test titel_lang'        lange Playlists (bis 15 Minuten; das Display dabei nicht anfassen)
     -Befehl 'test titel_lang ADRESSE'   … mit dieser Spotify-Playlist (Adresse oder Link; sie landet in keinem Bericht)
     -Befehl stopp                    nach dem laufenden Test aufhören
+    (nach einem einzelnen Test beginnt keine Runde von selbst, erst wieder nach -Befehl runde oder stunden)
     -Befehl 'stunden 9 18'           nur in dieser Zeit von selbst testen (es ist zu hören)
     -Befehl 'tippe 400 230'          am Display tippen, 'halte x y ms', 'wische x1 y1 x2 y2'
     -Befehl senden                   Diagnose jetzt senden
@@ -125,6 +126,9 @@ if ($Ein) {
 }
 
 if ($Zurueck) {
+  # (ohne Testmodus wäre derselbe Aufruf ein normales Update auf die neueste Version)
+  $a = Invoke-Box POST '/api/entwickler/anfrage' @{}
+  if (-not $a.an) { throw 'Der Poweruser-Modus ist nicht an: Es wurde nichts geschickt und nichts installiert.' }
   Invoke-Box POST '/api/update' @{ channel = 'dev'; name = '' } | Out-Null
   Write-Host 'Die Box geht zurück zu dem Stand, den sie davor hatte (einige Minuten).'
 }

@@ -200,7 +200,7 @@ pub async fn laufen(config: Config, fenster: slint::Weak<AppWindow>, auth: Auth,
         let warten = naechste.saturating_duration_since(Instant::now()).min(Duration::from_secs(60));
         let _ = tokio::time::timeout(warten.max(Duration::from_secs(1)), s.wecker.notified()).await;
         let auftrag = s.auftrag.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if auftrag.is_none() && (Instant::now() < naechste || !s.tageszeit() || !darf_anfangen(&s.finger, &s.snap())) {
+        if auftrag.is_none() && (Instant::now() < naechste || !s.tageszeit() || nur_auf_befehl(&s.config.data_dir) || !darf_anfangen(&s.finger, &s.snap())) {
             continue;
         }
         // (die Freigabe kann inzwischen abgelaufen sein; der Zeitgeber bringt die Box dann zurück)
@@ -440,6 +440,11 @@ impl Steuer {
     // ---------- Von außen (src/web/poweruser.rs) ----------
 
     pub fn beauftragen(&self, a: Auftrag) {
+        // (gleich merken, nicht erst beim Ausführen: Läuft gerade eine Runde, endet sie nach ihrem Test ohne Neustart)
+        wunsch_merken(&self.config.data_dir, &a);
+        if matches!(a, Auftrag::Test(_)) {
+            self.anhalten();
+        }
         *self.auftrag.lock().unwrap_or_else(|e| e.into_inner()) = Some(a);
         self.wecker.notify_one();
     }
@@ -449,6 +454,7 @@ impl Steuer {
     }
 
     pub fn stunden(&self, von: u32, bis: u32) {
+        wunsch_merken(&self.config.data_dir, &Auftrag::Runde);
         self.von.store(von.min(24), Ordering::Relaxed);
         self.bis.store(bis.min(24), Ordering::Relaxed);
     }
@@ -458,11 +464,33 @@ impl Steuer {
             "runde": self.runde.load(Ordering::Relaxed),
             "laeuft": *self.laeuft.lock().unwrap_or_else(|e| e.into_inner()),
             "mensch": self.finger.mensch_vor(MENSCH),
+            "nur_auf_befehl": nur_auf_befehl(&self.config.data_dir),
             "von": self.von.load(Ordering::Relaxed),
             "bis": self.bis.load(Ordering::Relaxed),
             "ergebnisse": *self.ergebnisse.lock().unwrap_or_else(|e| e.into_inner()),
         })
     }
+}
+
+/// Liegt diese Datei im Testordner, beginnt keine Runde von selbst
+const NUR_BEFEHL: &str = "poweruser-nur-befehl";
+
+/// Ein einzelner Test auf Befehl heißt: danach keine Runde von selbst, auch nicht nach einem Neustart. Eine ganze Runde
+/// auf Befehl (oder `stunden`) stellt das wieder um.
+fn wunsch_merken(datenordner: &std::path::Path, a: &Auftrag) {
+    let datei = datenordner.join(NUR_BEFEHL);
+    let r = match a {
+        Auftrag::Test(_) => write_atomic(&datei, b""),
+        Auftrag::Runde => std::fs::remove_file(&datei).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+    };
+    if let Err(e) = r {
+        log::warn!("Poweruser: Wunsch nicht gemerkt: {e}");
+    }
+}
+
+/// Wartet der Test nur noch auf Befehle?
+fn nur_auf_befehl(datenordner: &std::path::Path) -> bool {
+    datenordner.join(NUR_BEFEHL).exists()
 }
 
 /// Läuft `lauf` zu Ende, ohne dass ein Mensch die Box anfasst? None: Ein Mensch kam, `lauf` ist abgebrochen
@@ -482,6 +510,20 @@ async fn bis_mensch_kommt<T>(finger: &Finger, lauf: impl std::future::Future<Out
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wer nur einen Test will, bekommt nach dem Einschalten keine Runde hinterher, auch nicht nach einem Neustart
+    #[test]
+    fn ein_einzelner_test_bleibt_allein() {
+        let dir = std::env::temp_dir().join(format!("zepobox-nur-befehl-{}", crate::auth::random_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!nur_auf_befehl(&dir), "ab Werk testet die Box von selbst");
+        wunsch_merken(&dir, &Auftrag::Test(Test::SeitenLesen));
+        assert!(nur_auf_befehl(&dir));
+        // eine ganze Runde auf Befehl: wieder wie ab Werk
+        wunsch_merken(&dir, &Auftrag::Runde);
+        assert!(!nur_auf_befehl(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn speicher_vergleicht_mitte_und_ende_der_runde() {
