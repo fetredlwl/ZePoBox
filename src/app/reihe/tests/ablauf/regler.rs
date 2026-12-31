@@ -2,6 +2,8 @@
 //! deshalb mit jeder Grenze und jedem Takt, und mit den übrigen Reglern einzeln.
 
 use super::*;
+
+mod schnell;
 use crate::titel::tests as seite;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
