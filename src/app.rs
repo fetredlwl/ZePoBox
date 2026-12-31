@@ -27,6 +27,7 @@ mod befund;
 #[cfg(test)]
 mod usability;
 
+use crate::schreiber;
 use crate::auth::Auth;
 use crate::bt::Bt;
 use crate::config::{Config, PowerKind};
@@ -285,6 +286,8 @@ pub struct App {
     /// Hör-Verlauf
     history: crate::history::History,
     last_history_save: Instant,
+    /// Schreibt Hörstände, Verlauf und Spielzeit, ohne dass der Kern wartet
+    schreiber: Arc<schreiber::Schreiber>,
     /// Diagnose: zuletzt angetippter Eintrag, seit, wie oft (dreimal kurz hintereinander = „es passiert nichts“)
     diag_tipp: Option<(String, Instant, u32)>,
     /// Vom Handy gestartet: was dort läuft (die Adresse der Playlist, nie im Protokoll)
@@ -441,6 +444,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         sperre_gesagt: None,
         history: crate::history::History::load(&history_file),
         last_history_save: Instant::now(),
+        schreiber: schreiber::global().clone(),
         diag_tipp: None,
         fremd: None,
         selbst: None,
@@ -454,7 +458,13 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
     let c = Arc::new(config.clone());
     tokio::spawn(system::watch_power_button(config.power.clone(), move || {
         let (c, tx) = (c.clone(), command_tx.clone());
-        tokio::spawn(async move { taster::gehalten(&c, &tx, || system::power_off(&c.power)).await });
+        tokio::spawn(async move {
+            taster::gehalten(&c, &tx, || async {
+                schreiber::global().warten(schreiber::FRIST);
+                system::power_off(&c.power).await;
+            })
+            .await
+        });
     }));
     let (mut app, Inbox { mut events, mut internal, remote: mut remote_rx }) = build(config, ui, links);
     app.covers.start();
@@ -493,6 +503,7 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
     app.save_progress(true);
     app.save_playtime(true);
     app.save_history();
+    schreiber::global().warten(schreiber::FRIST);
 }
 
 /// So lange hält ein System-Update die unbenutzte Box höchstens wach
@@ -1445,7 +1456,7 @@ impl App {
             Remote::RestoreState(state) => {
                 // (der Kern schreibt state.json selbst, sonst überschriebe er das Backup beim nächsten Sichern)
                 self.state = *state;
-                if let Err(e) = self.state.save(&self.config.state_file()) {
+                if let Err(e) = self.state_schreiben() {
                     log::warn!("Weiterhören-Stellen: {e}");
                 }
                 self.reload().await;
@@ -1473,7 +1484,12 @@ impl App {
             }
             Remote::SaveHistory(reply) => {
                 self.save_history();
-                let _ = reply.send(Ok(()));
+                // (erst antworten, wenn es auf der Karte ist: Die Eltern-App liest gleich die Datei)
+                let schreiber = self.schreiber.clone();
+                tokio::task::spawn_blocking(move || {
+                    schreiber.warten(schreiber::FRIST);
+                    let _ = reply.send(Ok(()));
+                });
             }
             Remote::OutputChanged => {
                 // kurz warten, bis PipeWire den Ausgang gewechselt hat
@@ -2764,9 +2780,15 @@ impl App {
 
     fn save_state(&mut self) {
         self.last_save = Instant::now();
-        if let Err(e) = self.state.save(&self.config.state_file()) {
+        if let Err(e) = self.state_schreiben() {
             log::warn!("state.json nicht geschrieben: {e}");
         }
+    }
+
+    /// (nie im Kern auf die Karte warten: [`schreiber`])
+    fn state_schreiben(&self) -> serde_json::Result<()> {
+        self.schreiber.auftrag(self.config.state_file(), serde_json::to_vec_pretty(&self.state)?);
+        Ok(())
     }
 
     // ---------- Zeitschalter ----------
@@ -2924,10 +2946,8 @@ impl App {
 
     fn save_history(&mut self) {
         self.last_history_save = Instant::now();
-        if let Some(data) = self.history.take_changes()
-            && let Err(e) = crate::state::write_atomic(&self.config.history_file(), &data)
-        {
-            log::warn!("Hör-Verlauf nicht gesichert: {e}");
+        if let Some(data) = self.history.take_changes() {
+            self.schreiber.auftrag(self.config.history_file(), data);
         }
     }
 
@@ -2990,10 +3010,8 @@ impl App {
     }
 
     fn save_playtime(&mut self, force: bool) {
-        if let Some(data) = self.playtime.checkpoint(chrono::Local::now().timestamp(), force)
-            && let Err(e) = crate::state::write_atomic(&self.config.playtime_state_file(), &data)
-        {
-            log::warn!("Spielzeit nicht gesichert: {e}");
+        if let Some(data) = self.playtime.checkpoint(chrono::Local::now().timestamp(), force) {
+            self.schreiber.zuerst(self.config.playtime_state_file(), data);
         }
     }
 
@@ -3166,6 +3184,7 @@ impl App {
         self.show_picture(if reboot { crate::bilder::Anlass::Neustart } else { crate::bilder::Anlass::Aus }).await;
         self.ui.send(UiMsg::Goodbye(true, reboot));
         tokio::time::sleep(Duration::from_secs(2)).await;
+        self.schreiber.warten(schreiber::FRIST);
         if reboot {
             system::reboot(&self.config.power).await;
         } else {
@@ -3226,5 +3245,31 @@ mod tests {
         assert_eq!(category_icon("audiobook"), 0);
         assert_eq!(category_icon("music"), 1);
         assert_eq!(category_icon("other"), 2);
+    }
+}
+
+#[cfg(test)]
+mod karte_tests {
+    use super::*;
+    use crate::schreiber::Schreiber;
+
+    /// Hängt die Karte, arbeitet der Kern weiter; danach steht der neueste Stand darauf
+    #[tokio::test]
+    async fn der_kern_wartet_nicht_auf_die_karte() {
+        let (weiter, warte) = std::sync::mpsc::channel::<()>();
+        let mut p = suche::tests::play("traege-karte", crate::config::SearchConfig::default());
+        p.app.schreiber = Schreiber::start(move |pfad, daten| {
+            let _ = warte.recv();
+            crate::state::write_atomic(pfad, daten).unwrap();
+        });
+        let seit = Instant::now();
+        for v in 1..=20 {
+            p.app.state.volume = Some(v);
+            p.app.save_state();
+        }
+        assert!(seit.elapsed() < Duration::from_secs(1), "{:?}", seit.elapsed());
+        drop(weiter);
+        assert!(p.app.schreiber.warten(schreiber::FRIST));
+        assert_eq!(State::load(&p.app.config.state_file()).volume, Some(20));
     }
 }

@@ -38,6 +38,7 @@ mod poweruser;
 mod playtime;
 mod remote;
 mod schaden;
+mod schreiber;
 mod search;
 mod setup;
 mod shots;
@@ -223,6 +224,7 @@ fn main() -> anyhow::Result<()> {
             term.recv().await;
             #[cfg(feature = "poweruser")]
             poweruser::beenden();
+            schreiber::global().warten(schreiber::FRIST);
             diagnose::beenden(diagnose::ereignis::Grund::System);
             std::process::exit(0);
         }
@@ -232,7 +234,10 @@ fn main() -> anyhow::Result<()> {
     runtime.spawn(gesund::melden(gesund::datei(config.simulate, &config.runtime_dir), web::installed_version()));
     let kern = runtime.spawn(app::run(config, handle, command_rx, command_tx, links));
     // (ohne `diagnose::beenden`: Der nächste Start soll wissen, dass es kein sauberes Ende war)
-    runtime.spawn(absturz::waechter(kern, abstuerze, || std::process::exit(70)));
+    runtime.spawn(absturz::waechter(kern, abstuerze, || {
+        schreiber::global().warten(schreiber::FRIST);
+        std::process::exit(70)
+    }));
     // Diagnose: Herzschlag der Oberfläche (hängt sie, merkt es der Wächter)
     let herz = slint::Timer::default();
     herz.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), diagnose::herzschlag);
@@ -240,6 +245,7 @@ fn main() -> anyhow::Result<()> {
     // lagging behind“ stand im Protokoll, wenn die Oberfläche auf andere Arbeit warten musste
     covers::vorrang(-10);
     window.run()?;
+    schreiber::global().warten(schreiber::FRIST);
     diagnose::beenden(diagnose::ereignis::Grund::System);
     runtime.shutdown_timeout(std::time::Duration::from_secs(3));
     Ok(())

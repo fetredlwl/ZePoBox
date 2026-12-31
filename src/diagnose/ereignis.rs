@@ -805,6 +805,8 @@ pub enum Ereignis {
     /// Der Lauf davor endete, während etwas stand (seit Format 8)
     ImStillstandAus { was: Stillstand },
     SdFehler { datei: DateiArt },
+    /// Die Karte brauchte für ein Schreiben so lange (ab 500 ms, höchstens 3 je Stunde; seit Format 19)
+    LangsamGeschrieben { datei: DateiArt, ms: u64 },
 
     // ----- Bedienung und Wiedergabe -----
     WiedergabeAngefordert { quelle: Quelle },

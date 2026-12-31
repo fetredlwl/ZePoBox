@@ -132,16 +132,6 @@ jobs:
       - name: "Betriebssystem: nur Sicherheits-Updates, heikle Pakete bleiben liegen"
         run: bash tests/system-update.sh
 
-      - name: Tests
-        # (schlägt ein Test fehl, steht er als Hinweis in der Zusammenfassung – lesbar auch ohne Anmeldung)
-        run: |
-          set -o pipefail
-          if ! cargo test --locked --release 2>&1 | tee test.log; then
-            msg=$(grep -A12 -E '^---- ' test.log | head -80 | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
-            echo "::error title=Tests fehlgeschlagen::${msg:-siehe Protokoll}"
-            exit 1
-          fi
-
       - name: Bauen
         id: bauen
         # (das Datum des Commits kommt ins Programm; die Eltern-App zeigt es neben der Version)
@@ -202,11 +192,22 @@ jobs:
           if-no-files-found: ignore
           retention-days: 2
 
+      - name: Tests
+        # (schlägt ein Test fehl, steht er als Hinweis in der Zusammenfassung – lesbar auch ohne Anmeldung)
+        run: |
+          set -o pipefail
+          if ! cargo test --locked --release 2>&1 | tee test.log; then
+            msg=$(grep -A12 -E '^---- ' test.log | head -80 | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
+            echo "::error title=Tests fehlgeschlagen::${msg:-siehe Protokoll}"
+            exit 1
+          fi
+
   browser:
     name: Eltern-App im Browser
     # Testkonzept Ebene 4: jede Seite, die wichtigsten Abläufe, Schutz der Schnittstellen. Prüft das fertige Paket (Box
     # ohne Display, erfundene Daten) in einem eigenen Job; ohne ihn wird nichts veröffentlicht.
     needs: [box]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
@@ -307,6 +308,7 @@ jobs:
     # Genau dieses Paket auf einem ganzen Linux: installieren, Radio hören, aktualisieren, abstürzen (tests/testbox/).
     # Ist sie rot, wird nichts veröffentlicht, in keinem Kanal.
     needs: [box]
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/testbox.yml
     with:
       paket: zepobox-aarch64

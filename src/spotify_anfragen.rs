@@ -459,15 +459,13 @@ impl Stand {
     }
 }
 
-/// Schreibt immer nur einer, und zwar den neuesten Stand
+/// Reiht immer nur einer ein, und zwar den neuesten Stand
 static KARTE: Mutex<()> = Mutex::new(());
 
 fn schreiben() {
     let _einer = KARTE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((datei, text)) = mit(Stand::auftrag)
-        && let Err(e) = crate::state::write_atomic(&datei, &text)
-    {
-        log::warn!("Spotify-Anfragen nicht gemerkt: {e}");
+    if let Some((datei, text)) = mit(Stand::auftrag) {
+        crate::schreiber::global().auftrag(datei, text);
     }
 }
 

@@ -1633,6 +1633,7 @@ async fn get_backup(State(web): Ctx, headers: HeaderMap) -> Response {
     };
     let mut config = web.config.clone();
     config.apply_parent_settings();
+    crate::schreiber::abwarten().await;
     let state = BoxState::load(&web.config.state_file());
     let playtime = crate::playtime::Rules::load(&web.config.playtime_file());
     // (Smart-Sync und Künstler-Abos ja, Zugangsdaten nie)
