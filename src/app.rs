@@ -1491,6 +1491,17 @@ impl App {
     /// Warteschlange von Soloist: Dann hilft kein „so viele weiter“ (es lief ein anderer), nur sein Platz im Album
     fn titel_waehlen(&mut self, n: usize) {
         self.titel.anfang = None;
+        if self.neu_beginnen() {
+            // (Soloist hat neu gestartet und kennt die Liste nicht mehr)
+            let gezeigt = self.titelliste(true).0;
+            let platz = if self.shuffle { gezeigt.get(n).and_then(|name| self.titel.alle.iter().position(|t| t == name)) } else { Some(n) };
+            self.ab_titel(platz.unwrap_or(n));
+            if self.shuffle {
+                self.titel.gemischt = true;
+                self.spotify.send(SpotifyCmd::Shuffle(true));
+            }
+            return;
+        }
         if let Some(s) = &self.titel.sortiert {
             // (der laufende noch einmal: von vorn, dafür muss nichts neu starten)
             return if s.stelle == n { self.spotify.send(SpotifyCmd::Seek(0)) } else { self.ab_titel(n) };
@@ -2304,6 +2315,11 @@ impl App {
         true
     }
 
+    /// Der letzte Wunsch ging bei einem Neustart von Soloist verloren, und seitdem läuft nichts
+    fn neu_beginnen(&self) -> bool {
+        self.now.nicht_geschafft && self.now.status == Status::Idle
+    }
+
     fn toggle_play(&mut self) {
         let Some(current) = self.current.clone() else { return };
         let playing = matches!(self.now.status, Status::Playing | Status::Loading);
@@ -2330,6 +2346,10 @@ impl App {
                 if let Some(e) = current.episode {
                     self.play_episode(&current.item, e, current.show_title, self.player_back);
                 }
+            }
+            (EngineKind::Spotify, false) if self.neu_beginnen() => {
+                self.current = None;
+                self.play_item(&current.item, false, self.player_back);
             }
             (EngineKind::Spotify, false) => self.spotify.send(SpotifyCmd::Resume),
             (EngineKind::Mpv, true) => self.mpv.send(MpvCmd::Pause),

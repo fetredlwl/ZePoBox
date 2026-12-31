@@ -800,3 +800,33 @@ async fn playlist_beginnt_mit_dem_ersten_der_gezeigten_reihenfolge() {
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte("Lied 2", false)));
     assert!(alles(&mut rx).is_empty());
 }
+
+/// Der Tipp ging beim Neustart von Soloist verloren, die Box sagt „Tipp es noch einmal an“. Der nächste Tipp muss dann spielen,
+/// obwohl der neue Soloist die Liste nicht kennt
+#[tokio::test]
+async fn nach_verlorenem_tipp_spielt_der_naechste() {
+    for zufall in [false, true] {
+        let id = format!("EigeneVerloren{zufall}");
+        let (mut p, mut rx) = spielt(&id).await;
+        geladen(&mut p).await;
+        p.app.shuffle = zufall;
+        p.app.titel.gemischt = zufall;
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { nicht_geschafft: true, ..NowPlaying::default() }));
+        assert_eq!(p.app.popups.lock().unwrap().pop().as_deref(), Some(NICHT_GESCHAFFT));
+        alles(&mut rx);
+        let gezeigt = p.app.titelliste(true).0;
+        let nr: u32 = gezeigt[3].trim_start_matches("Lied ").parse().unwrap();
+        p.app.on_command(Command::Track(3)).await;
+        let mut soll = vec![play_cmd(&id, nr - 1, nr)];
+        if zufall {
+            soll.push("Shuffle(true)".into());
+        }
+        assert_eq!(alles(&mut rx), soll);
+        // „Abspielen“ statt eines Tipps
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { nicht_geschafft: true, ..NowPlaying::default() }));
+        alles(&mut rx);
+        p.app.on_command(Command::TogglePlay).await;
+        let out = alles(&mut rx);
+        assert!(out.iter().any(|c| c.starts_with("Play") || c.starts_with("Weiter")), "{out:?}");
+    }
+}
