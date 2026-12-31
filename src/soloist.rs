@@ -2140,7 +2140,9 @@ impl Session {
                 if !gleich(&self.context_uri) {
                     (self.kontext_eigen, self.eigen_offen) = (None, !gleich(&self.kontext));
                 }
-                let offen = self.warte.is_some();
+                // (Titelwechsel, die von vorher noch ausstehen, kommen vor dem ersten der neuen Liste. Dass Soloist geantwortet hat, heißt
+                // nicht, dass sie durch sind: Es kann einer von ihnen gewesen sein)
+                let offen = self.warte.is_some() || now_ms().saturating_sub(self.schritte_seit) < SPRUNG_MAX_MS;
                 self.warte = Some((now_ms(), SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle }, 0));
                 self.startet = Some(Startet { seit: now_ms(), status: SoloistStatus::Keiner, titel_gewechselt: false });
                 self.shuffle = shuffle;

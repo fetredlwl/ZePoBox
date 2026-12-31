@@ -659,7 +659,8 @@ impl Welt {
             return Some(Bekannt::SortiertDannZufall);
         }
         let namenlos = |l: &[String]| l.iter().any(|t| t.is_empty()) || !self.doppelt && sortiert(l).windows(2).any(|p| p[0] == p[1]);
-        if !self.zufall_an_gewesen() && namenlos(&self.p.app.now.tracks) && "aehi".contains(regel) {
+        // (nur die Anzeige: Spielt nach einem Tipp ein anderes Lied, ist es ein Fehler)
+        if !self.zufall_an_gewesen() && namenlos(&self.p.app.now.tracks) && "ahi".contains(regel) {
             return Some(Bekannt::NameZuSpaet);
         }
         // (Soloist nennt der Box die richtige Nummer, aber an dieser Stelle steht bei ihr ein anderes Lied)
@@ -1179,8 +1180,8 @@ fn abfolgen_lange_fremde_playlist() {
 fn abfolgen(lage: Lage, bis: u64) {
     let einzeln: Option<u64> = std::env::var("ABLAUF").ok().and_then(|n| n.parse().ok());
     let bis = std::env::var("ABLAEUFE").ok().and_then(|n| n.parse().ok()).unwrap_or(bis);
-    // (dazu die, in denen es am 31.12.2026 Fehler gab: zwei schnelle Tipps, Zufall an und aus, sortiert und dann am Ende)
-    let gefunden = [185, 275, 325, 346, 352, 415].into_iter().filter(|n| matches!(lage, Lage::Eigen) && *n >= bis);
+    // (dazu die, in denen es am 31.12.2026 Fehler gab: zwei und drei schnelle Tipps, Zufall an und aus, sortiert und dann am Ende)
+    let gefunden = [185, 272, 275, 289, 325, 346, 352, 415].into_iter().filter(|n| matches!(lage, Lage::Eigen) && *n >= bis);
     let nummern: Vec<u64> = einzeln.map_or((0..bis).chain(gefunden).collect(), |n| vec![n]);
     // (mehrere nebeneinander; jede hat ihren eigenen Faden und damit ihre eigene Spotify-Pause)
     let faeden = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
