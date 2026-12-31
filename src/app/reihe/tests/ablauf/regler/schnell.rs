@@ -94,6 +94,9 @@ impl Welt {
     async fn schritte(&mut self, n: usize) {
         let stellen = |w: &mut Welt| {
             while let Ok(c) = w.rx.try_recv() {
+                if std::env::var("NACHRICHTEN").is_ok() {
+                    println!("      Box: {c:?}");
+                }
                 for v in w.probe.befehl(c) {
                     w.auftrag(v);
                 }
@@ -144,14 +147,14 @@ async fn start(p: &Plan) -> Welt {
 }
 
 /// Was nach dem letzten Tipp nicht stimmt, das Schlimmste zuerst
-fn falsch(w: &Welt, soll: &Option<String>) -> Vec<String> {
+fn falsch(w: &Welt, soll: &Option<String>, spielt: bool) -> Vec<String> {
     let z = w.zeigt();
     let (jetzt, viele) = (&w.sp.jetzt, w.sp.lieder.len());
     let mut f = vec![];
     if let Some(s) = soll && s != jetzt {
         f.push(format!("FALSCHES LIED: es läuft {jetzt}, angetippt war {s}"));
     }
-    if !w.sp.spielt || w.sp.laut != 100 {
+    if spielt && (!w.sp.spielt || w.sp.laut != 100) {
         f.push(format!("BLEIBT STEHEN: spielt {}, laut {}, {:?}", w.sp.spielt, w.sp.laut, w.p.app.now.status));
     }
     let hinweise = w.p.app.popups.lock().unwrap().clone();
@@ -189,7 +192,9 @@ async fn spiele(p: &Plan, laut: bool) -> Vec<(usize, Vec<String>)> {
     let mut funde: Vec<(usize, Vec<String>)> = vec![];
     let mut w = start(p).await;
     let mut soll: Option<String> = None;
-    let vorher = falsch(&w, &None);
+    // (nach „Pause“ darf es still sein, bis wieder etwas angetippt wird)
+    let mut spielt = true;
+    let vorher = falsch(&w, &None, true);
     if !vorher.is_empty() {
         return vec![(0, vorher)];
     }
@@ -202,6 +207,11 @@ async fn spiele(p: &Plan, laut: bool) -> Vec<(usize, Vec<String>)> {
         }
         let liste = w.zeigt().tracks;
         let mut was = format!("{tut:?}");
+        spielt = match tut {
+            Tut::Pause => false,
+            Tut::Tipp(_) | Tut::Kachel => true,
+            _ => spielt,
+        };
         match tut {
             Tut::Tipp(_) if liste.is_empty() => was = "Tipp ins Leere".into(),
             Tut::Tipp(n) => {
@@ -236,7 +246,7 @@ async fn spiele(p: &Plan, laut: bool) -> Vec<(usize, Vec<String>)> {
             w.treiben().await;
             w.schritte(140).await;
             w.treiben().await;
-            let f = falsch(&w, &soll);
+            let f = falsch(&w, &soll, spielt);
             if laut {
                 let z = w.zeigt();
                 println!("  -> läuft {:?}, oben {:?}, Zahl {:?}, {} Zeilen, Zufall {}: {f:?}", w.sp.jetzt, z.track, z.counter, z.tracks.len(), w.p.app.shuffle);
@@ -356,7 +366,20 @@ fn schnelle_tipps() {
         Err(_) => vec![None],
     };
     if let Some(nr) = zahl("SCHNELL_NR") {
-        let f = allein(&gruppen[0].map_or_else(|| plan(nr), |g| plan_gruppe(nr, g)), true);
+        let mut p = gruppen[0].map_or_else(|| plan(nr), |g| plan_gruppe(nr, g));
+        // (nur diese Züge, so wie die Zeile „ROT“ sie nennt: „R Tipp 3544, 0 Zufall“)
+        if let Ok(z) = std::env::var("SCHNELL_ZUEGE") {
+            let tut = |z: &[&str]| match z[1] {
+                "Tipp" => Tipp(z[2].parse().unwrap()),
+                "Weiter" => Weiter,
+                "Zurueck" => Zurueck,
+                "Zufall" => Zufall,
+                "Pause" => Pause,
+                _ => Kachel,
+            };
+            p.zuege = z.split(", ").map(|z| z.split(' ').collect::<Vec<_>>()).map(|z| Zug(z[0].parse().unwrap_or(RUHE), tut(&z))).collect();
+        }
+        let f = allein(&p, true);
         return assert!(f.is_empty(), "{f:?}");
     }
     let (ab, viele) = (zahl("SCHNELL_AB").unwrap_or(0), zahl("SCHNELL").unwrap_or(40));
@@ -452,6 +475,12 @@ const GEFUNDEN: &[Fest] = &[
     (650, None, Vorige::Playlist, Takt::Voraus, false, &[(RUHE, Tipp(1810)), (2, Zufall), (20, Tipp(785))]),
     // BLEIBT STEHEN
     (636, Some(45), Vorige::Playlist, Takt::Voraus, true, &[(RUHE, Tipp(4946)), (4, Tipp(2611)), (0, Zufall), (0, Tipp(2652)), (17, Tipp(3789)), (12, Tipp(2885)), (RUHE, Tipp(1675))]),
+    // FALSCHES LIED (angetippt, als die gemischte Reihenfolge noch nicht da war)
+    (198, Some(143), Vorige::Playlist, Takt::Langsam, true, &[(RUHE, Zufall), (0, Zufall), (0, Zufall), (0, Zufall), (0, Tipp(864)), (RUHE, Tipp(4939)), (4, Zufall), (18, Tipp(2605)), (10, Tipp(1478))]),
+    // BLEIBT STEHEN
+    (98, Some(45), Vorige::Playlist, Takt::Langsam, true, &[(RUHE, Tipp(24)), (0, Pause), (1, Tipp(4289)), (3, Pause), (8, Tipp(3827))]),
+    // ANZEIGE Zustand
+    (40, None, Vorige::Playlist, Takt::Langsam, true, &[(RUHE, Pause), (0, Tipp(1244)), (0, Pause), (5, Tipp(3908))]),
 ];
 
 #[test]

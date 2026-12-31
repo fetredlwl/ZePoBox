@@ -107,6 +107,8 @@ pub enum SpotifyCmd {
     Lied(u32, crate::titel::Platz),
     /// Diesen Titel des Albums, gezählt in dessen eigener Reihenfolge (auch wenn gerade gemischt wird)
     AlbumTitel(u32),
+    /// Dasselbe in einer Playlist: Sie kann sich geändert haben, also zählt das Lied und nicht nur sein Platz
+    AlbumLied(u32, crate::titel::Platz),
     /// Zufällige Reihenfolge an oder aus, die Wiedergabe läuft weiter
     Shuffle(bool),
     /// Während einer Ansage leiser (true), danach zurück

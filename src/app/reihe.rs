@@ -147,7 +147,7 @@ impl App {
     }
 
     /// Ab jetzt zeigt und zählt die Box diese Liste
-    fn playlist_gilt(&mut self, p: Playlist) {
+    pub(super) fn playlist_gilt(&mut self, p: Playlist) {
         self.titel.alle = p.namen();
         self.titel.playlist = Some(p);
         (self.titel.soloist, self.titel.gesamt) = (None, None);
@@ -294,7 +294,12 @@ impl App {
         }
         self.titel.sortiert = None;
         self.titel.gemischt = false;
-        self.spotify.send(SpotifyCmd::Play { uri: self.titel.uri.clone(), track: n as u32, position_ms: 0, shuffle: false });
+        // (am Handy kann sie sich eben geändert haben: Gemeint ist das Lied, nicht die Zeile)
+        let (uri, track) = (self.titel.uri.clone(), n as u32);
+        self.spotify.send(match self.titel.alle.get(n).filter(|t| !t.is_empty()).cloned() {
+            Some(name) => SpotifyCmd::Weiter { uri, track, position_ms: 0, lied: crate::titel::Platz { kennung: self.kennung_von(n, &name), name } },
+            None => SpotifyCmd::Play { uri, track, position_ms: 0, shuffle: false },
+        });
     }
 
     /// Weiter (`true`) oder zurück, vom Display, der Eltern-App oder Home Assistant

@@ -1496,7 +1496,12 @@ impl App {
             return if s.stelle == n { self.spotify.send(SpotifyCmd::Seek(0)) } else { self.ab_titel(n) };
         }
         // (noch unterwegs zum vorigen Tipp: Dann startet die Playlist neu, und es zählt, was jetzt darin steht)
-        if !self.titel.gemischt && self.now.status == Status::Loading && self.playlist_geaendert().is_some() {
+        if !self.titel.gemischt && self.now.status == Status::Loading
+            && let Some(neu) = self.playlist_geaendert()
+        {
+            // (gezeigt wird noch die alte)
+            let Some(n) = crate::titel::umrechnen(&self.titelliste(true).0, n, &neu.namen()) else { return self.lied_nicht_mehr_da() };
+            self.playlist_gilt(neu);
             return self.ab_titel(n);
         }
         let alle = &self.titel.alle;
@@ -1507,7 +1512,7 @@ impl App {
         }
         if !self.titel.gemischt || alle.is_empty() || (self.shuffle && n < self.now.tracks.len()) {
             // (das Lied zählt, nicht nur seine Nummer: Die Playlist kann sich geändert haben)
-            let name = self.titelliste(true).0.get(n).filter(|t| !self.titel.gemischt && **t != ohne_namen(n)).cloned();
+            let name = self.titelliste(true).0.get(n).filter(|t| **t != ohne_namen(n)).cloned();
             return self.spotify.send(match name {
                 Some(name) if crate::titel::playlist_id(&self.titel.uri).is_some() => SpotifyCmd::Lied(n as u32, crate::titel::Platz { kennung: self.kennung_von(n, &name), name }),
                 _ => SpotifyCmd::Track(n as u32),
@@ -1519,19 +1524,33 @@ impl App {
         } else {
             Some(n)
         };
+        let name = platz.and_then(|n| alle.get(n)).filter(|t| !t.is_empty() && crate::titel::playlist_id(&self.titel.uri).is_some()).cloned();
+        let lied = platz.zip(name).map(|(n, name)| crate::titel::Platz { kennung: self.kennung_von(n, &name), name });
         // (Soloist lädt die Playlist dafür neu, so wie sie jetzt ist)
+        let vorher = platz;
         let platz = match self.playlist_geaendert() {
-            Some(neu) => platz.and_then(|n| crate::titel::umrechnen(alle, n, &neu.namen())),
+            Some(neu) => {
+                let platz = platz.and_then(|n| crate::titel::umrechnen(alle, n, &neu.namen()));
+                if platz.is_some() {
+                    self.playlist_gilt(neu);
+                }
+                platz
+            }
             None => platz,
         };
         if let Some(platz) = platz {
             self.titel.gemischt = self.shuffle;
-            self.spotify.send(SpotifyCmd::AlbumTitel(platz as u32));
+            self.spotify.send(match lied {
+                Some(lied) => SpotifyCmd::AlbumLied(platz as u32, lied),
+                None => SpotifyCmd::AlbumTitel(platz as u32),
+            });
+        } else if vorher.is_some() {
+            self.lied_nicht_mehr_da();
         }
     }
 
     /// Spotifys Kennung des Lieds in Zeile `n`, wenn eine der Listen sie nennt
-    fn kennung_von(&self, n: usize, name: &str) -> String {
+    pub(super) fn kennung_von(&self, n: usize, name: &str) -> String {
         let t = &self.titel;
         let playlist = t.playlist.as_ref().and_then(|p| p.lieder.get(n)).filter(|l| l.name == name).map(|l| l.kennung.clone());
         let lang = t.kennungen.get(n).filter(|_| t.namen.get(n).is_some_and(|da| da == name)).cloned();

@@ -55,9 +55,6 @@ enum Bekannt {
     /// Der Name des laufenden Lieds kam nach der Warteschlange, und von Spotify gibt es keine Liste: Eine Zeile ist leer
     /// oder heißt wie das Lied davor
     NameZuSpaet,
-    /// Die Box hat sie gerade ab einem späteren Titel gestartet, und die Antwort auf „bei welchem Titel bist du“ ist noch
-    /// unterwegs: Ein Tipp in diesem Augenblick zählt vom ersten Titel aus und landet daneben
-    TippGleichNachDemStart,
     /// Mehrere Antworten auf „was kommt als Nächstes“ sind gleichzeitig unterwegs, die Box merkt sich aber nur, dass eine
     /// kommt: Eine alte oder gekürzte gilt als die ganze, oder die ganze als gekürzt. Bis zum nächsten Lied passen Liste
     /// und Nummer nicht zusammen
@@ -452,8 +449,6 @@ struct Welt {
     box_geaendert: bool,
     /// Beim letzten Tipp kannte die Box die ganze Liste sicher
     sicher: bool,
-    /// Mehrere schnelle Tipps, und dabei hat die Box die Playlist neu gestartet
-    neu_gestartet: bool,
     /// Vor diesem Schritt passten Liste und Nummer von Soloist nicht zusammen
     verwechselt: bool,
     /// „Weiterhören“ ist hinter dem letzten Lied gelandet
@@ -521,7 +516,6 @@ impl Welt {
             geladen: vec![],
             box_geaendert: false,
             sicher: false,
-            neu_gestartet: false,
             verwechselt: false,
             dahinter: false,
             ohne_gesamt: false,
@@ -631,6 +625,7 @@ impl Welt {
         Some((n.parse().unwrap(), von.parse().unwrap()))
     }
 
+    /// Regel „t“ (angetippt, und dann spielt etwas anderes oder nichts) hat nur eine Ausnahme: Das Lied steht mehrmals in der Liste
     fn bekannt(&self, regel: char, lied: &str) -> Option<Bekannt> {
         let liste = self.zeigt().tracks;
         let bestaetigt = self.p.app.now.tracks_ganz && (regel != 'e' || self.sicher);
@@ -646,10 +641,10 @@ impl Welt {
         if self.handy_sortiert && "aefgij".contains(regel) {
             return Some(Bekannt::SortiertNachAenderungAmHandy);
         }
-        if self.doppelt && (mehrfach(&self.sp.lieder) || mehrfach(&liste)) && "aefghm".contains(regel) {
+        if self.doppelt && (mehrfach(&self.sp.lieder) || mehrfach(&liste)) && "aefghmt".contains(regel) {
             return Some(Bekannt::GleicherName);
         }
-        if self.zufall && (liste.len() > self.sp.lieder.len() && "aef".contains(regel) || regel == 'd' && self.gesamt > self.sp.lieder.len()) {
+        if self.zufall && (liste.len() > self.sp.lieder.len() && "af".contains(regel) || regel == 'd' && self.gesamt > self.sp.lieder.len()) {
             return Some(Bekannt::ZufallUndSpringen);
         }
         let alle = &self.p.app.titel.alle;
@@ -666,11 +661,8 @@ impl Welt {
         // (Soloist nennt der Box die richtige Nummer, aber an dieser Stelle steht bei ihr ein anderes Lied)
         let n = &self.p.app.now;
         let verwechselt = n.track_index.and_then(|i| n.tracks.get(i as usize)).is_some_and(|t| *t != self.sp.jetzt);
-        if (verwechselt || self.verwechselt) && "ae".contains(regel) {
+        if (verwechselt || self.verwechselt) && regel == 'a' {
             return Some(Bekannt::AntwortenVerwechselt);
-        }
-        if self.neu_gestartet && regel == 'e' {
-            return Some(Bekannt::TippGleichNachDemStart);
         }
         if self.dahinter && "aei".contains(regel) {
             return Some(Bekannt::WeiterhoerenNachAenderung);
@@ -851,7 +843,7 @@ impl Welt {
         self.sp.verlangt.clear();
         let n = &self.p.app.now;
         self.verwechselt = self.laeuft() && n.track_index.and_then(|i| n.tracks.get(i as usize)).is_some_and(|t| *t != self.sp.jetzt);
-        (self.sicher, self.neu_gestartet) = (self.p.app.now.tracks_ganz, false);
+        self.sicher = self.p.app.now.tracks_ganz;
         if !self.laeuft() {
             // Nichts läuft: etwas ändern oder antippen
             match self.w.wurf(8) {
@@ -873,13 +865,13 @@ impl Welt {
                 let mut n = self.w.wurf(z.tracks.len());
                 let mut liste = z.tracks.clone();
                 self.notiz(format!("Tipp auf {} {:?}", n + 1, liste[n]));
+                self.p.app.popups.lock().unwrap().clear();
                 self.p.app.on_command(Command::Track(n)).await;
                 // Ungeduldig: gleich noch ein anderes, während die Box noch unterwegs ist
                 let (mut schnell, erster) = (0, n);
                 while self.w.prozent(25) {
                     let k = self.w.wurf(6);
                     self.zustellen(k);
-                    self.neu_gestartet |= self.sp.verlangt.iter().any(|v| v == "play");
                     liste = self.zeigt().tracks;
                     if liste.is_empty() {
                         break;
@@ -895,11 +887,17 @@ impl Welt {
                     self.p.app.on_command(Command::Track(n)).await;
                 }
                 self.ruhe(lange).await;
-                if let Some(lied) = liste.get(n).filter(|l| !l.ends_with(OHNE_NAMEN)).cloned() {
-                    self.erwarte('e', &lied, "angetippt");
+                let lied = liste.get(n).filter(|l| !l.ends_with(OHNE_NAMEN)).cloned();
+                // (nicht mehr in der Playlist: Dann hält die Box an und sagt es, statt ein anderes zu spielen)
+                let gesagt = !self.p.app.popups.lock().unwrap().is_empty();
+                if !self.sp.spielt && gesagt && lied.as_ref().is_some_and(|l| !self.sp.lieder.contains(l) || !self.sp.dort().contains(l)) {
+                    return self.stimmt_alles();
+                }
+                if let Some(lied) = lied {
+                    self.erwarte('t', &lied, "angetippt");
                 }
                 if !self.sp.spielt {
-                    self.fund('e', "angetippt, aber es spielt nicht".into());
+                    self.fund('t', "angetippt, aber es spielt nicht".into());
                 }
             }
             4 | 5 => {
@@ -1181,7 +1179,7 @@ fn abfolgen(lage: Lage, bis: u64) {
     let einzeln: Option<u64> = std::env::var("ABLAUF").ok().and_then(|n| n.parse().ok());
     let bis = std::env::var("ABLAEUFE").ok().and_then(|n| n.parse().ok()).unwrap_or(bis);
     // (dazu die, in denen es am 31.12.2026 Fehler gab: zwei und drei schnelle Tipps, Zufall an und aus, sortiert und dann am Ende)
-    let gefunden = [185, 272, 275, 289, 325, 346, 352, 415].into_iter().filter(|n| matches!(lage, Lage::Eigen) && *n >= bis);
+    let gefunden = [17, 20, 148, 185, 192, 267, 272, 275, 289, 325, 346, 352, 415, 437, 522, 702, 867].into_iter().filter(|n| matches!(lage, Lage::Eigen) && *n >= bis);
     let nummern: Vec<u64> = einzeln.map_or((0..bis).chain(gefunden).collect(), |n| vec![n]);
     // (mehrere nebeneinander; jede hat ihren eigenen Faden und damit ihre eigene Spotify-Pause)
     let faeden = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
