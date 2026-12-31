@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use super::eltern::Eltern;
 use super::finger::{Finger, Lage};
 use super::hoeren::hoeren;
-use super::messung;
+use super::messung::{self, Urteil};
 use crate::config::Config;
-use crate::diagnose::ereignis::{Ereignis, MessSchritt, Test, TonErgebnis, TonSchritt};
+use crate::diagnose::ereignis::{Ereignis, MessOffen, MessSchritt, Test, TonErgebnis, TonSchritt};
 use crate::remote::{Shared, Snapshot};
 use crate::ui::{Command, Screen};
 
@@ -893,9 +893,7 @@ impl Pruefer {
         }
         let mut lauf = Lauf::default();
         let r = self.lang_lauf(&mut lauf, befehl).await;
-        messung::beenden();
-        // (die Adresse bleibt nicht in der Bibliothek)
-        self.lang_eintrag(0, None).await;
+        self.lang_ende().await;
         r?;
         log::info!("Poweruser: titel_lang: {} Schritte falsch, {} nur oder auch zu spät, {} ausgelassen", lauf.falsch, lauf.zu_spaet, lauf.ausgelassen);
         // Nur zu spät: auch rot, aber mit dieser Zeile
@@ -903,6 +901,20 @@ impl Pruefer {
             return Err(Aus::Fehler(line!()));
         }
         lauf.fehler.map_or(Ok(()), |zeile| Err(Aus::Fehler(zeile)))
+    }
+
+    async fn lang_ende(&self) {
+        messung::beenden();
+        // (die Adresse bleibt nicht in der Bibliothek)
+        self.lang_eintrag(0, None).await;
+    }
+
+    /// `titel_lang` hört mittendrin auf: Der Schritt, der gerade lief, steht trotzdem im Bericht
+    pub async fn lang_unterbrochen(&self) {
+        if let Some((schritt, ziel)) = messung::unfertig() {
+            self.lang_melden(schritt, ziel, Urteil { offen: Some(MessOffen::Unterbrochen), ..Urteil::default() }).await;
+        }
+        self.lang_ende().await;
     }
 
     async fn lang_lauf(&self, lauf: &mut Lauf, befehl: Option<String>) -> Erg {
@@ -929,16 +941,16 @@ impl Pruefer {
         self.bis(5, |s| s.state.is_empty() || s.state == "idle").await;
         lauf.nr += 1;
         let uri = lauf.uri.clone();
-        messung::schritt();
+        messung::schritt(MessSchritt::Neustart, 1);
         let ms = self.lang_start(lauf, &uri, LANG_KOMMENDE).await;
-        self.lang_melden(MessSchritt::Neustart, 1, ms, None, false).await;
+        self.lang_melden(MessSchritt::Neustart, 1, Urteil { ms, ..Urteil::default() }).await;
         // Rund 40 Lieder (Rückmeldung 31.12.2026: Lied 38 einer kurzen Liste kam nicht)
         if let Some((uri, lieder)) = lauf.kurz.clone().filter(|_| lauf.zeit()) {
             lauf.nr += 1;
-            messung::beginnen();
+            messung::beginnen(MessSchritt::AuswahlKurz, 1);
             // (ein paar können hier nicht spielbar sein)
             let ms = self.lang_start(lauf, &uri, lieder.saturating_sub(5)).await;
-            self.lang_melden(MessSchritt::AuswahlKurz, 1, ms, None, false).await;
+            self.lang_melden(MessSchritt::AuswahlKurz, 1, Urteil { ms, ..Urteil::default() }).await;
             messung::anfang_vorbei();
             for ziel in [22, lieder.min(38), 5] {
                 self.lang_schritt(lauf, MessSchritt::KurzeListe, ziel).await;
@@ -992,10 +1004,10 @@ impl Pruefer {
             }
             let (woher, uri) = kandidaten.remove(0);
             lauf.nr += 1;
-            messung::beginnen();
+            messung::beginnen(woher, lauf.nr);
             let ms = self.lang_start(lauf, &uri, LANG_KOMMENDE).await;
             let genug = messung::kommende() >= LANG_KOMMENDE;
-            self.lang_melden(woher, lauf.nr, ms, None, false).await;
+            self.lang_melden(woher, lauf.nr, Urteil { ms, ..Urteil::default() }).await;
             if genug {
                 lauf.uri = uri;
                 messung::anfang_vorbei();
@@ -1045,9 +1057,9 @@ impl Pruefer {
         spielt
     }
 
-    async fn lang_melden(&self, schritt: MessSchritt, ziel: u32, ms: Option<u64>, zeile: Option<u32>, zu_spaet: bool) {
+    async fn lang_melden(&self, schritt: MessSchritt, ziel: u32, urteil: Urteil) {
         let l = self.finger.lage().await.unwrap_or_default();
-        messung::melden(schritt, ziel, (zeile, zu_spaet), (l.titel + 1).max(0) as u32, l.hinweis, ms);
+        messung::melden(schritt, ziel, urteil, (l.titel + 1).max(0) as u32, l.hinweis);
     }
 
     /// Ein Schritt: tun, prüfen, Zahlen und Zeile melden. Danach geht es auf jeden Fall weiter
@@ -1057,6 +1069,8 @@ impl Pruefer {
             // (nicht geprüft ist nicht bestanden)
             lauf.fehler.get_or_insert(line!());
             lauf.ausgelassen += 1;
+            messung::schritt(schritt, ziel);
+            self.lang_melden(schritt, ziel, Urteil { offen: Some(MessOffen::Ausgelassen), ..Urteil::default() }).await;
             return;
         }
         // Was der Schritt davor hinterließ: Hinweis, Pause, andere Seite
@@ -1066,7 +1080,7 @@ impl Pruefer {
             self.bis(LANG_WARTEN, |s| s.state == "playing").await;
         }
         let _ = self.player_oeffnen().await;
-        messung::schritt();
+        messung::schritt(schritt, ziel);
         let mut da = Da { ziel, ms: None, zu_spaet: false };
         let r = self.lang_tun(schritt, &mut da).await;
         let zeile = if let Err(Aus::Fehler(z)) = r { Some(z) } else { None };
@@ -1075,7 +1089,7 @@ impl Pruefer {
             lauf.falsch += 1;
         }
         lauf.zu_spaet += u32::from(da.zu_spaet);
-        self.lang_melden(schritt, da.ziel, da.ms, zeile, da.zu_spaet).await;
+        self.lang_melden(schritt, da.ziel, Urteil { zeile, zu_spaet: da.zu_spaet, offen: None, ms: da.ms }).await;
         // Von vorn, damit ein Fehler nicht die nächsten Schritte mitreißt
         if zeile.is_some() && lauf.zeit() {
             lauf.nr += 1;

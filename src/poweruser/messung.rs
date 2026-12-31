@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::diagnose::ereignis::{Ereignis, MessSchritt};
+use crate::diagnose::ereignis::{Ereignis, MessOffen, MessSchritt};
 use crate::titel::{Platz, kennung};
 
 /// Vom Entwickler angegebene Playlist (tools/poweruser.ps1), nur für den nächsten Test
@@ -34,6 +34,8 @@ struct Stand {
     gehoert: Vec<Platz>,
     seit_wechsel: Option<Instant>,
     a: Abschnitt,
+    /// Dieser Schritt läuft und ist noch nicht gemeldet
+    laeuft: Option<(MessSchritt, u32)>,
 }
 
 /// Was seit dem letzten Schritt geschah
@@ -165,8 +167,8 @@ pub fn mitlesen(v: &Value, erfragt: bool) {
 }
 
 /// Eine neue Playlist: alles von vorn
-pub fn beginnen() {
-    *STAND.lock().unwrap_or_else(|e| e.into_inner()) = Some(Stand { anfang: true, ..Stand::default() });
+pub fn beginnen(schritt: MessSchritt, ziel: u32) {
+    *STAND.lock().unwrap_or_else(|e| e.into_inner()) = Some(Stand { anfang: true, laeuft: Some((schritt, ziel)), ..Stand::default() });
 }
 
 pub fn beenden() {
@@ -178,8 +180,13 @@ fn mit<T: Default>(f: impl FnOnce(&mut Stand) -> T) -> T {
 }
 
 /// Ab jetzt zählt der nächste Schritt
-pub fn schritt() {
-    mit(|s| s.a = Abschnitt::default());
+pub fn schritt(schritt: MessSchritt, ziel: u32) {
+    mit(|s| (s.a, s.laeuft) = (Abschnitt::default(), Some((schritt, ziel))));
+}
+
+/// Welcher Schritt läuft noch? (Für einen Abbruch mittendrin)
+pub fn unfertig() -> Option<(MessSchritt, u32)> {
+    mit(|s| s.laeuft)
 }
 
 /// Die Playlist ist gewählt: Ihre Reihenfolge steht fest
@@ -207,10 +214,22 @@ pub fn ruhig(seit: Duration) -> bool {
     mit(|s| s.a.beste.is_some() && s.seit_wechsel.is_none_or(|t| t.elapsed() >= seit))
 }
 
-/// Den Schritt melden. `ziel` und alle Nummern ab 1; `box`: was am Display steht
-pub fn melden(schritt: MessSchritt, ziel: u32, (zeile, zu_spaet): (Option<u32>, bool), box_nummer: u32, hinweis: bool, ms: Option<u64>) {
+/// Was ein Schritt ergab. Nichts gesetzt: Er stimmte
+#[derive(Default)]
+pub struct Urteil {
+    pub zeile: Option<u32>,
+    pub zu_spaet: bool,
+    pub offen: Option<MessOffen>,
+    /// Bis zum Ton
+    pub ms: Option<u64>,
+}
+
+/// Den Schritt melden. `ziel` und alle Nummern ab 1; `box_nummer`, `hinweis`: was am Display steht
+pub fn melden(schritt: MessSchritt, ziel: u32, urteil: Urteil, box_nummer: u32, hinweis: bool) {
+    let Urteil { zeile, zu_spaet, offen, ms } = urteil;
     let vorn = matches!(schritt, MessSchritt::AuswahlBefehl | MessSchritt::AuswahlSuche | MessSchritt::AuswahlFest | MessSchritt::AuswahlKurz | MessSchritt::Neustart);
     let Some(e) = mit(|s| {
+        s.laeuft = None;
         let laeuft = s.bei().map(|n| n as u32 + 1);
         let b = s.a.beste.clone();
         let zahl = |f: fn(&Antwort) -> u32| b.as_ref().map(f);
@@ -219,9 +238,10 @@ pub fn melden(schritt: MessSchritt, ziel: u32, (zeile, zu_spaet): (Option<u32>, 
             ziel,
             zeile,
             zu_spaet,
+            offen,
             laeuft,
             // (bei der Auswahl ist `ziel` der wievielte Kandidat: Er beginnt vorn. 0 oder „Zufall“: Es gibt keine Nummer)
-            richtig: laeuft.filter(|_| ziel > 0 && !s.mischt).map(|n| n == if vorn { 1 } else { ziel }),
+            richtig: laeuft.filter(|_| ziel > 0 && !s.mischt && offen.is_none()).map(|n| n == if vorn { 1 } else { ziel }),
             box_nummer,
             hinweis,
             ms,

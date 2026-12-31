@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use age::secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 
-use super::ereignis::{Befund, Ereignis, Inhalt, Kopf, Leistung, Sicher, SignalStufe, Test, TestErgebnis, TonErgebnis, TonSchritt, Ursache, Zeile, Zustand, kopf_version, panik_datei};
+use super::ereignis::{Befund, Ereignis, Inhalt, Kopf, Leistung, MessOffen, Sicher, SignalStufe, Test, TestErgebnis, TonErgebnis, TonSchritt, Ursache, Zeile, Zustand, kopf_version, panik_datei};
 use super::muster;
 
 /// Neues Schlüsselpaar: privater Schlüssel mit Passwort in `pfad`, öffentlicher auf den Bildschirm
@@ -346,13 +346,15 @@ fn poweruser(berichte: &[Bericht]) -> String {
                     t.1.extend(pegel_db.filter(|_| *ergebnis == TonErgebnis::Hoerbar));
                     t.2.extend(*bis_ton_ms);
                 }
-                Inhalt::Ereignis(e @ Ereignis::SoloistMisst { schritt, ziel, zeile, zu_spaet, laeuft, box_nummer, hinweis, ms, davor, danach, .. }) => {
+                Inhalt::Ereignis(e @ Ereignis::SoloistMisst { schritt, ziel, zeile, zu_spaet, offen, laeuft, box_nummer, hinweis, ms, davor, danach, .. }) => {
                     let zahl = |n: &Option<u32>| n.map_or_else(|| "?".into(), |n| n.to_string());
-                    let urteil = match (zeile, zu_spaet) {
-                        (Some(z), false) => format!("**falsch** (Zeile {z})"),
-                        (Some(z), true) => format!("**falsch** (Zeile {z}), zu spät"),
-                        (None, true) => "richtig, aber zu spät".into(),
-                        (None, false) => "ok".into(),
+                    let urteil = match (offen, zeile, zu_spaet) {
+                        (Some(MessOffen::Ausgelassen), ..) => "**nicht geprüft**, keine Zeit mehr".into(),
+                        (Some(MessOffen::Unterbrochen), ..) => "**unterbrochen**, nicht zu Ende geprüft".into(),
+                        (None, Some(z), false) => format!("**falsch** (Zeile {z})"),
+                        (None, Some(z), true) => format!("**falsch** (Zeile {z}), zu spät"),
+                        (None, None, true) => "richtig, aber zu spät".into(),
+                        (None, None, false) => "ok".into(),
                     };
                     let zeit = ms.map_or_else(|| "–".into(), |ms| format!("{:.1} s", ms as f64 / 1000.0));
                     tabelle.push(format!("| {} | {ziel} | {} | {box_nummer} | {} | {zeit} | {} / {} | {urteil} |", name(schritt), zahl(laeuft), if *hinweis { "ja" } else { "nein" }, zahl(davor), zahl(danach)));
@@ -390,7 +392,8 @@ fn poweruser(berichte: &[Bericht]) -> String {
             }
         }
     }
-    if tests.is_empty() {
+    // (Strom weg oder Bericht geholt, während `titel_lang` läuft: Das Ergebnis fehlt, die fertigen Schritte zählen trotzdem)
+    if tests.is_empty() && messung.is_empty() {
         return String::new();
     }
     let mut o = String::new();
@@ -1435,6 +1438,27 @@ mod tests {
         assert!(pruefen(r#"{"lauf":4,"t":1,"art":"ereignis","e":"TEST_START","test":"Leas Test"}"#).is_none());
         // Berichte der anderen Boxen haben diesen Teil nicht
         assert!(!bericht(&[], 0, &Alter::new()).contains("Poweruser"));
+    }
+
+    /// `titel_lang` wird nie fertig (Strom weg, Mensch, Zeit um): Alles bis dahin steht trotzdem im Bericht
+    #[test]
+    fn lange_playlists_auch_ohne_testende() {
+        let schritt = |ziel: u32, dazu: &str| {
+            format!(r#"{{"lauf":4,"t":2000,"art":"ereignis","e":"SOLOIST_MISST","schritt":"sprung","ziel":{ziel}{dazu},"laeuft":21,"richtig":null,"box_nummer":21,"hinweis":false,"ms":null,"wechsel":1,"davor":20,"danach":80,"wie_liste":20,"wie_gehoert":1,"andere":0,"ohne_namen":0,"davor_max":20,"danach_max":80,"erfragt":1,"ungefragt":0,"ungefragt_davor":0,"folge":[[20,80]]}}"#)
+        };
+        let text = [
+            r#"{"lauf":4,"t":0,"art":"kopf","v":3,"version":"c392d72","board":"pi3","display":"ws-43","mupihat":true,"poweruser":true}"#.to_string(),
+            r#"{"lauf":4,"t":1000,"art":"ereignis","e":"TEST_START","test":"titel_lang"}"#.to_string(),
+            schritt(10, ""),
+            schritt(78, r#","zeile":1293"#),
+            schritt(101, r#","offen":"unterbrochen""#),
+            schritt(120, r#","offen":"ausgelassen""#),
+        ];
+        let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
+        let o = bericht(&[Bericht { name: "p.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new());
+        for soll in ["| sprung | 10 |", "20 / 80 | ok |", "**falsch** (Zeile 1293)", "**unterbrochen**", "**nicht geprüft**"] {
+            assert!(o.contains(soll), "{soll}: {o}");
+        }
     }
 
     #[test]

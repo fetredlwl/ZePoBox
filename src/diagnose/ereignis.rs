@@ -960,6 +960,9 @@ pub enum Ereignis {
         /// Später zu hören als die geschätzte Grenze (für sich allein kein falsches Lied)
         #[serde(default)]
         zu_spaet: bool,
+        /// Der Schritt lief nicht zu Ende: Seine Zahlen sagen nichts über das Lied
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offen: Option<MessOffen>,
         /// Welches Lied wirklich läuft, laut der Reihenfolge der Playlist (None: unbekannt)
         laeuft: Option<u32>,
         richtig: Option<bool>,
@@ -1073,6 +1076,16 @@ pub enum Test {
     Neustart,
     /// Gleich nach dem Hochfahren der ganzen Box
     NachHochfahren,
+}
+
+/// Warum ein Schritt von `titel_lang` nicht zu Ende lief
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessOffen {
+    /// Der ganze Test dauerte zu lange: gar nicht erst begonnen
+    Ausgelassen,
+    /// Mittendrin: Ein Mensch hat die Box angefasst, oder die Zeit war um
+    Unterbrochen,
 }
 
 /// Schritte von `titel_lang`

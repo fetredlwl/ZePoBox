@@ -324,10 +324,17 @@ impl Steuer {
                 // Ein Mensch hat die Box angefasst: Er hat Vorrang. Der Test hört sofort auf und räumt nichts mehr weg
                 // (sonst hielte er an, was das Kind gerade gewählt hat)
                 log::info!("Poweruser: {test:?} abgebrochen, ein Mensch bedient die Box");
+                // (nur Zahlen und der eigene Eintrag: An dem, was der Mensch wählt, ändert es nichts)
+                if test == Test::TitelLang {
+                    p.lang_unterbrochen().await;
+                }
                 self.stopp.store(true, Ordering::Relaxed);
                 ergebnis = TestErgebnis::Abgebrochen;
                 break;
             };
+            if r.is_err() && test == Test::TitelLang {
+                p.lang_unterbrochen().await;
+            }
             let r = r.unwrap_or(Err(Aus::Fehler(0)));
             match r {
                 Ok(()) => {
