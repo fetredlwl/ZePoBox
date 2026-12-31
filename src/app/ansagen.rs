@@ -285,4 +285,80 @@ mod tests {
         p.app.bt_auto();
         assert!(!p.app.settings.bt_auto_runs);
     }
+
+    /// Diagnose vom 29.12.2026: 994 vergebliche Versuche, einer alle 30 s, solange kein Kopfhörer an war
+    #[tokio::test]
+    async fn vergebliche_versuche_werden_seltener() {
+        let mut p = play("bt-abstand", SearchConfig::default());
+        p.app.config.bt_auto = true;
+        let frei = p.app.bt.status().await;
+        p.app.settings.bt = frei.clone();
+        let vor = |s: u64| Instant::now().checked_sub(Duration::from_secs(s));
+        assert!(p.app.bt_faellig(), "nach dem Start sofort");
+        for abstand in [30, 60, 120, 300, 300, 300] {
+            p.app.on_settings(SettingsMsg::BtAuto(frei.clone(), Some(false))).await;
+            p.app.settings.last_bt_auto = vor(abstand - 2);
+            assert!(!p.app.bt_faellig(), "noch keine {abstand} s");
+            p.app.settings.last_bt_auto = vor(abstand);
+            assert!(p.app.bt_faellig(), "nach {abstand} s");
+        }
+        // Der Stand alle 15 s ändert daran nichts
+        p.app.settings.last_bt_auto = vor(60);
+        p.app.on_settings(SettingsMsg::Bt(frei.clone())).await;
+        assert!(!p.app.bt_faellig());
+        p.app.on_settings(SettingsMsg::BtAuto(frei, None)).await;
+        assert!(p.app.bt_faellig(), "jemand war dazwischen: nicht vergeblich");
+    }
+
+    /// Bedient jemand die Box oder ging der Kopfhörer gerade aus, wartet niemand fünf Minuten. Öfter als alle 30 s nie
+    #[tokio::test]
+    async fn bei_bedienung_gleich_ein_versuch() {
+        for was in ["Hören mit", "abspielen", "weiter", "eingeschaltet", "getrennt", "ein, Eltern-App", "Verbinden ging nicht", "Automatisch verbinden wieder an"] {
+            let mut p = play("bt-gleich", SearchConfig::default());
+            p.app.config.bt_auto = true;
+            let frei = p.app.bt.status().await;
+            let mut anders = frei.clone();
+            p.app.settings.bt = frei.clone();
+            for _ in 0..5 {
+                p.app.on_settings(SettingsMsg::BtAuto(frei.clone(), Some(false))).await;
+            }
+            let vor = |s: u64| Instant::now().checked_sub(Duration::from_secs(s));
+            p.app.settings.last_bt_auto = vor(31);
+            assert!(!p.app.bt_faellig(), "{was}: vorher");
+            match was {
+                "Hören mit" => p.app.on_command(Command::OutputOpen).await,
+                "abspielen" => p.app.play_item("r1", false, Screen::Home),
+                "weiter" => {
+                    p.app.play_item("r1", false, Screen::Home);
+                    p.app.now.status = Status::Paused;
+                    p.app.settings.bt_vergeblich = 5;
+                    p.app.toggle_play();
+                }
+                "eingeschaltet" => {
+                    anders.powered = false;
+                    p.app.on_settings(SettingsMsg::Bt(anders)).await;
+                    p.app.on_settings(SettingsMsg::Bt(frei)).await;
+                }
+                "getrennt" => {
+                    anders.paired[0].connected = true;
+                    p.app.on_settings(SettingsMsg::Bt(anders)).await;
+                    p.app.settings.bt_vergeblich = 5;
+                    p.app.on_settings(SettingsMsg::Bt(frei)).await;
+                }
+                "ein, Eltern-App" => p.app.bt.set_power(true).await.unwrap(),
+                "Verbinden ging nicht" => drop(p.app.bt.connect("66:77:88:99:AA:00").await),
+                _ => {
+                    p.app.config.bt_auto = false;
+                    p.app.bt_auto();
+                    p.app.config.bt_auto = true;
+                }
+            }
+            p.app.settings.last_bt_auto = vor(28);
+            p.app.bt_auto();
+            assert!(!p.app.settings.bt_auto_runs, "{was}: höchstens einer je 30 s");
+            p.app.settings.last_bt_auto = vor(31);
+            p.app.bt_auto();
+            assert!(p.app.settings.bt_auto_runs, "{was}: sofort");
+        }
+    }
 }

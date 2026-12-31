@@ -2786,7 +2786,7 @@ let outPick = true
 function drawBt(main, bt, found, scanning = false) {
   // (inzwischen auf einer anderen Seite: nichts mehr zeichnen)
   if (!main.isConnected) return
-  main.innerHTML = `${card('', `<div class="row"><span class="lbl"><b>Bluetooth</b><small>Für Kopfhörer und Lautsprecher</small></span>
+  main.innerHTML = `${card('', `<div class="row"><span class="lbl"><b>Bluetooth</b><small>${bt.antwort === false ? 'Antwortet gerade nicht. Bleibt das so, starte die Box neu.' : 'Für Kopfhörer und Lautsprecher'}</small></span>
       <label class="switch"><input type="checkbox" id="bt-on" ${bt.powered ? 'checked' : ''} aria-label="Bluetooth"><span></span></label></div>
       ${bt.powered ? mehr.sw('bt-auto', 'Automatisch verbinden', 'Gekoppelte Kopfhörer verbinden sich von selbst, wenn sie angehen.', btAuto) : ''}
       <div class="btns"><button class="btn" data-go="lautstaerke">${icon('vol', 18)}Lautstärkegrenze für Kopfhörer</button></div>`)}
@@ -3243,7 +3243,7 @@ const DIAG_DETAIL = `
     <li><b>Startseite:</b> wie etwas dazukam oder verschwand (z. B. am Display oder über die Eltern-App), Art und Reiter (z. B. Musik), wie viele Einträge es waren, ob das Kind es geholt hat, wie schnell dabei getippt wurde, seit wann es da war (heute, bis 7 Tage, länger) und ob es schon einmal da war. Nie, welcher Eintrag.</li>
     <li><b>Ton:</b> ob er nach dem Start zu laut war und wie sehr (etwas, deutlich, viel) und ob ein Abspieler stumm war.</li>
     <li><b>Internet und Spotify:</b> welcher Dienst nicht antwortete, wie viele Anfragen einer Spotify-Pause vorausgingen und wie weit und wie lange bei Spotify vorgespult wurde. Bei langen Playlists auch, ob die Playlist dafür neu beginnen musste, ob Spotify zu den Titeln eine Kennung mitschickt (nur ja oder nein, nie die Kennung) und an wie vielen Stellen die Titelliste nicht passte. Nie, wonach gesucht wurde, und nie, welche Titel.</li>
-    <li><b>Das Gerät:</b> Programmversion, Gerätetyp, wie lange das Einschalten dauerte, wie viele Geräte eine Bluetooth-Suche fand (nie welche), Bildmodus des Displays, Bauart des WLAN-Empfängers und gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung).</li>
+    <li><b>Das Gerät:</b> Programmversion, Gerätetyp, wie lange das Einschalten dauerte, wie viele Geräte eine Bluetooth-Suche fand (nie welche), wie oft sich ein Kopfhörer verband und warum sich Bluetooth nicht einschalten ließ (z. B. „antwortet nicht“, „Strom war zu schwach“), Bildmodus des Displays, Bauart des WLAN-Empfängers und gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung).</li>
   </ul>
   <p class="help"><b>Nie enthalten:</b> Titel, Sender, Podcasts, welche Einträge, Suchbegriffe, Namen (auch nicht der Box), WLAN-Name, Adressen, Uhrzeiten, genaues Datum, Spielzeit-Regeln, eingestellte Lautstärke, Protokolle. Es gibt keine Kennung der Box und keine Seriennummer.</p>
   <p class="help">Die Box nimmt über diesen Weg nichts an – keine Befehle, keinen Fernzugang. Ausschalten löscht noch nicht gesendete Berichte sofort.</p>

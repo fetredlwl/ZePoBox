@@ -2187,6 +2187,7 @@ impl App {
     }
 
     fn begin(&mut self, current: Current, from: Screen) {
+        self.bt_bald();
         if let Some(quelle) = self.diag_quelle(&current.item) {
             diagnose::ereignis(diagnose::ereignis::Ereignis::WiedergabeAngefordert { quelle });
         }
@@ -2255,6 +2256,9 @@ impl App {
         }
         self.von_hand = playing;
         self.speech_leaves_music();
+        if !playing {
+            self.bt_bald();
+        }
         if playing {
             diagnose::start_abgebrochen();
         } else if self.now.status == Status::Paused

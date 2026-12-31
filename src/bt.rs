@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
+use crate::diagnose::ereignis::BtGrund;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Device {
     pub mac: String,
@@ -19,8 +21,23 @@ pub struct Device {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BtStatus {
+    /// Bluetooth hat geantwortet. Sonst steht hier der letzte bekannte Stand: Keine Antwort heißt nicht „aus“
+    pub antwort: bool,
     pub powered: bool,
     pub paired: Vec<Device>,
+    /// Unsere Versuche zu verbinden: beendet, als das Nachsehen begann, und begonnen, als es fertig war
+    versuche: (u32, u32),
+}
+
+impl BtStatus {
+    pub fn verbunden(&self) -> bool {
+        self.paired.iter().any(|d| d.connected)
+    }
+
+    /// Seit dem Stand `vorher` hat sich ein Kopfhörer selbst gemeldet: Die Box hat in dieser Zeit keinen gerufen
+    pub fn von_allein(&self, vorher: &BtStatus) -> bool {
+        vorher.antwort && self.antwort && !vorher.verbunden() && self.verbunden() && vorher.versuche.0 == self.versuche.1
+    }
 }
 
 /// Nur echte Adressen (AA:BB:CC:DD:EE:FF) gehen an bluetoothctl
@@ -109,6 +126,36 @@ pub fn battery(info: &str) -> Option<u8> {
     (percent <= 100).then_some(percent)
 }
 
+/// `bluetoothctl` wurde nicht fertig: Der Bluetooth-Dienst (oder der Chip dahinter) antwortet nicht
+#[derive(Debug, Clone, Copy)]
+struct KeineAntwort;
+
+impl std::fmt::Display for KeineAntwort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("bluetoothctl antwortet nicht")
+    }
+}
+
+impl std::error::Error for KeineAntwort {}
+
+/// Die Zeile, in der steht, was nicht ging (danach kommen oft noch Änderungen am Chip)
+fn fehlerzeile(text: &str) -> String {
+    let text = strip_ansi(text);
+    text.lines().find(|l| l.contains("Failed") || l.contains(KEIN_CHIP)).or(text.lines().last()).unwrap_or_default().trim().to_string()
+}
+
+/// So sagt es bluetoothctl, wenn es keinen Bluetooth-Chip gibt
+const KEIN_CHIP: &str = "No default controller";
+
+/// Ist der Bluetooth-Funk gesperrt (rfkill)?
+fn gesperrt() -> bool {
+    let Ok(alle) = std::fs::read_dir("/sys/class/rfkill") else { return false };
+    alle.flatten().any(|e| {
+        let wert = |name: &str| std::fs::read_to_string(e.path().join(name)).unwrap_or_default().trim().to_string();
+        wert("type") == "bluetooth" && (wert("soft") == "1" || wert("hard") == "1")
+    })
+}
+
 #[derive(Clone)]
 pub struct Bt {
     simulated: bool,
@@ -118,12 +165,21 @@ pub struct Bt {
     funk: std::sync::Arc<Funk>,
 }
 
-/// Der Funk kann nur eines zugleich gut: Sucht oder koppelt jemand (Display oder Eltern-App), wartet das Verbinden von
-/// selbst. Sonst rief die Box alle 30 s bis zu 15 s lang nach einem Kopfhörer, der aus ist, mitten in der Suche
+/// Der Funk kann nur eines zugleich gut: Sucht, koppelt, schaltet oder verbindet jemand (Display oder Eltern-App), wartet das
+/// Verbinden von selbst. Sonst rief die Box alle 30 s bis zu 15 s lang nach einem Kopfhörer, der aus ist, mitten in der Suche
 #[derive(Default)]
 struct Funk {
     belegt: std::sync::atomic::AtomicU32,
     beginnt: tokio::sync::Notify,
+    /// Gehalten, solange ein Versuch von selbst läuft oder noch aufräumt
+    von_selbst: tokio::sync::Mutex<()>,
+    /// Der letzte Stand, auf den Bluetooth geantwortet hat
+    zuletzt: std::sync::Mutex<BtStatus>,
+    /// Unsere Versuche zu verbinden, von selbst und von Hand: begonnen und beendet
+    begonnen: std::sync::atomic::AtomicU32,
+    beendet: std::sync::atomic::AtomicU32,
+    /// Jemand hat Bluetooth gerade bedient: gleich von selbst verbinden
+    gleich: std::sync::atomic::AtomicBool,
     /// Zuletzt entfernt (bleibt im Speicher): Findet die Suche es wieder?
     entfernt: std::sync::Mutex<Option<String>>,
 }
@@ -136,6 +192,15 @@ impl Drop for Belegt {
     }
 }
 
+/// Ein Versuch der Box zu verbinden (zählt auch, wenn er abgebrochen wird)
+struct Versuch(std::sync::Arc<Funk>);
+
+impl Drop for Versuch {
+    fn drop(&mut self) {
+        self.0.beendet.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 struct SimBt {
     powered: bool,
     paired: Vec<Device>,
@@ -144,10 +209,10 @@ struct SimBt {
 async fn run(args: &[&str], timeout: Duration) -> anyhow::Result<String> {
     let out = tokio::time::timeout(timeout, Command::new("bluetoothctl").args(args).kill_on_drop(true).output())
         .await
-        .map_err(|_| anyhow::anyhow!("bluetoothctl antwortet nicht"))??;
+        .map_err(|_| KeineAntwort)??;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
-        anyhow::bail!("bluetoothctl {}: {}", args.first().unwrap_or(&""), strip_ansi(text.lines().last().unwrap_or_default()));
+        anyhow::bail!("bluetoothctl {}: {}", args.first().unwrap_or(&""), fehlerzeile(&text));
     }
     Ok(text)
 }
@@ -158,10 +223,27 @@ impl Bt {
         Bt { simulated, sim: std::sync::Arc::new(std::sync::Mutex::new(sim)), parted: Default::default(), funk: Default::default() }
     }
 
-    fn belegen(&self) -> Belegt {
+    /// Vorgehen: Ein Versuch von selbst bricht ab, und wir warten, bis er aufgeräumt hat
+    async fn belegen(&self) -> Belegt {
         self.funk.belegt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let belegt = Belegt(self.funk.clone());
         self.funk.beginnt.notify_waiters();
-        Belegt(self.funk.clone())
+        drop(self.funk.von_selbst.lock().await);
+        belegt
+    }
+
+    fn versuch(&self) -> Versuch {
+        self.funk.begonnen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Versuch(self.funk.clone())
+    }
+
+    /// Hat jemand Bluetooth bedient (eingeschaltet, gekoppelt, verbinden wollen), seit zuletzt gefragt wurde?
+    pub fn gleich(&self) -> bool {
+        self.funk.gleich.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn gleich_versuchen(&self) {
+        self.funk.gleich.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn belegt(&self) -> bool {
@@ -176,16 +258,19 @@ impl Bt {
         *self.funk.entfernt.lock().unwrap_or_else(|e| e.into_inner()) = mac.map(str::to_string);
     }
 
-    /// Von selbst verbinden. None: Es sucht oder koppelt gerade jemand, oder das Gerät ist inzwischen entfernt
+    /// Von selbst verbinden. None: Es sucht, koppelt, schaltet oder verbindet gerade jemand, oder das Gerät ist inzwischen entfernt
     pub async fn von_selbst(&self, mac: &str) -> Option<bool> {
+        // (erst halten, dann nachsehen: Wer vorgehen will, meldet sich zuerst an und wartet dann hierauf)
+        let _laeuft = self.funk.von_selbst.lock().await;
         let beginnt = self.funk.beginnt.notified();
         tokio::pin!(beginnt);
         beginnt.as_mut().enable();
         if self.belegt() || self.entfernt().as_deref() == Some(mac) {
             return None;
         }
+        let _versuch = self.versuch();
         tokio::select! {
-            r = self.connect(mac) => Some(r.is_ok()),
+            r = self.rufen(mac) => Some(r.is_ok()),
             () = &mut beginnt => {
                 // (BlueZ riefe sonst weiter)
                 if !self.simulated {
@@ -204,43 +289,62 @@ impl Bt {
         self.parted.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Neuer Stand (None: keine Antwort, dann gilt der letzte weiter)
+    fn merken(&self, neu: Option<BtStatus>) -> BtStatus {
+        let mut zuletzt = self.funk.zuletzt.lock().unwrap_or_else(|e| e.into_inner());
+        match neu {
+            Some(s) => *zuletzt = s,
+            None => {
+                if zuletzt.antwort {
+                    log::warn!("Bluetooth antwortet nicht; es bleibt beim letzten Stand");
+                }
+                zuletzt.antwort = false;
+            }
+        }
+        zuletzt.clone()
+    }
+
     pub async fn status(&self) -> BtStatus {
+        let lade = |n: &std::sync::atomic::AtomicU32| n.load(std::sync::atomic::Ordering::SeqCst);
+        let beendet = lade(&self.funk.beendet);
         if self.simulated {
             let sim = self.sim.lock().expect("sim");
             let mut paired = if sim.powered { sim.paired.clone() } else { Vec::new() };
             for d in &mut paired {
                 d.battery = d.connected.then_some(80);
             }
-            return BtStatus { powered: sim.powered, paired };
+            return BtStatus { antwort: true, powered: sim.powered, paired, versuche: (beendet, lade(&self.funk.begonnen)) };
         }
-        let show = run(&["show"], Duration::from_secs(5)).await.unwrap_or_default();
-        let powered = field(&show, "Powered").as_deref() == Some("yes");
-        let mut paired = parse_devices(&run(&["devices", "Paired"], Duration::from_secs(5)).await.unwrap_or_default());
-        let connected = parse_devices(&run(&["devices", "Connected"], Duration::from_secs(5)).await.unwrap_or_default());
-        for d in &mut paired {
-            d.connected = connected.iter().any(|c| c.mac == d.mac);
-            if d.connected {
-                d.battery = battery(&run(&["info", &d.mac], Duration::from_secs(5)).await.unwrap_or_default());
-            }
-        }
-        BtStatus { powered, paired: paired.into_iter().map(mit_namen).collect() }
+        let neu = nachsehen(async |args: &[&str], timeout| run(args, timeout).await).await;
+        self.merken(neu.map(|s| BtStatus { versuche: (beendet, lade(&self.funk.begonnen)), ..s }))
     }
 
     pub async fn set_power(&self, on: bool) -> anyhow::Result<()> {
+        let _belegt = self.belegen().await;
+        if on {
+            self.gleich_versuchen();
+        }
         if self.simulated {
             self.sim.lock().expect("sim").powered = on;
             return Ok(());
         }
-        if on {
-            // (nach dem Start ist der Funk manchmal per rfkill gesperrt)
-            let _ = Command::new("rfkill").args(["unblock", "bluetooth"]).status().await;
+        if !on {
+            return run(&["power", "off"], Duration::from_secs(10)).await.map(|_| ());
         }
-        run(&["power", if on { "on" } else { "off" }], Duration::from_secs(10)).await.map(|_| ())
+        // (nach dem Start ist der Funk manchmal per rfkill gesperrt)
+        let _ = tokio::time::timeout(Duration::from_secs(5), Command::new("rfkill").args(["unblock", "bluetooth"]).kill_on_drop(true).status()).await;
+        let r = einschalten(async |args: &[&str], timeout| run(args, timeout).await, gesperrt).await;
+        if let Err((grund, e)) = r {
+            let unterspannung = crate::diagnose::zustand::unterspannung().await;
+            crate::diagnose::ereignis(crate::diagnose::ereignis::Ereignis::BtEinschalten { grund, unterspannung });
+            return Err(e.context(format!("{grund:?}")));
+        }
+        Ok(())
     }
 
     /// Sucht neue Geräte (einige Sekunden) und gibt die noch nicht gekoppelten Kopfhörer und Lautsprecher zurück
     pub async fn scan(&self) -> anyhow::Result<Vec<Device>> {
-        let _belegt = self.belegen();
+        let _belegt = self.belegen().await;
         if self.simulated {
             tokio::time::sleep(Duration::from_secs(3)).await;
             let sim = self.sim.lock().expect("sim");
@@ -258,7 +362,9 @@ impl Bt {
     /// Koppeln und gleich verbinden. `Ok(false)`: gekoppelt, aber (noch) nicht verbunden.
     pub async fn pair(&self, mac: &str) -> anyhow::Result<bool> {
         anyhow::ensure!(valid_mac(mac), "keine Bluetooth-Adresse");
-        let _belegt = self.belegen();
+        let _belegt = self.belegen().await;
+        let _versuch = self.versuch();
+        self.gleich_versuchen();
         if self.simulated {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let mut sim = self.sim.lock().expect("sim");
@@ -275,7 +381,8 @@ impl Bt {
         if nicht_gespeichert(&run(&["info", mac], Duration::from_secs(5)).await.unwrap_or_default()) {
             log::warn!("Bluetooth: gekoppelt, aber BlueZ hat die Kopplung nicht gespeichert (Bonded: no)");
         }
-        match self.connect(mac).await {
+        self.set_parted(false);
+        match self.rufen(mac).await {
             Ok(()) => Ok(true),
             Err(e) => {
                 log::warn!("Bluetooth: gekoppelt, aber nicht verbunden: {e:#}");
@@ -284,9 +391,18 @@ impl Bt {
         }
     }
 
+    /// Von Hand verbinden
     pub async fn connect(&self, mac: &str) -> anyhow::Result<()> {
         anyhow::ensure!(valid_mac(mac), "keine Bluetooth-Adresse");
+        let _belegt = self.belegen().await;
+        let _versuch = self.versuch();
+        self.gleich_versuchen();
         self.set_parted(false);
+        self.rufen(mac).await
+    }
+
+    async fn rufen(&self, mac: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(valid_mac(mac), "keine Bluetooth-Adresse");
         if self.simulated {
             tokio::time::sleep(Duration::from_millis(1500)).await;
             for d in &mut self.sim.lock().expect("sim").paired {
@@ -385,9 +501,180 @@ fn nicht_gespeichert(info: &str) -> bool {
     field(info, "Bonded").as_deref() == Some("no")
 }
 
+/// Bluetooth einschalten, und danach nachsehen, ob es an ist. Sonst der Grund (für die Diagnose)
+async fn einschalten(rufen: impl AsyncFn(&[&str], Duration) -> anyhow::Result<String>, gesperrt: impl Fn() -> bool) -> Result<(), (BtGrund, anyhow::Error)> {
+    let grund = |e: anyhow::Error| {
+        let grund = if e.is::<KeineAntwort>() {
+            BtGrund::KeineAntwort
+        } else if e.to_string().contains(KEIN_CHIP) {
+            BtGrund::KeinChip
+        } else if gesperrt() {
+            BtGrund::Gesperrt
+        } else {
+            BtGrund::Abgelehnt
+        };
+        (grund, e)
+    };
+    rufen(&["power", "on"], Duration::from_secs(10)).await.map_err(grund)?;
+    // (manchmal braucht der Chip noch einen Moment)
+    for warten in [0, 1] {
+        tokio::time::sleep(Duration::from_secs(warten)).await;
+        let show = rufen(&["show"], Duration::from_secs(5)).await.map_err(grund)?;
+        if field(&show, "Powered").as_deref() != Some("no") {
+            return Ok(());
+        }
+    }
+    Err(grund(anyhow::anyhow!("bleibt aus")))
+}
+
+/// Der Stand von Bluetooth. None: keine Antwort
+async fn nachsehen(rufen: impl AsyncFn(&[&str], Duration) -> anyhow::Result<String>) -> Option<BtStatus> {
+    // (andere Fehler sind eine Antwort, zum Beispiel „kein Chip“)
+    let fragen = async |args: &[&str]| match rufen(args, Duration::from_secs(5)).await {
+        Err(e) if e.is::<KeineAntwort>() => None,
+        r => Some(r.unwrap_or_default()),
+    };
+    let show = fragen(&["show"]).await?;
+    let powered = field(&show, "Powered").as_deref() == Some("yes");
+    let mut paired = parse_devices(&fragen(&["devices", "Paired"]).await?);
+    let connected = parse_devices(&fragen(&["devices", "Connected"]).await?);
+    for d in &mut paired {
+        d.connected = connected.iter().any(|c| c.mac == d.mac);
+        if d.connected {
+            d.battery = battery(&rufen(&["info", &d.mac], Duration::from_secs(5)).await.unwrap_or_default());
+        }
+    }
+    Some(BtStatus { antwort: true, powered, paired: paired.into_iter().map(mit_namen).collect(), ..BtStatus::default() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 30.12.2026: Bluetooth ließ sich nicht einschalten, und niemand wusste, warum
+    #[tokio::test(start_paused = true)]
+    async fn grund_wenn_einschalten_scheitert() {
+        async fn grund(an: Result<&str, &str>, danach: &str, gesperrt: bool) -> Option<BtGrund> {
+            let bluez = async |args: &[&str], _: Duration| match args {
+                ["power", "on"] => match an {
+                    Ok(t) => Ok(t.to_string()),
+                    Err("") => Err(KeineAntwort.into()),
+                    Err(e) => Err(anyhow::anyhow!("bluetoothctl power: {e}")),
+                },
+                ["show"] if danach.is_empty() => Err(KeineAntwort.into()),
+                ["show"] => Ok(format!("Controller AA:BB:CC:DD:EE:FF (public)\n\tPowered: {danach}\n")),
+                _ => panic!("{args:?}"),
+            };
+            einschalten(bluez, || gesperrt).await.err().map(|(g, _)| g)
+        }
+        assert_eq!(grund(Ok("Changing power on succeeded"), "yes", false).await, None);
+        assert_eq!(grund(Err(""), "yes", false).await, Some(BtGrund::KeineAntwort));
+        assert_eq!(grund(Err("No default controller available"), "yes", false).await, Some(BtGrund::KeinChip));
+        assert_eq!(grund(Err("Failed to set power on: org.bluez.Error.Failed"), "no", false).await, Some(BtGrund::Abgelehnt));
+        assert_eq!(grund(Err("Failed to set power on: org.bluez.Error.Failed"), "no", true).await, Some(BtGrund::Gesperrt));
+        assert_eq!(grund(Ok("Changing power on succeeded"), "no", false).await, Some(BtGrund::Abgelehnt), "gesagt, aber nicht getan");
+        assert_eq!(grund(Ok("Changing power on succeeded"), "", false).await, Some(BtGrund::KeineAntwort));
+    }
+
+    #[test]
+    fn die_zeile_mit_dem_fehler() {
+        let text = "[CHG] Controller AA:BB:CC:DD:EE:FF PowerState: off-enabling\nFailed to set power on: org.bluez.Error.Failed\n[CHG] Controller AA:BB:CC:DD:EE:FF PowerState: off\n";
+        assert_eq!(fehlerzeile(text), "Failed to set power on: org.bluez.Error.Failed");
+        assert_eq!(fehlerzeile("eins\nzwei\n"), "zwei");
+        assert_eq!(fehlerzeile(""), "");
+    }
+
+    /// Antwortet Bluetooth nicht, bleibt der letzte Stand: Die Box zeigte sonst „aus“
+    #[tokio::test]
+    async fn keine_antwort_heisst_nicht_aus() {
+        // (ab dieser Frage antwortet es nicht mehr)
+        async fn stand(stumm_ab: usize) -> Option<BtStatus> {
+            let n = std::cell::Cell::new(0);
+            nachsehen(async |args: &[&str], _| {
+                n.set(n.get() + 1);
+                if n.get() > stumm_ab {
+                    return Err(KeineAntwort.into());
+                }
+                Ok(match args {
+                    ["show"] => "\tPowered: yes\n".into(),
+                    ["devices", _] => "Device 00:11:22:33:44:55 Kopfhörer\n".into(),
+                    _ => String::new(),
+                })
+            })
+            .await
+        }
+        let an = stand(9).await.unwrap();
+        assert!(an.antwort && an.powered && an.verbunden());
+        for ab in 0..3 {
+            assert_eq!(stand(ab).await, None, "stumm ab Frage {ab}");
+        }
+        assert!(stand(3).await.is_some(), "nur der Akku fehlt");
+        // kein Bluetooth-Chip ist eine Antwort
+        let ohne = nachsehen(async |_: &[&str], _| Err(anyhow::anyhow!("bluetoothctl show: No default controller available"))).await.unwrap();
+        assert!(ohne.antwort && !ohne.powered);
+
+        let bt = Bt::new(true);
+        assert!(!bt.merken(None).antwort, "noch nie geantwortet");
+        assert_eq!(bt.merken(Some(an.clone())), an);
+        assert_eq!(bt.merken(None), BtStatus { antwort: false, ..an.clone() });
+        assert_eq!(bt.merken(Some(an.clone())), an);
+    }
+
+    /// Ein- und Ausschalten und Verbinden von Hand gehen vor, und erst, wenn der Versuch von selbst wirklich zu Ende ist
+    #[tokio::test(start_paused = true)]
+    async fn schalten_und_verbinden_von_hand_gehen_vor() {
+        const MAC: &str = "00:11:22:33:44:55";
+        for was in ["aus", "ein", "verbinden"] {
+            let bt = Bt::new(true);
+            let (a, b) = (bt.clone(), bt.clone());
+            let (auto, ()) = tokio::join!(async move { a.von_selbst(MAC).await }, async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                match was {
+                    "verbinden" => b.connect(MAC).await.unwrap(),
+                    _ => b.set_power(was == "ein").await.unwrap(),
+                }
+            });
+            assert_eq!(auto, None, "{was}");
+        }
+        let bt = Bt::new(true);
+        let laeuft = bt.funk.von_selbst.lock().await;
+        assert!(tokio::time::timeout(Duration::from_secs(1), bt.set_power(true)).await.is_err(), "wartet, bis der Versuch aufgeräumt ist");
+        drop(laeuft);
+        assert!(!bt.belegt(), "aufgegeben: der Funk ist wieder frei");
+        bt.set_power(true).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn kopfhoerer_meldet_sich_selbst() {
+        const MAC: &str = "00:11:22:33:44:55";
+        let melden = |bt: &Bt, an: bool| bt.sim.lock().unwrap().paired[0].connected = an;
+        let bt = Bt::new(true);
+        let vorher = bt.status().await;
+        melden(&bt, true);
+        let jetzt = bt.status().await;
+        assert!(jetzt.von_allein(&vorher));
+        assert!(!jetzt.von_allein(&jetzt), "war schon verbunden");
+        assert!(!jetzt.von_allein(&BtStatus::default()), "nach dem Start weiß es niemand");
+        assert!(!jetzt.von_allein(&BtStatus { antwort: false, ..vorher.clone() }));
+        // unser Versuch dazwischen, von selbst oder von Hand
+        melden(&bt, false);
+        let vorher = bt.status().await;
+        bt.von_selbst(MAC).await;
+        assert!(!bt.status().await.von_allein(&vorher));
+        melden(&bt, false);
+        let vorher = bt.status().await;
+        bt.connect(MAC).await.unwrap();
+        assert!(!bt.status().await.von_allein(&vorher));
+        // … und einer, der gerade noch läuft
+        melden(&bt, false);
+        let (vorher, b) = (bt.status().await, bt.clone());
+        let ((), jetzt) = tokio::join!(async move { drop(b.connect(MAC).await) }, async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            melden(&bt, true);
+            bt.status().await
+        });
+        assert!(jetzt.verbunden() && !jetzt.von_allein(&vorher));
+    }
 
     #[test]
     fn kopplung_gespeichert() {
@@ -463,7 +750,7 @@ mod tests {
         assert_eq!(auto, None);
         assert_eq!(gefunden.unwrap().len(), 1);
         assert_eq!(bt.von_selbst(MAC).await, Some(true), "danach wieder");
-        let belegt = bt.belegen();
+        let belegt = bt.belegen().await;
         assert_eq!(bt.von_selbst(MAC).await, None);
         drop(belegt);
     }

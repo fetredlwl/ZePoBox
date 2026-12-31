@@ -563,6 +563,7 @@ fn kinder(berichte: &[Bericht]) -> String {
                         summe.bt_versucht += n.bt_versucht;
                         summe.bt_verbunden += n.bt_verbunden;
                         summe.bt_vergeblich += n.bt_vergeblich;
+                        summe.bt_von_allein += n.bt_von_allein;
                         summe.bild_fehler += n.bild_fehler;
                     }
                     _ if testet => {}
@@ -684,6 +685,9 @@ fn kinder(berichte: &[Bericht]) -> String {
     }
     if summe.bt_versucht > 0 {
         let _ = writeln!(o, "\nKopfhörer von selbst verbinden: {} Versuche, {} mal verbunden, {} mal vergeblich.", summe.bt_versucht, summe.bt_verbunden, summe.bt_vergeblich);
+    }
+    if summe.bt_von_allein > 0 {
+        let _ = writeln!(o, "\n{} mal hat sich ein Kopfhörer selbst gemeldet, ohne dass die Box ihn rief.", summe.bt_von_allein);
     }
     if !gewollt.is_empty() {
         let _ = writeln!(o, "\nVon den Eltern so gewollt: {}", gewollt.iter().map(|(g, n)| format!("{g} ({n})")).collect::<Vec<_>>().join(", "));
@@ -829,7 +833,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
                         Ereignis::Meldung { von, muster, abdruck } => {
                             *meldungen.entry(format!("{} · {} · {}", name(von), name(muster), abdruck.clone().unwrap_or_default())).or_default() += 1;
                         }
-                        Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::WlanWaechter { .. } | Ereignis::SystemUpdate { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } | Ereignis::LautstaerkeUnlesbar | Ereignis::KernHaengt { .. } | Ereignis::ImStillstandAus { .. } => {
+                        Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::BtEinschalten { .. } | Ereignis::WlanWaechter { .. } | Ereignis::SystemUpdate { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } | Ereignis::LautstaerkeUnlesbar | Ereignis::KernHaengt { .. } | Ereignis::ImStillstandAus { .. } => {
                             *stoerungen.entry(kurz(e)).or_default() += 1;
                         }
                         Ereignis::StartZeiten { .. } | Ereignis::BtSuche { .. } | Ereignis::VomHandy { .. } | Ereignis::TitelListe { .. } => *messungen.entry(kurz(e)).or_default() += 1,
@@ -1247,6 +1251,21 @@ mod tests {
         assert!(o.contains("Musik stockte von allein: 2 mal, längste Pause 5 s (ohne Netz: 1, Tonausgang gewechselt: 1)."), "{o}");
         assert!(o.contains("nach einer Bedienung spät: 1 mal, längste Pause 6 s"), "{o}");
         assert!(o.contains("7 Versuche, 2 mal verbunden, 5 mal vergeblich"), "{o}");
+        assert!(!o.contains("selbst gemeldet, ohne"), "das zählen erst neuere Boxen: {o}");
+    }
+
+    #[test]
+    fn bluetooth_ging_nicht_an_im_bericht() {
+        let text = [
+            r#"{"lauf":1,"t":1000,"art":"ereignis","e":"BT_EINSCHALTEN","grund":"KEINE_ANTWORT","unterspannung":true}"#,
+            r#"{"lauf":1,"t":9000,"art":"ereignis","e":"BT_EINSCHALTEN","grund":"ABGELEHNT"}"#,
+            r#"{"lauf":1,"t":20000,"art":"zaehler","verworfen":0,"wiederholt":0,"meldungen_wiederholt":0,"bt_von_allein":3}"#,
+        ];
+        let zeilen: Vec<Zeile> = text.iter().map(|l| pruefen(l).unwrap_or_else(|| panic!("{l}"))).collect();
+        let o = bericht(&[Bericht { name: "s.age".into(), zeilen, verworfen: 0 }], 0, &Alter::new());
+        assert!(o.contains("BT_EINSCHALTEN grund=KEINE_ANTWORT unterspannung=true"), "{o}");
+        assert!(o.contains("BT_EINSCHALTEN grund=ABGELEHNT"), "{o}");
+        assert!(o.contains("3 mal hat sich ein Kopfhörer selbst gemeldet"), "{o}");
     }
 
     #[test]

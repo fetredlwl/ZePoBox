@@ -1365,6 +1365,8 @@ async fn wifi_forget(State(web): Ctx, headers: HeaderMap, Json(b): Json<NameBody
 
 fn bt_json(s: &bt::BtStatus) -> Value {
     json!({
+        // (false: keine Antwort, der Rest ist der letzte bekannte Stand)
+        "antwort": s.antwort,
         "powered": s.powered,
         "paired": s.paired.iter().map(|d| json!({ "mac": d.mac, "name": d.name, "connected": d.connected, "battery": d.battery })).collect::<Vec<_>>(),
     })

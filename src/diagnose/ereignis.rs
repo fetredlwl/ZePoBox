@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 16;
+pub const FORMAT: u32 = 17;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -295,6 +295,20 @@ impl SprungWeite {
             _ => Some(SprungWeite::Weit),
         }
     }
+}
+
+/// Warum sich Bluetooth nicht einschalten ließ
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BtGrund {
+    /// Der Funk ist gesperrt (rfkill)
+    Gesperrt,
+    /// Der Bluetooth-Dienst oder der Chip antwortet nicht
+    KeineAntwort,
+    /// Bluetooth hat geantwortet, blieb aber aus
+    Abgelehnt,
+    /// Es ist kein Bluetooth-Chip da
+    KeinChip,
 }
 
 /// Hat die Suche das zuletzt entfernte Bluetooth-Gerät wieder gesehen?
@@ -872,6 +886,13 @@ pub enum Ereignis {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entferntes: Option<Wiedergefunden>,
     },
+    /// Bluetooth ließ sich nicht einschalten (seit Format 17)
+    BtEinschalten {
+        grund: BtGrund,
+        /// Seit dem Start war der Strom einmal zu schwach (fehlt: nicht zu messen)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unterspannung: Option<bool>,
+    },
     WlanVerbinden { ergebnis: WlanErgebnis, ms: u64 },
     Wps { ergebnis: WpsErgebnis },
     /// Der WLAN-Wächter hat neu verbunden (der Router antwortete nicht mehr)
@@ -1363,6 +1384,9 @@ pub struct Zaehler {
     pub bt_verbunden: u32,
     #[serde(default, skip_serializing_if = "null")]
     pub bt_vergeblich: u32,
+    /// Ein Kopfhörer war verbunden, ohne dass die Box ihn gerufen hat (seit Format 17)
+    #[serde(default, skip_serializing_if = "null")]
+    pub bt_von_allein: u32,
     /// Bilder, die sich nicht laden ließen
     #[serde(default, skip_serializing_if = "null")]
     pub bild_fehler: u32,
