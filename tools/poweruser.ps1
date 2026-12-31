@@ -124,6 +124,9 @@ if ($Ein) {
 }
 
 if ($Zurueck) {
+  # (ohne Testmodus wäre derselbe Aufruf ein normales Update auf die neueste Version)
+  $a = Invoke-Box POST '/api/entwickler/anfrage' @{}
+  if (-not $a.an) { throw 'Der Poweruser-Modus ist nicht an: Es wurde nichts geschickt und nichts installiert.' }
   Invoke-Box POST '/api/update' @{ channel = 'dev'; name = '' } | Out-Null
   Write-Host 'Die Box geht zurück zu dem Stand, den sie davor hatte (einige Minuten).'
 }
