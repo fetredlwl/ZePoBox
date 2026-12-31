@@ -344,7 +344,19 @@ mod erfunden {
         songs: Vec<String>,
     }
 
-    static LISTEN: Mutex<Vec<Liste>> = Mutex::new(Vec::new());
+    #[cfg(not(test))]
+    fn mit_listen<T>(f: impl FnOnce(&mut Vec<Liste>) -> T) -> T {
+        static LISTEN: Mutex<Vec<Liste>> = Mutex::new(Vec::new());
+        f(&mut LISTEN.lock().expect("listen"))
+    }
+
+    /// (jeder Test hat sein eigenes Konto: In einem gemeinsamen wären es im vollen Lauf über 500 Playlists, und dann
+    /// sagt die Box zu Recht „Zu viele Playlists“)
+    #[cfg(test)]
+    fn mit_listen<T>(f: impl FnOnce(&mut Vec<Liste>) -> T) -> T {
+        thread_local!(static LISTEN: std::cell::RefCell<Vec<Liste>> = const { std::cell::RefCell::new(Vec::new()) });
+        LISTEN.with(|l| f(&mut l.borrow_mut()))
+    }
 
     /// Playlists, deren Nummer mit „Eigene“ beginnt, gehören dem erfundenen Konto und haben sechs Lieder („EigeneMit81“: 81)
     fn eigene(lists: &mut Vec<Liste>, id: &str) {
@@ -401,15 +413,18 @@ mod erfunden {
     }
 
     fn page_of(method: &str, url: &str, body: Option<Value>) -> Result<Value, ApiError> {
+        mit_listen(|lists| seite_von(lists, method, url, body))
+    }
+
+    fn seite_von(lists: &mut Vec<Liste>, method: &str, url: &str, body: Option<Value>) -> Result<Value, ApiError> {
         let u = reqwest::Url::parse(url).map_err(|_| ApiError::NotFound)?;
         let q: std::collections::HashMap<String, String> = u.query_pairs().into_owned().collect();
         let num = |k: &str, d: usize| q.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
         let (offset, limit) = (num("offset", 0), num("limit", 20).min(50));
         let path = u.path().trim_start_matches("/v1/").to_string();
         let parts: Vec<&str> = path.split('/').collect();
-        let mut lists = LISTEN.lock().expect("listen");
         if let ["playlists", id, ..] = parts.as_slice() {
-            eigene(&mut lists, id);
+            eigene(lists, id);
         }
         // (der Stand ändert sich mit jeder Änderung, auch mit der Reihenfolge)
         let stand = |l: &Liste| format!("{}-{}", l.id, l.songs.iter().map(|s| s.rsplit("Lied").next().unwrap_or_default()).collect::<Vec<_>>().join("."));

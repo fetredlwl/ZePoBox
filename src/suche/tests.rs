@@ -461,7 +461,6 @@ async fn playlists_des_kindes_einmal_am_tag_pruefen() {
 #[tokio::test]
 async fn konto_nummer_wird_gemerkt() {
     let b = box_with("konto-nummer", all_on());
-    // (nur diese eine ansehen: Andere Tests legen im selben erfundenen Konto nebenher Playlists an)
     let eigen = async || b.s.my_playlists().await.unwrap().iter().find(|l| l.id == "Autofahrt").unwrap().own;
     assert!(eigen().await && b.s.data().ich.is_some());
     // (eine andere gemerkte Nummer: Sie gilt, solange die Verbindung dieselbe ist – also wurde nicht neu gefragt)
