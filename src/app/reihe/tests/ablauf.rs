@@ -1179,7 +1179,9 @@ fn abfolgen_lange_fremde_playlist() {
 fn abfolgen(lage: Lage, bis: u64) {
     let einzeln: Option<u64> = std::env::var("ABLAUF").ok().and_then(|n| n.parse().ok());
     let bis = std::env::var("ABLAEUFE").ok().and_then(|n| n.parse().ok()).unwrap_or(bis);
-    let nummern: Vec<u64> = einzeln.map_or((0..bis).collect(), |n| vec![n]);
+    // (dazu die, in denen es am 31.12.2026 Fehler gab: zwei schnelle Tipps, Zufall an und aus, sortiert und dann am Ende)
+    let gefunden = [185, 275, 325, 346, 352, 415].into_iter().filter(|n| matches!(lage, Lage::Eigen) && *n >= bis);
+    let nummern: Vec<u64> = einzeln.map_or((0..bis).chain(gefunden).collect(), |n| vec![n]);
     // (mehrere nebeneinander; jede hat ihren eigenen Faden und damit ihre eigene Spotify-Pause)
     let faeden = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     let naechste = std::sync::atomic::AtomicUsize::new(0);

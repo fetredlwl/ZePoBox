@@ -1624,7 +1624,12 @@ impl App {
         if alle.is_empty() && self.titel.playlist.is_none() && !self.shuffle {
             namen.clone_from(&self.titel.namen);
             if !namen.is_empty() && self.titel.gemischt {
-                namen.resize(namen.len().max(self.titel.gesamt.unwrap_or(0)), String::new());
+                // (Soloist nennt inzwischen vielleicht mehr. Widerspricht er, ist es noch die gemischte Reihenfolge: Dann zählt nur, wie viele)
+                let da = &self.now.tracks;
+                namen.resize(namen.len().max(self.titel.gesamt.unwrap_or(0)).max(da.len()), String::new());
+                if namen.iter().zip(da).all(|(a, b)| a.is_empty() || b.is_empty() || a == b) {
+                    namen = crate::titel::ergaenzt(&namen, da);
+                }
             }
         }
         let alle = if namen.is_empty() { alle } else { &namen };
@@ -2662,7 +2667,7 @@ impl App {
 
     /// Nach diesem Titel hat Soloist nichts mehr (umsortiert kann in der neuen Reihenfolge trotzdem noch etwas kommen)
     fn letzter_bei_soloist(&self) -> bool {
-        self.letzter_titel() || self.titel.sortiert.is_some() && self.now.track_index.is_some_and(|i| i as usize + 1 >= self.titel.alle.len())
+        self.letzter_titel() || self.titel.sortiert.is_some() && self.letzter_der_alten()
     }
 
     /// Soloist meldet nach dem letzten Titel „lädt“ und danach vielleicht nichts mehr: Der Player zeigte es sonst weiter

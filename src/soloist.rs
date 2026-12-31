@@ -1338,7 +1338,13 @@ impl Session {
         }
         if !an && self.shuffle {
             let hier = self.laeuft();
-            let liste = std::mem::take(&mut self.geordnet);
+            let mut liste = std::mem::take(&mut self.geordnet);
+            // (gemischt hat Soloist mehr Lieder genannt als vorher in der Reihenfolge: So viele sind es, die Namen kommen noch)
+            let mindestens = self.now.tracks.len().max(self.ganz.bestaetigt.unwrap_or(0));
+            if mindestens > liste.len() {
+                liste.resize(mindestens, Platz::default());
+                self.liste_fragen = Some((now_ms(), 0));
+            }
             let mut dort = (0..liste.len()).filter(|n| !hier.name.is_empty() && liste[*n].gleich(&hier));
             let nummer = dort.next().filter(|_| dort.next().is_none()).map(|n| n as u32);
             (self.now.tracks, self.now.kennungen) = Platz::trennen(liste);

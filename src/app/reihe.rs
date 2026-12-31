@@ -312,13 +312,19 @@ impl App {
         }
     }
 
+    /// Läuft das letzte Lied der Reihenfolge, die Soloist noch hat? (kamen inzwischen Lieder dazu, ist sie kürzer als unsere)
+    pub(super) fn letzter_der_alten(&self) -> bool {
+        let (seine, unsere) = (self.now.tracks.len(), self.titel.alle.len());
+        self.now.track_index.is_some_and(|i| i as usize + 1 >= if seine > 0 { seine.min(unsere) } else { unsere })
+    }
+
     /// Soloist ist nach dem Sortieren von selbst weitergegangen, in der alten Reihenfolge. Ergebnis: Darum hat sich die
     /// Box gekümmert, die Meldung zählt nicht
     pub(super) fn nach_sortieren(&mut self, neu: &NowPlaying) -> bool {
         let Some(s) = &self.titel.sortiert else { return false };
         let gewechselt = !neu.title.is_empty() && neu.title != s.titel;
         // (der letzte der alten Reihenfolge ist aus: Soloist hält an, in der neuen kommt aber noch etwas)
-        let alter_letzter = self.now.track_index.is_some_and(|i| i as usize + 1 >= self.titel.alle.len());
+        let alter_letzter = self.letzter_der_alten();
         let zu_ende = (self.now.status == Status::Playing || self.am_schluss.is_some())
             && matches!(neu.status, Status::Paused | Status::Idle)
             && alter_letzter
