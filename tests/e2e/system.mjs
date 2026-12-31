@@ -55,7 +55,7 @@ try {
   pruefe((await knoepfe()) === 1, 'Karte: genau ein Knopf „Aktualisieren“')
   await page.click('#sys-go')
   await warte(1000)
-  pruefe((await text()).includes('Musik kann dabei weiterlaufen'), 'nach dem Tippen: läuft an, Musik kann weiterlaufen')
+  pruefe(/vorgemerkt|wird gerade aktualisiert|Fertig:/.test(await text()), 'nach dem Tippen: die Karte sagt, was ist')
   // (der Ersatz läuft ein paar Sekunden; die Karte verfolgt ihn und sagt, wie er ausging)
   await page.waitForFunction(() => document.querySelector('#content').innerText.includes('Fertig: Die Sicherheits-Updates'), null, { timeout: 60000 })
   pruefe(true, 'am Ende steht das Ergebnis')
@@ -66,6 +66,13 @@ try {
   await seite('updates')
   pruefe((await text()).includes('Das System wird gerade aktualisiert'), 'Karte: läuft gerade')
   pruefe((await knoepfe()) === 0, 'während des Laufs kein Knopf für das System')
+
+  // Vorgemerkt: Der Satz stimmt auch, wenn es erst beim nächsten Einschalten losgeht (nach dem ersten Update), und
+  // verlangt dann nicht, den Stecker stecken zu lassen
+  system = { zustand: 'nie', ausgabe: [], erfolg: null, grund: '', wartend: null, wartet: true }
+  await seite('updates')
+  pruefe((await text()).includes('Die Sicherheits-Updates sind vorgemerkt. Sie kommen gleich oder beim nächsten Einschalten.'), 'vorgemerkt: gleich oder beim nächsten Einschalten')
+  pruefe(!/Gleich geht es los|Stecker/.test(await text()), 'vorgemerkt: kein falsches Versprechen')
 
   // Ging der Dienst gar nicht los, steht noch das alte „ok“ da: Das ist kein „Fertig“
   const gestern = Math.floor(Date.now() / 1000) - 86400

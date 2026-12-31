@@ -41,6 +41,14 @@ gemeldet() {
 	done
 }
 
+# Läuft schon das gesicherte Programm (ein Update, das den Merker nicht kannte, hat es zurückgeholt), gibt es nichts zu
+# prüfen: nur der Merker fällt. Was als fehlerhaft vermerkt ist, bleibt
+if cmp -s "${ZIEL}/zepobox" "${ZIEL}/zepobox.vorher"; then
+	handeln_oder_lassen
+	rm -f "${MERKER}"
+	exit 0
+fi
+
 gemeldet 36
 ohne=$(($(tr -dc '0-9' 2>/dev/null < "${MERKER}" | head -c 3 || true) + 1))
 if [ "${ohne}" -lt 2 ]; then

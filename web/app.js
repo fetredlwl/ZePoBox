@@ -3072,7 +3072,7 @@ function systemTeil(s, fresh, gesehen, vorher) {
   const lage = laeuft
     ? `Das System wird gerade aktualisiert. ${schritt}`
     : s.wartet
-      ? 'Gleich geht es los.'
+      ? 'Die Sicherheits-Updates sind vorgemerkt. Sie kommen gleich oder beim nächsten Einschalten.'
       : gesehen && s.erfolg && s.erfolg !== vorher
         ? 'Fertig: Die Sicherheits-Updates sind eingespielt.'
         : warum
@@ -3080,7 +3080,7 @@ function systemTeil(s, fresh, gesehen, vorher) {
           : gesehen
             ? 'Es ging nicht los. Bitte noch einmal auf „Aktualisieren“ tippen.'
             : ''
-  const hinweis = laeuft || s.wartet ? ' Musik kann dabei weiterlaufen. Bitte nicht den Stecker ziehen.' : ''
+  const hinweis = laeuft ? ' Musik kann dabei weiterlaufen. Bitte nicht den Stecker ziehen.' : ''
   const knopf = fresh || laeuft || s.wartet ? '' : `<div class="btns"><button class="btn${systemAlt(s) ? ' primary' : ''}" id="sys-go">${icon('download', 18)}Aktualisieren</button></div>`
   return `<p class="help">${esc(stand)}. ${lage}${hinweis}</p>${knopf}`
 }

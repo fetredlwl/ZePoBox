@@ -60,7 +60,7 @@ einrichten() {
 	rm -f "${WURZEL}/usr/sbin/policy-rc.d" "${WURZEL}/.dockerenv"
 	cp /etc/resolv.conf "${WURZEL}/etc/resolv.conf"
 	systemd-nspawn --quiet --directory="${WURZEL}" --pipe /bin/sh -c 'export DEBIAN_FRONTEND=noninteractive
-		apt-get update -q > /dev/null && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus libpam-systemd udev procps kmod > /dev/null'
+		apt-get update -q > /dev/null && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus libpam-systemd udev procps kmod python3 > /dev/null'
 	echo zepobox > "${WURZEL}/etc/hostname"
 	# Attrappen: So sehen die Boot-Dateien auf einer frischen Karte aus
 	mkdir -p "${WURZEL}/boot/firmware"
@@ -596,15 +596,17 @@ quellen() { # weg|da
 
 # Ein Paket, dessen Eltern-App antwortet, das aber nie „gesund“ meldet: So verhält sich eine Version, deren Kern gleich nach
 # dem Start abstürzt (src/absturz.rs lässt die Eltern-App dann laufen). Die Meldung selbst prüfen die Programmtests (src/gesund.rs)
+# (die Testbox startet den Dienst mit --ohne-display; andere Aufrufe wie --startbilder sind sofort fertig. python3 aus „einrichten“)
 ohne_kern() { # Paket Kennung Ziel
 	kaputt "$1"
-	printf '#!/bin/sh\ncase "$1" in --*) exit 0 ;; esac\nexec python3 -m http.server 80 --directory /tmp\n' > "${ARBEIT}/kaputt/zepobox"
+	printf '#!/bin/sh\ncase "$1" in --ohne-display) ;; --*) exit 0 ;; esac\nexec python3 -m http.server 80 --directory /tmp\n' > "${ARBEIT}/kaputt/zepobox"
 	echo "$2" > "${ARBEIT}/kaputt/VERSION"
 	tar -czf "$3" -C "${ARBEIT}/kaputt" .
 }
 unbestaetigt() { [ -f "${WURZEL}/opt/zepobox/unbestaetigt" ]; }
 ein_start_gezaehlt() { [ "$(cat "${WURZEL}/opt/zepobox/unbestaetigt" 2> /dev/null)" = 1 ]; }
 laeuft_ohne_kern() { [ "$(wort VERSION)" = "$1" ] && drin pgrep -f 'http.server 80' > /dev/null; } # Kennung
+bestaetigt() { ! unbestaetigt; }
 wieder_da() { [ "$(wort VERSION)" = "$1" ] && ! unbestaetigt; } # Kennung
 
 case "${1:-}" in
@@ -634,10 +636,19 @@ case "${1:-}" in
 		python3 "${HIER}/daten.py" vergleichen "${WURZEL}/var/lib/zepobox" "${WURZEL}/var/lib/zepobox" > /dev/null || schlecht "Die erfundenen Daten fehlen schon vor dem Update"
 		cp -r "${WURZEL}/var/lib/zepobox" "${ARBEIT}/vorher"
 		mkdir -p "${ARBEIT}/neu" && tar -xzf "$2" -C "${ARBEIT}/neu"
+		cp "${WURZEL}/opt/zepobox/update.sh" "${ARBEIT}/update-davor.sh" # (es führt dieses Update aus)
 		aktualisieren "$2" dev-9.9.8
 		[ "$(wort update-ergebnis)" = ok ] || schlecht "Das Update ist nicht gelungen: $(wort update-ergebnis)"
 		cmp -s "${ARBEIT}/neu/VERSION" "${WURZEL}/opt/zepobox/VERSION" || schlecht "Nach dem Update läuft nicht die neue Version"
 		gesund || schlecht "Nach dem Update nicht gesund"
+		# Von einer Version, deren update.sh den Merker nicht kennt, bleibt er bis zum nächsten Einschalten liegen; dann muss
+		# pruefen.sh ihn wegnehmen, und die neue Version bleibt. Einmalig beim Übergang
+		if unbestaetigt && ! grep -q '^# MELDET-GESUND' "${ARBEIT}/update-davor.sh"; then
+			[ "$(wort unbestaetigt)" = 0 ] || schlecht "Nach dem ersten Update steht im Merker „$(wort unbestaetigt)“ statt 0"
+			neu_starten
+			warten_auf 120 bestaetigt || schlecht "Nach dem Neustart steht der Merker „unbestätigt“ nach 120 s noch da"
+			cmp -s "${ARBEIT}/neu/VERSION" "${WURZEL}/opt/zepobox/VERSION" || schlecht "Nach dem Neustart läuft nicht mehr die neue Version"
+		fi
 		! unbestaetigt || schlecht "Nach einem guten Update steht der Merker „unbestätigt“ noch da"
 		drin test -s /run/zepobox/gesund || schlecht "Die neue Version hat nicht „gesund“ gemeldet"
 		behalten "Nach dem Update"
@@ -726,6 +737,17 @@ case "${1:-}" in
 			dev-0.0.16 | dev-0.0.17 | dev-0.0.18) diagnose "nach dem kaputten ersten Update" UPDATE_FEHLER=1 'UNSAUBER_BEENDET<=1' ;;
 			*) diagnose "nach dem kaputten ersten Update" UPDATE_FEHLER=1 ;;
 		esac
+		# Kannte das alte update.sh den Merker nicht, liegt er noch. Beim nächsten Einschalten fällt er gleich, die vorige
+		# Version läuft weiter, und die kaputte bleibt vermerkt
+		if unbestaetigt; then
+			[ "$(wort unbestaetigt)" = 0 ] || schlecht "Nach dem kaputten ersten Update steht im Merker „$(wort unbestaetigt)“ statt 0"
+			neu_starten
+			warten_auf 120 bestaetigt || schlecht "Nach dem Neustart steht der Merker „unbestätigt“ nach 120 s noch da"
+			gesund || schlecht "Nach dem kaputten ersten Update und Neustart nicht gesund"
+			[ "$(wort VERSION)" = "${alt}" ] || schlecht "Nach dem Neustart läuft $(wort VERSION) statt ${alt}"
+			[ "$(wort VERSION.fehlerhaft)" = 0123456789abcdef ] || schlecht "Als fehlerhaft vermerkt ist „$(wort VERSION.fehlerhaft)“ statt des kaputten Pakets"
+			radio
+		fi
 		! grep -q 'Bekannt und hier erlaubt' "${ARBEIT}/diagnose.txt" || echo "::warning::Nach dem kaputten ersten Update: $(cat "${ARBEIT}/diagnose.txt")"
 		;;
 	rueckweg)

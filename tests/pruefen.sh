@@ -18,7 +18,7 @@ start() {
 	(
 		export ZEPOBOX_WURZEL="${W}" UHR=0
 		sleep() { UHR=$((UHR + $1)); [ -z "${GESUND:-}" ] || [ "${UHR}" -lt "${GESUND}" ] || printf bbbbbbb > "${W}/run/zepobox/gesund"; [ -z "${AUS:-}" ] || [ "${UHR}" -lt "${AUS}" ] || exit 0; [ -z "${BEI:-}" ] || [ "${UHR}" != "${BEI}" ] || eval "${TU}"; }
-		systemctl() { case "$1" in is-system-running) echo "${SYSTEM:-running}" ;; show) echo "${ZUSTAND:-inactive}" ;; esac; }
+		systemctl() { case "$1" in is-system-running) echo "${SYSTEM:-running}" ;; show) echo "${ZUSTAND:-inactive}" ;; stop | restart) echo "$1" >> "${W}/aus" ;; esac; }
 		timeout() { shift; "$@"; }
 		. packaging/pruefen.sh
 	) > /dev/null 2>&1
@@ -28,6 +28,7 @@ stand() { echo "$(cat "${Z}/zepobox") $([ -f "${Z}/unbestaetigt" ] && cat "${Z}/
 
 box 0; GESUND=60 start; pruefe "gesund: bleibt, Merker weg" "$(stand)" "neu -"
 box 0; AUS=100 start; AUS=100 start; AUS=100 start; pruefe "dreimal gleich wieder ausgeschaltet: nichts geschieht" "$(stand)" "neu 0"
+box 0; for _ in 1 2 3 4 5; do AUS=100 start; done; GESUND=60 start; pruefe "mehrmals nur kurz an, dann gesund: die neue Version bleibt, Merker weg" "$(stand)" "neu -"
 box 0; start; pruefe "fünf Minuten ohne „gesund“: zurück" "$(stand)" "alt -"
 pruefe "die Version ist als fehlerhaft vermerkt" "$(cat "${Z}/VERSION.fehlerhaft")/$(cat "${Z}/VERSION")" bbbbbbb/aaaaaaa
 box 0; AUS=200 start; pruefe "erster Start über zwei Minuten: nur gezählt" "$(stand)" "neu 1"
@@ -36,6 +37,17 @@ box 1; GESUND=10 start; pruefe "gezählt, dann gesund: bleibt" "$(stand)" "neu -
 box 1; SYSTEM=stopping start; pruefe "wird gerade ausgeschaltet: bleibt" "$(stand)" "neu 1"
 box 1; echo '# (ältere Version)' > "${Z}/update.sh"; start; pruefe "ältere Version installiert: nichts zu prüfen" "$(cat "${Z}/zepobox") $([ -f "${Z}/unbestaetigt" ] || echo -)" "neu -"
 box ""; start; pruefe "ohne Merker: nichts" "$(stand)" "neu -"
+
+# Erstes Update von einer Version, deren update.sh den Merker nicht kennt, gescheitert: Sie läuft wieder (Programm gleich dem
+# gesicherten, sie meldet nie „gesund“), der Merker liegt noch, die kaputte Version ist vermerkt
+anhalten() { [ -s "${W}/aus" ] && tr '\n' ' ' < "${W}/aus" || echo nie; }
+box 0; echo alt > "${Z}/zepobox"; echo aaaaaaa > "${Z}/VERSION"; echo ddddddd > "${Z}/VERSION.fehlerhaft"; start
+pruefe "schon zurück: nur der Merker fällt" "$(stand) $(cat "${Z}/VERSION.fehlerhaft") angehalten: $(anhalten)" "alt - ddddddd angehalten: nie"
+box 0; echo alt > "${Z}/zepobox"; AUS=1 start; pruefe "schon zurück: ohne Warten, gleich beim Start" "$(stand)" "alt -"
+box 1; echo alt > "${Z}/zepobox"; ZUSTAND=activating start; pruefe "gleich, aber ein Update läuft: nichts" "$(stand)" "alt 1"
+box 0; start; pruefe "verschieden und nie gesund: Rückweg wie bisher" "$(stand) angehalten: $(anhalten)" "alt - angehalten: stop restart "
+box 0; rm "${Z}/zepobox.vorher"; start; e=$?; pruefe "ohne gesichertes Programm: nur der Merker fällt" "$e $(stand) angehalten: $(anhalten)" "0 neu - angehalten: nie"
+box 0; : > "${Z}/zepobox.vorher"; start; e=$?; pruefe "gesichertes Programm leer: ebenso" "$e $(stand) angehalten: $(anhalten)" "0 neu - angehalten: nie"
 
 # Während pruefen.sh wartet, kommt ihm nichts in die Quere (BEI: bei Sekunde 100 passiert TU)
 box 0; BEI=100 TU='echo ccccccc > "${Z}/VERSION"; echo 0 > "${Z}/unbestaetigt"' start; pruefe "inzwischen eine andere Version: kein Zurück, ihr Merker bleibt" "$(stand)" "neu 0"
