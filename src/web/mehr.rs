@@ -248,18 +248,32 @@ pub async fn get_logs(State(web): Ctx, headers: HeaderMap, axum::extract::Query(
     let args = LOGS.iter().find(|(k, _)| *k == q.dienst).unwrap_or(&LOGS[0]).1;
     let needle = q.suche.trim().to_lowercase();
     // (gesucht wird in mehr Zeilen, gezeigt werden höchstens 300)
-    let lines = if needle.is_empty() { "300" } else { "5000" };
-    let out = tokio::process::Command::new("journalctl").args(args).args(["-n", lines, "--no-pager", "-o", "short-iso"]).output().await;
+    // (bei Bluetooth sind fast alle Zeilen Rauschen, das erst danach wegfällt: 20 000 reichen rund 20 Stunden zurück)
+    let lines = match (q.dienst.as_str(), needle.is_empty()) {
+        ("bluetooth", _) => "20000",
+        (_, true) => "300",
+        _ => "5000",
+    };
+    let out = tokio::process::Command::new("journalctl").args(args).args(["-n", lines, "--no-pager", "--no-hostname", "-o", "short-iso"]).output().await;
     let text = match out {
         // (erst schwärzen, dann suchen: sonst verriete die Suche, ob es eine Adresse gibt)
         Ok(o) => {
-            let roh = schwaerzen(&String::from_utf8_lossy(&o.stdout));
-            filter_lines(&if q.dienst == "ton" { ton_klartext(&roh) } else { roh }, &needle, 300)
+            let roh = String::from_utf8_lossy(&o.stdout);
+            // (zuerst weglassen: Alles Weitere arbeitet dann mit wenig Text)
+            let roh = if q.dienst == "bluetooth" { ohne_rauschen(&roh).into() } else { roh };
+            let roh = schwaerzen(&roh);
+            let roh = eine_uhrzeit(&ohne_rechnername(&roh, &crate::net::hostname()));
+            let roh = match args {
+                ["-u", "zepobox"] => letzte_starts(&roh),
+                _ if q.dienst == "ton" => ton_klartext(&roh),
+                _ => roh,
+            };
+            filter_lines(&roh, &needle, 300)
         }
         Err(_) => "Kein Protokoll (journalctl fehlt).".into(),
     };
     // (der Zustand steht unten: Dort öffnet die Seite das Protokoll)
-    let text = if q.dienst == "ton" && needle.is_empty() { format!("{text}\n\n{}", schwaerzen(&ton_zustand().await)) } else { text };
+    let text = if q.dienst == "ton" && needle.is_empty() { format!("{text}\n\n{}", ohne_rechnername(&schwaerzen(&ton_zustand().await), &crate::net::hostname())) } else { text };
     let debug = if log::max_level() >= log::LevelFilter::Debug { "1" } else { "0" };
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::HeaderName::from_static("x-ausfuehrlich"), debug)], text).into_response()
 }
@@ -391,6 +405,73 @@ fn ohne_ip(wort: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Name des Rechners auch im Text einer Zeile schwärzen (etwa im Kernelprotokoll): Er kann einen Vornamen enthalten.
+/// Die üblichen Namen bleiben, sie verraten nichts, und „zepobox“ steht in fast jeder Zeile.
+fn ohne_rechnername(text: &str, name: &str) -> String {
+    let gesucht = name.to_ascii_lowercase();
+    if ["", "zepobox", "raspberrypi", "localhost"].contains(&gesucht.as_str()) {
+        return text.to_string();
+    }
+    // (klein geschrieben bleiben alle Stellen, wo sie sind: nur ASCII wird geändert)
+    let klein = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut ab = 0;
+    for (i, _) in klein.match_indices(&gesucht) {
+        let ende = i + gesucht.len();
+        if !text[..i].ends_with(char::is_alphanumeric) && !text[ende..].starts_with(char::is_alphanumeric) {
+            out.push_str(&text[ab..i]);
+            out.push_str("Box");
+            ab = ende;
+        }
+    }
+    out.push_str(&text[ab..]);
+    out
+}
+
+/// `2026-12-31T09:34:07`, was danach kommt, bleibt außen vor
+fn ist_zeit(t: &str) -> bool {
+    const MUSTER: &[u8] = b"0000-00-00T00:00:00";
+    t.len() >= MUSTER.len() && t.bytes().zip(MUSTER).all(|(c, &m)| if m == b'0' { c.is_ascii_digit() } else { c == m })
+}
+
+/// Je Zeile nur eine Uhrzeit: die von journalctl (Ortszeit) kurz als „31.12. 09:34:07“, die zweite, die das Programm
+/// selbst in Weltzeit davorschreibt, fällt weg. Nur in der Anzeige; das Protokoll auf der Box bleibt, wie es ist.
+fn eine_uhrzeit(text: &str) -> String {
+    let zeile = |z: &str| match z.split_once(' ') {
+        Some((t, rest)) if ist_zeit(t) => {
+            // (die erste Klammer ist meist die Prozessnummer: gesucht ist die, hinter der eine Zeit steht)
+            let weg = rest.match_indices('[').filter_map(|(i, _)| rest.get(i + 1..i + 22)).find(|t| ist_zeit(t) && &t[19..] == "Z ");
+            let rest = weg.map_or_else(|| rest.to_string(), |t| rest.replacen(t, "", 1));
+            format!("{}.{}. {} {rest}", &t[8..10], &t[5..7], &t[11..19])
+        }
+        _ => z.to_string(),
+    };
+    text.lines().map(zeile).collect::<Vec<_>>().join("\n")
+}
+
+/// Die Box schreibt bei jedem Start rund 19 lange Zeilen über frühere Starts (`starts.rs`): je Block reichen die
+/// letzten drei.
+fn letzte_starts(text: &str) -> String {
+    const WOVON: &str = "Ausgang bei früherem Start: ";
+    let zeilen: Vec<&str> = text.lines().collect();
+    let frueher = |i: usize| zeilen.get(i).is_some_and(|z| z.contains(WOVON));
+    let bleibt = (0..zeilen.len()).filter(|&i| !(frueher(i) && (1..=3).all(|n| frueher(i + n))));
+    bleibt.map(|i| zeilen[i]).collect::<Vec<_>>().join("\n")
+}
+
+/// Meldungen von bluetoothd, die nur von den eigenen Abfragen der Box kommen (vier Aufrufe von `bluetoothctl` je
+/// Abfrage, rund 16 Zeilen je Minute): Sie verdrängten alles Wichtige
+fn ohne_rauschen(text: &str) -> String {
+    let nummer = |n: &str| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit() || c == b'.');
+    let rauschen = |z: &str| {
+        let Some((vorn, meldung)) = z.split_once("]: ") else { return false };
+        let weg = meldung.strip_prefix("Path / reserved for Adv Monitor app :");
+        let ab = meldung.strip_prefix("Adv Monitor app :").and_then(|r| r.strip_suffix(" disconnected from D-Bus"));
+        vorn.contains(" bluetoothd[") && weg.or(ab).is_some_and(nummer)
+    };
+    text.lines().filter(|z| !rauschen(z)).collect::<Vec<_>>().join("\n")
+}
+
 /// Die letzten `max` Zeilen, in denen `needle` (klein geschrieben) vorkommt
 fn filter_lines(text: &str, needle: &str, max: usize) -> String {
     let found: Vec<&str> = text.lines().filter(|l| needle.is_empty() || l.to_lowercase().contains(needle)).collect();
@@ -461,6 +542,57 @@ mod tests {
         assert_eq!(filter_lines(text, "wlan", 300), "Zwei WLAN\nvier wlan");
         assert_eq!(filter_lines(text, "", 2), "drei\nvier wlan");
         assert_eq!(filter_lines("", "x", 2), "");
+    }
+
+    // (Namen sind erfunden)
+    #[test]
+    fn protokoll_ohne_rechnernamen() {
+        let text = "Hostname set to <zepobox-fantasia>.\nRegistering ZePoBox-Fantasia.local\nzepobox-fantasiax bleibt, [INFO  zepobox::web] auch";
+        assert_eq!(ohne_rechnername(text, "zepobox-fantasia"), "Hostname set to <Box>.\nRegistering Box.local\nzepobox-fantasiax bleibt, [INFO  zepobox::web] auch");
+        // Umlaute daneben und mehrfach in einer Zeile
+        assert_eq!(ohne_rechnername("für Blubb: blubb blubb", "blubb"), "für Box: Box Box");
+        // die üblichen Namen sind keine Namen, und „zepobox“ steht in jeder Zeile
+        for name in ["zepobox", "raspberrypi", "localhost", ""] {
+            let text = "raspberrypi localhost zepobox[12]: zepobox::web";
+            assert_eq!(ohne_rechnername(text, name), text);
+        }
+    }
+
+    #[test]
+    fn protokoll_mit_einer_uhrzeit() {
+        for (roh, soll) in [
+            ("2026-12-31T09:34:07+01:00 zepobox[12]: [2026-12-31T08:34:07Z INFO  zepobox::web] bereit [1]", "31.12. 09:34:07 zepobox[12]: [INFO  zepobox::web] bereit [1]"),
+            ("2026-01-02T00:00:59+0100 kernel: usb 1-1: neu", "02.01. 00:00:59 kernel: usb 1-1: neu"),
+            ("2026-12-31T09:34:07+01:00 zepobox[12]: thread 'main' panicked", "31.12. 09:34:07 zepobox[12]: thread 'main' panicked"),
+            ("-- Boot 0123 --", "-- Boot 0123 --"),
+            ("    zweite Zeile mit [2026-12-31T08:34:07Z im Text]", "    zweite Zeile mit [2026-12-31T08:34:07Z im Text]"),
+            ("ä", "ä"),
+        ] {
+            assert_eq!(eine_uhrzeit(roh), soll);
+        }
+    }
+
+    #[test]
+    fn protokoll_nur_die_letzten_starts() {
+        let start = |n: usize| format!("x [INFO  zepobox::starts] Ausgang bei früherem Start: {n}");
+        let block: Vec<String> = (1..=19).map(start).collect();
+        let text = format!("vorher\n{}\ndanach\n{}\n{}", block.join("\n"), start(20), start(21));
+        assert_eq!(letzte_starts(&text), format!("vorher\n{}\n{}\n{}\ndanach\n{}\n{}", start(17), start(18), start(19), start(20), start(21)));
+    }
+
+    #[test]
+    fn protokoll_bluetooth_ohne_rauschen() {
+        let vor = "2026-12-31T09:34:07+01:00 bluetoothd[640]: ";
+        let mut text = format!("{vor}Endpoint registered: sender=:1.5\n");
+        for n in 0..2000 {
+            text.push_str(&format!("{vor}Adv Monitor app :1.{n} disconnected from D-Bus\n{vor}Path / reserved for Adv Monitor app :1.{n}\n"));
+        }
+        let sichtbar = filter_lines(&ohne_rauschen(&text), "", 300);
+        assert_eq!(sichtbar, format!("{vor}Endpoint registered: sender=:1.5"));
+        // nur genau diese beiden Arten, alles andere bleibt
+        for bleibt in ["Adv Monitor Manager created", "Adv Monitor app :1.7 added", "Path /org/x reserved for Adv Monitor app :1.7", "Adv Monitor app :1.7 disconnected from D-Bus, error"] {
+            assert_eq!(ohne_rauschen(&format!("{vor}{bleibt}")), format!("{vor}{bleibt}"));
+        }
     }
 
     #[test]
