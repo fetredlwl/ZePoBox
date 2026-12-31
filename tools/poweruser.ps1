@@ -14,6 +14,7 @@
     -Befehl runde                    jetzt eine Testrunde
     -Befehl 'test radio_spielt'      nur dieser Test
     -Befehl stopp                    nach dem laufenden Test aufhören
+    (nach einem einzelnen Test beginnt keine Runde von selbst, erst wieder nach -Befehl runde oder stunden)
     -Befehl 'stunden 9 18'           nur in dieser Zeit von selbst testen (es ist zu hören)
     -Befehl 'tippe 400 230'          am Display tippen, 'halte x y ms', 'wische x1 y1 x2 y2'
     -Befehl senden                   Diagnose jetzt senden
