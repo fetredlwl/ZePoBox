@@ -127,6 +127,10 @@ pub struct Lage {
     pub titel: i32,
     pub titel_anzahl: usize,
     pub titelliste: bool,
+    /// Wie der Player: 0 spielt, 1 Pause, 2 „Verbinde …“
+    pub zustand: i32,
+    /// „Zufall“ ist an
+    pub zufall: bool,
     /// So weit ist sie nach oben gezogen (Pixel)
     pub titel_gezogen: f32,
 }
@@ -175,6 +179,8 @@ impl Finger {
                 titel: w.get_track_index(),
                 titel_anzahl: w.get_tracks().row_count(),
                 titelliste: w.get_track_list_open(),
+                zustand: w.get_now_state(),
+                zufall: w.get_now_shuffle() == 2,
                 titel_gezogen: -w.get_track_list_y(),
             }
         })
@@ -184,6 +190,11 @@ impl Finger {
     /// Die Titelliste, wie sie dasteht. Nur zum Vergleichen in der Box: nie melden, nie ins Protokoll
     pub async fn titelnamen(&self) -> Vec<String> {
         self.im_fenster(|w| w.get_tracks().iter().map(|t| t.name.to_string()).collect()).await.unwrap_or_default()
+    }
+
+    /// Was der Player als Lied nennt, auch der kleine oben auf der Startseite. Nur zum Vergleichen in der Box, wie `titelnamen`
+    pub async fn spielt_titel(&self) -> String {
+        self.im_fenster(|w| w.get_now_track().to_string()).await.unwrap_or_default()
     }
 
     /// Die Namen unter den Covern der Suche. Nur zum Vergleichen in der Box, wie `titelnamen`

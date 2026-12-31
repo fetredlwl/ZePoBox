@@ -10,13 +10,14 @@ use serde_json::{Value, json};
 use super::eltern::Eltern;
 use super::finger::{Finger, Lage};
 use super::hoeren::hoeren;
+use super::messung::{self, Urteil};
 use crate::config::Config;
-use crate::diagnose::ereignis::{Ereignis, Test, TonErgebnis, TonSchritt};
+use crate::diagnose::ereignis::{Ereignis, MessOffen, MessSchritt, Test, TonErgebnis, TonSchritt};
 use crate::remote::{Shared, Snapshot};
 use crate::ui::{Command, Screen};
 
 /// Reihenfolge einer Runde: erst das Schnelle, das Laute in der Mitte
-pub const ALLE: [Test; 42] = [
+pub const ALLE: [Test; 43] = [
     Test::OhneAnmeldung,
     Test::OhneSchutz,
     Test::FalscheEingaben,
@@ -45,6 +46,7 @@ pub const ALLE: [Test; 42] = [
     Test::TitelWechsel,
     Test::TitelListe,
     Test::TitelReihenfolge,
+    Test::TitelLang,
     Test::Vorspulen,
     Test::Aufwachen,
     Test::Stopp,
@@ -78,6 +80,45 @@ macro_rules! soll {
     };
 }
 
+/// Wie weit `titel_lang` ist
+struct Lauf {
+    beginn: Instant,
+    uri: String,
+    /// Was gerade läuft, und wie viele kommende Soloist dazu nennen soll
+    jetzt: (String, u32),
+    /// Der laufende Eintrag, und der wievielte Start
+    id: String,
+    nr: u32,
+    /// Eine Liste mit rund 40 Liedern, und wie viele es sind
+    kurz: Option<(String, u32)>,
+    /// Die erste Zeile, an der es nicht stimmte
+    fehler: Option<u32>,
+    /// So viele Schritte stimmten nicht, waren nur zu spät oder kamen nicht mehr dran
+    falsch: u32,
+    zu_spaet: u32,
+    ausgelassen: u32,
+}
+
+impl Default for Lauf {
+    fn default() -> Lauf {
+        Lauf { beginn: Instant::now(), uri: String::new(), jetzt: (String::new(), 0), id: String::new(), nr: 0, kurz: None, fehler: None, falsch: 0, zu_spaet: 0, ausgelassen: 0 }
+    }
+}
+
+impl Lauf {
+    fn zeit(&self) -> bool {
+        self.beginn.elapsed() < LANG_GESAMT
+    }
+}
+
+/// Was ein Schritt meldet: welches Lied es sein soll (ab 1, 0: ergibt sich erst), und wie lange es bis zum Ton dauerte
+struct Da {
+    ziel: u32,
+    ms: Option<u64>,
+    /// Später als die geschätzte Grenze; sonst kann alles gestimmt haben
+    zu_spaet: bool,
+}
+
 pub struct Pruefer {
     config: Config,
     shared: Shared,
@@ -93,10 +134,23 @@ const RADIO: &str = "test-radio";
 const SPOTIFY: &str = "test-spotify";
 /// Ein anderes Album, für den Wechsel mitten im Vorspulen
 const SPOTIFY2: &str = "test-spotify-2";
+/// Einträge von `titel_lang`. Jeder Start bekommt eine neue Nummer: So beginnt er vorn und nicht beim Weiterhören
+const LANG: &str = "test-lang-";
+/// Wenn die Suche nichts bringt: lange Playlists von Spotify selbst (ungeprüft: ob es sie noch gibt und wie lang sie sind)
+const LANG_FEST: [&str; 2] = ["spotify:playlist:37i9dQZF1DX4UtSsGT1Sbe", "spotify:playlist:37i9dQZF1DX4o1oenSJRJd"];
+/// So viele kommende muss Soloist nach dem Start nennen, so lange hat er Zeit
+const LANG_KOMMENDE: u32 = 80;
+const LANG_START: Duration = Duration::from_secs(35);
+/// Länger wartet kein Schritt (Sekunden); im selben Schritt noch später ist es für ein Kind ohnehin kaputt
+const LANG_WARTEN: u64 = 45;
+/// Danach beginnt kein neuer Schritt mehr
+const LANG_GESAMT: Duration = Duration::from_secs(14 * 60);
 
 /// So bald nach dem Tippen in der Titelliste muss etwas zu hören sein. Vorläufig: Der Bericht nennt die gemessenen
 /// Zeiten, danach richtet sich der Wert
 const TITEL_BIS_TON: Duration = Duration::from_secs(5);
+/// … und bei weiten Sprüngen je Lied dazwischen so viel mehr: Soloist springt nur Lied für Lied
+const JE_LIED: Duration = Duration::from_millis(250);
 /// Leise zu Beginn eines Tests (Prozent)
 const LEISE: i64 = 12;
 
@@ -124,6 +178,7 @@ impl Pruefer {
             Test::TitelWechsel => self.titel_wechsel().await,
             Test::TitelListe => self.titel_liste().await,
             Test::TitelReihenfolge => self.titel_reihenfolge().await,
+            Test::TitelLang => self.titel_lang().await,
             Test::Vorspulen => self.vorspulen().await,
             Test::TonMessbar => self.ton_messbar().await,
             Test::Aufwachen => self.aufwachen().await,
@@ -409,6 +464,10 @@ impl Pruefer {
     async fn player(&self, id: &str) -> Result<f32, Aus> {
         self.eltern.steuern("play", None, Some(id)).await;
         self.laeuft_wirklich(30).await?;
+        self.player_oeffnen().await
+    }
+
+    async fn player_oeffnen(&self) -> Result<f32, Aus> {
         let l = self.finger.lage().await.ok_or(Aus::Fehler(line!()))?;
         if l.seite != Screen::Player as i32 {
             soll!(self.zeigt(3, |l| l.spielt).await);
@@ -466,6 +525,16 @@ impl Pruefer {
         let stelle = self.snap().position_ms;
         self.eltern.steuern("stop", None, None).await;
         soll!(self.bis(5, |s| s.state.is_empty() || s.state == "idle").await);
+        self.weiter_antippen(30).await?;
+        // (ein paar Sekunden davor ist in Ordnung, von vorn nicht)
+        if stelle > 25_000 {
+            soll!(self.bis(10, |s| s.position_ms + 20_000 > stelle).await);
+        }
+        Ok(())
+    }
+
+    /// Das Neueste auf der Seite „Weiterhören“ antippen, bis es spielt. Ergebnis: wann getippt wurde
+    async fn weiter_antippen(&self, sekunden: u64) -> Result<Instant, Aus> {
         soll!(self.startseite().await);
         Self::warte(800).await;
         self.finger.vergessen();
@@ -475,12 +544,9 @@ impl Pruefer {
         let l = self.finger.lage().await.ok_or(Aus::Fehler(line!()))?;
         Self::warte(500).await;
         self.finger.tippe(l.breite / 2.0, 230.0).await;
-        soll!(self.bis(30, |s| s.state == "playing").await);
-        // (ein paar Sekunden davor ist in Ordnung, von vorn nicht)
-        if stelle > 25_000 {
-            soll!(self.bis(10, |s| s.position_ms + 20_000 > stelle).await);
-        }
-        Ok(())
+        let getippt = Instant::now();
+        soll!(self.bis(sekunden, |s| s.state == "playing").await);
+        Ok(getippt)
     }
 
     /// Lupe, drei Buchstaben, löschen, zurück
@@ -721,8 +787,8 @@ impl Pruefer {
             let Some(weg) = wischweg(y) else { break };
             let start = if weg < 0.0 { 400.0 } else { 180.0 };
             self.finger.wische((x, start), (x, start + weg)).await;
-            // (die Liste rollt aus)
-            Self::warte(900).await;
+            // (die Liste rollt aus; weit weg ist es egal, wo genau sie steht)
+            Self::warte(if (-1_000.0..1_600.0).contains(&y) { 900 } else { 250 }).await;
             y = zeile_y(n, self.finger.lage().await.ok_or(Aus::Fehler(line!()))?.titel_gezogen);
         }
         soll!(wischweg(y).is_none());
@@ -812,6 +878,465 @@ impl Pruefer {
             // sonst anders
             soll!(jetzt == album);
         }
+        Ok(())
+    }
+
+    /// Lange Playlists (Rückmeldungen 31.12.2026: Lied 78 führte zu „Lied 21“, Namen verrutschten, lange „Verbinde …“, falscher
+    /// Hinweis, ab Lied 100 keine Namen). Jeder Schritt misst zuerst, was Soloist nennt, und prüft dann. Ein Fehler hält nichts
+    /// auf: Am Ende stehen alle Zahlen und alle Fehler im Bericht, die erste falsche Zeile beim Test
+    async fn titel_lang(&self) -> Erg {
+        let befehl = messung::adresse();
+        let bereit = self.bis(60, |s| s.spotify != "starting").await && self.snap().spotify == "ready";
+        if !bereit || !self.config.simulate && !self.internet().await {
+            log::warn!("Poweruser: titel_lang geht nicht, Spotify oder Internet fehlt");
+            return Err(Aus::GehtNicht);
+        }
+        let mut lauf = Lauf::default();
+        let r = self.lang_lauf(&mut lauf, befehl).await;
+        self.lang_ende().await;
+        r?;
+        log::info!("Poweruser: titel_lang: {} Schritte falsch, {} nur oder auch zu spät, {} ausgelassen", lauf.falsch, lauf.zu_spaet, lauf.ausgelassen);
+        // Nur zu spät: auch rot, aber mit dieser Zeile
+        if lauf.fehler.is_none() && lauf.zu_spaet > 0 {
+            return Err(Aus::Fehler(line!()));
+        }
+        lauf.fehler.map_or(Ok(()), |zeile| Err(Aus::Fehler(zeile)))
+    }
+
+    async fn lang_ende(&self) {
+        messung::beenden();
+        // (die Adresse bleibt nicht in der Bibliothek)
+        self.lang_eintrag(0, None).await;
+    }
+
+    /// `titel_lang` hört mittendrin auf: Der Schritt, der gerade lief, steht trotzdem im Bericht
+    pub async fn lang_unterbrochen(&self) {
+        if let Some((schritt, ziel)) = messung::unfertig() {
+            self.lang_melden(schritt, ziel, Urteil { offen: Some(MessOffen::Unterbrochen), ..Urteil::default() }).await;
+        }
+        self.lang_ende().await;
+    }
+
+    async fn lang_lauf(&self, lauf: &mut Lauf, befehl: Option<String>) -> Erg {
+        self.lang_auswahl(lauf, befehl).await?;
+        // Zurück auf 5 schon nach 21: Dahinter zählte dev-0.0.24 falsch und kam dort nicht mehr an
+        for ziel in [10, 21, 5, 22, 38, 78, 101, 120, 22, 5] {
+            self.lang_schritt(lauf, MessSchritt::Sprung, ziel).await;
+        }
+        for schritt in [
+            MessSchritt::Doppelt,
+            MessSchritt::AusPause,
+            MessSchritt::Weiterhoeren,
+            MessSchritt::KleinerPlayer,
+            MessSchritt::Weiterdruecken,
+            MessSchritt::ZufallAn,
+            MessSchritt::ZufallTitel,
+            MessSchritt::ZufallAus,
+            MessSchritt::NachZufall,
+        ] {
+            self.lang_schritt(lauf, schritt, 0).await;
+        }
+        // Dieselbe Playlist von vorn: Zählt Soloist die vorigen neu?
+        self.eltern.steuern("stop", None, None).await;
+        self.bis(5, |s| s.state.is_empty() || s.state == "idle").await;
+        lauf.nr += 1;
+        let uri = lauf.uri.clone();
+        messung::schritt(MessSchritt::Neustart, 1);
+        let ms = self.lang_start(lauf, &uri, LANG_KOMMENDE).await;
+        self.lang_melden(MessSchritt::Neustart, 1, Urteil { ms, ..Urteil::default() }).await;
+        // Rund 40 Lieder (Rückmeldung 31.12.2026: Lied 38 einer kurzen Liste kam nicht)
+        if let Some((uri, lieder)) = lauf.kurz.clone().filter(|_| lauf.zeit()) {
+            lauf.nr += 1;
+            messung::beginnen(MessSchritt::AuswahlKurz, 1);
+            // (ein paar können hier nicht spielbar sein)
+            let ms = self.lang_start(lauf, &uri, lieder.saturating_sub(5)).await;
+            self.lang_melden(MessSchritt::AuswahlKurz, 1, Urteil { ms, ..Urteil::default() }).await;
+            messung::anfang_vorbei();
+            for ziel in [22, lieder.min(38), 5] {
+                self.lang_schritt(lauf, MessSchritt::KurzeListe, ziel).await;
+            }
+        } else {
+            log::warn!("Poweruser: titel_lang ohne die kurze Liste");
+        }
+        Ok(())
+    }
+
+    /// Eine Playlist, von der Soloist genug kommende Lieder nennt, und eine Liste mit rund 40. Die lange läuft danach
+    async fn lang_auswahl(&self, lauf: &mut Lauf, befehl: Option<String>) -> Erg {
+        let mut kandidaten: Vec<(MessSchritt, String)> = befehl.into_iter().map(|u| (MessSchritt::AuswahlBefehl, u)).collect();
+        let mut fest = LANG_FEST.iter();
+        if self.config.simulate {
+            if crate::sim::soloist_ersatz().is_none() {
+                return Err(Aus::GehtNicht);
+            }
+            for (uri, zahl) in [("Lang142", 142), ("Lang45", 45)] {
+                // Was sonst die öffentliche Seite nennt: die Zahl und die ersten 100 Namen
+                let namen = (1..=zahl.min(100)).map(|n| format!("Stück {n}")).collect();
+                let lang = crate::titel::Lang { anzahl: zahl, namen, geprueft: crate::state::now_secs(), ..Default::default() };
+                crate::titel::lange_merken(&self.config.cache_dir, uri, &lang);
+            }
+            kandidaten.push((MessSchritt::AuswahlSuche, "spotify:playlist:Lang142".into()));
+            lauf.kurz = Some(("spotify:playlist:Lang45".into(), 45));
+        } else {
+            // Zwei Anfragen, keine Wiederholung. Die Zahl der Lieder sagt Spotify bei Playlists vielleicht nicht: Dann entscheidet
+            // der Start
+            let suchen = |only: &'static str| async move { self.eltern.schicke("/api/media/search", &json!({ "kind": "spotify", "q": "Kinderlieder Hits", "only": only })).await.1 };
+            let v = suchen("playlist").await;
+            let mut da: Vec<&Value> = v["playlists"].as_array().into_iter().flatten().filter(|p| p["tracks"].as_u64().is_none_or(|n| n == 0 || (125..=400).contains(&n))).collect();
+            da.sort_by_key(|p| p["tracks"].as_u64().unwrap_or(0) == 0);
+            log::info!("Poweruser: titel_lang, Suche: {} Playlists, {} kommen in Frage", v["playlists"].as_array().map_or(0, Vec::len), da.len());
+            kandidaten.extend(da.iter().filter_map(|p| p["id"].as_str()).take(3).map(|id| (MessSchritt::AuswahlSuche, format!("spotify:playlist:{id}"))));
+            let kurz = |v: &Value, art: &str, ab: u64| {
+                let l = v[format!("{art}s")].as_array()?.iter().find(|p| p["tracks"].as_u64().is_some_and(|n| (ab..=60).contains(&n)))?;
+                Some((format!("spotify:{art}:{}", l["id"].as_str()?), l["tracks"].as_u64()? as u32))
+            };
+            lauf.kurz = kurz(&v, "playlist", 40);
+            if lauf.kurz.is_none() {
+                // (ein langes Album tut es auch)
+                let v = suchen("album").await;
+                lauf.kurz = kurz(&v, "album", 38).or_else(|| kurz(&v, "album", 24));
+            }
+        }
+        while lauf.nr < 6 {
+            if kandidaten.is_empty() {
+                let Some(uri) = fest.next() else { break };
+                kandidaten.push((MessSchritt::AuswahlFest, uri.to_string()));
+            }
+            let (woher, uri) = kandidaten.remove(0);
+            lauf.nr += 1;
+            messung::beginnen(woher, lauf.nr);
+            let ms = self.lang_start(lauf, &uri, LANG_KOMMENDE).await;
+            let genug = messung::kommende() >= LANG_KOMMENDE;
+            self.lang_melden(woher, lauf.nr, Urteil { ms, ..Urteil::default() }).await;
+            if genug {
+                lauf.uri = uri;
+                messung::anfang_vorbei();
+                return Ok(());
+            }
+        }
+        log::warn!("Poweruser: titel_lang geht nicht, keine von {} Playlists hat genug Lieder", lauf.nr);
+        Err(Aus::GehtNicht)
+    }
+
+    /// Den Eintrag des Tests anlegen, statt des vorigen (`uri` None: nur wegräumen)
+    async fn lang_eintrag(&self, nr: u32, uri: Option<&str>) -> String {
+        let (_, v) = self.eltern.hole("/api/media").await;
+        let id = format!("{LANG}{:08x}-{nr}", self.saat);
+        let mut items: Vec<Value> = v["items"].as_array().into_iter().flatten().filter(|i| !i["id"].as_str().is_some_and(|i| i.starts_with(LANG))).cloned().collect();
+        if let Some(uri) = uri {
+            items.push(json!({ "id": id, "artist": "", "title": "Test-Playlist", "category": "music", "cover": "", "source": { "kind": "spotify", "uri": uri } }));
+        }
+        self.eltern.lege("/api/media", &json!({ "items": items })).await;
+        Self::warte(1_500).await;
+        id
+    }
+
+    /// Von vorn starten, warten, bis Soloist so viele kommende nennt, und den Player öffnen. Ergebnis: wie lange es bis „spielt“ dauerte
+    async fn lang_start(&self, lauf: &mut Lauf, uri: &str, kommende: u32) -> Option<u64> {
+        self.finger.hinweis_schliessen().await;
+        lauf.jetzt = (uri.to_string(), kommende);
+        lauf.id = self.lang_eintrag(lauf.nr, Some(uri)).await;
+        let beginn = Instant::now();
+        self.eltern.steuern("play", None, Some(&lauf.id)).await;
+        Self::warte(500).await;
+        let mut spielt = None;
+        while beginn.elapsed() < LANG_START {
+            if self.snap().state == "playing" {
+                spielt.get_or_insert(beginn.elapsed().as_millis() as u64);
+                if messung::ruhig(Duration::from_secs(4)) && messung::kommende() >= kommende {
+                    break;
+                }
+            } else {
+                spielt = None;
+            }
+            Self::warte(250).await;
+        }
+        if spielt.is_some() && self.player_oeffnen().await.is_err() {
+            log::warn!("Poweruser: titel_lang, der Player ging nicht auf");
+        }
+        spielt
+    }
+
+    async fn lang_melden(&self, schritt: MessSchritt, ziel: u32, urteil: Urteil) {
+        let l = self.finger.lage().await.unwrap_or_default();
+        messung::melden(schritt, ziel, urteil, (l.titel + 1).max(0) as u32, l.hinweis);
+    }
+
+    /// Ein Schritt: tun, prüfen, Zahlen und Zeile melden. Danach geht es auf jeden Fall weiter
+    async fn lang_schritt(&self, lauf: &mut Lauf, schritt: MessSchritt, ziel: u32) {
+        if !lauf.zeit() {
+            log::warn!("Poweruser: titel_lang, keine Zeit mehr für {schritt:?} {ziel}");
+            // (nicht geprüft ist nicht bestanden)
+            lauf.fehler.get_or_insert(line!());
+            lauf.ausgelassen += 1;
+            messung::schritt(schritt, ziel);
+            self.lang_melden(schritt, ziel, Urteil { offen: Some(MessOffen::Ausgelassen), ..Urteil::default() }).await;
+            return;
+        }
+        // Was der Schritt davor hinterließ: Hinweis, Pause, andere Seite
+        self.finger.hinweis_schliessen().await;
+        if self.snap().state != "playing" {
+            self.eltern.steuern("play", None, Some(&lauf.id)).await;
+            self.bis(LANG_WARTEN, |s| s.state == "playing").await;
+        }
+        let _ = self.player_oeffnen().await;
+        messung::schritt(schritt, ziel);
+        let mut da = Da { ziel, ms: None, zu_spaet: false };
+        let r = self.lang_tun(schritt, &mut da).await;
+        let zeile = if let Err(Aus::Fehler(z)) = r { Some(z) } else { None };
+        if let Some(z) = zeile {
+            lauf.fehler.get_or_insert(z);
+            lauf.falsch += 1;
+        }
+        lauf.zu_spaet += u32::from(da.zu_spaet);
+        self.lang_melden(schritt, da.ziel, Urteil { zeile, zu_spaet: da.zu_spaet, offen: None, ms: da.ms }).await;
+        // Von vorn, damit ein Fehler nicht die nächsten Schritte mitreißt
+        if zeile.is_some() && lauf.zeit() {
+            lauf.nr += 1;
+            let (uri, kommende) = lauf.jetzt.clone();
+            self.lang_start(lauf, &uri, kommende).await;
+            messung::mischt(self.finger.lage().await.is_some_and(|l| l.zufall));
+        }
+    }
+
+    async fn lang_tun(&self, schritt: MessSchritt, da: &mut Da) -> Erg {
+        let l = self.finger.lage().await.ok_or(Aus::Fehler(line!()))?;
+        soll!(l.seite == Screen::Player as i32);
+        let cx = (384.0 + l.breite - 30.0) / 2.0;
+        let bei = l.titel.max(0) as usize;
+        let alt = self.finger.titelnamen().await;
+        match schritt {
+            MessSchritt::Sprung | MessSchritt::KurzeListe => {
+                let n = da.ziel as usize - 1;
+                let getippt = self.titel_antippen(n).await?;
+                let wie = if n < bei { TonSchritt::LangZurueck } else { TonSchritt::LangVor };
+                self.lang_angekommen(n, n.abs_diff(bei), getippt, wie, &alt, da).await
+            }
+            // Zwei Lieder schnell hintereinander: Das zweite zählt
+            MessSchritt::Doppelt => {
+                self.titel_antippen(37).await?;
+                let gezogen = self.finger.lage().await.ok_or(Aus::Fehler(line!()))?.titel_gezogen;
+                let n = if wischweg(zeile_y(38, gezogen)).is_none() { 38 } else { 36 };
+                da.ziel = n as u32 + 1;
+                soll!(wischweg(zeile_y(n, gezogen)).is_none());
+                self.finger.tippe(216.0 + (l.breite - 252.0) / 2.0, zeile_y(n, gezogen)).await;
+                let getippt = Instant::now();
+                soll!(self.finger.kam(|c| matches!(c, Command::Track(i) if *i == n)).await);
+                self.lang_angekommen(n, n.abs_diff(bei), getippt, TonSchritt::LangDoppelt, &alt, da).await
+            }
+            MessSchritt::AusPause => {
+                da.ziel = 78;
+                self.eltern.steuern("toggle", None, None).await;
+                soll!(self.bis(8, |s| s.state == "paused").await);
+                Self::warte(2_000).await;
+                let getippt = self.titel_antippen(77).await?;
+                self.lang_angekommen(77, bei.abs_diff(77), getippt, TonSchritt::LangAusPause, &alt, da).await
+            }
+            // Hinter Lied 21 aufhören; „Weiterhören“ muss genau dort weitermachen
+            MessSchritt::Weiterhoeren => {
+                let bei = if bei > 20 {
+                    bei
+                } else {
+                    // (nach einem Fehler davor beginnt es vorn)
+                    da.ziel = 38;
+                    let getippt = self.titel_antippen(37).await?;
+                    self.lang_angekommen(37, bei.abs_diff(37), getippt, TonSchritt::LangVor, &alt, da).await?;
+                    37
+                };
+                da.ziel = bei as u32 + 1;
+                let davor = self.snap().track;
+                self.eltern.steuern("stop", None, None).await;
+                soll!(self.bis(5, |s| s.state.is_empty() || s.state == "idle").await);
+                let getippt = self.weiter_antippen(LANG_WARTEN).await?;
+                soll!(self.auf(Screen::Player).await);
+                self.lang_angekommen(bei, bei, getippt, TonSchritt::LangWeiterhoeren, &alt, da).await?;
+                soll!(self.snap().track == davor);
+                Ok(())
+            }
+            // Weit springen und gleich zur Startseite: Oben im kleinen Player steht „Verbinde …“, aber nicht für immer
+            MessSchritt::KleinerPlayer => {
+                da.ziel = 22;
+                let getippt = self.titel_antippen(21).await?;
+                soll!(self.startseite().await);
+                soll!(self.zeigt(3, |l| l.spielt).await);
+                let grenze = (TITEL_BIS_TON + JE_LIED * bei.abs_diff(21) as u32).as_secs() + 2;
+                // er bleibt auf „Verbinde …“ oder „Pause“ stehen
+                soll!(self.zeigt(grenze, |l| l.zustand == 0).await);
+                Self::warte(1_500).await;
+                // es spielt, und er sagt etwas anderes, oder er nennt ein anderes Lied
+                soll!(self.snap().state == "playing" && self.finger.lage().await.is_some_and(|l| l.zustand == 0));
+                soll!(self.finger.spielt_titel().await.trim() == self.snap().track.trim());
+                self.player_oeffnen().await?;
+                self.lang_angekommen(21, bei.abs_diff(21), getippt, TonSchritt::LangVor, &alt, da).await
+            }
+            // „Weiter“ ganz oft schnell hintereinander (30.12.2026: Danach reagierte die Box 19 Sekunden nicht)
+            MessSchritt::Weiterdruecken => {
+                self.liste_schliessen().await?;
+                self.finger.vergessen();
+                let getippt = Instant::now();
+                for _ in 0..12 {
+                    self.finger.tippe(cx + 76.0, 348.0).await;
+                    Self::warte(200).await;
+                }
+                soll!(self.finger.kam(|c| matches!(c, Command::Next)).await);
+                // Display und Eltern-App antworten weiter
+                for _ in 0..10 {
+                    let t = Instant::now();
+                    soll!(self.finger.lage().await.is_some() && self.eltern.hole("/api/state").await.0 == 200);
+                    soll!(t.elapsed() < Duration::from_secs(3));
+                    Self::warte(500).await;
+                }
+                soll!(self.bis(LANG_WARTEN, |s| s.state == "playing").await);
+                for _ in 0..40 {
+                    if messung::ruhig(Duration::from_secs(3)) {
+                        break;
+                    }
+                    Self::warte(500).await;
+                }
+                // (wie viele der zwölf zählen, sagt die Messung; die angezeigte Nummer muss stimmen)
+                let n = self.finger.lage().await.map_or(0, |l| l.titel.max(0) as usize);
+                da.ziel = n as u32 + 1;
+                soll!(n > bei);
+                let r = self.lang_angekommen(n, 12, getippt, TonSchritt::LangVor, &alt, da).await;
+                // (seit dem ersten Tippen verging Zeit mit Tippen und Nachsehen: Das misst keinen Sprung)
+                (da.ms, da.zu_spaet) = (None, false);
+                r
+            }
+            // „Zufall“ an: Das Lied läuft weiter
+            MessSchritt::ZufallAn => {
+                da.ziel = l.titel as u32 + 1;
+                let davor = self.snap().track;
+                self.zufall_druecken(cx, true).await?;
+                self.laeuft_und_klingt(15, TonSchritt::LangZufall).await?;
+                soll!(self.snap().track == davor);
+                Ok(())
+            }
+            // … ein Lied aus der gemischten Liste: Es zählt der Name in der Zeile
+            MessSchritt::ZufallTitel => {
+                if !l.zufall {
+                    self.zufall_druecken(cx, true).await?;
+                }
+                let l = self.liste_oeffnen().await?;
+                let namen = self.finger.titelnamen().await;
+                let n = (l.titel.max(0) as usize + 4).min(namen.len().saturating_sub(1));
+                da.ziel = 0;
+                let getippt = self.titel_antippen(n).await?;
+                let gewaehlt = namen.get(n).cloned().unwrap_or_default();
+                // Das Lied aus der Zeile kam nicht
+                soll!(self.bis(LANG_WARTEN, |s| s.state == "playing" && (namenlos(&gewaehlt) || crate::titel::gleicher_name(gewaehlt.trim(), s.track.trim()))).await);
+                let (ergebnis, zeit) = self.ton(TonSchritt::LangZufall, Some(getippt)).await;
+                da.ms = zeit.map(|z| z.as_millis() as u64);
+                soll!(Self::klingt(ergebnis));
+                soll!(!self.finger.lage().await.is_some_and(|l| l.hinweis));
+                self.laeuft_und_klingt(10, TonSchritt::LangZufall).await
+            }
+            // … und aus: Das Lied steht wieder an seinem Platz in der Playlist
+            MessSchritt::ZufallAus => {
+                if !l.zufall {
+                    self.zufall_druecken(cx, true).await?;
+                }
+                let davor = self.snap().track;
+                self.zufall_druecken(cx, false).await?;
+                self.laeuft_und_klingt(15, TonSchritt::LangZufall).await?;
+                soll!(self.snap().track == davor);
+                da.ziel = messung::laeuft().unwrap_or(0);
+                soll!(da.ziel == 0 || self.finger.lage().await.is_some_and(|l| l.titel + 1 == da.ziel as i32));
+                Ok(())
+            }
+            MessSchritt::NachZufall => {
+                da.ziel = 38;
+                // (nach einem Fehler davor kann „Zufall“ noch an sein)
+                let alt = if l.zufall {
+                    self.zufall_druecken(cx, false).await?;
+                    self.finger.titelnamen().await
+                } else {
+                    alt
+                };
+                let getippt = self.titel_antippen(37).await?;
+                self.lang_angekommen(37, bei.abs_diff(37), getippt, TonSchritt::LangZufall, &alt, da).await
+            }
+            MessSchritt::AuswahlBefehl | MessSchritt::AuswahlSuche | MessSchritt::AuswahlFest | MessSchritt::AuswahlKurz | MessSchritt::Neustart => Ok(()),
+        }
+    }
+
+    async fn liste_schliessen(&self) -> Erg {
+        if self.finger.lage().await.is_some_and(|l| l.titelliste) {
+            self.finger.tippe(116.0, 340.0).await;
+            soll!(self.zeigt(3, |l| !l.titelliste).await);
+            Self::warte(300).await;
+        }
+        Ok(())
+    }
+
+    async fn zufall_druecken(&self, cx: f32, an: bool) -> Erg {
+        self.liste_schliessen().await?;
+        self.finger.vergessen();
+        if an {
+            messung::mischt(true);
+        }
+        self.finger.tippe(cx, 422.0).await;
+        soll!(self.finger.kam(|c| matches!(c, Command::Shuffle)).await);
+        soll!(self.zeigt(3, |l| l.zufall == an).await);
+        // (so lange kann bei Soloist noch der alte Stand gelten)
+        Self::warte(4_000).await;
+        if !an {
+            messung::mischt(false);
+        }
+        Ok(())
+    }
+
+    /// Warten, bis Lied `n` spielt oder die Box am Display etwas sagt. (Gleich nach dem Tippen spielt noch das alte)
+    async fn spielt_oder_hinweis(&self, n: usize) -> bool {
+        let (beginn, mut schon) = (Instant::now(), false);
+        while beginn.elapsed() < Duration::from_secs(LANG_WARTEN) {
+            // (die Nummer steht schon beim Vorspulen da: Der Zustand zählt danach, und zweimal)
+            let l = self.finger.lage().await;
+            let da = l.as_ref().is_some_and(|l| l.titel == n as i32) && self.snap().state == "playing";
+            if l.is_some_and(|l| l.hinweis) || da && schon {
+                return true;
+            }
+            schon = da;
+            Self::warte(150).await;
+        }
+        false
+    }
+
+    /// Richtiges Lied, richtige Nummer, zu hören, kein Hinweis, die Liste wie davor (`alt`). `weit`: so viele Lieder
+    async fn lang_angekommen(&self, n: usize, weit: usize, getippt: Instant, schritt: TonSchritt, alt: &[String], da: &mut Da) -> Erg {
+        // Es kam nicht an, und die Box sagt auch nichts
+        soll!(self.spielt_oder_hinweis(n).await);
+        // Die Box sagt, dass das Lied nicht kam
+        soll!(!self.finger.lage().await.is_some_and(|l| l.hinweis));
+        let (ergebnis, zeit) = self.ton(schritt, Some(getippt)).await;
+        da.ms = zeit.map(|z| z.as_millis() as u64);
+        soll!(Self::klingt(ergebnis));
+        // (die Warteschlange kommt etwas nach dem Lied)
+        Self::warte(2_000).await;
+        let l = self.finger.lage().await.ok_or(Aus::Fehler(line!()))?;
+        // Es spielt ein anderes Lied als das gewählte: nach der Reihenfolge, in der Soloist die Playlist am Anfang nannte
+        soll!(messung::laeuft().is_none_or(|w| w as usize == n + 1));
+        // es spielt, aber die Box sagt, dass etwas nicht ging
+        soll!(!l.hinweis);
+        // falsche Nummer
+        soll!(l.titel == n as i32);
+        let jetzt = self.finger.titelnamen().await;
+        let laeuft = self.snap().track;
+        // Der Name in der Zeile war ein anderer als der, der jetzt spielt
+        soll!(alt.get(n).filter(|t| !namenlos(t)).is_none_or(|t| crate::titel::gleicher_name(t.trim(), laeuft.trim())));
+        // In der Zeile des laufenden Lieds steht ein anderer Name
+        soll!(jetzt.get(n).is_some_and(|t| crate::titel::gleicher_name(t.trim(), laeuft.trim())));
+        // Die Liste ist kürzer oder länger geworden (nach „Zufall“ kennt Soloist erst wieder wenige: Da darf sie wachsen)
+        soll!(jetzt.len() == alt.len() || schritt == TonSchritt::LangZufall && jetzt.len() > alt.len());
+        // … oder verdreht
+        soll!(liste_haelt(alt, &jetzt[..alt.len()]));
+        // Die nächsten Lieder haben noch immer keinen Namen (Rückmeldung 31.12.2026: ab 100)
+        soll!(jetzt.iter().skip(n).take(10).all(|t| !namenlos(t)));
+        // (eine geschätzte Grenze: Das steht für sich im Bericht und zählt nicht als falsches Lied)
+        da.zu_spaet = zeit.is_some_and(|z| z > TITEL_BIS_TON + JE_LIED * weit as u32);
+        // Es läuft weiter, auch nach dem ersten Augenblick, und es bleibt dabei
+        self.laeuft_und_klingt(10, schritt).await?;
+        soll!(self.finger.lage().await.is_some_and(|l| l.titel == n as i32 && !l.hinweis));
+        soll!(self.snap().track == laeuft);
         Ok(())
     }
 
@@ -1364,7 +1889,17 @@ fn jede_folge(da: &[&'static str]) -> Vec<&'static str> {
     out
 }
 
-/// Wonach die Box sucht: allgemeine Wörter, zu denen es immer etwas für Kinder gibt
+/// Eine Zeile, deren Namen noch niemand genannt hat (src/app.rs, `ohne_namen`)
+fn namenlos(name: &str) -> bool {
+    name.trim().is_empty() || name.ends_with("(Name kommt noch)")
+}
+
+/// Jedes Lied, das schon einen Namen hatte, steht noch an seinem Platz (andere Schreibweise zählt nicht; neue Namen dürfen
+/// dazukommen)
+fn liste_haelt(alt: &[String], neu: &[String]) -> bool {
+    alt.len() == neu.len() && alt.iter().zip(neu).all(|(a, n)| namenlos(a) || crate::titel::gleicher_name(a.trim(), n.trim()))
+}
+
 /// Wie viele Namen kommen mehrfach vor
 fn doppelte(liste: &[String]) -> usize {
     liste.len() - sortiert(liste).into_iter().collect::<std::collections::BTreeSet<_>>().len()
@@ -1376,6 +1911,7 @@ fn sortiert(liste: &[String]) -> Vec<&str> {
     v
 }
 
+/// Wonach die Box sucht: allgemeine Wörter, zu denen es immer etwas für Kinder gibt
 fn suchwort(art: &str) -> &'static str {
     match art {
         "podcast" => "Gute Nacht Geschichten",
@@ -1430,6 +1966,17 @@ mod tests {
                 assert!(zuege < 60);
             }
         }
+    }
+
+    #[test]
+    fn lange_liste_haelt_ihre_plaetze() {
+        let l = |t: &[&str]| t.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let alt = l(&["Eins", "Zwei", "Lied 3 (Name kommt noch)"]);
+        assert!(liste_haelt(&alt, &alt));
+        assert!(liste_haelt(&alt, &l(&["Eins", "Zwei - Remastered", "Drei"])), "neuer Name, andere Schreibweise");
+        assert!(!liste_haelt(&alt, &l(&["Zwei", "Eins", "Drei"])), "verdreht");
+        assert!(!liste_haelt(&alt, &l(&["Eins", "Lied 2 (Name kommt noch)", "Drei"])), "Name wieder weg");
+        assert!(!liste_haelt(&alt, &l(&["Eins", "Zwei"])), "kürzer");
     }
 
     #[test]

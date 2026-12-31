@@ -12,6 +12,7 @@
 pub mod eltern;
 pub mod finger;
 pub mod hoeren;
+pub mod messung;
 pub mod pruefungen;
 
 use std::path::PathBuf;
@@ -315,15 +316,25 @@ impl Steuer {
                     None => p.pruefen(test).await,
                 }
             };
-            let lang = matches!(test, Test::Aufwachen | Test::Vorspulen | Test::TitelListe);
-            let Some(r) = bis_mensch_kommt(&self.finger, tokio::time::timeout(if lang { HOECHSTENS_LANG } else { HOECHSTENS }, lauf)).await else {
+            let hoechstens = match test {
+                Test::Aufwachen | Test::Vorspulen | Test::TitelListe | Test::TitelLang => HOECHSTENS_LANG,
+                _ => HOECHSTENS,
+            };
+            let Some(r) = bis_mensch_kommt(&self.finger, tokio::time::timeout(hoechstens, lauf)).await else {
                 // Ein Mensch hat die Box angefasst: Er hat Vorrang. Der Test hört sofort auf und räumt nichts mehr weg
                 // (sonst hielte er an, was das Kind gerade gewählt hat)
                 log::info!("Poweruser: {test:?} abgebrochen, ein Mensch bedient die Box");
+                // (nur Zahlen und der eigene Eintrag: An dem, was der Mensch wählt, ändert es nichts)
+                if test == Test::TitelLang {
+                    p.lang_unterbrochen().await;
+                }
                 self.stopp.store(true, Ordering::Relaxed);
                 ergebnis = TestErgebnis::Abgebrochen;
                 break;
             };
+            if r.is_err() && test == Test::TitelLang {
+                p.lang_unterbrochen().await;
+            }
             let r = r.unwrap_or(Err(Aus::Fehler(0)));
             match r {
                 Ok(()) => {
@@ -337,6 +348,10 @@ impl Steuer {
                 }
                 Err(Aus::Fehler(zeile)) => {
                     erste.get_or_insert(zeile);
+                    // (prüft nach einem Fehler schon selbst weiter und dauert lange: kein zweiter Versuch)
+                    if test == Test::TitelLang {
+                        break;
+                    }
                 }
             }
         }

@@ -25,6 +25,8 @@ pub enum Befehl {
     Runde,
     /// Nur dieser Test
     Test(Test),
+    /// Der Test `titel_lang` mit dieser Playlist
+    Lang(String),
     /// Nach dem laufenden Test aufhören
     Stopp,
     /// Von Stunde bis Stunde von selbst testen
@@ -50,6 +52,13 @@ pub async fn befehl(State(web): Ctx, headers: HeaderMap, Json(b): Json<Befehl>) 
         }
         Befehl::Test(t) => {
             s.beauftragen(Auftrag::Test(t));
+            true
+        }
+        Befehl::Lang(a) => {
+            // (die Adresse steht nie in einer Antwort, im Protokoll oder im Bericht)
+            let Some(uri) = spotify_uri_from(a.trim()).filter(|u| crate::titel::playlist_id(u).is_some()) else { return fail(StatusCode::BAD_REQUEST, "Keine Playlist") };
+            crate::poweruser::messung::adresse_setzen(Some(uri));
+            s.beauftragen(Auftrag::Test(Test::TitelLang));
             true
         }
         Befehl::Stopp => {

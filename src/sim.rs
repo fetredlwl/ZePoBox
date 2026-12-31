@@ -1,5 +1,6 @@
 //! Ersatz-Abspieler zum Entwickeln am PC: tut so, als ob er spielt (kein Ton, keine Daten von Spotify).
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -16,7 +17,14 @@ static LAUT_MPV: AtomicBool = AtomicBool::new(false);
 
 #[cfg(feature = "poweruser")]
 pub fn hoerbar() -> bool {
-    LAUT_SPOTIFY.load(Ordering::Relaxed) || LAUT_MPV.load(Ordering::Relaxed)
+    LAUT_SPOTIFY.load(Ordering::Relaxed) || LAUT_MPV.load(Ordering::Relaxed) || soloist_ersatz().is_some_and(|p| p.with_file_name("soloist-data").join("laut").exists())
+}
+
+/// Umgebung ZEPOBOX_SIM_SOLOIST: dieses Programm statt Soloist (tests/ton/ersatz.py). Dann läuft auch am PC alles durch
+/// src/soloist.rs, samt den Grenzen der Warteschlange (höchstens 20 vorige); der Ersatz unten kennt nur ganze Listen
+pub fn soloist_ersatz() -> Option<&'static PathBuf> {
+    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
+    P.get_or_init(|| std::env::var_os("ZEPOBOX_SIM_SOLOIST").filter(|p| !p.is_empty()).map(PathBuf::from)).as_ref()
 }
 
 /// Eingebaute Fehler, wie sie auf einer echten Box vorkamen: Der Selbsttest muss sie finden (tests/e2e/gegenprobe.sh).
@@ -51,6 +59,18 @@ const SIM_TRACK_MS: u64 = 3 * 60_000;
 const SIM_TRACKS: u32 = 8;
 
 pub fn spawn_spotify(events: Events) -> SpotifyHandle {
+    if let Some(programm) = soloist_ersatz() {
+        let daneben = |name: &str| programm.with_file_name(name);
+        let settings = crate::soloist::Settings {
+            device_name: "Test".into(),
+            binary: programm.clone(),
+            key_file: daneben("soloist.key"),
+            data_dir: daneben("soloist-data"),
+            cache_dir: daneben("soloist-cache"),
+            auto_update: false,
+        };
+        return crate::soloist::spawn(settings, events, reqwest::Client::new());
+    }
     let (tx, mut rx) = unbounded_channel::<SpotifyCmd>();
     tokio::spawn(async move {
         let _ = events.send(EngineEvent::Spotify(SpotifyState::Ready));
