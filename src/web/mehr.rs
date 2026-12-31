@@ -248,12 +248,20 @@ pub async fn get_logs(State(web): Ctx, headers: HeaderMap, axum::extract::Query(
     let args = LOGS.iter().find(|(k, _)| *k == q.dienst).unwrap_or(&LOGS[0]).1;
     let needle = q.suche.trim().to_lowercase();
     // (gesucht wird in mehr Zeilen, gezeigt werden höchstens 300)
-    let lines = if needle.is_empty() { "300" } else { "5000" };
+    // (bei Bluetooth sind fast alle Zeilen Rauschen, das erst danach wegfällt: 20 000 reichen rund 20 Stunden zurück)
+    let lines = match (q.dienst.as_str(), needle.is_empty()) {
+        ("bluetooth", _) => "20000",
+        (_, true) => "300",
+        _ => "5000",
+    };
     let out = tokio::process::Command::new("journalctl").args(args).args(["-n", lines, "--no-pager", "--no-hostname", "-o", "short-iso"]).output().await;
     let text = match out {
         // (erst schwärzen, dann suchen: sonst verriete die Suche, ob es eine Adresse gibt)
         Ok(o) => {
-            let roh = schwaerzen(&String::from_utf8_lossy(&o.stdout));
+            let roh = String::from_utf8_lossy(&o.stdout);
+            // (zuerst weglassen: Alles Weitere arbeitet dann mit wenig Text)
+            let roh = if q.dienst == "bluetooth" { ohne_rauschen(&roh).into() } else { roh };
+            let roh = schwaerzen(&roh);
             let roh = eine_uhrzeit(&ohne_rechnername(&roh, &crate::net::hostname()));
             let roh = match args {
                 ["-u", "zepobox"] => letzte_starts(&roh),
@@ -451,6 +459,19 @@ fn letzte_starts(text: &str) -> String {
     bleibt.map(|i| zeilen[i]).collect::<Vec<_>>().join("\n")
 }
 
+/// Meldungen von bluetoothd, die nur von den eigenen Abfragen der Box kommen (vier Aufrufe von `bluetoothctl` je
+/// Abfrage, rund 16 Zeilen je Minute): Sie verdrängten alles Wichtige
+fn ohne_rauschen(text: &str) -> String {
+    let nummer = |n: &str| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit() || c == b'.');
+    let rauschen = |z: &str| {
+        let Some((vorn, meldung)) = z.split_once("]: ") else { return false };
+        let weg = meldung.strip_prefix("Path / reserved for Adv Monitor app :");
+        let ab = meldung.strip_prefix("Adv Monitor app :").and_then(|r| r.strip_suffix(" disconnected from D-Bus"));
+        vorn.contains(" bluetoothd[") && weg.or(ab).is_some_and(nummer)
+    };
+    text.lines().filter(|z| !rauschen(z)).collect::<Vec<_>>().join("\n")
+}
+
 /// Die letzten `max` Zeilen, in denen `needle` (klein geschrieben) vorkommt
 fn filter_lines(text: &str, needle: &str, max: usize) -> String {
     let found: Vec<&str> = text.lines().filter(|l| needle.is_empty() || l.to_lowercase().contains(needle)).collect();
@@ -557,6 +578,21 @@ mod tests {
         let block: Vec<String> = (1..=19).map(start).collect();
         let text = format!("vorher\n{}\ndanach\n{}\n{}", block.join("\n"), start(20), start(21));
         assert_eq!(letzte_starts(&text), format!("vorher\n{}\n{}\n{}\ndanach\n{}\n{}", start(17), start(18), start(19), start(20), start(21)));
+    }
+
+    #[test]
+    fn protokoll_bluetooth_ohne_rauschen() {
+        let vor = "2026-12-31T09:34:07+01:00 bluetoothd[640]: ";
+        let mut text = format!("{vor}Endpoint registered: sender=:1.5\n");
+        for n in 0..2000 {
+            text.push_str(&format!("{vor}Adv Monitor app :1.{n} disconnected from D-Bus\n{vor}Path / reserved for Adv Monitor app :1.{n}\n"));
+        }
+        let sichtbar = filter_lines(&ohne_rauschen(&text), "", 300);
+        assert_eq!(sichtbar, format!("{vor}Endpoint registered: sender=:1.5"));
+        // nur genau diese beiden Arten, alles andere bleibt
+        for bleibt in ["Adv Monitor Manager created", "Adv Monitor app :1.7 added", "Path /org/x reserved for Adv Monitor app :1.7", "Adv Monitor app :1.7 disconnected from D-Bus, error"] {
+            assert_eq!(ohne_rauschen(&format!("{vor}{bleibt}")), format!("{vor}{bleibt}"));
+        }
     }
 
     #[test]
