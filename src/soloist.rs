@@ -191,7 +191,7 @@ async fn wait_or_drain(rx: &mut UnboundedReceiver<SpotifyCmd>, events: &Events, 
                 *nachholen = None;
                 match cmd {
                     None => return true,
-                    Some(SpotifyCmd::Play { .. }) => error(events, why),
+                    Some(SpotifyCmd::Play { .. } | SpotifyCmd::Weiter { .. }) => error(events, why),
                     Some(SpotifyCmd::Restart(_)) => return false,
                     Some(_) => {}
                 }
@@ -406,7 +406,7 @@ async fn run_once(
                         return Ok(Some(EXIT_GEWOLLT));
                     }
                     Some(cmd) => {
-                        if matches!(cmd, SpotifyCmd::Play { .. } | SpotifyCmd::Resume) {
+                        if matches!(cmd, SpotifyCmd::Play { .. } | SpotifyCmd::Weiter { .. } | SpotifyCmd::Resume) {
                             crate::system::TON.warten().await;
                         }
                         for out in session.befehl(cmd) {
@@ -529,13 +529,15 @@ struct Sprung {
     versuche: u8,
     /// Soloist hat die Playlist dafür gerade neu geladen: Steht das Lied nicht darin, gibt es dort keins mehr
     neu_geladen: bool,
+    /// „Weiterhören“: An diese Stelle im Lied, und fehlt es, spielt das Lied, das jetzt an seinem Platz steht
+    weiter: Option<u64>,
     /// So lang war die neu geladene Liste bei der letzten Antwort (wächst sie nicht mehr, ist sie ganz)
     laenge: usize,
 }
 
 impl Sprung {
     fn neu(ziel: u32, lied: Option<Platz>, restore_volume: u8, neu_geladen: bool) -> Sprung {
-        Sprung { ziel, lied, restore_volume, seit: now_ms(), gefragt: false, fragen: 0, versuche: 0, neu_geladen, laenge: 0 }
+        Sprung { ziel, lied, restore_volume, seit: now_ms(), gefragt: false, fragen: 0, versuche: 0, neu_geladen, weiter: None, laenge: 0 }
     }
 }
 
@@ -615,6 +617,8 @@ struct Anfang {
 const ANFANG_ANTWORT_MS: u64 = 2_000;
 const ANFANG_MAX_MS: u64 = 15_000;
 
+/// Ging es so lange nicht voran, kommt kein Titelwechsel mehr nach
+const SCHRITTE_STILL_MS: u64 = 2_000;
 /// So lange nach dem Sprung fragt die Box nach, ob er angekommen ist; ohne Antwort startet sie das Album neu
 const SPRUNG_FRAGEN_MS: u64 = 3_000;
 /// Geht so lange nichts voran, sind die abgeschickten Schritte wohl verloren. Vorher schickt die Box keine neuen: Stockt Soloist
@@ -629,7 +633,7 @@ pub(crate) const TIPP_MAX_MS: u64 = 30_000;
 /// So viele Schritte schickt die Box höchstens voraus. Tippt das Kind inzwischen etwas anderes an, laufen nur diese noch aus
 const SCHRITTE_ZUGLEICH: usize = 10;
 /// So oft bessert die Box nach, danach beginnt die Playlist neu
-const SPRUNG_VERSUCHE: u8 = 3;
+const SPRUNG_VERSUCHE: u8 = 2;
 
 /// So lange darf ein Titel bei 0:00 stehen, und so oft lädt die Box ihn dann neu (Werte des Forks)
 const HAENGT_MS: u64 = 8_000;
@@ -788,6 +792,22 @@ struct Session {
     /// Abgeschickte Schritte (1 vor, -1 zurück), deren Titelwechsel noch nicht gemeldet ist, und wann sich daran zuletzt etwas tat
     schritte: std::collections::VecDeque<i8>,
     schritte_seit: u64,
+    /// So viele Titel ging es zuletzt ohne Sprung vorwärts, einer nach dem anderen. Nur so weit gilt, was Soloist als vorige nennt:
+    /// Davor steht vielleicht die Reihenfolge des Hörens oder der Rest einer anderen Liste
+    vorwaerts: usize,
+    /// Gerade am Handy gestartet, und noch steht der Titel von davor da; und das stand in der Liste davor
+    handy_titel_fehlt: bool,
+    handy_davor: Vec<Platz>,
+    /// Soloist nennt als vorige noch Lieder von vor dem Start am Handy: Ihre Anzahl sagt nichts über die Nummer
+    vorige_von_davor: bool,
+    /// Dieses Lied lief vor dem jetzigen, egal in welche Richtung
+    vorher: Platz,
+    /// Von diesem Lied kam die Box eben genau eins vorwärts
+    zuvor: Option<Platz>,
+    /// Dieses Lied kommt als Nächstes, wie Soloist zuletzt sagte
+    naechstes: Option<Platz>,
+    /// Hinter dem laufenden Lied nannte Soloist keins mehr
+    am_letzten: bool,
     /// Neu gestartet: Nach so vielen Titelwechseln läuft das erste Lied. Mehr als einer, wenn vom vorigen Start oder Sprung noch
     /// welche unterwegs sind
     erstes: u8,
@@ -903,16 +923,9 @@ struct Ganz {
     /// des Albums. Wird die Liste danach länger, kann ein Titel doppelt darin stehen
     gesprungen: bool,
     danach_gewachsen: bool,
-    /// Die Nummer sprang, ohne dass die Box es verlangt hat (am Handy)
-    fremder_sprung: bool,
 }
 
 impl Ganz {
-    /// Der Reihe nach gehört: Dann ist „zuletzt gespielt“ der Anfang der Liste
-    fn der_reihe_nach(&self) -> bool {
-        !self.gesprungen && !self.fremder_sprung
-    }
-
     /// Eine erfragte Antwort mit so vielen vorherigen und kommenden Titeln ist da; `liste` zeigt die Box
     fn antwort(&mut self, davor: usize, voraus: usize, liste: &[String]) -> bool {
         if std::mem::take(&mut self.offen) {
@@ -938,40 +951,25 @@ impl Ganz {
     }
 }
 
-/// Hat sich die Playlist beim Hören geändert? `alt`: bisher bekannt, `davor`, `hier` und `danach`: was Soloist jetzt nennt. Ergebnis:
-/// die neue Liste; ein Platz ohne sicheren Namen ist leer. None: nichts geändert, oder es ist nicht zu erkennen (nach Sprüngen
-/// steht „zuletzt gespielt“ vielleicht nur in der Reihenfolge des Hörens)
-fn geaendert(alt: &[Platz], davor: &[Platz], hier: &Platz, danach: &[Platz], der_reihe_nach: bool) -> Option<(Vec<Platz>, Option<isize>)> {
+/// Hat sich die Playlist beim Hören geändert? `alt`: bisher bekannt, `davor`, `hier` und `danach`: was Soloist jetzt nennt (unsichere
+/// Plätze sind leer). Ergebnis: die neue Liste, und um so viele Plätze ist sie ab hier verrutscht. None: nichts geändert
+fn geaendert(alt: &[Platz], davor: &[Platz], hier: &Platz, danach: &[Platz], gesprungen: bool) -> Option<(Vec<Platz>, Option<isize>)> {
     let anders = |a: &Platz, b: &Platz| !a.name.is_empty() && !b.name.is_empty() && !a.gleich(b);
-    let done = davor.len();
-    if alt.len() <= done {
+    if alt.len() <= davor.len() {
         return None;
     }
-    // Ab dem laufenden Lied ist die Reihenfolge sicher: Um so viele Plätze ist sie verrutscht
     let ab_hier: Vec<Platz> = std::iter::once(hier).chain(danach).cloned().collect();
-    let kopf = |davor: Vec<Platz>| [davor, ab_hier.clone()].concat();
-    let versatz = crate::titel::einpflegen(&mut alt.to_vec(), &kopf(vec![Platz::default(); done]));
+    let versatz = crate::titel::einpflegen(&mut alt.to_vec(), &[vec![Platz::default(); davor.len()], ab_hier.clone()].concat());
     if versatz == Some(0) && !davor.iter().zip(alt).any(|(d, a)| anders(d, a)) {
         return None;
     }
-    let alle = kopf(davor.to_vec());
-    let bekannt = !alt.iter().any(|a| a.name.is_empty());
-    let neues = bekannt && alle.iter().any(|d| !d.name.is_empty() && !alt.iter().any(|a| a.gleich(d)));
-    // (so weit reichten die alten Plätze, die Soloist jetzt nennt: Steht dort ein Lied öfter als bei ihm, ist es weg)
-    let oft = |l: &[Platz], p: &Platz| l.iter().filter(|a| a.gleich(p)).count();
-    let reichte = versatz.filter(|d| *d > 0).and_then(|d| alt.get(..alle.len() + d as usize)).unwrap_or_default();
-    let fehlt = !alle.iter().any(|p| p.name.is_empty()) && reichte.iter().any(|p| !p.name.is_empty() && oft(reichte, p) > oft(&alle, p));
     // (dieselben Lieder, nur anders gereiht: Nach einem Sprung ist das vielleicht bloß die Reihenfolge des Hörens)
-    if !(der_reihe_nach || neues || fehlt) {
+    let neues = ab_hier.iter().any(|d| !d.name.is_empty() && !alt.iter().any(|a| a.gleich(d)));
+    if gesprungen && versatz.is_none() && !neues && !alt.iter().any(|a| a.name.is_empty()) {
         return None;
     }
-    let sicher = |n: usize, d: &Platz| {
-        let dort = |v: isize| n.checked_add_signed(v).and_then(|n| alt.get(n)).is_some_and(|a| a.gleich(d));
-        der_reihe_nach || dort(0) || versatz.is_some_and(dort) || neues && !alt.iter().any(|a| a.gleich(d))
-    };
-    let vorn = davor.iter().enumerate().map(|(n, d)| if sicher(n, d) { d.clone() } else { Platz::default() }).collect();
     let mut liste = alt.to_vec();
-    crate::titel::einpflegen(&mut liste, &kopf(vorn));
+    crate::titel::einpflegen(&mut liste, &[davor.to_vec(), ab_hier].concat());
     Some((liste, versatz))
 }
 
@@ -979,6 +977,14 @@ fn geaendert(alt: &[Platz], davor: &[Platz], hier: &Platz, danach: &[Platz], der
 fn eindeutig(liste: &[String]) -> bool {
     let namen: std::collections::HashSet<_> = liste.iter().filter(|t| !t.is_empty()).collect();
     namen.len() == liste.len()
+}
+
+/// „Weiterhören“ mit dem gemerkten Lied. An eine Stelle im Lied geht es nur dabei, ein Tipp beginnt vorn
+fn mit_lied(start: SpotifyCmd, lied: Option<&Platz>) -> SpotifyCmd {
+    match (start, lied) {
+        (SpotifyCmd::Play { uri, track, position_ms, shuffle: false }, Some(lied)) if position_ms > 0 => SpotifyCmd::Weiter { uri, track, position_ms, lied: lied.clone() },
+        (start, _) => start,
+    }
 }
 
 /// Der eigene Regler von Soloist, wie zuletzt gemeldet (255: noch nie; nur fürs Protokoll)
@@ -1012,6 +1018,14 @@ impl Session {
             bild: String::new(),
             kennung: String::new(),
             schritte: Default::default(),
+            vorwaerts: 0,
+            handy_titel_fehlt: false,
+            handy_davor: vec![],
+            vorige_von_davor: false,
+            vorher: Platz::default(),
+            zuvor: None,
+            naechstes: None,
+            am_letzten: false,
             schritte_seit: 0,
             erstes: 0,
             geordnet: Vec::new(),
@@ -1161,6 +1175,21 @@ impl Session {
         cmd(if vor { "skip_next" } else { "skip_prev" })
     }
 
+    /// „Weiter“ oder „Zurück“ noch auf dem Weg zu einem Titel: Gemeint ist der daneben, nicht mehr der angetippte
+    fn ziel_mitruecken(&mut self, um: i32) {
+        let Some(ziel) = self.sprung.as_ref().map(|s| s.ziel.saturating_add_signed(um)) else { return };
+        let lied = Some(self.now.platz(ziel as usize)).filter(|l| !l.name.is_empty());
+        if let Some(s) = &mut self.sprung {
+            (s.ziel, s.lied, s.weiter) = (ziel, lied, None);
+        }
+    }
+
+    /// Es stehen Schritte aus, und es ging gerade noch voran: Die Warteschlange kann den gemeldeten Titeln voraus sein und gehört
+    /// dann zu einem anderen Lied
+    fn schritte_laufen(&self) -> bool {
+        !self.schritte.is_empty() && now_ms().saturating_sub(self.schritte_seit) < SCHRITTE_STILL_MS
+    }
+
     /// Schritte, auf deren Titelwechsel so lange nichts folgte, kommen nicht mehr
     fn schritte_pruefen(&mut self) {
         if now_ms().saturating_sub(self.schritte_seit) >= SPRUNG_MAX_MS {
@@ -1177,15 +1206,21 @@ impl Session {
     /// Nicht mitten im Sprung: Da zählen nur die eigenen Schritte, und erst am Ende sieht die Box nach, welches Lied läuft
     fn weiterzaehlen(&mut self) {
         self.schritte_pruefen();
-        self.now.noch = None;
-        let schritt = self.schritte.pop_front().unwrap_or(1);
+        (self.now.noch, self.am_letzten) = (None, false);
+        // (von selbst: Nur wenn es das angekündigte ist, ging es wirklich eins vorwärts. Am Handy kann es überallhin gehen, und
+        // geht Soloist mehr Lieder als verlangt, kommen am Ende noch Schritte zurück)
+        let geplant = self.schritte.pop_front();
+        let sicher = self.naechstes.take().is_some_and(|n| n.gleich(&self.laeuft())) || geplant.is_some();
+        let schritt = geplant.unwrap_or(1);
         self.schritte_seit = now_ms();
         if self.erstes > 0 {
             // (das erste Lied einer neu gestarteten Liste; mitgekommen ist dafür kein Schritt)
             self.erstes -= 1;
-            (self.now.track_index, _) = (Some(0), self.schritte.clear());
+            (self.now.track_index, self.vorwaerts) = (Some(0), 0);
+            self.schritte.clear();
             return;
         }
+        self.vorwaerts = if schritt > 0 && sicher { self.vorwaerts + 1 } else { 0 };
         let hier = self.laeuft();
         let stellen = |s: &Session| -> Vec<u32> { (0..s.now.tracks.len()).filter(|n| !hier.name.is_empty() && s.now.platz(*n).gleich(&hier)).map(|n| n as u32).collect() };
         self.now.track_index = match self.now.track_index {
@@ -1196,7 +1231,9 @@ impl Session {
                     Some(n)
                 } else {
                     let dort = stellen(self).into_iter().min_by_key(|d| d.abs_diff(n));
-                    self.ganz.fremder_sprung |= dort.is_some() && !self.stumm();
+                    if dort.is_some() {
+                        self.vorwaerts = 0;
+                    }
                     dort.or(Some(n))
                 }
             }
@@ -1207,22 +1244,30 @@ impl Session {
         };
     }
 
+    /// Stehen diese Lieder in der Liste hinter dem laufenden (so weit sie jemand kennt)?
+    fn vergleich_hier(&self, danach: &[Platz]) -> (usize, usize) {
+        let Some(n) = self.now.track_index.map(|n| n as usize) else { return (1, 0) };
+        Fenster { davor: vec![], danach: danach.to_vec() }.vergleich(&self.now.plaetze(), n)
+    }
+
     /// Bei welcher Nummer das Lied steht, um das herum Soloist gerade nennt. None: nicht sicher, oder es ist nicht das laufende Lied
     fn anlegen(&self, f: &Fenster) -> Option<usize> {
         let (hier, liste) = (self.laeuft(), self.now.plaetze());
-        let (d, bei) = (f.davor.len(), self.now.track_index.map(|n| n as usize));
-        // (so wenige kürzt Soloist nie: Das ist wirklich der Anfang)
-        let vom_anfang = d < UNGEFRAGT_HOECHSTENS;
+        // (vor dem ersten Titelwechsel ist noch nichts gezählt)
+        let (d, bei) = (f.davor.len(), self.now.track_index.map(|n| n as usize).filter(|_| self.erstes == 0));
+        // (so wenige kürzt Soloist nie: Hat die Box nicht selbst gezählt, ist das wohl der Anfang)
+        // (am Handy gestartet: Nicht, solange der neue Titel fehlt, und nicht, wenn die vorigen noch die der Liste davor sind)
+        let vom_anfang = bei.is_none() && self.genannt.0 < UNGEFRAGT_HOECHSTENS && !self.handy_titel_fehlt && !self.vorige_von_davor;
         if self.shuffle {
             // (gemischt zählt nur, was Soloist nennt; dasselbe Lied kann schon einmal dran gewesen sein)
             let von_davor = !hier.name.is_empty() && (f.davor.last().is_some_and(|p| p.gleich(&hier)) || f.danach.iter().any(|p| p.gleich(&hier)));
-            return (!von_davor).then(|| if vom_anfang { d } else { bei.map_or(d, |n| n.max(d)) });
+            return (!von_davor).then(|| bei.map_or(self.genannt.0, |n| n.max(d)));
         }
         let ohne_widerspruch = |p: usize| f.vergleich(&liste, p).1 == 0;
         let da = |p: usize| liste.get(p).filter(|a| !a.name.is_empty());
         let gesucht = || f.suchen(&liste, bei);
-        let p = if vom_anfang {
-            d
+        let p = if vom_anfang && gesucht().is_none() {
+            self.genannt.0
         } else if let Some(n) = bei.filter(|n| *n >= d && ohne_widerspruch(*n) && da(*n).is_none_or(|a| hier.name.is_empty() || a.gleich(&hier))) {
             // (dort kennt die Box noch nichts: Passt es anderswo, ist es von vorher)
             if f.vergleich(&liste, n).0 == 0 && gesucht().is_some_and(|g| g != n) {
@@ -1262,7 +1307,7 @@ impl Session {
             return anders;
         }
         let davor: Vec<Platz> = vec![Platz::default(); p - d].into_iter().chain(f.davor).collect();
-        if !alt.is_empty() && let Some((neu, versatz)) = geaendert(&alt, &davor, &hier, &f.danach, self.ganz.der_reihe_nach()) {
+        if !alt.is_empty() && let Some((neu, versatz)) = geaendert(&alt, &davor, &hier, &f.danach, self.ganz.gesprungen) {
             log::info!("Spotify: Die Playlist hat sich beim Hören geändert");
             (self.now.tracks, self.now.kennungen) = Platz::trennen(neu);
             // (war es die ganze Liste, ist es auch die verrutschte)
@@ -1286,7 +1331,10 @@ impl Session {
     /// „Zufall“ ist umgestellt: Gemischt nennt Soloist die Reihenfolge, danach gilt wieder die der Liste
     fn umgestellt(&mut self, an: bool) {
         if an && !self.shuffle {
+            // (die gemischte Reihenfolge beginnt mit dem laufenden Lied)
             self.geordnet = self.now.plaetze();
+            (self.now.tracks, self.now.kennungen) = Platz::trennen(vec![self.laeuft()]);
+            self.now.track_index = Some(0);
         }
         if !an && self.shuffle {
             let hier = self.laeuft();
@@ -1297,6 +1345,7 @@ impl Session {
             self.now.track_index = nummer;
         }
         self.schritte.clear();
+        (self.vorwaerts, self.am_letzten) = (0, false);
         self.shuffle = an;
         self.ganz.gesprungen = true;
         self.now.tracks_ganz = false;
@@ -1420,6 +1469,8 @@ impl Session {
             self.context_uri = uri;
             self.shuffle = self.mischt.unwrap_or(false);
             self.now.zufall = Some(self.shuffle);
+            // (ohne Adresse fiel es am laufenden Titel auf, dann ist er schon der neue)
+            (self.handy_titel_fehlt, self.handy_davor) = (anderes, self.now.plaetze());
             (self.now.tracks_ganz, self.now.track_index, self.ganz) = (false, None, Ganz::default());
             self.now.tracks.clear();
             self.geordnet.clear();
@@ -1538,27 +1589,40 @@ impl Session {
         }
     }
 
+    /// Gibt es das Ziel des Sprungs sicher nur einmal? Fehlen noch Namen, weiß die Box es nicht
+    fn ziel_eindeutig(&self) -> bool {
+        let Some(l) = self.sprung.as_ref().and_then(|s| s.lied.as_ref()) else { return false };
+        let mal = |n: &usize| self.now.platz(*n).gleich(l);
+        !self.now.tracks.iter().any(String::is_empty) && (0..self.now.tracks.len()).filter(mal).count() == 1
+    }
+
     fn angekommen(&mut self) -> Vec<Value> {
         let Some(s) = self.sprung.take() else { return vec![] };
         self.schritte.clear();
         self.tipp_seit = None;
-        self.berichten(s.ziel, if s.lied.is_some() { SprungEnde::Lied } else { SprungEnde::Nummer });
+        self.berichten(s.ziel, if s.lied.is_some() && !self.now.title.is_empty() { SprungEnde::Lied } else { SprungEnde::Nummer });
         // (danach kommt vielleicht nichts mehr, und die Box zeigte weiter „lädt“)
+        let mut out: Vec<Value> = s.weiter.map(|ms| cmd_with("seek", "position_ms", json!(ms))).into_iter().collect();
+        if let Some(ms) = s.weiter {
+            self.now.position_ms = ms;
+        }
         self.emit();
-        vec![self.laut(s.restore_volume)]
+        out.push(self.laut(s.restore_volume));
+        out
     }
 
     /// Die Warteschlange während eines Sprungs: Ist er angekommen, und wenn nicht, wohin geht es von hier? `p`: Nummer des
     /// laufenden Lieds, wenn sie sicher ist. `antwort`: Die Box hat danach gefragt
     fn sprung_pruefen(&mut self, f: &Fenster, p: Option<usize>, antwort: bool) -> Vec<Value> {
+        let laufen = self.schritte_laufen();
         let Some(s) = self.sprung.as_mut() else { return vec![] };
-        let gefragt = antwort && std::mem::take(&mut s.gefragt);
+        let gefragt = antwort && std::mem::take(&mut s.gefragt) && !laufen;
         let (ziel, lied, versuche, neu_geladen) = (s.ziel, s.lied.clone(), s.versuche, s.neu_geladen);
-        let am_ende = f.danach.is_empty() && self.schritte.front() == Some(&1);
+        let am_ende = !laufen && f.danach.is_empty() && self.schritte.front() == Some(&1);
         if am_ende || now_ms().saturating_sub(self.schritte_seit) >= SPRUNG_MAX_MS && gefragt {
             self.schritte.clear();
         }
-        if self.am_ziel() && (gefragt || self.schritte.is_empty()) {
+        if self.am_ziel() && (gefragt && self.ziel_eindeutig() || self.schritte.is_empty()) {
             return self.angekommen();
         }
         // (nur auf die eigene Frage: Alle Schritte sind durch, Soloist hat bloß nicht jeden gemeldet. Geht es hin und zurück, sagt
@@ -1614,7 +1678,11 @@ impl Session {
         if gefragt {
             s.laenge = laenge;
         }
-        if s.fragen > LISTE_FRAGEN_MS.len() as u64 { self.nicht_geschafft() } else { vec![] }
+        match s.fragen > LISTE_FRAGEN_MS.len() as u64 {
+            true if s.weiter.is_some() => self.lied_fehlt(),
+            true => self.nicht_geschafft(),
+            false => vec![],
+        }
     }
 
     /// Ein Sprung ist zu Ende, so oder so: für Protokoll und Diagnose
@@ -1656,6 +1724,13 @@ impl Session {
     /// Das angetippte Lied steht nicht mehr in der Playlist: kein anderes spielen, sondern anhalten und es sagen
     fn lied_fehlt(&mut self) -> Vec<Value> {
         let Some(s) = self.sprung.take() else { return vec![] };
+        if s.weiter.is_some() {
+            log::info!("Spotify: Das gemerkte Lied steht nicht mehr in der Playlist, weiter mit dem an seinem Platz");
+            self.berichten(s.ziel, SprungEnde::Fehlt);
+            self.tipp_seit = None;
+            self.emit();
+            return vec![self.laut(s.restore_volume)];
+        }
         log::warn!("Spotify: das gewählte Lied steht nicht mehr in der Playlist");
         self.berichten(s.ziel, SprungEnde::Fehlt);
         (self.now.status, self.pause, self.now.nicht_da) = (Status::Paused, Pause::Gesendet, true);
@@ -1721,7 +1796,8 @@ impl Session {
             return Some(befehl.clone());
         }
         let r = self.resume.as_ref()?;
-        Some(SpotifyCmd::Play { uri: self.context_uri.clone()?, track: r.ziel, position_ms: r.position_ms, shuffle: self.shuffle })
+        let start = SpotifyCmd::Play { uri: self.context_uri.clone()?, track: r.ziel, position_ms: r.position_ms, shuffle: self.shuffle };
+        Some(mit_lied(start, r.lied.as_ref()))
     }
 
     /// Womit es nach einem Neustart weitergeht: dasselbe Album, derselbe Titel, dieselbe Stelle
@@ -1735,7 +1811,8 @@ impl Session {
         }
         let uri = self.context_uri.clone().filter(|_| self.spielt())?;
         if let Some(s) = &self.sprung {
-            return Some(SpotifyCmd::Play { uri, track: s.ziel, position_ms: 0, shuffle: false });
+            let start = SpotifyCmd::Play { uri, track: s.ziel, position_ms: s.weiter.unwrap_or(0), shuffle: false };
+            return Some(mit_lied(start, s.lied.as_ref()));
         }
         let (track, position_ms) = match &self.resume {
             Some(r) => (r.ziel, r.position_ms),
@@ -1743,7 +1820,9 @@ impl Session {
             None if self.shuffle => (0, 0),
             None => (self.now.track_index.unwrap_or(0), self.stelle()),
         };
-        Some(SpotifyCmd::Play { uri, track, position_ms, shuffle: self.shuffle })
+        // (die Playlist kann inzwischen anders sein: Es zählt das Lied, nicht die Nummer)
+        let hier = Some(self.laeuft()).filter(|l| self.resume.is_none() && !l.name.is_empty());
+        Some(mit_lied(SpotifyCmd::Play { uri, track, position_ms, shuffle: self.shuffle }, self.resume.as_ref().and_then(|r| r.lied.as_ref()).or(hier.as_ref())))
     }
 
     fn neu_laden(&mut self) -> Vec<Value> {
@@ -1854,6 +1933,8 @@ impl Session {
         match &command {
             SpotifyCmd::Track(_) | SpotifyCmd::Lied(..) | SpotifyCmd::AlbumTitel(_) => self.tipp_seit = Some(now_ms()),
             SpotifyCmd::Play { uri, position_ms, .. } => self.tipp_seit = self.ist_tipp(uri, *position_ms).then(now_ms),
+            // (die Frist eines früheren Tipps gilt hier nicht)
+            SpotifyCmd::Weiter { .. } => self.tipp_seit = None,
             _ => {}
         }
         self.messen(&command);
@@ -1867,6 +1948,7 @@ impl Session {
 
     fn messen(&mut self, command: &SpotifyCmd) {
         let sprung = match command {
+            SpotifyCmd::Weiter { track, .. } => Some((SprungWeg::Weiterhoeren, *track)),
             SpotifyCmd::Play { uri, track, position_ms, .. } => {
                 let tipp = self.ist_tipp(uri, *position_ms);
                 Some((if tipp { SprungWeg::Tipp } else { SprungWeg::Weiterhoeren }, *track))
@@ -1896,7 +1978,7 @@ impl Session {
 
     fn on_command(&mut self, command: SpotifyCmd) -> Vec<Value> {
         if !self.logged_in {
-            if let SpotifyCmd::Play { .. } = command {
+            if let SpotifyCmd::Play { .. } | SpotifyCmd::Weiter { .. } = command {
                 let _ = self.events.send(EngineEvent::Spotify(SpotifyState::NotPaired));
                 error(&self.events, "Spotify ist mit keinem Konto verbunden");
             }
@@ -1984,7 +2066,7 @@ impl Session {
                 self.schritte_pruefen();
                 self.erstes = if offen { self.erstes } else { 0 }.saturating_add(self.schritte.len() as u8 + 1);
                 self.schritte.clear();
-                self.schritte_seit = now_ms();
+                (self.schritte_seit, self.vorwaerts, self.am_letzten) = (now_ms(), 0, false);
                 self.geordnet.clear();
                 self.now = NowPlaying { status: Status::Loading, track_index: Some(0), mischt_vielleicht: is_list, ..NowPlaying::default() };
                 self.emit();
@@ -2021,14 +2103,22 @@ impl Session {
                 out
             }
             SpotifyCmd::LautNeu => self.laut_wieder(),
-            SpotifyCmd::Next => vec![self.schritt(true)],
+            // (nach dem letzten kommt kein Titelwechsel: Der Schritt bliebe stehen, und das nächste „Zurück“ zählte falsch herum)
+            SpotifyCmd::Next if self.am_letzten => vec![cmd("skip_next")],
+            SpotifyCmd::Next => {
+                self.ziel_mitruecken(1);
+                vec![self.schritt(true)]
+            }
             SpotifyCmd::Prev => {
                 self.ganz.gesprungen = true;
                 // (mitten im Lied führt es nur an dessen Anfang, beim ersten ebenso)
-                if self.stelle() > 3_000 || self.now.track_index == Some(0) { vec![cmd("skip_prev")] } else { vec![self.schritt(false)] }
+                if self.stelle() > 3_000 || self.now.track_index == Some(0) { vec![cmd("skip_prev")] } else {
+                    self.ziel_mitruecken(-1);
+                    vec![self.schritt(false)]
+                }
             }
             SpotifyCmd::Seek(ms) => {
-                if let Some((SpotifyCmd::Play { position_ms, .. }, _)) = &mut self.zurueckgenommen {
+                if let Some((SpotifyCmd::Play { position_ms, .. } | SpotifyCmd::Weiter { position_ms, .. }, _)) = &mut self.zurueckgenommen {
                     *position_ms = ms;
                     self.emit();
                     return vec![];
@@ -2037,6 +2127,18 @@ impl Session {
                 self.position_anchor = (ms, now_ms(), self.position_anchor.2);
                 self.emit();
                 vec![cmd_with("seek", "position_ms", json!(ms))]
+            }
+            SpotifyCmd::Weiter { uri, track, position_ms, lied } => {
+                self.gesucht = Some(lied.clone());
+                let out = self.on_command(SpotifyCmd::Play { uri, track, position_ms, shuffle: false });
+                // (auch ein zweiter Versuch sucht das Lied)
+                if let Some((_, befehl, _)) = &mut self.warte {
+                    *befehl = mit_lied(befehl.clone(), Some(&lied));
+                }
+                if let Some(a) = &mut self.anfang {
+                    a.befehl = mit_lied(a.befehl.clone(), Some(&lied));
+                }
+                out
             }
             SpotifyCmd::AlbumTitel(n) => {
                 let Some(uri) = self.context_uri.clone() else { return vec![] };
@@ -2136,7 +2238,7 @@ impl Session {
         }
         let mut out = match &self.resume {
             // (nach einem Tipp nicht irgendein Lied von unterwegs)
-            Some(r) if now_ms().saturating_sub(r.started_ms) > 15_000 && (r.lied.is_some() || r.nachsehen) => {
+            Some(r) if now_ms().saturating_sub(r.started_ms) > 15_000 && (r.lied.is_some() && r.position_ms == 0 || r.nachsehen) => {
                 diagnose::ereignis(D::SoloistWeiterhoerenHing);
                 return self.nicht_geschafft();
             }
@@ -2145,6 +2247,8 @@ impl Session {
                 diagnose::ereignis(D::SoloistWeiterhoerenHing);
                 let restore = r.restore_volume;
                 self.resume = None;
+                // (es ist wieder zu hören: Sonst stände weiter „lädt“ und das gewählte Lied da)
+                self.emit();
                 vec![self.laut(restore)]
             }
             _ => vec![],
@@ -2169,7 +2273,7 @@ impl Session {
             } else if versuch == 0 {
                 log::warn!("Spotify antwortet nicht auf „play“, versuche es noch einmal");
                 diagnose::ereignis(D::SoloistKeineAntwort { versuch: 1 });
-                if let SpotifyCmd::Play { uri, .. } = &befehl {
+                if let SpotifyCmd::Play { uri, .. } | SpotifyCmd::Weiter { uri, .. } = &befehl {
                     out.push(cmd_with("play", "uri", json!(uri)));
                 }
                 self.warte = Some((now_ms(), befehl, 1));
@@ -2255,10 +2359,14 @@ impl Session {
                 if let Some(s) = &mut self.startet {
                     s.titel_gewechselt = true;
                 }
+                let mut vorher = Platz::default();
                 if let Some(item) = v.get("item").filter(|i| !i.is_null()) {
+                    vorher = self.laeuft();
                     self.set_item(item);
                 }
                 self.weiterzaehlen();
+                self.vorher.clone_from(&vorher);
+                self.zuvor = Some(vorher).filter(|p| self.vorwaerts > 0 && !p.name.is_empty());
                 // (es geht voran: Die nächste Nachfrage zählt erst ab dem letzten Titel)
                 if let Some(s) = self.sprung.as_mut().filter(|_| !self.schritte.is_empty()) {
                     (s.seit, s.gefragt, s.fragen) = (now_ms(), false, 0);
@@ -2329,25 +2437,52 @@ impl Session {
                 if self.erstes > 1 && self.resume.as_ref().is_none_or(|r| !r.gefragt) {
                     return out;
                 }
-                let f = Fenster::lesen(&v);
+                let mut f = Fenster::lesen(&v);
                 // (vielleicht ungefragt gekürzt, und die erfragte ist noch unterwegs)
                 if f.danach.len() == UNGEFRAGT_HOECHSTENS && f.davor.len() <= UNGEFRAGT_HOECHSTENS {
                     self.queue_requested = std::mem::take(&mut requested);
                 }
                 self.genannt = (f.davor.len(), f.danach.len());
-                let p = self.anlegen(&f);
+                self.vorige_von_davor = self.now.fremd.is_some() && f.davor.iter().any(|p| !p.name.is_empty() && self.handy_davor.iter().any(|a| a.gleich(p)));
+                self.am_letzten = self.schritte.is_empty() && f.danach.is_empty();
+                if requested && self.schritte.is_empty() {
+                    let ohne_namen = f.davor.iter().chain(&f.danach).filter(|p| p.name.is_empty()).count();
+                    log::info!("Spotify: Warteschlange mit {} vorigen und {} kommenden, {ohne_namen} ohne Namen", f.davor.len(), f.danach.len());
+                }
+                // (sie kommt auch vor dem Titelwechsel, manchmal zwei Lieder zu früh: Dann steht das laufende Lied dort schon unter den
+                // letzten vorigen. Es kann aber auch schon einmal gelaufen sein. Dann kommt als letztes das Lied von eben, oder der Rest
+                // passt zur Stelle. Kennt die Box die Namen dort nicht, zählt sie erst, wenn sich nichts mehr bewegt)
+                let hier = self.laeuft();
+                let dort = |p: &Platz| p.gleich(&hier);
+                let zuletzt = |wer: &Platz| !wer.name.is_empty() && f.davor.last().is_some_and(|p| p.gleich(wer));
+                let (gleich, anders) = self.vergleich_hier(&f.danach);
+                let bewegt = now_ms().saturating_sub(self.schritte_seit) < SCHRITTE_STILL_MS;
+                let voraus = !hier.name.is_empty()
+                    && (zuletzt(&hier) || !zuletzt(&self.vorher))
+                    && (!requested && zuletzt(&hier) || f.davor.iter().any(dort) && anders > 0 || f.davor.iter().rev().take(3).any(dort) && bewegt && gleich == 0);
+                f.davor.drain(..f.davor.len().saturating_sub(self.vorwaerts));
+                let p = self.anlegen(&f).filter(|_| !voraus);
                 let ende = f.danach.len() < VORAUS_HOECHSTENS && f.danach.len() != UNGEFRAGT_HOECHSTENS;
                 let hier = self.laeuft();
                 let noch = (p.is_none() && !self.shuffle && self.now.track_index.is_none() && ende && !f.davor.iter().chain(&f.danach).any(|p| p.gleich(&hier))).then_some(f.danach.len() as u32);
+                if p.is_some() {
+                    self.naechstes = f.danach.first().cloned();
+                }
                 if p.is_some() && self.schritte.is_empty() {
                     self.bericht_schreiben();
                 }
                 let mut changed = std::mem::replace(&mut self.now.noch, noch) != noch;
                 // (solange Schritte ausstehen, kann es ein Zwischenstand sein: erst am Ziel, oder wenn nichts mehr vorangeht)
-                let unterwegs = !self.schritte.is_empty() && self.sprung.as_ref().is_some_and(|s| !(requested && s.gefragt));
+                // (gehört sie sicher zu diesem Lied, lernt die Box die Namen auch unterwegs: Nach einem weiten Sprung nennt Soloist die
+                // dazwischen nicht mehr)
+                let im_takt = !self.shuffle
+                    && !hier.name.is_empty()
+                    && p.is_some_and(|p| self.now.track_index == Some(p as u32))
+                    && self.zuvor.as_ref().is_some_and(|z| f.davor.last().is_some_and(|d| d.gleich(z)))
+                    && !f.davor.iter().chain(&f.danach).any(|d| d.gleich(&hier));
+                let unterwegs = !im_takt && (self.schritte_laufen() || !self.schritte.is_empty() && self.sprung.as_ref().is_some_and(|s| !(requested && s.gefragt)));
                 if let Some(p) = p.filter(|_| !unterwegs) {
-                    self.ganz.fremder_sprung |= !self.stumm() && self.now.track_index.is_some_and(|n| p.abs_diff(n as usize) > 1);
-                    changed = self.now.track_index.replace(p as u32) != Some(p as u32);
+                    changed |= self.now.track_index.replace(p as u32) != Some(p as u32);
                     let voraus = f.danach.len();
                     let f = Fenster { davor: f.davor.clone(), danach: f.danach.clone() };
                     changed |= self.eintragen(f, p);
@@ -2410,7 +2545,7 @@ impl Session {
         let falsch = r.lied.as_ref().is_some_and(|l| !laeuft.name.is_empty() && !l.gleich(&laeuft));
         let unklar = r.nachsehen && r.lied.is_none();
         if (falsch || unklar || bei > r.ziel) && !self.shuffle {
-            self.sprung = Some(Sprung::neu(r.ziel, r.lied.take(), r.restore_volume, true));
+            self.sprung = Some(Sprung { weiter: (r.position_ms > 0).then_some(r.position_ms), ..Sprung::neu(r.ziel, r.lied.take(), r.restore_volume, true) });
             self.tipp_seit.get_or_insert(now_ms());
             return vec![];
         }
@@ -2454,6 +2589,7 @@ impl Session {
     }
 
     fn set_item(&mut self, item: &Value) {
+        self.handy_titel_fehlt = false;
         let d = &item["decorations"];
         self.now.title = d["identity"]["name"].as_str().unwrap_or("").to_string();
         self.kennung = crate::titel::kennung(item);
@@ -2492,7 +2628,7 @@ impl Session {
     }
 
     fn senden(&mut self) {
-        if let Some((SpotifyCmd::Play { track, position_ms, .. }, _)) = &self.zurueckgenommen {
+        if let Some((SpotifyCmd::Play { track, position_ms, .. } | SpotifyCmd::Weiter { track, position_ms, .. }, _)) = &self.zurueckgenommen {
             // (angehalten beim gewählten Titel, nicht bei dem, wo das Vorspulen gerade war: Die Stelle merkt sich die Box)
             let now = NowPlaying { status: Status::Paused, position_ms: *position_ms, ..self.unterwegs(*track) };
             let _ = self.events.send(EngineEvent::Now(EngineKind::Spotify, now));
@@ -2682,7 +2818,8 @@ mod tests {
         let (mut s, rx) = session();
         s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
         s.on_message(r#"{"type":"playback_state","status":"playing","volume":80,"position":{"position_ms":50000,"timestamp_ms":0,"speed":1.0}}"#);
-        s.erstes = 0;
+        // (bis dorthin gehört)
+        (s.erstes, s.now.track_index, s.vorwaerts) = (0, Some(bei as u32), bei);
         s.on_message(&schlange(bei, 6));
         assert_eq!(s.now.track_index, Some(bei as u32));
         (s, rx)
@@ -2847,7 +2984,7 @@ mod tests {
     #[test]
     fn titelliste_bleibt_in_der_reihenfolge_des_albums() {
         let (mut s, _rx) = album(0);
-        s.now.title = "Titel 3".into();
+        (s.now.title, s.now.track_index, s.vorwaerts) = ("Titel 3".into(), Some(3), 3);
         s.on_message(&schlange(3, 6));
         assert_eq!(s.now.tracks, (0..6).map(|n| format!("Titel {n}")).collect::<Vec<_>>());
     }
@@ -2886,6 +3023,25 @@ mod tests {
         s.on_command(weiter(0));
         warten(&mut s);
         assert!(!names(&s.on_tick()).contains(&"get_queue".into()));
+    }
+
+    /// Gegenprobe 31.12.2026: Kommt das gemerkte Lied nicht, spielt es, wo es gerade ist. Dann steht auch das da, nicht weiter „lädt“
+    #[test]
+    fn weiterhoeren_das_nicht_ankommt_zeigt_was_laeuft() {
+        let (mut s, mut rx) = album(0);
+        s.on_command(SpotifyCmd::Weiter { uri: "spotify:album:beispiel".into(), track: 5, position_ms: 42_000, lied: Platz { name: "Titel 5".into(), kennung: String::new() } });
+        s.on_message(r#"{"type":"track_changed","item":{"decorations":{"identity":{"name":"Titel 0"}}}}"#);
+        s.on_message(r#"{"type":"playback_changed","status":"playing"}"#);
+        while rx.try_recv().is_ok() {}
+        s.resume.as_mut().unwrap().started_ms -= 15_001;
+        assert!(names(&s.on_tick()).contains(&"set_volume".into()));
+        let mut zuletzt = None;
+        while let Ok(e) = rx.try_recv() {
+            if let EngineEvent::Now(_, n) = e {
+                zuletzt = Some((n.status, n.title));
+            }
+        }
+        assert_eq!(zuletzt, Some((Status::Playing, "Titel 0".into())));
     }
 
     #[test]
@@ -3076,7 +3232,7 @@ mod tests {
                     assert_eq!(immer(&mut s, &reihe(&[], &namen)), Some(60));
                 }
                 s.on_command(sprung.clone());
-                s.sprung = None;
+                (s.sprung, _) = (None, s.schritte.clear());
                 if vorher {
                     s.queue_requested = true;
                     s.on_message(&reihe(&[], &namen));
@@ -3150,7 +3306,7 @@ mod tests {
         let e = |n: usize| json!({ "source": "context", "item": { "decorations": { "identity": { "name": format!("Titel {n}") } } } });
         // „zuletzt gespielt“ in der Reihenfolge des Hörens: nach 0 → 5 → 1
         s.ganz.gesprungen = true;
-        s.now.title = "Titel 1".into();
+        (s.now.title, s.now.track_index) = ("Titel 1".into(), Some(1));
         s.on_message(&json!({ "type": "queue_changed", "previous": [e(0)], "upcoming": [e(5), e(2), e(3), e(4)] }).to_string());
         assert_eq!(s.now.tracks, album, "verdreht");
         // der Name des neuen Titels kommt erst nach der Warteschlange: kein Titel doppelt
@@ -3195,6 +3351,8 @@ mod tests {
         assert!(out.is_empty(), "lädt noch");
         let (mut s, _rx) = album(1);
         s.on_command(SpotifyCmd::Shuffle(true));
+        // (gemischt zählt ab dem Lied, das gerade lief: seitdem eins weiter)
+        (s.now.track_index, s.vorwaerts) = (Some(1), 1);
         let out = s.on_command(SpotifyCmd::Track(3));
         assert_eq!(names(&out), ["set_volume", "skip_next", "skip_next"], "stumm, und kein neues Abspielen in Album-Reihenfolge");
         // Kommt der Sprung nicht an: Ton an und weiter, nicht das Album von vorn
@@ -3211,6 +3369,7 @@ mod tests {
         let unterwegs = || {
             let (mut s, _rx) = album(1);
             s.on_command(SpotifyCmd::Shuffle(true));
+            (s.now.track_index, s.vorwaerts) = (Some(1), 1);
             s.on_message(&schlange(1, 6));
             s.on_command(SpotifyCmd::Track(3));
             assert!(s.on_command(SpotifyCmd::Track(4)).is_empty(), "erst ankommen");
@@ -3219,23 +3378,32 @@ mod tests {
         };
         let mut s = unterwegs();
         assert!(s.stumm());
-        s.sprung.as_mut().unwrap().seit -= SPRUNG_FRAGEN_MS;
-        s.on_tick();
-        let out = names(&s.on_message(&schlange(3, 6)));
+        // (gezählt wird jeder gemeldete Wechsel, nicht, wie viele vorige Soloist nennt)
+        let mut out = names(&s.on_message(&wechsel(2)));
+        out.extend(names(&s.on_message(&wechsel(3))));
+        out.extend(names(&s.on_tick()));
+        out.extend(names(&s.on_message(&schlange(3, 6))));
         assert_eq!(out.iter().filter(|n| *n == "skip_next").count(), 2, "der letzte Tipp zählt: {out:?}");
-        assert_eq!(out.last().unwrap(), "skip_next");
-        s.sprung.as_mut().unwrap().seit -= SPRUNG_FRAGEN_MS;
-        s.on_tick();
-        let out = s.on_message(&schlange(5, 6));
+        s.on_message(&wechsel(4));
+        let mut out = s.on_message(&wechsel(5));
+        out.extend(s.on_tick());
+        out.extend(s.on_message(&schlange(5, 6)));
         assert!(!s.stumm() && !names(&out).contains(&"skip_next".into()), "einmal genügt");
         // inzwischen etwas anderes gedrückt: Der alte Tipp ist vorbei
         for anderes in [SpotifyCmd::Pause, SpotifyCmd::Next, SpotifyCmd::Shuffle(false)] {
-            let mut s = unterwegs();
+            let (mut s, was) = (unterwegs(), format!("{anderes:?}"));
             s.on_command(anderes);
-            s.sprung.as_mut().unwrap().seit -= SPRUNG_FRAGEN_MS;
+            (2..=3).for_each(|n| drop(s.on_message(&wechsel(n))));
             s.on_tick();
             s.on_message(&schlange(3, 6));
-            assert!(!s.stumm());
+            // („Weiter“ auf dem Weg meint das Lied nach dem angetippten)
+            if was == "Next" {
+                assert!(s.stumm());
+                s.on_message(&wechsel(4));
+                assert!(!names(&s.on_message(&schlange(4, 6))).iter().any(|n| n.starts_with("skip")), "nicht zurück zum angetippten");
+                assert_eq!(s.now.track_index, Some(4));
+            }
+            assert!(!s.stumm(), "{was}: Ziel {:?}, bei {:?}, Schritte {:?}", s.sprung.as_ref().map(|s| (s.ziel, s.lied.clone())), s.now.track_index, s.schritte);
         }
     }
 
@@ -3442,8 +3610,8 @@ mod tests {
         s.on_tick();
         assert_eq!(s.tot, Some(Haengt::Stumm));
         s.now.track_index = Some(2);
-        let Some(SpotifyCmd::Play { uri, track, position_ms, .. }) = s.weiter() else { panic!() };
-        assert_eq!((uri.as_str(), track), ("spotify:album:beispiel", 2));
+        let Some(SpotifyCmd::Weiter { uri, track, position_ms, lied }) = s.weiter() else { panic!() };
+        assert_eq!((uri.as_str(), track, lied.name.as_str()), ("spotify:album:beispiel", 2, "Folge 1"));
         assert!((61_000..63_000).contains(&position_ms));
         // Pausiert: neu starten ja, aber nichts von selbst abspielen
         s.on_message(r#"{"type":"playback_changed","status":"paused"}"#);

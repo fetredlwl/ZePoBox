@@ -1653,6 +1653,9 @@ impl App {
         if self.now.status != Status::Loading {
             t.namen_merken(&self.now.plaetze());
             t.namen_sichern(&self.config.cache_dir);
+        } else if t.gesamt.is_some() && t.alle.is_empty() {
+            // (eine lange fremde: Gälte ihre Liste schon unterwegs als ganze, käme sie danach nie auf die Karte)
+            return;
         }
         if da.is_empty() || t.gemischt || t.sortiert.is_some() || !self.umzug.offen.is_empty() || crate::titel::playlist_id(&t.uri).is_none() {
             return;
@@ -2144,7 +2147,11 @@ impl App {
                 self.titel_holen(uri, shuffle);
                 // (beim Weiterhören zählt die Stelle)
                 self.titel.anfang = (!shuffle && position_ms == 0).then(|| (track as usize, Instant::now()));
-                self.spotify.send(SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle });
+                self.spotify.send(if list && !shuffle && position_ms > 0 && !r.lied.is_empty() {
+                    SpotifyCmd::Weiter { uri: uri.clone(), track, position_ms, lied: crate::titel::Platz { name: r.lied, kennung: r.kennung } }
+                } else {
+                    SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle }
+                });
                 self.begin(Current { item: item.id.clone(), engine: EngineKind::Spotify, episode: None, show_title: String::new(), live: false, list }, from);
             }
             Source::Radio { stream } => {
@@ -2677,17 +2684,14 @@ impl App {
         if let Some(s) = self.titel.sortiert.as_ref().filter(|_| liste) {
             return s.stelle + 1 == self.titel.alle.len();
         }
-        !liste || !self.titel.laedt && self.now.track_index.is_some_and(|i| i as usize + 1 == anzahl)
+        // (ohne Nummer: Soloist nennt kein weiteres Lied mehr)
+        !liste || !self.titel.laedt && self.now.track_index.map_or(self.now.noch == Some(0), |i| i as usize + 1 == anzahl)
     }
 
     fn save_progress(&mut self, write: bool) {
         let Some(c) = &self.current else { return };
         // (ohne Eintrag: vom Handy, „Weiterhören“ bleibt unberührt)
         if c.live || c.item.is_empty() || !matches!(self.now.status, Status::Playing | Status::Paused) {
-            return;
-        }
-        // (ohne sichere Nummer bleibt die Stelle von vorher; sonst begänne „Weiterhören“ mit einem anderen Lied)
-        if c.engine == EngineKind::Spotify && c.list && self.now.track_index.is_none() && !self.shuffle && self.titel.sortiert.is_none() {
             return;
         }
         if self.spotify_ausgehoert() {
@@ -2702,10 +2706,19 @@ impl App {
             }
             return;
         }
+        // (ohne sichere Nummer bleibt die Stelle von vorher; sonst begänne „Weiterhören“ mit einem anderen Lied)
+        if c.engine == EngineKind::Spotify && c.list && self.now.track_index.is_none() && !self.shuffle && self.titel.sortiert.is_none() {
+            return;
+        }
         let episode = c.episode.clone();
         // (bei Zufall gibt es keine Stelle, an der es weitergeht)
         let mixed = self.shuffle && c.engine == EngineKind::Spotify;
+        // (die Nummer allein bringt ein anderes Lied, sobald sich die Playlist ändert)
+        let lied = if c.engine == EngineKind::Spotify && c.list && !mixed { self.now.title.clone() } else { String::new() };
+        let dort = self.now.track_index.map(|n| self.now.platz(n as usize)).filter(|p| !lied.is_empty() && p.name == lied);
         let resume = Resume {
+            kennung: dort.map(|p| p.kennung).unwrap_or_default(),
+            lied,
             track: if mixed { 0 } else { self.titel.sortiert.as_ref().filter(|_| c.list).map_or(self.now.track_index.unwrap_or(0), |s| s.stelle as u32) },
             episode: episode.as_ref().map(|e| e.id.clone()),
             episode_title: episode.as_ref().map(|e| e.title.clone()).unwrap_or_default(),

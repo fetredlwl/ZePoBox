@@ -28,6 +28,7 @@ use crate::soloist::probe::Probe;
 
 mod lang;
 mod nummer;
+mod regler;
 
 /// So enden Lieder, deren Namen noch niemand genannt hat (`ohne_namen`)
 const OHNE_NAMEN: &str = "(Name kommt noch)";
@@ -79,6 +80,8 @@ enum Lage {
 const FREMD_TITEL: usize = 143;
 /// So viele vorige Lieder nennt Soloist wohl höchstens; die Box darf sich auf keine Zahl verlassen
 const DAVOR: usize = 20;
+/// Ein Lied, das sich nicht abspielen lässt, scheitert nach rund 0,6 s
+const SCHEITERT_NACH: usize = 4;
 
 /// Immer dieselbe Folge zu derselben Nummer (splitmix64)
 struct Wuerfel(u64);
@@ -117,7 +120,31 @@ enum Takt {
 }
 
 /// Soloist, so weit die Box ihn sieht. Er spielt die Playlist so, wie sie beim Start war
+/// Was Soloist als vorige Lieder nennt. Belegt ist nur „zuletzt gespielt“, die Box muss alles aushalten
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Vorige {
+    /// Die Lieder, die in der Playlist davor stehen
+    Playlist,
+    /// In der Reihenfolge des Hörens, auch nach „Zurück“ kommt eins dazu; mit jedem Start leer
+    Gehoert,
+    /// Dasselbe, aber nach dem Start stehen dort noch Lieder von vorher
+    Reste,
+}
+
 struct Spieler {
+    vorige: Vorige,
+    /// Was nacheinander lief (nicht bei `Vorige::Playlist`)
+    gehoert: Vec<String>,
+    /// Jeder siebte Eintrag der Warteschlange kommt ohne Namen
+    namenlos: bool,
+    /// Nach jedem Titel kommt ungefragt eine (gekürzte) Warteschlange
+    meldet: bool,
+    /// Lieder, die er nicht abspielen kann: Er meldet sie, scheitert nach 0,6 s und geht von selbst weiter
+    unspielbar: Vec<String>,
+    /// Nach jedem so vielten Schritt geht er von selbst noch 1 bis 3 Lieder weiter (Meldungen Dritter: ein `skip_next` springt mehrere)
+    springt: Option<usize>,
+    /// So geht er gleich von selbst weiter: in so vielen Schritten zu 0,15 s, und so viele Lieder
+    von_selbst: VecDeque<(usize, usize)>,
     id: String,
     /// Titel einer fremden Playlist (sonst leer): Die verrät Spotify der Box nicht
     fremd: Vec<String>,
@@ -152,9 +179,32 @@ struct Spieler {
     spaeter: VecDeque<String>,
 }
 
+/// Mit NACHRICHTEN=1: was Soloist meldet, und was die Box darauf schickt
+fn mitschreiben(m: &str, out: &[Value]) {
+    if std::env::var("NACHRICHTEN").is_ok() {
+        let v: Value = serde_json::from_str(m).unwrap();
+        let namen = |k: &str| v[k].as_array().map(|a| a.iter().take(3).map(|e| e["item"]["decorations"]["identity"]["name"].as_str().unwrap()).collect::<Vec<_>>().join(","));
+        println!(
+            "      <- {} {} {} {} | {:?}",
+            v["type"],
+            v["item"]["decorations"]["identity"]["name"],
+            namen("previous").map_or(String::new(), |p| format!("davor {p}")),
+            namen("upcoming").map_or(String::new(), |p| format!("danach {p}")),
+            out.iter().map(|c| c["command"].as_str().unwrap()).collect::<Vec<_>>()
+        );
+    }
+}
+
 impl Spieler {
     fn neu(id: &str, n: u64) -> Spieler {
         Spieler {
+            vorige: Vorige::Playlist,
+            gehoert: vec![],
+            namenlos: false,
+            meldet: false,
+            unspielbar: vec![],
+            springt: None,
+            von_selbst: VecDeque::new(),
             id: id.into(),
             fremd: vec![],
             wuerfel: Wuerfel(n ^ 0xABCD),
@@ -215,6 +265,9 @@ impl Spieler {
     }
 
     fn titel(&mut self) {
+        if self.unspielbar.contains(&self.jetzt) {
+            self.von_selbst.push_back((SCHEITERT_NACH, 1));
+        }
         // (manchmal kommt die Warteschlange ungefragt und noch vor dem neuen Namen)
         if self.wuerfel.prozent(15) {
             self.warteschlange(10);
@@ -223,18 +276,43 @@ impl Spieler {
         item["decorations"]["playback"] = json!({ "duration_ms": DAUER_MS });
         let meldung = json!({ "type": "track_changed", "item": item }).to_string();
         if self.takt == Takt::Voraus { self.spaeter.push_back(meldung) } else { self.antworten.push_back(meldung) }
+        if self.meldet {
+            self.warteschlange(10);
+        }
         self.pos = 0;
     }
 
     fn warteschlange(&mut self, hoechstens: usize) {
-        let e = |n: &String| json!({ "source": "context", "item": self.item(n) });
-        let davor: Vec<Value> = self.davor.iter().rev().take(hoechstens.min(self.grenze)).map(e).collect();
+        let platz = |n: &String| self.lieder.iter().position(|l| l == n).unwrap_or(0);
+        let e = |n: &String| match self.namenlos && platz(n) % 7 == 3 {
+            true => json!({ "source": "context", "item": {} }),
+            false => json!({ "source": "context", "item": self.item(n) }),
+        };
+        let vorige = if self.vorige == Vorige::Playlist { &self.davor } else { &self.gehoert };
+        let davor: Vec<Value> = vorige.iter().rev().take(hoechstens.min(self.grenze)).map(e).collect();
         let danach: Vec<Value> = self.danach.iter().take(hoechstens.min(self.kennt).min(80)).map(e).collect();
         self.antworten.push_back(json!({ "type": "queue_changed", "previous": davor, "upcoming": danach }).to_string());
     }
 
+    /// 0,15 s vergehen: Ist ein Lied gescheitert, läuft das nächste
+    fn scheitern(&mut self) {
+        let jetzt = self.jetzt.clone();
+        for _ in 0..self.von_selbst.len() {
+            let Some((in_schritten, lieder)) = self.von_selbst.pop_front() else { return };
+            if in_schritten > 0 {
+                self.von_selbst.push_back((in_schritten - 1, lieder));
+            } else if (self.springt.is_some() || self.unspielbar.contains(&jetzt)) && self.weiter() {
+                self.titel();
+                if lieder > 1 {
+                    self.von_selbst.push_back((SCHEITERT_NACH, lieder - 1));
+                }
+            }
+        }
+    }
+
     fn weiter(&mut self) -> bool {
         let Some(n) = self.danach.pop_front() else { return false };
+        self.gehoert.push(self.jetzt.clone());
         self.davor.push(std::mem::replace(&mut self.jetzt, n));
         true
     }
@@ -270,6 +348,11 @@ impl Spieler {
                 let alle = self.lieder.clone();
                 self.danach = if self.zufall { self.mischen(alle) } else { alle.into() };
                 self.davor.clear();
+                match self.vorige {
+                    Vorige::Reste if self.gehoert.is_empty() => self.gehoert = (1..=30).map(|n| format!("Altes {n}")).collect(),
+                    Vorige::Reste => self.gehoert.push(self.jetzt.clone()),
+                    _ => self.gehoert.clear(),
+                }
                 self.jetzt = self.danach.pop_front().unwrap_or_default();
                 self.kennt = if self.wuerfel.prozent(80) { 3 } else { 1000 };
                 self.spielt = true;
@@ -293,6 +376,7 @@ impl Spieler {
                 if self.pos <= 3_000
                     && let Some(l) = self.davor.pop()
                 {
+                    self.gehoert.push(self.jetzt.clone());
                     self.danach.push_front(std::mem::replace(&mut self.jetzt, l));
                     self.titel();
                 } else {
@@ -374,6 +458,8 @@ struct Welt {
     verwechselt: bool,
     /// „Weiterhören“ ist hinter dem letzten Lied gelandet
     dahinter: bool,
+    /// Niemand nennt der Box, wie viele Lieder es sind
+    ohne_gesamt: bool,
     /// Höchste Gesamtzahl in diesem Abspielen
     gesamt: usize,
     /// Beim Anhalten: Lied und Playlist
@@ -438,6 +524,7 @@ impl Welt {
             neu_gestartet: false,
             verwechselt: false,
             dahinter: false,
+            ohne_gesamt: false,
             gesamt: 0,
             gemerkt: None,
             protokoll: vec![],
@@ -487,17 +574,7 @@ impl Welt {
             let Some(m) = self.sp.antworten.pop_front() else { return };
             nachrichten -= 1;
             let out = self.probe.meldung(&m);
-            if std::env::var("NACHRICHTEN").is_ok() {
-                let v: Value = serde_json::from_str(&m).unwrap();
-                let namen = |k: &str| v[k].as_array().map(|a| a.iter().map(|e| e["item"]["decorations"]["identity"]["name"].as_str().unwrap()).collect::<Vec<_>>().join(","));
-                println!(
-                    "      <- {} {} {} | {:?}",
-                    v["type"],
-                    v["item"]["decorations"]["identity"]["name"],
-                    namen("previous").map_or(String::new(), |p| format!("davor {p}")),
-                    out.iter().map(|c| c["command"].as_str().unwrap()).collect::<Vec<_>>()
-                );
-            }
+            mitschreiben(&m, &out);
             for v in out {
                 self.sp.befehl(&v);
             }

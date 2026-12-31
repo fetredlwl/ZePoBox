@@ -93,6 +93,8 @@ pub type Events = UnboundedSender<EngineEvent>;
 pub enum SpotifyCmd {
     /// Ab Titel `track` (0 = erster) an Stelle `position_ms`
     Play { uri: String, track: u32, position_ms: u64, shuffle: bool },
+    /// Weiterhören: Dieses Lied soll an Stelle `track` stehen. Steht es inzwischen anderswo, sucht die Box es dort
+    Weiter { uri: String, track: u32, position_ms: u64, lied: crate::titel::Platz },
     Pause,
     Resume,
     Next,
