@@ -147,7 +147,7 @@ impl App {
     }
 
     /// Ab jetzt zeigt und zählt die Box diese Liste
-    fn playlist_gilt(&mut self, p: Playlist) {
+    pub(super) fn playlist_gilt(&mut self, p: Playlist) {
         self.titel.alle = p.namen();
         self.titel.playlist = Some(p);
         (self.titel.soloist, self.titel.gesamt) = (None, None);
@@ -294,7 +294,12 @@ impl App {
         }
         self.titel.sortiert = None;
         self.titel.gemischt = false;
-        self.spotify.send(SpotifyCmd::Play { uri: self.titel.uri.clone(), track: n as u32, position_ms: 0, shuffle: false });
+        // (am Handy kann sie sich eben geändert haben: Gemeint ist das Lied, nicht die Zeile)
+        let (uri, track) = (self.titel.uri.clone(), n as u32);
+        self.spotify.send(match self.titel.alle.get(n).filter(|t| !t.is_empty()).cloned() {
+            Some(name) => SpotifyCmd::Weiter { uri, track, position_ms: 0, lied: crate::titel::Platz { kennung: self.kennung_von(n, &name), name } },
+            None => SpotifyCmd::Play { uri, track, position_ms: 0, shuffle: false },
+        });
     }
 
     /// Weiter (`true`) oder zurück, vom Display, der Eltern-App oder Home Assistant
@@ -312,13 +317,19 @@ impl App {
         }
     }
 
+    /// Läuft das letzte Lied der Reihenfolge, die Soloist noch hat? (kamen inzwischen Lieder dazu, ist sie kürzer als unsere)
+    pub(super) fn letzter_der_alten(&self) -> bool {
+        let (seine, unsere) = (self.now.tracks.len(), self.titel.alle.len());
+        self.now.track_index.is_some_and(|i| i as usize + 1 >= if seine > 0 { seine.min(unsere) } else { unsere })
+    }
+
     /// Soloist ist nach dem Sortieren von selbst weitergegangen, in der alten Reihenfolge. Ergebnis: Darum hat sich die
     /// Box gekümmert, die Meldung zählt nicht
     pub(super) fn nach_sortieren(&mut self, neu: &NowPlaying) -> bool {
         let Some(s) = &self.titel.sortiert else { return false };
         let gewechselt = !neu.title.is_empty() && neu.title != s.titel;
         // (der letzte der alten Reihenfolge ist aus: Soloist hält an, in der neuen kommt aber noch etwas)
-        let alter_letzter = self.now.track_index.is_some_and(|i| i as usize + 1 >= self.titel.alle.len());
+        let alter_letzter = self.letzter_der_alten();
         let zu_ende = (self.now.status == Status::Playing || self.am_schluss.is_some())
             && matches!(neu.status, Status::Paused | Status::Idle)
             && alter_letzter

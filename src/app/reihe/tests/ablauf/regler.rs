@@ -2,6 +2,8 @@
 //! deshalb mit jeder Grenze und jedem Takt, und mit den übrigen Reglern einzeln.
 
 use super::*;
+
+mod schnell;
 use crate::titel::tests as seite;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -696,6 +698,51 @@ async fn soloist_startet_beim_hoeren_neu() {
             for n in [20, 60] {
                 fehler.extend(zeile_antippen(&mut w, n, &was).await);
             }
+        }
+    }
+    melden(&fehler);
+}
+
+/// Frisch eingeschaltet, und jemand startet am Handy bei Lied 50, ohne dass Soloist vorige nennt: Das sieht aus wie Lied 1. Die Box
+/// zeigt keine Nummer, auch nicht ein Lied später, und ein Tipp auf 78 spielt 78
+#[tokio::test(start_paused = true)]
+async fn am_handy_mitten_gestartet_ohne_vorige() {
+    let mut fehler = vec![];
+    for (nr, r) in alle().into_iter().enumerate().filter(|(_, r)| !r.namenlos) {
+        let was = format!("{r:?}, ohne vorige");
+        let r = Regler { vorige: Vorige::Gehoert, ..r };
+        let mut w = fremde(900 + nr as u64, r, lieder(143)).await;
+        // (die Namen kennt die Box von der Karte, gespielt hat sie noch nichts)
+        let (adresse, liste) = (w.p.app.titel.uri.clone(), w.sp.fremd.clone());
+        w.p.app.stop_playing();
+        w.treiben().await;
+        w.sp = Spieler { fremd: liste.clone(), ..Spieler::neu(&w.id, 1) };
+        einstellen(&mut w, r);
+        w.probe = Probe::neu();
+        (w.p.app.current, w.p.app.now, w.p.app.titel, w.p.app.selbst) = (None, NowPlaying::default(), crate::titel::Titel::default(), None);
+        w.sp.lieder = liste.clone();
+        w.sp.davor = liste[..49].to_vec();
+        w.sp.jetzt = liste[49].clone();
+        w.sp.danach = liste[50..].iter().cloned().collect();
+        w.sp.spielt = true;
+        w.sp.antworten.push_back(json!({ "type": "context_changed", "context": { "uri": adresse } }).to_string());
+        w.sp.titel();
+        w.sp.antworten.push_back(json!({ "type": "playback_changed", "status": "playing" }).to_string());
+        w.treiben().await;
+        for spaeter in 0..3 {
+            if spaeter > 0 {
+                w.sp.weiter();
+                w.sp.titel();
+                w.treiben().await;
+            }
+            let z = w.zeigt();
+            let zahl = z.counter.split(' ').next().unwrap_or("").to_string();
+            if z.track != w.sp.jetzt || !zahl.is_empty() && zahl != (50 + spaeter).to_string() {
+                fehler.push(format!("{was}, {spaeter} später: oben {}, Zahl {:?}", z.track, z.counter));
+            }
+        }
+        if w.zeigt().tracks.len() > 77 {
+            fehler.extend(zeile_antippen(&mut w, 77, &was).await);
         }
     }
     melden(&fehler);

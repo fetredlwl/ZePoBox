@@ -77,7 +77,7 @@ impl Regler {
         tun(self);
         VORGESTELLT.set(VORGESTELLT.get() + 1_000);
         self.getrennt = false;
-        self.s.getrennt();
+        self.s.getrennt(vec![]);
     }
 
     /// Hat die Box angehalten, weil das angetippte Lied nicht kam, tippt das Kind auf „Abspielen“
@@ -347,6 +347,8 @@ fn neuer_stream_meldet_100_mitten_im_vorspulen() {
 
 /// Soloist-Fehler 46: Nach skip_next kommt nichts mehr, er sagt aber weiter „spielt“ oder „lädt“. Der Ton kommt trotzdem
 /// wieder, nach 16 s (Weiterhören) oder 30 s (Sprung: erst der Sprung, dann noch einmal von vorn, höchstens `TIPP_MAX_MS`)
+/// (30 statt früher 22 s: Beim zweiten Mal sucht die Box das angetippte Lied und nicht bloß irgendeins, das kostet Nachfragen. Nur im
+/// Störfall, wenn Soloist hängt; sonst endet die Stille mit der Ankunft)
 #[test]
 fn haengt_nach_skip_next() {
     for status in ["playing", "buffering"] {

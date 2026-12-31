@@ -8,8 +8,9 @@ fn alles(rx: &mut Rx) -> Vec<String> {
     std::iter::from_fn(|| rx.try_recv().ok()).map(|c| format!("{c:?}")).collect()
 }
 
-fn play_cmd(id: &str, track: u32) -> String {
-    format!("Play {{ uri: \"spotify:playlist:{id}\", track: {track}, position_ms: 0, shuffle: false }}")
+/// Die Playlist beginnt neu bei Zeile `track`, und dort soll „Lied `nr`“ stehen
+fn play_cmd(id: &str, track: u32, nr: u32) -> String {
+    format!("Weiter {{ uri: \"spotify:playlist:{id}\", track: {track}, position_ms: 0, lied: \"Lied {nr}\" }}")
 }
 
 /// Eine Box mit einer Playlist (`id`), die gerade läuft: Titel 2 von 6 (die erfundene Gegenstelle nennt sie „Lied 1“ …)
@@ -202,7 +203,7 @@ async fn gesamtzahl_einer_langen_fremden_playlist() {
         p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 2", 1, 82, Status::Playing)));
         let _ = alles(&mut rx);
         p.app.on_command(Command::Track(57)).await;
-        assert_eq!(alles(&mut rx), [if zufall { "Track(57)" } else { r#"Lied(57, "Lied 58")"# }], "{zufall}");
+        assert_eq!(alles(&mut rx), [r#"Lied(57, "Lied 58")"#], "{zufall}");
         // beim nächsten Mal steht sie gleich da, und nebenbei sieht die Box nach, ob sie noch stimmt (Playlists ändern sich)
         assert_eq!(crate::titel::tests::kopf_gefragt(), 1);
         p.app.stop_playing();
@@ -386,7 +387,7 @@ async fn eigene_playlist_sortieren_auch_bei_spotify() {
     assert_eq!(p.app.state.resume["p1"].track, 4);
     // Der Titel ist aus, Soloist geht in der alten Reihenfolge weiter: Es kommt der nächste der neuen
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 3", 2, 6, Status::Playing)));
-    assert_eq!(alles(&mut rx), [play_cmd("EigeneSortieren", 5)]);
+    assert_eq!(alles(&mut rx), [play_cmd("EigeneSortieren", 5, 5)]);
     assert!(p.app.titel.sortiert.is_none());
 }
 
@@ -399,7 +400,7 @@ async fn nach_dem_sortieren_weiter_zurueck_und_antippen() {
     p.app.on_command(Command::Next).await;
     assert!(alles(&mut rx).is_empty());
     uebernommen(&mut p).await;
-    assert_eq!(alles(&mut rx), [play_cmd("EigeneTippen", 3)]);
+    assert_eq!(alles(&mut rx), [play_cmd("EigeneTippen", 3, 4)]);
     // danach ist alles wie immer
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 4", 3, 0, Status::Playing)));
     p.app.on_command(Command::Next).await;
@@ -407,7 +408,7 @@ async fn nach_dem_sortieren_weiter_zurueck_und_antippen() {
     p.app.on_command(Command::TrackMove(0, 5)).await;
     uebernommen(&mut p).await;
     p.app.on_command(Command::Track(0)).await;
-    assert_eq!(alles(&mut rx), [play_cmd("EigeneTippen", 0)]);
+    assert_eq!(alles(&mut rx), [play_cmd("EigeneTippen", 0, 3)]);
 }
 
 /// Der letzte Titel der alten Reihenfolge ist aus: Soloist hält an, in der neuen kommt aber noch etwas. Und umgekehrt:
@@ -434,7 +435,7 @@ async fn ende_in_der_neuen_reihenfolge(laedt: bool) {
     } else {
         p.app.on_event(EngineEvent::Now(EngineKind::Spotify, ende(Status::Paused)));
     }
-    assert_eq!(alles(&mut rx), [play_cmd(id, 1)]);
+    assert_eq!(alles(&mut rx), [play_cmd(id, 1, 1)]);
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { tracks: Vec::new(), ..stand("Lied 1", 1, 0, Status::Playing) }));
     p.app.on_command(Command::TrackMove(1, 5)).await;
     uebernommen(&mut p).await;
@@ -533,7 +534,7 @@ async fn soloist_kennt_noch_die_alte_reihenfolge() {
     p.app.on_command(Command::TrackMove(5, 0)).await;
     uebernommen(&mut p).await;
     p.app.on_command(Command::Track(3)).await;
-    assert_eq!(alles(&mut rx), [play_cmd("EigeneAlt", 3)]);
+    assert_eq!(alles(&mut rx), [play_cmd("EigeneAlt", 3, 3)]);
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, stand("Lied 3", 2, 6, Status::Playing)));
     assert_eq!(nummern(&p.app), (vec![6, 1, 2, 3, 4, 5], 3));
     p.app.on_command(Command::Track(0)).await;
@@ -733,7 +734,7 @@ async fn sortieren_und_herausnehmen_spielt_das_richtige_lied() {
     assert_eq!(crate::titel::playlist_gemerkt(&p.app.config.cache_dir, &id).unwrap().namen(), soll);
     alles(&mut rx);
     p.app.titel_waehlen(4);
-    assert_eq!(alles(&mut rx), [play_cmd(&id, 4)]);
+    assert_eq!(alles(&mut rx), [play_cmd(&id, 4, 4)]);
     p.app.stop_playing();
     p.app.play_item(&eintrag, false, Screen::Home);
     assert_eq!(p.app.titelliste(true).0, soll);
@@ -743,7 +744,7 @@ async fn sortieren_und_herausnehmen_spielt_das_richtige_lied() {
 /// was jetzt darin steht
 #[tokio::test]
 async fn nach_dem_herausnehmen_zaehlt_die_neue_liste() {
-    for (name, weg, tipp, platz) in [("WegDavor", 2, 4, 3), ("WegDanach", 5, 3, 3), ("WegSelbst", 4, 4, 4)] {
+    for (name, weg, tipp, platz, nr) in [("WegDavor", 2, 4, 3, 4), ("WegDanach", 5, 3, 3, 3), ("WegSelbst", 4, 4, 4, 5)] {
         let (mut p, mut rx, id, _) = kinderliste(name, 6).await;
         p.app.titel_verschieben(5, 1);
         uebernommen(&mut p).await;
@@ -751,7 +752,7 @@ async fn nach_dem_herausnehmen_zaehlt_die_neue_liste() {
         alles(&mut rx);
         // gezeigt: 1 6 2 3 4 5
         p.app.titel_waehlen(tipp);
-        assert_eq!(alles(&mut rx), [play_cmd(&id, platz)], "{name}");
+        assert_eq!(alles(&mut rx), [play_cmd(&id, platz, nr)], "{name}");
         // (Soloist fängt neu an und kennt noch keinen Titel)
         p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { status: Status::Loading, track_index: Some(platz), ..NowPlaying::default() }));
         assert_eq!(p.app.titelliste(true), (dort(&id), platz as usize), "{name}");
@@ -778,7 +779,7 @@ async fn playlist_beginnt_mit_dem_ersten_der_gezeigten_reihenfolge() {
     p.app.now = NowPlaying::default();
     alles(&mut rx);
     p.app.play_item(&eintrag, false, Screen::Home);
-    assert_eq!(alles(&mut rx), [play_cmd(&id, 0)]);
+    assert_eq!(alles(&mut rx), [format!("Play {{ uri: \"spotify:playlist:{id}\", track: 0, position_ms: 0, shuffle: false }}")]);
     geladen(&mut p).await;
     let alte = |title: &str, mischt_vielleicht| NowPlaying { tracks: lieder(&[6, 1, 2, 3, 4, 5]), title: title.into(), mischt_vielleicht, ..stand("", 0, 0, Status::Playing) };
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte("Lied 6", true)));
@@ -798,4 +799,34 @@ async fn playlist_beginnt_mit_dem_ersten_der_gezeigten_reihenfolge() {
     alles(&mut rx);
     p.app.on_event(EngineEvent::Now(EngineKind::Spotify, alte("Lied 2", false)));
     assert!(alles(&mut rx).is_empty());
+}
+
+/// Der Tipp ging beim Neustart von Soloist verloren, die Box sagt „Tipp es noch einmal an“. Der nächste Tipp muss dann spielen,
+/// obwohl der neue Soloist die Liste nicht kennt
+#[tokio::test]
+async fn nach_verlorenem_tipp_spielt_der_naechste() {
+    for zufall in [false, true] {
+        let id = format!("EigeneVerloren{zufall}");
+        let (mut p, mut rx) = spielt(&id).await;
+        geladen(&mut p).await;
+        p.app.shuffle = zufall;
+        p.app.titel.gemischt = zufall;
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { nicht_geschafft: true, ..NowPlaying::default() }));
+        assert_eq!(p.app.popups.lock().unwrap().pop().as_deref(), Some(NICHT_GESCHAFFT));
+        alles(&mut rx);
+        let gezeigt = p.app.titelliste(true).0;
+        let nr: u32 = gezeigt[3].trim_start_matches("Lied ").parse().unwrap();
+        p.app.on_command(Command::Track(3)).await;
+        let mut soll = vec![play_cmd(&id, nr - 1, nr)];
+        if zufall {
+            soll.push("Shuffle(true)".into());
+        }
+        assert_eq!(alles(&mut rx), soll);
+        // „Abspielen“ statt eines Tipps
+        p.app.on_event(EngineEvent::Now(EngineKind::Spotify, NowPlaying { nicht_geschafft: true, ..NowPlaying::default() }));
+        alles(&mut rx);
+        p.app.on_command(Command::TogglePlay).await;
+        let out = alles(&mut rx);
+        assert!(out.iter().any(|c| c.starts_with("Play") || c.starts_with("Weiter")), "{out:?}");
+    }
 }

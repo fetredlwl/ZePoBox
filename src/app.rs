@@ -1491,12 +1491,28 @@ impl App {
     /// Warteschlange von Soloist: Dann hilft kein „so viele weiter“ (es lief ein anderer), nur sein Platz im Album
     fn titel_waehlen(&mut self, n: usize) {
         self.titel.anfang = None;
+        if self.neu_beginnen() {
+            // (Soloist hat neu gestartet und kennt die Liste nicht mehr)
+            let gezeigt = self.titelliste(true).0;
+            let platz = if self.shuffle { gezeigt.get(n).and_then(|name| self.titel.alle.iter().position(|t| t == name)) } else { Some(n) };
+            self.ab_titel(platz.unwrap_or(n));
+            if self.shuffle {
+                self.titel.gemischt = true;
+                self.spotify.send(SpotifyCmd::Shuffle(true));
+            }
+            return;
+        }
         if let Some(s) = &self.titel.sortiert {
             // (der laufende noch einmal: von vorn, dafür muss nichts neu starten)
             return if s.stelle == n { self.spotify.send(SpotifyCmd::Seek(0)) } else { self.ab_titel(n) };
         }
         // (noch unterwegs zum vorigen Tipp: Dann startet die Playlist neu, und es zählt, was jetzt darin steht)
-        if !self.titel.gemischt && self.now.status == Status::Loading && self.playlist_geaendert().is_some() {
+        if !self.titel.gemischt && self.now.status == Status::Loading
+            && let Some(neu) = self.playlist_geaendert()
+        {
+            // (gezeigt wird noch die alte)
+            let Some(n) = crate::titel::umrechnen(&self.titelliste(true).0, n, &neu.namen()) else { return self.lied_nicht_mehr_da() };
+            self.playlist_gilt(neu);
             return self.ab_titel(n);
         }
         let alle = &self.titel.alle;
@@ -1507,7 +1523,7 @@ impl App {
         }
         if !self.titel.gemischt || alle.is_empty() || (self.shuffle && n < self.now.tracks.len()) {
             // (das Lied zählt, nicht nur seine Nummer: Die Playlist kann sich geändert haben)
-            let name = self.titelliste(true).0.get(n).filter(|t| !self.titel.gemischt && **t != ohne_namen(n)).cloned();
+            let name = self.titelliste(true).0.get(n).filter(|t| **t != ohne_namen(n)).cloned();
             return self.spotify.send(match name {
                 Some(name) if crate::titel::playlist_id(&self.titel.uri).is_some() => SpotifyCmd::Lied(n as u32, crate::titel::Platz { kennung: self.kennung_von(n, &name), name }),
                 _ => SpotifyCmd::Track(n as u32),
@@ -1519,19 +1535,33 @@ impl App {
         } else {
             Some(n)
         };
+        let name = platz.and_then(|n| alle.get(n)).filter(|t| !t.is_empty() && crate::titel::playlist_id(&self.titel.uri).is_some()).cloned();
+        let lied = platz.zip(name).map(|(n, name)| crate::titel::Platz { kennung: self.kennung_von(n, &name), name });
         // (Soloist lädt die Playlist dafür neu, so wie sie jetzt ist)
+        let vorher = platz;
         let platz = match self.playlist_geaendert() {
-            Some(neu) => platz.and_then(|n| crate::titel::umrechnen(alle, n, &neu.namen())),
+            Some(neu) => {
+                let platz = platz.and_then(|n| crate::titel::umrechnen(alle, n, &neu.namen()));
+                if platz.is_some() {
+                    self.playlist_gilt(neu);
+                }
+                platz
+            }
             None => platz,
         };
         if let Some(platz) = platz {
             self.titel.gemischt = self.shuffle;
-            self.spotify.send(SpotifyCmd::AlbumTitel(platz as u32));
+            self.spotify.send(match lied {
+                Some(lied) => SpotifyCmd::AlbumLied(platz as u32, lied),
+                None => SpotifyCmd::AlbumTitel(platz as u32),
+            });
+        } else if vorher.is_some() {
+            self.lied_nicht_mehr_da();
         }
     }
 
     /// Spotifys Kennung des Lieds in Zeile `n`, wenn eine der Listen sie nennt
-    fn kennung_von(&self, n: usize, name: &str) -> String {
+    pub(super) fn kennung_von(&self, n: usize, name: &str) -> String {
         let t = &self.titel;
         let playlist = t.playlist.as_ref().and_then(|p| p.lieder.get(n)).filter(|l| l.name == name).map(|l| l.kennung.clone());
         let lang = t.kennungen.get(n).filter(|_| t.namen.get(n).is_some_and(|da| da == name)).cloned();
@@ -1624,7 +1654,12 @@ impl App {
         if alle.is_empty() && self.titel.playlist.is_none() && !self.shuffle {
             namen.clone_from(&self.titel.namen);
             if !namen.is_empty() && self.titel.gemischt {
-                namen.resize(namen.len().max(self.titel.gesamt.unwrap_or(0)), String::new());
+                // (Soloist nennt inzwischen vielleicht mehr. Widerspricht er, ist es noch die gemischte Reihenfolge: Dann zählt nur, wie viele)
+                let da = &self.now.tracks;
+                namen.resize(namen.len().max(self.titel.gesamt.unwrap_or(0)).max(da.len()), String::new());
+                if namen.iter().zip(da).all(|(a, b)| a.is_empty() || b.is_empty() || a == b) {
+                    namen = crate::titel::ergaenzt(&namen, da);
+                }
             }
         }
         let alle = if namen.is_empty() { alle } else { &namen };
@@ -2280,6 +2315,11 @@ impl App {
         true
     }
 
+    /// Der letzte Wunsch ging bei einem Neustart von Soloist verloren, und seitdem läuft nichts
+    fn neu_beginnen(&self) -> bool {
+        self.now.nicht_geschafft && self.now.status == Status::Idle
+    }
+
     fn toggle_play(&mut self) {
         let Some(current) = self.current.clone() else { return };
         let playing = matches!(self.now.status, Status::Playing | Status::Loading);
@@ -2306,6 +2346,10 @@ impl App {
                 if let Some(e) = current.episode {
                     self.play_episode(&current.item, e, current.show_title, self.player_back);
                 }
+            }
+            (EngineKind::Spotify, false) if self.neu_beginnen() => {
+                self.current = None;
+                self.play_item(&current.item, false, self.player_back);
             }
             (EngineKind::Spotify, false) => self.spotify.send(SpotifyCmd::Resume),
             (EngineKind::Mpv, true) => self.mpv.send(MpvCmd::Pause),
@@ -2662,7 +2706,7 @@ impl App {
 
     /// Nach diesem Titel hat Soloist nichts mehr (umsortiert kann in der neuen Reihenfolge trotzdem noch etwas kommen)
     fn letzter_bei_soloist(&self) -> bool {
-        self.letzter_titel() || self.titel.sortiert.is_some() && self.now.track_index.is_some_and(|i| i as usize + 1 >= self.titel.alle.len())
+        self.letzter_titel() || self.titel.sortiert.is_some() && self.letzter_der_alten()
     }
 
     /// Soloist meldet nach dem letzten Titel „lädt“ und danach vielleicht nichts mehr: Der Player zeigte es sonst weiter
