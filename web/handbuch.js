@@ -243,7 +243,7 @@ export const KAPITEL = [
       p('Bibliothek, Hörstände und Einstellungen bleiben. Die Box meldet sich, sobald es eine neuere Version gibt als die mit dem Fehler. Nur wenn du zu dev-0.0.18 oder älter zurückgehst, bietet sie die mit dem Fehler gleich wieder an: Dann nicht „Aktualisieren“ antippen, sondern auf eine Version mit späterem Datum warten.') +
       p('Fehlt die Zeile „Seit dem Update stimmt etwas nicht?“, ist die Box gerade nicht im Internet, es läuft schon die Version von vorher, oder es gibt keine ältere.') +
       h('Kein Ton') +
-      li('Lautstärke und Maximum ansehen.', 'Im Player prüfen, ob „Hören mit“ auf einem Kopfhörer steht.', 'Die Box neu starten.') +
+      li('Lautstärke und Maximum ansehen.', 'Im Player prüfen, ob „Hören mit“ auf einem Kopfhörer steht.', 'Läuft etwas und bleibt trotzdem stumm: noch nicht neu starten, sondern unter Einstellungen › Protokolle zuerst „Ton“ herunterladen.', 'Dann die Box neu starten.') +
       h('Spotify spielt nicht') +
       li('Hat das Konto Premium, und spielt es gerade nicht auf einem anderen Gerät? Spotify spielt immer nur an einer Stelle.', 'Einstellungen › Neu starten › „Spotify neu starten“.', 'Steht auf der Startseite ein Hinweis zu Spotify? Antippen, er führt zur richtigen Stelle.') +
       h('Ein Podcast lädt nicht') +

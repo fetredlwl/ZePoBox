@@ -174,7 +174,12 @@ Nimm dir noch fünf Minuten, bevor du die Box übergibst. Das hier lohnt sich:
 - **Aussuchen:** oben die Rubrik wählen, durch die Cover wischen und das große Cover antippen.
 - **Nicht lesen können ist kein Problem:** Ein Tipp auf den Namen unter dem Cover liest ihn vor.
 - **Weiterhören:** Das Uhr-Zeichen zeigt, was zuletzt lief. Es geht an derselben Stelle weiter.
-- **Titel auswählen:** im Player auf die Zahl tippen, zum Beispiel „3 / 8“.
+- **Titel auswählen:** im Player auf die Zahl tippen, zum Beispiel „3 / 8“, oder lange auf das große Cover drücken. Ein
+  Ring zeigt, wie lange noch.
+- **Startseite ordnen:** lange auf ein Cover drücken, dann an seinen Platz ziehen. Darf dein Kind das nicht, oder ist die
+  Einfache Ansicht an, sortierst du in der Eltern-App unter **Bibliothek › Startseite sortieren**.
+- **Selbst Geholtes wegnehmen:** Beim langen Drücken erscheint daran ein rotes Kreuz. Was du hinzugefügt hast, bekommt
+  keines. In der Einfachen Ansicht geht das nicht.
 - **Ausschalten:** den Taster 3 Sekunden gedrückt halten. Zieh das Netzteil erst, wenn die Box aus ist.
 
 **Und für dich zwischendurch** auf der Startseite der Eltern-App: Schlaftimer stellen, 15 Minuten Hörzeit schenken, mit
@@ -209,7 +214,8 @@ Im Player wechselt ein Tipp auf die Lautstärke oben rechts zwischen Box und Kop
 Öffne in der Bibliothek einen Podcast und wähle **„Auf der Box speichern“**, zum Beispiel die 3 neuesten Folgen. Warte,
 bis sie geladen sind. Ohne WLAN zeigt die Box dann genau diese Folgen.
 
-Spotify und Radio brauchen immer Internet. Am Ferienort verbindest du die Box am Display mit dem WLAN dort: 3 Sekunden auf
+Spotify und Radio brauchen immer Internet. Tippt dein Kind ohne Internet darauf, sagt die Box: „Das geht gerade nicht.
+Die Box hat kein Internet.“ Am Ferienort verbindest du die Box am Display mit dem WLAN dort: 3 Sekunden auf
 das WLAN-Zeichen drücken, dann „WLAN“. Strom braucht die Box überall, sie läuft am Netzteil.
 
 ## Updates und Backup
@@ -306,7 +312,7 @@ Auf der ZePoBox öffnest du **Bibliothek › Ideen und Anleitung** und wählst d
 
 | Was du siehst | Was hilft |
 |---|---|
-| Kein Ton | Lautstärke prüfen. Steht im Player ein Kopfhörer statt der Box? Sonst die Box neu starten. |
+| Kein Ton | Lautstärke prüfen. Steht im Player ein Kopfhörer statt der Box? Läuft etwas und bleibt trotzdem stumm: noch nicht neu starten, sondern unter **Einstellungen › Protokolle** zuerst „Ton“ herunterladen. Dann die Box neu starten. |
 | Spotify hört plötzlich auf | Spielt dasselbe Konto gerade woanders? Spotify spielt nur an einer Stelle. |
 | Spotify spielt gar nicht | Unter **Einstellungen › Neu starten** „Spotify neu starten“ antippen. |
 | Der Kopfhörer ist gekoppelt, bleibt aber stumm | Kopfhörer aus- und einschalten, dann im Player oben rechts auf die Lautstärke tippen und ihn auswählen. |
