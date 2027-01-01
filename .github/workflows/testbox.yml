@@ -6,8 +6,6 @@ name: Testbox
 # frisch gebaute Paket, bevor es eine Box bekommen kann.
 
 on:
-  push:
-    branches: [testbox]
   workflow_call:
     inputs:
       paket:
@@ -56,55 +54,56 @@ jobs:
       - name: Testbox einrichten
         run: sudo bash tests/testbox/testbox.sh einrichten
       - name: Installieren, starten, Radio spielen
+        id: start
         run: sudo bash tests/testbox/testbox.sh pruefen ${{ matrix.teil == 'abspieler' && 'zepobox-aarch64.tar.gz' || 'bisher.tar.gz' }}
       - name: Kaputtes erstes Update, ohne Neustart der Box
-        if: matrix.teil == 'wechsel'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'wechsel') }}
         run: sudo bash tests/testbox/testbox.sh erstes zepobox-aarch64.tar.gz "${BISHER}"
       - name: Update mit erfundenen Daten, danach ein kaputtes
-        if: matrix.teil != 'abspieler'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil != 'abspieler') }}
         run: sudo bash tests/testbox/testbox.sh update zepobox-aarch64.tar.gz
 
       - name: Absturz mitten im Spielen
-        if: matrix.teil == 'kern'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'kern') }}
         run: sudo bash tests/testbox/testbox.sh absturz
       - name: Rückkehr von einem kaputten Update, während systemd neu startet
-        if: matrix.teil == 'kern'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'kern') }}
         run: sudo bash tests/testbox/testbox.sh rueckkehr packaging
       - name: Gegenprobe – ein kaputtes Paket fällt auf
-        if: matrix.teil == 'kern'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'kern') }}
         run: sudo bash tests/testbox/testbox.sh gegenprobe zepobox-aarch64.tar.gz
 
       - name: Drei Minuten Betrieb
-        if: matrix.teil == 'betrieb'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'betrieb') }}
         run: sudo bash tests/testbox/testbox.sh dauer
       - name: Radio reißt ab, Sender tot, Folge eines Podcasts
-        if: matrix.teil == 'betrieb'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'betrieb') }}
         run: sudo bash tests/testbox/testbox.sh sender
       - name: Langsamer Start
-        if: matrix.teil == 'betrieb'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'betrieb') }}
         run: sudo bash tests/testbox/testbox.sh kaltstart
       - name: Arbeitsspeicher im Vergleich (wird nie rot)
-        if: matrix.teil == 'betrieb'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'betrieb') }}
         continue-on-error: true
         timeout-minutes: 10
         run: sudo bash tests/testbox/testbox.sh speicher bisher.tar.gz zepobox-aarch64.tar.gz "${BISHER}"
 
       - name: Lautstärke-Grenze, Tageslimit, Ruhezeit
-        if: matrix.teil == 'schutz'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'schutz') }}
         run: sudo bash tests/testbox/testbox.sh schutz zepobox-aarch64.tar.gz
 
       - name: mpv startet erst zum Abspielen und endet nach zehn Minuten Ruhe
-        if: matrix.teil == 'abspieler'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'abspieler') }}
         run: sudo bash tests/testbox/testbox.sh abspieler
 
       - name: Browser
-        if: matrix.teil == 'wechsel'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'wechsel') }}
         run: cd tests/e2e && npm ci --no-audit --no-fund && sudo npx playwright install --with-deps chromium
       - name: Zurück zur vorigen Version über die Update-Seite
-        if: matrix.teil == 'wechsel'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'wechsel') }}
         run: sudo bash tests/testbox/testbox.sh rueckweg zepobox-aarch64.tar.gz bisher.tar.gz "${BISHER}"
       - name: Ein Update erneuert keine Programme des Systems
-        if: matrix.teil == 'wechsel'
+        if: ${{ !cancelled() && steps.start.outcome == 'success' && (matrix.teil == 'wechsel') }}
         run: sudo bash tests/testbox/testbox.sh pakete zepobox-aarch64.tar.gz
 
       - name: Protokoll der Testbox
