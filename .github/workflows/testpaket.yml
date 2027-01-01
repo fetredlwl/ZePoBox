@@ -1,10 +1,10 @@
-name: Testbox, ganzer Bau
+name: Testpaket
 
-# Baut und prüft wie build.yml, veröffentlicht nichts. Läuft nur beim Hochladen des Zweigs „testbox“.
+# Erneuert nur die Vorabversion „poweruser“. Normale Updates kennen sie nicht (src/kanal.rs).
 
 on:
   push:
-    branches: [testbox]
+    branches: [testpaket]
 
 permissions:
   contents: read
@@ -132,6 +132,16 @@ jobs:
       - name: "Betriebssystem: nur Sicherheits-Updates, heikle Pakete bleiben liegen"
         run: bash tests/system-update.sh
 
+      - name: Tests
+        # (schlägt ein Test fehl, steht er als Hinweis in der Zusammenfassung – lesbar auch ohne Anmeldung)
+        run: |
+          set -o pipefail
+          if ! cargo test --locked --release 2>&1 | tee test.log; then
+            msg=$(grep -A12 -E '^---- ' test.log | head -80 | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
+            echo "::error title=Tests fehlgeschlagen::${msg:-siehe Protokoll}"
+            exit 1
+          fi
+
       - name: Bauen
         id: bauen
         # (das Datum des Commits kommt ins Programm; die Eltern-App zeigt es neben der Version)
@@ -192,22 +202,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 2
 
-      - name: Tests
-        # (schlägt ein Test fehl, steht er als Hinweis in der Zusammenfassung – lesbar auch ohne Anmeldung)
-        run: |
-          set -o pipefail
-          if ! cargo test --locked --release 2>&1 | tee test.log; then
-            msg=$(grep -A12 -E '^---- ' test.log | head -80 | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
-            echo "::error title=Tests fehlgeschlagen::${msg:-siehe Protokoll}"
-            exit 1
-          fi
-
   browser:
     name: Eltern-App im Browser
     # Testkonzept Ebene 4: jede Seite, die wichtigsten Abläufe, Schutz der Schnittstellen. Prüft das fertige Paket (Box
     # ohne Display, erfundene Daten) in einem eigenen Job; ohne ihn wird nichts veröffentlicht.
     needs: [box]
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
@@ -237,6 +236,30 @@ jobs:
           mkdir paket && tar -xzf zepobox-aarch64.tar.gz -C paket
           (cd tests/e2e && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium)
           bash tests/e2e/lauf.sh ./paket/zepobox
+
+  testbox:
+    name: Digitale Testbox
+    # Genau dieses Paket auf einem ganzen Linux: installieren, Radio hören, aktualisieren, abstürzen (tests/testbox/).
+    # Ist sie rot, wird nichts veröffentlicht, in keinem Kanal.
+    needs: [box]
+    uses: ./.github/workflows/testbox.yml
+    with:
+      paket: zepobox-aarch64
+
+  pruefen:
+    name: Bibliotheken (RustSec)
+    # Eigener Job: Eine neue Meldung macht ihn rot, hält aber das Paket für die Boxen nicht auf. Jede bewusste
+    # Ausnahme steht mit Grund in .cargo/audit.toml; alles andere (auch „nicht mehr gepflegt“) lässt ihn scheitern.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-audit
+
+      - name: cargo audit
+        run: cargo audit --deny warnings
 
   poweruser:
     name: Testpaket (nur für die Box des Entwicklers)
@@ -289,6 +312,7 @@ jobs:
           echo "${GITHUB_SHA::7}" > dist/POWERUSER
           tar -czf zepobox-poweruser-aarch64.tar.gz -C dist .
           gzip -t zepobox-poweruser-aarch64.tar.gz
+          echo "::notice title=Testpaket::${GITHUB_SHA::7} sha256 $(sha256sum zepobox-poweruser-aarch64.tar.gz | cut -c1-64)"
           # (ohne Schlüssel lässt sich der Modus nirgends einschalten: dann braucht es auch kein Paket)
           if grep -qE '^[0-9a-f]{64}\s*$' src/entwickler-schluessel.txt; then
             echo "schluessel=ja" >> "$GITHUB_OUTPUT"
@@ -301,15 +325,30 @@ jobs:
         with:
           name: zepobox-poweruser-aarch64
           path: zepobox-poweruser-aarch64.tar.gz
-          retention-days: 1
+          retention-days: 7
 
-  testbox:
-    name: Digitale Testbox
-    # Genau dieses Paket auf einem ganzen Linux: installieren, Radio hören, aktualisieren, abstürzen (tests/testbox/).
-    # Ist sie rot, wird nichts veröffentlicht, in keinem Kanal.
-    needs: [box]
-    if: ${{ !cancelled() }}
-    uses: ./.github/workflows/testbox.yml
-    with:
-      paket: zepobox-aarch64
-      laeufe: '[{"nr": 1, "von": "dev-0.0.24"}, {"nr": 2, "von": "dev-0.0.25"}]'
+  poweruser-veroeffentlichen:
+    name: Testpaket veröffentlichen
+    needs: [box, poweruser, browser, testbox]
+    if: needs.poweruser.outputs.schluessel == 'ja' && github.ref == 'refs/heads/testpaket'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zepobox-poweruser-aarch64
+
+      - name: Vorabversion „poweruser“ erneuern
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          text="Selbsttest für die Box des Entwicklers, gebaut aus ${GITHUB_SHA::7}. Für andere Boxen ohne Funktion."
+          if ! gh release view poweruser >/dev/null 2>&1; then
+            gh release create poweruser zepobox-poweruser-aarch64.tar.gz --prerelease --target "$GITHUB_SHA" --title "Selbsttest" --notes "$text"
+            exit 0
+          fi
+          gh release upload poweruser zepobox-poweruser-aarch64.tar.gz --clobber
+          gh release edit poweruser --notes "$text"
