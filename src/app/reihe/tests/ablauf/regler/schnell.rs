@@ -393,6 +393,8 @@ use Tut::*;
 /// Die gekürzten Abfolgen, die am 31.12.2026 rot waren
 #[rustfmt::skip]
 const GEFUNDEN: &[Fest] = &[
+    // BLEIBT STEHEN: nach dem Hinweis dieselbe Zeile noch einmal
+    (5106, None, Vorige::Playlist, Takt::Langsam, false, &[(RUHE, Zufall), (5, Tipp(2972)), (0, Zufall), (2, Tipp(1683)), (0, Zufall), (4, Tipp(1111)), (0, Tipp(1980)), (200, Tipp(0)), (200, Tipp(0))]),
     // ANZEIGE Länge
     (1, None, Vorige::Gehoert, Takt::Langsam, false, &[(RUHE, Tipp(4938)), (0, Zufall), (0, Tipp(4348))]),
     // FALSCHES LIED
@@ -495,6 +497,10 @@ fn schnelle_tipps_gefunden() {
     for nr in [22, 60, 63, 104, 118, 120, 140, 196] {
         rot.extend(allein(&plan(nr), false).into_iter().map(|(_, f)| format!("ganz {nr}: {f:?}")));
     }
-    println!("GEFUNDEN: {} Fehler in {} Abfolgen", rot.len(), GEFUNDEN.len() + 8);
+    // (Zufall aus und gleich ein Tipp: Was noch von der gemischten Liste kam, zählte zur neuen)
+    for nr in [5039, 5055, 5105, 5106, 5124] {
+        rot.extend(allein(&plan_gruppe(nr, 'c'), false).into_iter().map(|(_, f)| format!("c {nr}: {f:?}")));
+    }
+    println!("GEFUNDEN: {} Fehler in {} Abfolgen", rot.len(), GEFUNDEN.len() + 13);
     assert!(rot.is_empty(), "{} rot:\n{}", rot.len(), rot.join("\n"));
 }
