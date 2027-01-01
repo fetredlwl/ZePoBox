@@ -16,7 +16,7 @@ mod ansagen;
 mod einfach;
 mod folgen;
 mod handy;
-mod netz;
+pub(crate) mod netz;
 mod reihe;
 mod settings;
 mod suche;
@@ -2039,6 +2039,7 @@ impl App {
             SpotifyState::Starting => ("starting", String::new()),
             SpotifyState::NoKey => ("nokey", String::new()),
             SpotifyState::NotPaired => ("notpaired", String::new()),
+            SpotifyState::OhneInternet => ("offline", String::new()),
             SpotifyState::Off => ("off", String::new()),
             SpotifyState::Broken(why) => ("broken", why.clone()),
         };
@@ -2099,7 +2100,7 @@ impl App {
     fn spotify_absage(&self) -> Option<String> {
         let text = self.spotify_problem()?;
         let grund = match &self.spotify_state {
-            SpotifyState::Starting => AbsageGrund::SpotifyStartet,
+            SpotifyState::Starting | SpotifyState::OhneInternet => AbsageGrund::SpotifyStartet,
             SpotifyState::NotPaired => AbsageGrund::KeinKonto,
             SpotifyState::Off | SpotifyState::NoKey => AbsageGrund::NichtEingerichtet,
             SpotifyState::Ready | SpotifyState::Broken(_) => AbsageGrund::SpotifyGehtNicht,
@@ -2126,7 +2127,8 @@ impl App {
                 "Spotify ist mit keinem Konto verbunden.\nEltern: in der Spotify-App das Gerät „{}“ wählen.",
                 self.config.device_name
             )),
-            SpotifyState::Starting => Some(STARTET_NOCH.to_string()),
+            // (fehlt das Internet wirklich noch, sagt `netz` das statt dieses Satzes)
+            SpotifyState::Starting | SpotifyState::OhneInternet => Some(STARTET_NOCH.to_string()),
             SpotifyState::Broken(why) => {
                 log::warn!("Spotify geht nicht: {why}");
                 Some("Spotify geht gerade nicht.".to_string())

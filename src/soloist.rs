@@ -16,10 +16,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_tungstenite::tungstenite::Message;
 
 mod erneuern;
+mod internet;
 pub use erneuern::{anmeldung_vergessen, set_spielt};
 
 use crate::titel::Platz;
-use crate::diagnose::{self, ereignis::{Ereignis as D, Haengt, Rueckweg, SoloistStatus, SprungEnde, SprungWeg, SprungWeite, StummWo}};
+use crate::diagnose::{self, ereignis::{AnmeldungWie, Ereignis as D, Haengt, Rueckweg, SoloistStatus, SprungEnde, SprungWeg, SprungWeite, StummWo}};
 use crate::player::{EngineEvent, EngineKind, Events, NowPlaying, SpotifyCmd, SpotifyState, Status, now_ms};
 
 /// Exit-Code von Soloist, wenn der Build abgelaufen ist
@@ -93,6 +94,8 @@ async fn supervise(settings: Settings, events: Events, erneuern: std::sync::Arc<
     // Nach einem Neustart: den Abspiel-Wunsch nachholen
     let mut nachholen: Option<(SpotifyCmd, std::time::Instant)> = None;
     let mut zuletzt_nachgeholt: Option<std::time::Instant> = None;
+    let mut rettung = Rettung::default();
+    erneuern.tausch_beenden().await;
     if settings.auto_update {
         erneuern.beim_start().await;
     }
@@ -141,13 +144,33 @@ async fn supervise(settings: Settings, events: Events, erneuern: std::sync::Arc<
             continue;
         }
 
+        // Erst mit Internet: Ohne bliebe Soloist abgemeldet
+        rettung.blind = false;
+        if !erneuern.internet.da().await {
+            state(&events, SpotifyState::OhneInternet);
+            rettung.ohne_internet();
+            let (mut wie, max) = (None, erneuern.internet.spaetestens(rettung.blind_ging));
+            let warten = async { wie = Some(erneuern.internet.bis_da(Some(max)).await) };
+            if warten_auf(&mut rx, &events, warten, "Spotify wartet auf das Internet", &mut nachholen).await {
+                return;
+            }
+            // (None: Die Eltern wollen einen Neustart oder haben einen neuen Schlüssel eingetragen)
+            let Some(da) = wie else { continue };
+            if !da {
+                log::warn!("Das Netz steht, Spotify scheint nicht erreichbar: Soloist startet trotzdem");
+                rettung.blind = true;
+                erneuern.vor_start_ohne_internet().await;
+            }
+            state(&events, SpotifyState::Starting);
+        }
+
         // Starten und verbinden
         let wunsch = nachholen.take().filter(|(_, at)| at.elapsed() < NACHHOLEN_MAX).map(|(c, _)| c);
         if wunsch.is_some() {
             zuletzt_nachgeholt = Some(std::time::Instant::now());
         }
         let start = std::time::Instant::now();
-        let ergebnis = run_once(&settings, &erneuern, &key, &events, &mut rx, wunsch, &mut nachholen).await;
+        let ergebnis = run_once(&settings, &erneuern, &key, &events, &mut rx, wunsch, &mut nachholen, &mut rettung).await;
         if nachholen.is_some() && zuletzt_nachgeholt.is_some_and(|t| t.elapsed() < WEITER_ABSTAND) {
             // Es hing gleich wieder: nicht im Kreis neu starten, sondern sagen, dass es nicht geht
             nachholen = None;
@@ -204,11 +227,14 @@ async fn supervise(settings: Settings, events: Events, erneuern: std::sync::Arc<
 /// Wartet; Befehle in der Zeit werden mit einer Meldung beantwortet. true = Box beendet sich.
 /// Ein neuer Start oder Pause (z. B., weil jetzt Radio läuft) verwirft einen nachzuholenden Wunsch, ein Tipp ändert ihn.
 async fn wait_or_drain(rx: &mut UnboundedReceiver<SpotifyCmd>, events: &Events, wait: Duration, why: &str, nachholen: &mut Option<(SpotifyCmd, std::time::Instant)>) -> bool {
-    let sleep = tokio::time::sleep(wait);
-    tokio::pin!(sleep);
+    warten_auf(rx, events, tokio::time::sleep(wait), why, nachholen).await
+}
+
+async fn warten_auf(rx: &mut UnboundedReceiver<SpotifyCmd>, events: &Events, worauf: impl Future<Output = ()>, why: &str, nachholen: &mut Option<(SpotifyCmd, std::time::Instant)>) -> bool {
+    tokio::pin!(worauf);
     loop {
         tokio::select! {
-            _ = &mut sleep => return false,
+            _ = &mut worauf => return false,
             cmd = rx.recv() => {
                 match cmd {
                     None => return true,
@@ -226,6 +252,87 @@ async fn wait_or_drain(rx: &mut UnboundedReceiver<SpotifyCmd>, events: &Events, 
             }
         }
     }
+}
+
+/// Die Box war angemeldet und ist es nicht mehr, obwohl das Internet da ist: wenige Neustarts mit wachsendem Abstand, nie im Kreis
+#[derive(Default)]
+struct Rettung {
+    /// So viele Neustarts deswegen
+    stufe: usize,
+    /// Keiner half: Schluss bis zum nächsten Einschalten
+    am_ende: bool,
+    /// Das Internet fehlte; wie es danach mit der Anmeldung ging, steht noch aus
+    ohne_internet: bool,
+    /// Gestartet, obwohl das Internet zu fehlen schien
+    blind: bool,
+    /// Das ging gut: Die Prüfung irrt sich wohl
+    blind_ging: bool,
+    /// Beim letzten Neustart lag die gesicherte Anmeldung wieder da
+    gesichert: bool,
+    angemeldet_seit: Option<Instant>,
+    /// War angemeldet, und dass es nicht mehr so ist, steht noch nicht in der Diagnose
+    war_angemeldet: bool,
+}
+
+impl Rettung {
+    fn ohne_internet(&mut self) {
+        if !std::mem::replace(&mut self.ohne_internet, true) {
+            diagnose::ereignis(D::SoloistOhneInternet);
+        }
+    }
+
+    fn angemeldet(&mut self) {
+        if self.angemeldet_seit.is_some() {
+            return;
+        }
+        self.angemeldet_seit = Some(Instant::now());
+        self.blind_ging |= self.blind;
+        self.war_angemeldet = true;
+        if std::mem::take(&mut self.ohne_internet) || self.stufe > 0 {
+            let wie = match (self.gesichert, self.stufe) {
+                (true, _) => AnmeldungWie::Gesichert,
+                (_, 0) => AnmeldungWie::VonSelbst,
+                _ => AnmeldungWie::Neustart,
+            };
+            diagnose::ereignis(D::SoloistWiederDa { wie, blind: self.blind });
+        }
+    }
+
+    /// (nur wer lange angemeldet war, bekommt neue Versuche: sonst ginge es mit jeder kurzen Anmeldung von vorn los)
+    fn abgemeldet(&mut self) {
+        if self.angemeldet_seit.take().is_some_and(|t| t.elapsed() >= LIEF_GUT) {
+            (self.stufe, self.am_ende, self.gesichert) = (0, false, false);
+        }
+    }
+}
+
+/// Abgemeldet: Was es inzwischen Neues gibt
+enum Schritt {
+    /// Ist das Internet da?
+    Internet(bool),
+    /// Lange genug abgemeldet, und das Internet ist da
+    Faellig,
+}
+
+type Naechster = std::pin::Pin<Box<dyn Future<Output = Schritt> + Send>>;
+
+/// Abgemeldet: worauf die Box jetzt wartet. `internet`: soweit bekannt. `warten`: So lange bekommt Soloist noch selbst Zeit
+fn naechster_schritt(erneuern: &std::sync::Arc<erneuern::Erneuern>, internet: Option<bool>, warten: Option<Duration>) -> Naechster {
+    let e = erneuern.clone();
+    Box::pin(async move {
+        match (internet, warten) {
+            (None, _) => Schritt::Internet(e.internet.da().await),
+            (Some(false), _) => {
+                e.internet.bis_da(None).await;
+                Schritt::Internet(true)
+            }
+            (Some(true), Some(warten)) => {
+                tokio::time::sleep(warten).await;
+                if e.internet.da().await { Schritt::Faellig } else { Schritt::Internet(false) }
+            }
+            (Some(true), None) => std::future::pending().await,
+        }
+    })
 }
 
 /// Soloist ist beendet: Code, Signal und Laufzeit für die Diagnose
@@ -249,6 +356,7 @@ fn abgestuerzt(status: &std::process::ExitStatus) -> bool {
 }
 
 /// Startet Soloist einmal und steuert es, bis es endet. Ergebnis: sein Exit-Code
+#[allow(clippy::too_many_arguments)]
 async fn run_once(
     settings: &Settings,
     erneuern: &std::sync::Arc<erneuern::Erneuern>,
@@ -257,6 +365,7 @@ async fn run_once(
     rx: &mut UnboundedReceiver<SpotifyCmd>,
     wunsch: Option<SpotifyCmd>,
     nachholen: &mut Option<(SpotifyCmd, std::time::Instant)>,
+    rettung: &mut Rettung,
 ) -> anyhow::Result<Option<i32>> {
     std::fs::create_dir_all(&settings.data_dir)?;
     std::fs::create_dir_all(&settings.cache_dir)?;
@@ -326,6 +435,11 @@ async fn run_once(
     let (mut gelaufen, mut stand) = (0, 0);
     let mut nachsehen = tokio::time::interval(Duration::from_secs(1));
     let mut fertig = false;
+    rettung.abgemeldet();
+    // (die ersten beiden Neustarts helfen am ehesten: So lange heißt es „startet noch“)
+    let hilft = |r: &Rettung| !r.am_ende && erneuern.darf_neu_anmelden();
+    session.hilft = hilft(rettung) && rettung.stufe < 2;
+    let mut schritt: Option<Naechster> = None;
     loop {
         let (ws, _) = match tokio_tungstenite::connect_async(url.as_str()).await {
             Ok(ok) => ok,
@@ -367,7 +481,58 @@ async fn run_once(
         }
         let mut offen = senden(&mut sink, session.verbunden(&mut wartend)).await;
         while offen.is_empty() {
+            if session.logged_in {
+                rettung.angemeldet();
+                schritt = None;
+            } else if schritt.is_none() {
+                rettung.abgemeldet();
+                let darf = hilft(rettung);
+                if session.hilft && !darf {
+                    session.hilft = false;
+                    session.abgemeldet_zeigen();
+                }
+                // (hilft sich die Box nicht selbst, etwa nach dem Trennen: gleich in die Diagnose. Auf Probe entscheidet `erneuern`)
+                let ohne_hilfe = rettung.war_angemeldet && session.abgemeldet_gemeldet && !erneuern.auf_probe();
+                let warten = (darf || ohne_hilfe).then(|| *erneuern.internet.warten.get(rettung.stufe).filter(|_| darf).unwrap_or(&erneuern.internet.warten[0]));
+                schritt = Some(naechster_schritt(erneuern, session.internet, warten));
+            }
             tokio::select! {
+                neues = async { schritt.as_mut().unwrap().await }, if schritt.is_some() => {
+                    schritt = None;
+                    match neues {
+                        Schritt::Internet(da) => {
+                            if !da {
+                                rettung.ohne_internet();
+                            }
+                            session.internet = Some(da);
+                            session.abgemeldet_zeigen();
+                        }
+                        // (spielt noch etwas, fehlt die Anmeldung wohl nicht wirklich)
+                        Schritt::Faellig if session.now.status == Status::Playing => {}
+                        Schritt::Faellig if rettung.stufe >= erneuern.internet.warten.len() || !hilft(rettung) => {
+                            log::warn!("Spotify bleibt abgemeldet, nach {} Neustarts", rettung.stufe);
+                            rettung.am_ende |= hilft(rettung);
+                            (rettung.ohne_internet, rettung.war_angemeldet) = (false, false);
+                            diagnose::ereignis(D::SoloistWiederDa { wie: AnmeldungWie::Nicht, blind: rettung.blind });
+                            #[cfg(test)]
+                            erneuern.internet.probe.aufgegeben.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Schritt::Faellig => {
+                            rettung.stufe += 1;
+                            log::warn!("Spotify ist abgemeldet, obwohl das Internet da ist: Neustart {}", rettung.stufe);
+                            diagnose::ereignis(D::SoloistNeustart { grund: crate::diagnose::ereignis::Neustart::Abgemeldet });
+                            let _ = child.kill().await;
+                            // (half die gesicherte nicht, kommt die jetzige zurück: Vielleicht war nur Spotify gestört)
+                            if rettung.stufe == 2 || rettung.gesichert {
+                                rettung.gesichert = erneuern.anmeldung_wechseln().await && !rettung.gesichert;
+                            }
+                            state(events, SpotifyState::Starting);
+                            session.wunsch_retten(nachholen);
+                            neuestes(&mut wartend, nachholen, events);
+                            return Ok(Some(EXIT_GEWOLLT));
+                        }
+                    }
+                }
                 status = child.wait() => {
                     state(events, SpotifyState::Starting);
                     let status = status?;
@@ -569,8 +734,7 @@ fn ueberholt(c: &SpotifyCmd) -> bool {
 
 /// Ist Spotify im Internet erreichbar? (sonst liegt es nicht an Soloist)
 async fn spotify_erreichbar() -> bool {
-    let verbinden = tokio::net::TcpStream::connect(("api.spotify.com", 443));
-    matches!(tokio::time::timeout(Duration::from_secs(4), verbinden).await, Ok(Ok(_)))
+    crate::app::netz::erreichbar(vec!["api.spotify.com:443".into()], Duration::from_secs(4)).await
 }
 
 fn forward_output(child: &mut Child) {
@@ -871,6 +1035,12 @@ pub fn ist_liste(uri: &str) -> bool {
 struct Session {
     events: Events,
     logged_in: bool,
+    /// Soloist sagt selbst, dass er abgemeldet ist
+    abgemeldet_gemeldet: bool,
+    /// Abgemeldet: Ist das Internet da? (None: noch nicht nachgesehen)
+    internet: Option<bool>,
+    /// Abgemeldet: Die Box war es schon einmal und startet Soloist dafür noch neu
+    hilft: bool,
     /// Lautstärke, die bei Spotify gelten soll (die Box regelt am Ausgang; ändern kann sie nur jemand in der Spotify-App)
     volume: u8,
     /// Was die Box selbst gestellt hat (Vorspulen, Ansagen): Kommt es als Meldung zurück, ist es kein Wunsch. Sonst blieb
@@ -1148,6 +1318,9 @@ impl Session {
         Session {
             events,
             logged_in: false,
+            abgemeldet_gemeldet: false,
+            internet: None,
+            hilft: false,
             volume: 100,
             gestellt: Vec::new(),
             laut_bekannt: false,
@@ -2434,11 +2607,32 @@ impl Session {
         }
     }
 
+    /// Abgemeldet: warum, soweit die Box es weiß
+    fn abgemeldet(&self) -> SpotifyState {
+        match self.internet {
+            Some(false) => SpotifyState::OhneInternet,
+            _ if self.hilft => SpotifyState::Starting,
+            _ => SpotifyState::NotPaired,
+        }
+    }
+
+    /// (ehe Soloist etwas dazu gesagt hat, startet er noch; nur „kein Internet“ stimmt schon vorher)
+    fn abgemeldet_zeigen(&self) {
+        if !self.logged_in && (self.abgemeldet_gemeldet || self.internet == Some(false)) {
+            let _ = self.events.send(EngineEvent::Spotify(self.abgemeldet()));
+        }
+    }
+
     fn on_command(&mut self, command: SpotifyCmd) -> Vec<Value> {
         if !self.logged_in {
             if let SpotifyCmd::Play { .. } | SpotifyCmd::Weiter { .. } = command {
-                let _ = self.events.send(EngineEvent::Spotify(SpotifyState::NotPaired));
-                error(&self.events, "Spotify ist mit keinem Konto verbunden");
+                let s = self.abgemeldet();
+                error(&self.events, match s {
+                    SpotifyState::OhneInternet => "Spotify wartet auf das Internet",
+                    SpotifyState::Starting => "Spotify meldet sich noch an",
+                    _ => "Spotify ist mit keinem Konto verbunden",
+                });
+                let _ = self.events.send(EngineEvent::Spotify(s));
             }
             // (gleich angemeldet, dann käme der alte Wunsch)
             if let SpotifyCmd::Play { .. } | SpotifyCmd::Weiter { .. } = command {
@@ -2823,9 +3017,11 @@ impl Session {
                 if vorher != self.logged_in || !self.logged_in {
                     diagnose::ereignis(D::SoloistAnmeldung { angemeldet: self.logged_in });
                 }
-                let s = if self.logged_in { SpotifyState::Ready } else { SpotifyState::NotPaired };
-                let _ = self.events.send(EngineEvent::Spotify(s));
+                self.abgemeldet_gemeldet = !self.logged_in;
+                self.abgemeldet_zeigen();
                 if self.logged_in {
+                    self.internet = None;
+                    let _ = self.events.send(EngineEvent::Spotify(SpotifyState::Ready));
                     crate::startzeiten::marke(crate::startzeiten::Marke::Spotify);
                     out.push(cmd("get_state"));
                     if let Some(wunsch) = self.nachholen.take() {
@@ -3051,8 +3247,8 @@ impl Session {
                 // (Soloist hat geantwortet, wenn auch mit einem Fehler: nicht nachfassen)
                 self.warte = None;
                 if message.contains("authentic") {
-                    self.logged_in = false;
-                    let _ = self.events.send(EngineEvent::Spotify(SpotifyState::NotPaired));
+                    (self.logged_in, self.abgemeldet_gemeldet) = (false, true);
+                    self.abgemeldet_zeigen();
                 }
                 error(&self.events, message);
             }
@@ -4493,7 +4689,7 @@ mod tests {
         let (events, _ereignisse) = unbounded_channel();
         let (tx, mut rx) = unbounded_channel();
         let erneuern = std::sync::Arc::new(erneuern::Erneuern::neu(crate::episodes::http_client(), settings.binary.clone(), settings.data_dir.clone()));
-        let box_ = async { run_once(&settings, &erneuern, "erfunden", &events, &mut rx, None, &mut None).await.map(|_| ()) };
+        let box_ = async { run_once(&settings, &erneuern, "erfunden", &events, &mut rx, None, &mut None, &mut Rettung::default()).await.map(|_| ()) };
         let play = |uri: &str| SpotifyCmd::Play { uri: uri.into(), track: 0, position_ms: 0, shuffle: false };
         let anmeldung = || Message::text(r#"{"type":"auth_state","logged_in":true,"is_active":false,"device_name":"Test"}"#);
         let soloist = async {

@@ -111,6 +111,7 @@ impl App {
             SpotifyState::NoKey => (false, "noch nicht eingerichtet".to_string()),
             SpotifyState::NotPaired => (false, format!("in der Spotify-App „{}“ wählen", self.config.device_name)),
             SpotifyState::Starting => (false, "startet …".to_string()),
+            SpotifyState::OhneInternet => (false, "wartet auf das Internet".to_string()),
             SpotifyState::Broken(_) => (false, "geht gerade nicht".to_string()),
         };
         let update_text = match w.update {

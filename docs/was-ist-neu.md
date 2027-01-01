@@ -6,11 +6,11 @@ Fachwörter, Links, Namen oder Einzelheiten zu Sicherheitslücken. Die neueste V
 
 ## dev-0.0.26
 
+- Nach einem Start ohne Internet verbindet sich Spotify von selbst, sobald das Internet da ist.
 - Tippt dein Kind gleich nach „Zufall“ ein Lied an, spielt jetzt genau dieses.
 - „Aktualisieren“ holt auch die Sicherheits-Updates des Betriebssystems. Die Eltern-App erinnert dich daran.
 - Läuft eine neue Version nicht richtig, kommt die vorige zuverlässiger von selbst zurück.
 - In der Bibliothek zeigt ein kleines Zeichen, was sich direkt auf der Box abspielen lässt.
-- Bei einem Update steht unter „Updates“ kurz, was sich ändert.
 
 ## dev-0.0.25
 

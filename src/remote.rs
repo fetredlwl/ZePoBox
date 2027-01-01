@@ -121,7 +121,7 @@ pub struct Snapshot {
     pub muted: bool,
     /// Restzeit des Schlaftimers in Sekunden (0: aus)
     pub sleep_left: u64,
-    /// "ready", "starting", "nokey", "notpaired", "off", "broken"
+    /// "ready", "starting", "nokey", "notpaired", "offline", "off", "broken"
     pub spotify: String,
     pub spotify_detail: String,
     pub ssid: String,

@@ -233,6 +233,21 @@ pub enum Neustart {
     Haengt,
     /// „Spotify neu starten“ in der Eltern-App
     Eltern,
+    /// Abgemeldet, obwohl das Internet da ist (seit Format 19)
+    Abgemeldet,
+}
+
+/// Wie sich Spotify wieder angemeldet hat, nachdem das Internet fehlte oder die Anmeldung weg war
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnmeldungWie {
+    VonSelbst,
+    /// Erst nach einem Neustart von Soloist
+    Neustart,
+    /// Erst mit der gesicherten Anmeldung
+    Gesichert,
+    /// Gar nicht, auch nach allen Neustarts
+    Nicht,
 }
 
 /// Wie Soloist hängt: sagt nichts mehr, oder meldet „spielt“ und kommt nicht voran
@@ -908,6 +923,14 @@ pub enum Ereignis {
     SoloistZurueck { grund: Rueckweg },
     /// Der neue Stand hat die Probe bestanden: angemeldet, und ein Lied lief (seit Format 19)
     SoloistBestanden,
+    /// Das Internet fehlt: Soloist wartet mit dem Start, oder er ist deshalb abgemeldet (seit Format 19)
+    SoloistOhneInternet,
+    /// Wie es danach mit der Anmeldung ging. `blind`: gestartet, obwohl das Internet zu fehlen schien (seit Format 19)
+    SoloistWiederDa {
+        wie: AnmeldungWie,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        blind: bool,
+    },
     SoloistKeinSchluessel,
     SoloistAnderesGeraet,
     SoloistKeineAntwort { versuch: u8 },

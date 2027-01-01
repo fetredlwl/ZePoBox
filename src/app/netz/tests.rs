@@ -175,6 +175,27 @@ async fn der_langsame_sender_zaehlt_mit() {
 /// Die Frage selbst: Ein Ziel genügt, ein gesperrtes (0.0.0.0) zählt nicht
 #[tokio::test]
 async fn erreichbar_oder_nicht() {
-    assert!(!erreichbar(vec!["0.0.0.0:443".into(), "127.0.0.1:443".into()]).await);
-    assert!(!erreichbar(vec!["gibt-es-nicht.invalid:443".into()]).await);
+    assert!(!erreichbar(vec!["0.0.0.0:443".into(), "127.0.0.1:443".into()], FRAGE).await);
+    assert!(!erreichbar(vec!["gibt-es-nicht.invalid:443".into()], FRAGE).await);
+}
+
+/// Die erste Adresse hängt (wie bei gestörtem IPv6), die zweite antwortet: Das Internet ist da, und zwar gleich
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn eine_haengende_adresse_haelt_nicht_auf() {
+    // (ein Anschluss, der nie annimmt: Ist seine Schlange voll, bleibt jede weitere Verbindung ohne Antwort)
+    let voll = tokio::net::TcpSocket::new_v4().unwrap();
+    voll.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let voll = voll.listen(0).unwrap();
+    let haengt = voll.local_addr().unwrap();
+    let kurz = Duration::from_millis(300);
+    let mut offen = vec![];
+    while let Ok(Ok(s)) = tokio::time::timeout(kurz, tokio::net::TcpStream::connect(haengt)).await {
+        offen.push(s);
+        assert!(offen.len() < 50, "er nimmt immer noch an");
+    }
+    let gut = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let beide = vec![haengt, gut.local_addr().unwrap()];
+    assert!(tokio::time::timeout(kurz, tokio::net::TcpStream::connect(&beide[..])).await.is_err(), "nacheinander hinge es");
+    assert_eq!(tokio::time::timeout(kurz, eine_nimmt_an(beide)).await, Ok(true));
 }

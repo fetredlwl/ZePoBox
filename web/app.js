@@ -635,6 +635,7 @@ const SPOTIFY_TEXT = {
   starting: 'startet …',
   nokey: 'noch nicht eingerichtet',
   notpaired: 'mit keinem Konto gekoppelt',
+  offline: 'wartet auf das Internet',
   off: 'ausgeschaltet',
   broken: 'geht gerade nicht',
 }
@@ -782,12 +783,15 @@ function lockStart(main) {
   if (vol) vol.disabled = true
 }
 
+// (einen Schlüssel hat die Box dann schon, sonst hieße es „noch nicht eingerichtet“)
+const OHNE_INTERNET = 'Spotify verbindet sich danach von selbst.'
 const noticeCard = (page, ic, title, text) =>
   `<button class="notice-body notice" id="blocker" data-go="${page}">${icon(ic, 20)}<span class="lbl"><b>${esc(title)}</b><small>${esc(text)}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`
 function blocker(s) {
   if (s.schaden?.includes('spielzeit')) return noticeCard('spielzeit', 'time', 'Spielzeit einstellen', 'Die Regeln für die Spielzeit sind beschädigt. Gerade gilt keine Begrenzung. Bitte stelle sie neu ein.')
   if (limitReached(s.playtime)) return unlockCard(s)
   if (s.setup) return noticeCard('einrichten', 'check', 'Einrichtung fortsetzen', 'Noch ein paar Schritte, dann ist die Box bereit.')
+  if (s.spotify === 'offline') return noticeCard('wlan', 'info', 'Die Box hat kein Internet', OHNE_INTERNET)
   if (!['ready', 'off', 'starting'].includes(s.spotify)) return noticeCard('spotify', 'music', `Spotify: ${SPOTIFY_TEXT[s.spotify] || s.spotify}`, 'Ansehen und einrichten.')
   if (!s.items) return noticeCard('inhalte', 'bulb', 'Noch keine Hörspiele auf der Box', 'So kommen Hörspiele, Musik und Radio drauf.')
   return ''
@@ -2129,6 +2133,10 @@ async function pageSpotify(main) {
       return
     }
     shownReady = false
+    if (sp.state === 'offline' && sp.hasKey) {
+      main.innerHTML = card('', note(`Die Box hat kein Internet. ${OHNE_INTERNET}`))
+      return
+    }
     drawSteps(sp, false)
   }
   const drawSteps = (sp, forceKey) => {
@@ -2341,9 +2349,9 @@ async function pageSetup(main) {
       {
         done: spotifyOk,
         title: 'Spotify verbinden',
-        text: spotifyOk ? `Verbunden. In der Spotify-App heißt die Box „${esc(s.box_name)}“.` : `Für Hörspiele und Musik von Spotify (Konto mit Premium). Ohne Spotify gehen ARD Sounds, Podcasts und Radio trotzdem.`,
+        text: spotifyOk ? `Verbunden. In der Spotify-App heißt die Box „${esc(s.box_name)}“.` : s.spotify === 'offline' ? `Die Box hat kein Internet. ${OHNE_INTERNET}` : `Für Hörspiele und Musik von Spotify (Konto mit Premium). Ohne Spotify gehen ARD Sounds, Podcasts und Radio trotzdem.`,
         go: 'spotify',
-        btn: spotifyOk ? 'Ansehen' : 'Einrichten',
+        btn: spotifyOk || s.spotify === 'offline' ? 'Ansehen' : 'Einrichten',
       },
       {
         done: s.items > 0,
@@ -2415,6 +2423,7 @@ async function pageContent(main) {
   const s = (await loadSnap()) || {}
   await loadMedia()
   const spotifyOk = s.spotify === 'ready'
+  const offline = s.spotify === 'offline'
   const way = (title, text, buttons, extra = '') => card(title, `<p class="help">${text}</p>${extra}<div class="btns">${buttons}</div>`)
   const add = (page, label) => `<button class="btn primary" data-go="${page}">${icon(page === 'link' ? 'link' : 'search', 18)}${label}</button>`
   const ext = (href, label) => `<a class="btn" href="${href}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}${label}</a>`
@@ -2424,8 +2433,8 @@ async function pageContent(main) {
     ${way(
       'Hörspiele und Musik von Spotify',
       'Alben, Playlists und Künstler – oder ein Link aus der Spotify-App (⋯ › Teilen › Link kopieren).',
-      `${spotifyOk ? '' : '<button class="btn primary" data-go="spotify">Erst Spotify einrichten</button>'}${add('spotifysuche', 'Auf Spotify suchen')}${add('link', 'Link einfügen')}`,
-      spotifyOk ? '' : note('Spotify ist noch nicht eingerichtet: Einträge lassen sich schon anlegen, spielen aber erst danach.', true),
+      `${spotifyOk || offline ? '' : '<button class="btn primary" data-go="spotify">Erst Spotify einrichten</button>'}${add('spotifysuche', 'Auf Spotify suchen')}${add('link', 'Link einfügen')}`,
+      offline ? note(`Die Box hat kein Internet. ${OHNE_INTERNET}`) : spotifyOk ? '' : note('Spotify ist noch nicht eingerichtet: Einträge lassen sich schon anlegen, spielen aber erst danach.', true),
     )}
     ${way('Podcasts und ARD Sounds', 'Kostenlos und ohne Konto, z. B. „Kakadu“ oder „Gute Nacht“. Neue Folgen kommen von selbst.', `${add('podsuche', 'Podcasts suchen')}${ext('https://www.ardaudiothek.de/', 'ARD Sounds ansehen')}`)}
     ${way('Radio', 'Kinderradio und Sender aus vielen Ländern.', add('radiosuche', 'Radio suchen'))}

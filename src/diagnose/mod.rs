@@ -841,7 +841,7 @@ pub fn spotify_zustand(s: &SpotifyState) {
     let z = match s {
         SpotifyState::Off => SpotifyZ::Aus,
         SpotifyState::NoKey => SpotifyZ::KeinSchluessel,
-        SpotifyState::Starting => SpotifyZ::Startet,
+        SpotifyState::Starting | SpotifyState::OhneInternet => SpotifyZ::Startet,
         SpotifyState::NotPaired => SpotifyZ::NichtGekoppelt,
         SpotifyState::Ready => SpotifyZ::Bereit,
         SpotifyState::Broken(_) => SpotifyZ::Defekt,
