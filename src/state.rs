@@ -133,7 +133,9 @@ fn write_with_mode(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     if data.is_empty() && path.extension().is_some_and(|e| e == "json") {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "leer: nicht geschrieben"));
     }
+    let seit = std::time::Instant::now();
     let r = write_inner(path, data, mode);
+    crate::diagnose::geschrieben(path, seit.elapsed());
     if r.is_err() {
         crate::diagnose::sd_fehler(path);
     }

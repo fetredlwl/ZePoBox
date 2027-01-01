@@ -150,11 +150,18 @@ impl Beobachter {
                 self.angefordert = None;
                 self.melde(&mut r, Befund::WiedergabeFehler, Some(*quelle), t, z);
             }
+            Ereignis::LiedFalsch { .. } => self.melde(&mut r, Befund::LiedFalsch, None, t, z),
+            Ereignis::AnzeigeAnders { .. } => self.melde(&mut r, Befund::AnzeigeAnders, None, t, z),
             Ereignis::SoloistStart => {
                 self.soloist_start = Some(t);
                 self.soloist_adresse = false;
             }
             Ereignis::SoloistStopp { status, letzter_titel, am_ende } => {
+                // („angehalten“ ohne Befehl der Box war wohl jemand am Handy: kein Befund; wie lange es still war, steht
+                // als `Stockung` da. Soloist sagt nicht, wer angehalten hat)
+                if *status == SoloistStatus::Angehalten && self.stopp_kandidat.is_some_and(|(t0, q)| q.spotify() && t.abs_diff(t0) <= 1_000) {
+                    self.stopp_kandidat = None;
+                }
                 if *am_ende {
                     // (zwischen zwei Titeln ist kurz Pause)
                     (self.stille, self.stille_bedient) = (None, None);
@@ -229,6 +236,7 @@ impl Beobachter {
             Ereignis::SoloistLaden { ergebnis } if *ergebnis != super::ereignis::Laden::Ok => {
                 self.melde(&mut r, Befund::SpotifyErneuernFehler, None, t, z)
             }
+            Ereignis::SoloistZurueck { .. } => self.melde(&mut r, Befund::SpotifyErneuernFehler, None, t, z),
             // (beim Ausschalten beendet das System alle Programme: kein Absturz)
             Ereignis::MpvEnde { signal, .. } if *signal == Some(SIGTERM) || self.schaltet_aus(t) => {}
             Ereignis::MpvEnde { .. } => {
@@ -496,6 +504,7 @@ pub fn ursache(b: Befund, t: u64, letzte: &VecDeque<(u64, Ereignis)>, z: &Zustan
         Befund::SpotifyAbgelaufen => return (Ursache::Abgelaufen, Sicher::Hoch),
         Befund::Panik => return (Ursache::Programmfehler, Sicher::Hoch),
         Befund::SdFehler => return (Ursache::SdKarte, Sicher::Hoch),
+        Befund::LiedFalsch | Befund::AnzeigeAnders => return (Ursache::Programmfehler, Sicher::Mittel),
         Befund::SpotifyNichtAngemeldet => return (Ursache::NichtGekoppelt, Sicher::Hoch),
         // (geschah im letzten Lauf: der Zustand jetzt sagt darüber nichts; Hinweise stehen im Ablauf des Vortags)
         Befund::UnsauberBeendet => return (Ursache::Unklar, Sicher::Unklar),
@@ -691,6 +700,19 @@ mod tests {
             b.signal(2_001_000, aus(), &z);
             b.ereignis(2_001_000, &Ereignis::SoloistStopp { status, letzter_titel: false, am_ende: false }, &z);
             assert_eq!(stockung(b.signal(2_001_000 + dauer, an(), &z)).is_some(), steht_da, "{dauer} {status:?}");
+        }
+    }
+
+    #[test]
+    fn angehalten_ohne_befehl_der_box_ist_kein_befund() {
+        for (status, gemeldet) in [(SoloistStatus::Angehalten, 0), (SoloistStatus::Puffert, 1)] {
+            let (mut b, z) = (Beobachter::default(), z());
+            b.signal(0, Signal::Status { laeuft: true, quelle: Some(Quelle::SpotifyAlbum) }, &z);
+            b.signal(600_000, Signal::Status { laeuft: false, quelle: None }, &z);
+            b.ereignis(600_000, &Ereignis::SoloistStopp { status, letzter_titel: false, am_ende: false }, &z);
+            assert_eq!(b.tick(610_000, &z).befunde.len(), gemeldet, "{status:?}");
+            let r = b.signal(640_000, Signal::Status { laeuft: true, quelle: Some(Quelle::SpotifyAlbum) }, &z);
+            assert!(r.ereignisse.iter().any(|e| matches!(e, Ereignis::Stockung { ms: 40_000, weiter: true, .. })), "{status:?}");
         }
     }
 

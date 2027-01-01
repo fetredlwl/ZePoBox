@@ -164,6 +164,7 @@ static ENDET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 
 /// Aus der Schleife des Kerns, mindestens jede Sekunde: Er lebt
 pub fn kern_lebt() {
+    crate::gesund::kern_lebt();
     if let Some(d) = D.get() {
         KERN.store(d.t().max(1), std::sync::atomic::Ordering::Relaxed);
     }
@@ -260,6 +261,7 @@ fn stelle_aus(n: u8) -> UiStelle {
 
 /// Aus dem Slint-Timer: Die Oberfläche lebt
 pub fn herzschlag() {
+    crate::gesund::oberflaeche_lebt();
     ui_stelle(UiStelle::Sonstiges);
     if let Some(d) = D.get() {
         let arbeit = ARBEIT.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -426,6 +428,9 @@ pub async fn laufen(config: Config, shared: Shared) {
                     }
                 });
             }
+        }
+        if n == 30 {
+            crate::system_update::melden();
         }
         if n % 60 == 30 {
             if let Some(g) = geraet::messen() {
@@ -700,6 +705,37 @@ pub fn start_abgebrochen() {
     signal(Signal::StartAbgebrochen);
 }
 
+/// Ein angetipptes Lied wurde geprüft (`Some(true)`: das richtige kam) oder war nicht zu prüfen (`None`). Ein falsches
+/// Lied ist ein eigener Befund und zählt hier nicht.
+pub fn lied_geprueft(richtig: Option<bool>) {
+    if let Some(d) = D.get() {
+        d.mit(|i, _| lied_zaehlen(&mut i.zaehler, richtig));
+    }
+}
+
+fn lied_zaehlen(z: &mut Zaehler, richtig: Option<bool>) {
+    match richtig {
+        Some(true) => z.lied_richtig += 1,
+        Some(false) => {}
+        None => z.lied_nicht_pruefbar += 1,
+    }
+}
+
+#[cfg(test)]
+mod lied_tests {
+    use super::*;
+
+    #[test]
+    fn richtig_und_nicht_pruefbar_zaehlen_je_fuer_sich() {
+        let mut z = Zaehler::default();
+        assert!(!serde_json::to_string(&z).unwrap().contains("lied"), "ohne Tipp steht nichts da");
+        for r in [Some(true), Some(true), None, Some(false)] {
+            lied_zaehlen(&mut z, r);
+        }
+        assert_eq!((z.lied_richtig, z.lied_nicht_pruefbar), (2, 1));
+    }
+}
+
 /// Eine Beobachtung für die Regeln (kommt nicht in die Datei)
 pub fn signal(s: Signal) {
     if let Some(d) = D.get() {
@@ -812,8 +848,38 @@ pub fn wiedergabe_fehler(kind: EngineKind, quelle: Option<Quelle>, text: &str) {
 
 /// Eine Datei der Box ließ sich nicht schreiben
 pub fn sd_fehler(path: &Path) {
+    ereignis(Ereignis::SdFehler { datei: datei_art(path) });
+}
+
+/// Ab dieser Dauer gilt ein Schreiben als langsam
+const LANGSAM: Duration = Duration::from_millis(500);
+const LANGSAM_JE_STUNDE: usize = 3;
+
+/// Nach jedem Schreiben: Langsames steht im Protokoll, wenige davon auch in der Diagnose
+pub fn geschrieben(path: &Path, dauer: Duration) {
+    if dauer < LANGSAM {
+        return;
+    }
+    let datei = datei_art(path);
+    log::warn!("Die Karte brauchte {} ms ({datei:?})", dauer.as_millis());
+    static GEMELDET: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+    if noch_melden(&mut GEMELDET.lock().unwrap_or_else(|e| e.into_inner()), Instant::now()) {
+        ereignis(Ereignis::LangsamGeschrieben { datei, ms: dauer.as_millis() as u64 });
+    }
+}
+
+fn noch_melden(gemeldet: &mut Vec<Instant>, jetzt: Instant) -> bool {
+    gemeldet.retain(|t| jetzt.saturating_duration_since(*t) < Duration::from_secs(3600));
+    let ja = gemeldet.len() < LANGSAM_JE_STUNDE;
+    if ja {
+        gemeldet.push(jetzt);
+    }
+    ja
+}
+
+fn datei_art(path: &Path) -> DateiArt {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let datei = match name.as_str() {
+    match name.as_str() {
         "state.json" => DateiArt::Zustand,
         "settings.json" | "name.txt" | "setup.json" => DateiArt::Einstellungen,
         "media.json" => DateiArt::Medienliste,
@@ -821,8 +887,7 @@ pub fn sd_fehler(path: &Path) {
         "playtime.json" | "playtime-state.json" => DateiArt::Spielzeit,
         "auth.json" => DateiArt::Anmeldung,
         _ => DateiArt::Sonstige,
-    };
-    ereignis(Ereignis::SdFehler { datei });
+    }
 }
 
 /// Sauber beenden (Ausschalten, Neustart, neuer Name, Update): kein „unsauber“ beim nächsten Start
@@ -1107,5 +1172,17 @@ mod tests {
         for zeile in text.lines().filter(|z| !z.is_empty()) {
             assert!(auswerten::pruefen(zeile).is_some(), "Zeile nicht im Format: {zeile}");
         }
+    }
+}
+
+#[cfg(test)]
+mod langsam_tests {
+    use super::*;
+
+    #[test]
+    fn hoechstens_drei_je_stunde() {
+        let (mut g, t) = (Vec::new(), Instant::now());
+        assert_eq!((0..5).filter(|_| noch_melden(&mut g, t)).count(), 3);
+        assert!(noch_melden(&mut g, t + Duration::from_secs(3600)));
     }
 }

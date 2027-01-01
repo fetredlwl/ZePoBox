@@ -175,6 +175,8 @@ struct Spieler {
     da_nach: usize,
     /// Titelwechsel, die noch nicht gemeldet sind (`Takt::Voraus`)
     spaeter: VecDeque<String>,
+    /// Was wirklich zu hören war, der Reihe nach, und wie viele Schritte zu 0,15 s lang
+    gehoert_laut: Vec<(String, usize)>,
 }
 
 /// Mit NACHRICHTEN=1: was Soloist meldet, und was die Box darauf schickt
@@ -227,6 +229,17 @@ impl Spieler {
             uhr: 0,
             da_nach: 0,
             spaeter: VecDeque::new(),
+            gehoert_laut: vec![],
+        }
+    }
+
+    /// 0,15 s sind vergangen: Ist gerade etwas zu hören?
+    fn hoeren(&mut self) {
+        if self.spielt && self.laut > 0 {
+            match self.gehoert_laut.last_mut() {
+                Some((l, n)) if *l == self.jetzt => *n += 1,
+                _ => self.gehoert_laut.push((self.jetzt.clone(), 1)),
+            }
         }
     }
 
@@ -756,6 +769,23 @@ impl Welt {
         }
     }
 
+    /// Nr. 15: Ein Befund, der anschlägt, obwohl das Richtige läuft und gezeigt wird, wäre nutzlos
+    fn diagnose_still(&mut self, getippt: Option<&str>) {
+        if !self.laeuft() || !self.sp.spielt {
+            return;
+        }
+        let (lied, anzeige, richtig) = self.probe.diagnose();
+        *self.gezaehlt.entry("Diagnose: richtiges Lied").or_default() += richtig;
+        if lied && getippt.is_none_or(|t| t == self.sp.jetzt) {
+            self.fund('D', format!("Fehlalarm „falsches Lied“ (angetippt {getippt:?}, läuft {:?})", self.sp.jetzt));
+        }
+        let z = self.zeigt();
+        let stimmt = z.track == self.sp.jetzt && (z.tracks.is_empty() || z.tracks.get(z.track_index) == Some(&self.sp.jetzt));
+        if anzeige && stimmt {
+            self.fund('D', format!("Fehlalarm „Anzeige anders“ bei {:?}", self.sp.jetzt));
+        }
+    }
+
     fn erwarte(&mut self, regel: char, lied: &str, was: &str) {
         // (von der Box herausgenommen: Dann kommt das nächste, das noch darin steht)
         let weg = self.box_geaendert && !self.sp.dort().iter().any(|l| l == lied);
@@ -900,6 +930,8 @@ impl Welt {
                 if !self.sp.spielt {
                     self.fund('t', "angetippt, aber es spielt nicht".into());
                 }
+                let getippt = liste.get(n).filter(|l| !l.ends_with(OHNE_NAMEN)).cloned();
+                self.diagnose_still(getippt.as_deref());
             }
             4 | 5 => {
                 self.notiz("Weiter".into());
@@ -964,6 +996,7 @@ impl Welt {
             }
         }
         self.ruhe(lange).await;
+        self.diagnose_still(None);
         self.stimmt_alles();
     }
 

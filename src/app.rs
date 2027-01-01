@@ -27,6 +27,7 @@ mod befund;
 #[cfg(test)]
 mod usability;
 
+use crate::schreiber;
 use crate::auth::Auth;
 use crate::bt::Bt;
 use crate::config::{Config, PowerKind};
@@ -223,6 +224,18 @@ pub struct App {
     pictures: crate::bilder::Bilder,
     /// Ausschalten oder neu starten, sobald das Betriebssystem fertig aktualisiert ist: (warum, neu starten, zuletzt nachgesehen)
     shutdown_later: Option<(String, bool, Instant)>,
+    /// Wann zuletzt nachgesehen wurde, dass das System-Update dem Selbst-Ausschalten vorgeht
+    system_gefragt: Option<Instant>,
+    /// Wann zuletzt nachgesehen wurde, ob das angeforderte System-Update starten kann
+    system_nachsehen: Option<Instant>,
+    /// Seit wann das System-Update das Selbst-Ausschalten aufschiebt, und wie lange es das höchstens darf
+    system_haelt_seit: Option<Instant>,
+    system_hoechstens: Duration,
+    /// Die Obergrenze ist erreicht: Das Ausschalten wartet nicht mehr auf das System-Update
+    system_nicht_abwarten: bool,
+    /// Seit wann „Ausschalten“ auf das System-Update wartet, und wie lange höchstens
+    system_wartet_seit: Option<Instant>,
+    system_von_hand: Duration,
     net: Net,
     bt: Bt,
     auth: Auth,
@@ -273,6 +286,8 @@ pub struct App {
     /// Hör-Verlauf
     history: crate::history::History,
     last_history_save: Instant,
+    /// Schreibt Hörstände, Verlauf und Spielzeit, ohne dass der Kern wartet
+    schreiber: Arc<schreiber::Schreiber>,
     /// Diagnose: zuletzt angetippter Eintrag, seit, wie oft (dreimal kurz hintereinander = „es passiert nichts“)
     diag_tipp: Option<(String, Instant, u32)>,
     /// Vom Handy gestartet: was dort läuft (die Adresse der Playlist, nie im Protokoll)
@@ -391,6 +406,13 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         shutting_down: false,
         pictures,
         shutdown_later: None,
+        system_gefragt: None,
+        system_nachsehen: None,
+        system_haelt_seit: None,
+        system_hoechstens: SYSTEM_HOECHSTENS,
+        system_nicht_abwarten: false,
+        system_wartet_seit: None,
+        system_von_hand: SYSTEM_VON_HAND,
         net,
         bt,
         auth,
@@ -422,6 +444,7 @@ fn build(config: Config, ui: Ui, links: Links) -> (App, Inbox) {
         sperre_gesagt: None,
         history: crate::history::History::load(&history_file),
         last_history_save: Instant::now(),
+        schreiber: schreiber::global().clone(),
         diag_tipp: None,
         fremd: None,
         selbst: None,
@@ -435,7 +458,13 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
     let c = Arc::new(config.clone());
     tokio::spawn(system::watch_power_button(config.power.clone(), move || {
         let (c, tx) = (c.clone(), command_tx.clone());
-        tokio::spawn(async move { taster::gehalten(&c, &tx, || system::power_off(&c.power)).await });
+        tokio::spawn(async move {
+            taster::gehalten(&c, &tx, || async {
+                schreiber::global().warten(schreiber::FRIST);
+                system::power_off(&c.power).await;
+            })
+            .await
+        });
     }));
     let (mut app, Inbox { mut events, mut internal, remote: mut remote_rx }) = build(config, ui, links);
     app.covers.start();
@@ -474,20 +503,27 @@ pub async fn run(config: Config, ui: Ui, mut commands: UnboundedReceiver<Command
     app.save_progress(true);
     app.save_playtime(true);
     app.save_history();
+    schreiber::global().warten(schreiber::FRIST);
 }
+
+/// So lange hält ein System-Update die unbenutzte Box höchstens wach
+const SYSTEM_HOECHSTENS: Duration = Duration::from_secs(45 * 60);
 
 const UPDATE_TEXT: &str = "Die Box bekommt gerade ein Update.\nDanach geht sie von selbst aus.";
 
-/// Spielt ein Dienst gerade ein Update ein (ZePoBox oder Betriebssystem)?
-async fn update_laeuft(config: &Config) -> Option<&'static str> {
+const SYSTEM_TEXT: &str = "Die Box aktualisiert gerade ihr Betriebssystem.\nDanach geht sie von selbst aus.";
+/// So lange wartet „Ausschalten“ von Hand höchstens auf das System-Update
+const SYSTEM_VON_HAND: Duration = Duration::from_secs(15 * 60);
+
+/// Muss das Ausschalten auf ein Update warten? `system`: seit wann es schon auf das Betriebssystem wartet und wie lange
+/// es das höchstens tut (`None`: gar nicht)
+async fn update_haelt_auf(config: &Config, system: Option<(Instant, Duration)>) -> Option<&'static str> {
     // (nach dem Neustart in die neue Version prüft update.sh noch eine Weile, ob sie läuft: nicht abschneiden)
     if wizard::update_dienst_laeuft(config).await {
-        Some(UPDATE_TEXT)
-    } else if crate::system_update::laeuft(config.simulate).await {
-        Some("Die Box aktualisiert gerade ihr Betriebssystem.\nDanach geht sie von selbst aus.")
-    } else {
-        None
+        return Some(UPDATE_TEXT);
     }
+    let (seit, hoechstens) = system?;
+    crate::system_update::haelt_ausschalten_auf(config, seit, hoechstens).await.then_some(SYSTEM_TEXT)
 }
 
 /// Hier merkt sich die Box, dass sie nach dem Update ausgehen soll
@@ -1420,7 +1456,7 @@ impl App {
             Remote::RestoreState(state) => {
                 // (der Kern schreibt state.json selbst, sonst überschriebe er das Backup beim nächsten Sichern)
                 self.state = *state;
-                if let Err(e) = self.state.save(&self.config.state_file()) {
+                if let Err(e) = self.state_schreiben() {
                     log::warn!("Weiterhören-Stellen: {e}");
                 }
                 self.reload().await;
@@ -1448,7 +1484,12 @@ impl App {
             }
             Remote::SaveHistory(reply) => {
                 self.save_history();
-                let _ = reply.send(Ok(()));
+                // (erst antworten, wenn es auf der Karte ist: Die Eltern-App liest gleich die Datei)
+                let schreiber = self.schreiber.clone();
+                tokio::task::spawn_blocking(move || {
+                    schreiber.warten(schreiber::FRIST);
+                    let _ = reply.send(Ok(()));
+                });
             }
             Remote::OutputChanged => {
                 // kurz warten, bis PipeWire den Ausgang gewechselt hat
@@ -2235,6 +2276,7 @@ impl App {
 
     /// Diagnose: dieselbe Kachel dreimal in 20 s
     fn diag_tippen(&mut self, item: &str) {
+        crate::startzeiten::tipp();
         let n = match &self.diag_tipp {
             Some((id, seit, n)) if id == item && seit.elapsed() < Duration::from_secs(20) => n + 1,
             _ => 1,
@@ -2401,6 +2443,9 @@ impl App {
                     if was_playing != (now.status == Status::Playing) {
                         let quelle = self.current.as_ref().and_then(|c| self.diag_quelle(&c.item));
                         diagnose::wiedergabe_status(now.status == Status::Playing, quelle);
+                        if now.status == Status::Playing {
+                            crate::startzeiten::spielt(quelle);
+                        }
                         if now.status == Status::Playing && !self.config.simulate {
                             crate::starts::ton(if kind == EngineKind::Spotify { "Spotify" } else { "mpv" });
                         }
@@ -2792,9 +2837,15 @@ impl App {
 
     fn save_state(&mut self) {
         self.last_save = Instant::now();
-        if let Err(e) = self.state.save(&self.config.state_file()) {
+        if let Err(e) = self.state_schreiben() {
             log::warn!("state.json nicht geschrieben: {e}");
         }
+    }
+
+    /// (nie im Kern auf die Karte warten: [`schreiber`])
+    fn state_schreiben(&self) -> serde_json::Result<()> {
+        self.schreiber.auftrag(self.config.state_file(), serde_json::to_vec_pretty(&self.state)?);
+        Ok(())
     }
 
     // ---------- Zeitschalter ----------
@@ -2834,6 +2885,7 @@ impl App {
 
     async fn on_tick(&mut self) {
         crate::startzeiten::tick();
+        crate::spotify_anfragen::tageswechsel();
         if self.shutting_down {
             return;
         }
@@ -2848,6 +2900,12 @@ impl App {
                 self.shutdown(&why, reboot).await;
                 return;
             }
+        }
+        // Sicherheits-Updates, die die Eltern angefordert haben: sofort, auch während etwas spielt (nach einer ZePoBox)
+        if crate::system_update::vorgemerkt(&self.config.data_dir) && self.system_nachsehen.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+            self.system_nachsehen = Some(Instant::now());
+            let zepobox = wizard::update_dienst_laeuft(&self.config).await;
+            crate::system_update::los(&self.config, zepobox).await;
         }
         self.update_brightness();
         self.search_tick();
@@ -2868,6 +2926,8 @@ impl App {
             self.save_history();
         }
         let playing = matches!(self.now.status, Status::Playing | Status::Loading) && self.current.is_some();
+        // (auch vom Handy gestartet: Der neue Soloist lädt nur, wenn es still ist)
+        soloist::set_spielt(matches!(self.now.status, Status::Playing | Status::Loading));
         if self.now.status == Status::Playing {
             self.push_now();
             if self.last_save.elapsed() >= SAVE_EVERY {
@@ -2922,8 +2982,10 @@ impl App {
             && self.sleep.is_none()
             && self.last_touch.elapsed() >= Duration::from_secs(u64::from(idle_after) * 60)
             && self.last_playing.elapsed() >= Duration::from_secs(u64::from(idle_after) * 60)
+            && !self.system_update_zuerst().await
         {
             self.shutdown("nichts lief", false).await;
+            self.system_nicht_abwarten = false;
             return;
         }
 
@@ -2943,10 +3005,8 @@ impl App {
 
     fn save_history(&mut self) {
         self.last_history_save = Instant::now();
-        if let Some(data) = self.history.take_changes()
-            && let Err(e) = crate::state::write_atomic(&self.config.history_file(), &data)
-        {
-            log::warn!("Hör-Verlauf nicht gesichert: {e}");
+        if let Some(data) = self.history.take_changes() {
+            self.schreiber.auftrag(self.config.history_file(), data);
         }
     }
 
@@ -3009,10 +3069,8 @@ impl App {
     }
 
     fn save_playtime(&mut self, force: bool) {
-        if let Some(data) = self.playtime.checkpoint(chrono::Local::now().timestamp(), force)
-            && let Err(e) = crate::state::write_atomic(&self.config.playtime_state_file(), &data)
-        {
-            log::warn!("Spielzeit nicht gesichert: {e}");
+        if let Some(data) = self.playtime.checkpoint(chrono::Local::now().timestamp(), force) {
+            self.schreiber.zuerst(self.config.playtime_state_file(), data);
         }
     }
 
@@ -3091,12 +3149,36 @@ impl App {
     }
 
     /// Läuft gerade ein Update (ZePoBox oder Betriebssystem)? Dann der Hinweis fürs Display.
-    async fn update_laeuft(&self) -> Option<&'static str> {
+    async fn update_laeuft(&mut self) -> Option<&'static str> {
         if self.wizard.updating {
-            Some(UPDATE_TEXT)
-        } else {
-            update_laeuft(&self.config).await
+            return Some(UPDATE_TEXT);
         }
+        let seit = *self.system_wartet_seit.get_or_insert_with(Instant::now);
+        let system = (!self.system_nicht_abwarten).then_some((seit, self.system_von_hand));
+        let text = update_haelt_auf(&self.config, system).await;
+        if text.is_none() {
+            self.system_wartet_seit = None;
+        }
+        text
+    }
+
+    /// Vorgemerkte Sicherheits-Updates gehen dem Selbst-Ausschalten vor. Kein Ausschalt-Wunsch wird gemerkt: Wer die
+    /// Box währenddessen benutzt, benutzt sie ganz normal
+    async fn system_update_zuerst(&mut self) -> bool {
+        if self.system_gefragt.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return true;
+        }
+        let zepobox = wizard::update_dienst_laeuft(&self.config).await;
+        let mut bleibt = crate::system_update::vor_dem_ausschalten(&self.config, zepobox).await;
+        // (wurde die Box inzwischen benutzt, zählt die Zeit neu)
+        self.system_haelt_seit = self.system_haelt_seit.filter(|s| *s >= self.last_touch && *s >= self.last_playing);
+        if bleibt && self.system_haelt_seit.get_or_insert_with(Instant::now).elapsed() >= self.system_hoechstens {
+            log::warn!("System-Update dauert zu lange: Die Box geht trotzdem aus, der nächste Start bringt es zu Ende");
+            self.system_nicht_abwarten = true;
+            bleibt = false;
+        }
+        self.system_gefragt = bleibt.then(Instant::now);
+        bleibt
     }
 
     /// Hier merkt sich die Box, dass sie nach dem Update ausgehen soll
@@ -3161,6 +3243,7 @@ impl App {
         self.show_picture(if reboot { crate::bilder::Anlass::Neustart } else { crate::bilder::Anlass::Aus }).await;
         self.ui.send(UiMsg::Goodbye(true, reboot));
         tokio::time::sleep(Duration::from_secs(2)).await;
+        self.schreiber.warten(schreiber::FRIST);
         if reboot {
             system::reboot(&self.config.power).await;
         } else {
@@ -3221,5 +3304,31 @@ mod tests {
         assert_eq!(category_icon("audiobook"), 0);
         assert_eq!(category_icon("music"), 1);
         assert_eq!(category_icon("other"), 2);
+    }
+}
+
+#[cfg(test)]
+mod karte_tests {
+    use super::*;
+    use crate::schreiber::Schreiber;
+
+    /// Hängt die Karte, arbeitet der Kern weiter; danach steht der neueste Stand darauf
+    #[tokio::test]
+    async fn der_kern_wartet_nicht_auf_die_karte() {
+        let (weiter, warte) = std::sync::mpsc::channel::<()>();
+        let mut p = suche::tests::play("traege-karte", crate::config::SearchConfig::default());
+        p.app.schreiber = Schreiber::start(move |pfad, daten| {
+            let _ = warte.recv();
+            crate::state::write_atomic(pfad, daten).unwrap();
+        });
+        let seit = Instant::now();
+        for v in 1..=20 {
+            p.app.state.volume = Some(v);
+            p.app.save_state();
+        }
+        assert!(seit.elapsed() < Duration::from_secs(1), "{:?}", seit.elapsed());
+        drop(weiter);
+        assert!(p.app.schreiber.warten(schreiber::FRIST));
+        assert_eq!(State::load(&p.app.config.state_file()).volume, Some(20));
     }
 }

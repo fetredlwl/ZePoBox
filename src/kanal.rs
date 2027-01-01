@@ -144,11 +144,95 @@ fn version(r: &Value) -> Option<Version> {
     }
     // (ohne Paket ist sie gerade erst im Entstehen)
     let paket = r["assets"].as_array()?.iter().find(|a| a["name"] == PAKET)?;
-    let text = r["body"].as_str().unwrap_or_default();
+    // (Kennung und Datum stehen vor „Was ist neu?“: Ein Satz darin darf sie nicht verfälschen)
+    let text = zerlegt(r["body"].as_str().unwrap_or_default()).0;
     // (bei einer Marke nennt GitHub als Ziel oft nur „main“: dann gilt die Kennung im Text)
     let version = text.split("gebaut aus ").nth(1).and_then(kurz).or_else(|| kurz(r["target_commitish"].as_str()?))?;
     let datum = stand(text).or(paket["updated_at"].as_str()).unwrap_or_default().to_string();
     Some(Version { kanal, name: if kanal == Kanal::Dev { String::new() } else { name.into() }, version, datum })
+}
+
+/// So beginnt im Text einer Veröffentlichung, was Eltern lesen (tools/was-ist-neu.sh)
+const NEU_KOPF: &str = "## Was ist neu?";
+/// Höchstens so viele Punkte je Version, Zeichen je Punkt und Versionen auf einmal (docs/was-ist-neu-konzept.md)
+const NEU_PUNKTE: usize = 5;
+const NEU_ZEICHEN: usize = 160;
+const NEU_VERSIONEN: usize = 5;
+
+/// Der Text einer Veröffentlichung: vorn die Angaben für die Box, dahinter die Punkte für Eltern
+fn zerlegt(text: &str) -> (&str, &str) {
+    let mut ab = 0;
+    for zeile in text.split_inclusive('\n') {
+        if zeile.trim_end() == NEU_KOPF {
+            return (&text[..ab], &text[ab + zeile.len()..]);
+        }
+        ab += zeile.len();
+    }
+    (text, "")
+}
+
+/// Die Punkte für Eltern: nur Zeilen mit „- “, ohne Steuerzeichen, nicht zu lang und nicht zu viele
+fn punkte(text: &str) -> Vec<String> {
+    let sauber = |z: &str| z.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string();
+    let kurz = |p: String| if p.chars().count() > NEU_ZEICHEN { p.chars().take(NEU_ZEICHEN - 1).chain(['…']).collect() } else { p };
+    zerlegt(text).1.lines().filter_map(|z| z.strip_prefix("- ")).map(sauber).filter(|p| !p.is_empty()).map(kurz).take(NEU_PUNKTE).collect()
+}
+
+/// Eine Version unter „Was ist neu?“
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Neues {
+    pub name: String,
+    pub datum: String,
+    pub punkte: Vec<String>,
+}
+
+/// „Was ist neu?“ auf der Update-Seite, die neueste oben
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct WasIstNeu {
+    pub versionen: Vec<Neues>,
+    /// So viele ältere stehen nicht mehr da
+    pub weitere: usize,
+}
+
+/// Was das angebotene Update bringt, sonst, was das letzte gebracht hat. Leer, wenn es nichts Sicheres zu sagen gibt: nach
+/// einem Rückweg, wenn die neue Version hier nicht lief, oder ohne Text
+fn was_ist_neu(github: &Value, alle: &[Version], lauf: &Lauf) -> WasIstNeu {
+    let zeit = |d: &str| chrono::DateTime::parse_from_rfc3339(d).ok();
+    let (installiert, vorher) = (kurz(lauf.kennung), kurz(lauf.vorher));
+    let Some(neueste) = neueste(alle, lauf.nur_stabil).into_iter().find(|v| v.kanal == lauf.eigener) else { return WasIstNeu::default() };
+    if kurz(lauf.fehlerhaft).as_ref() == Some(&neueste.version) || zurueckgelassen(&neueste, lauf.vorher, lauf.stand) {
+        return WasIstNeu::default();
+    }
+    // (von, bis: je der Kanal, die Nummer einer stabilen und das Datum)
+    let nummer = |kanal: Kanal, name: &str| nummern(name).filter(|_| kanal == Kanal::Stabil);
+    let hier = (nummer(lauf.installiert.kanal, &lauf.installiert.name), zeit(lauf.stand));
+    let von_version = |v: &Version| (nummer(v.kanal, &v.name), zeit(&v.datum));
+    let angeboten = Some(&neueste.version) != installiert.as_ref() && zeit(&neueste.datum) >= hier.1;
+    let (von, bis) = if angeboten {
+        (Some(hier), von_version(&neueste))
+    } else if vorher.is_some() && vorher == installiert {
+        // (von selbst zurückgekehrt)
+        return WasIstNeu::default();
+    } else {
+        // (dieselbe Kennung kann stabil und ein fester Stand sein: von stabil zu stabil zählt die Nummer)
+        let davor = |stabil: bool| alle.iter().find(|v| Some(&v.version) == vorher.as_ref() && (v.kanal == Kanal::Stabil) == stabil);
+        let zuerst = hier.0.is_some();
+        (davor(zuerst).or_else(|| davor(!zuerst)).map(von_version), hier)
+    };
+    let zeigen = |v: &Version| match (&von, &bis.0) {
+        // Was davor lief, ist nicht bekannt: nur die installierte selbst
+        (None, _) => Some(&v.version) == installiert.as_ref() && (v.kanal == Kanal::Stabil) == bis.0.is_some(),
+        (Some((Some(ab), _)), Some(n)) => nummer(v.kanal, &v.name).is_some_and(|da| da > *ab && da <= *n),
+        // (von einem Entwicklungsstand zu stabil: Ihr Text fasst alles zusammen)
+        (Some((None, ab)), Some(n)) => *ab < bis.1 && nummer(v.kanal, &v.name).as_ref() == Some(n),
+        (Some((_, ab)), None) => ab.is_some() && v.kanal == Kanal::Tag && zeit(&v.datum) > *ab && zeit(&v.datum) <= bis.1,
+    };
+    let texte = github.as_array().into_iter().flatten().filter_map(|r| Some((version(r)?, punkte(r["body"].as_str()?))));
+    let mut dazu: Vec<(Version, Vec<String>)> = texte.filter(|(v, p)| v.kanal != Kanal::Dev && !p.is_empty() && zeigen(v)).collect();
+    dazu.sort_by_key(|(v, _)| std::cmp::Reverse((nummer(v.kanal, &v.name), zeit(&v.datum))));
+    let weitere = dazu.len().saturating_sub(NEU_VERSIONEN);
+    let versionen = dazu.into_iter().take(NEU_VERSIONEN).map(|(v, punkte)| Neues { name: v.name, datum: v.datum, punkte }).collect();
+    WasIstNeu { versionen, weitere }
 }
 
 /// Alle Versionen für die Box, wie GitHub sie nennt
@@ -225,6 +309,7 @@ fn davor() -> String {
 pub struct Angebot {
     pub neueste: Vec<Version>,
     pub vorige: Option<Version>,
+    pub neu: WasIstNeu,
 }
 
 /// Je Kanal die neueste, in der Reihenfolge der Seite: stabil, Entwicklung, letzter Tag
@@ -232,8 +317,8 @@ fn neueste(alle: &[Version], nur_stabil: bool) -> Vec<Version> {
     let suche = |k: Kanal| alle.iter().filter(move |v| v.kanal == k);
     // (nach der Nummer: v1.10 ist neuer als v1.9)
     let stabil = suche(Kanal::Stabil).max_by_key(|v| nummern(&v.name));
-    // (zwei am selben Tag: die später gebaute)
-    let tag = suche(Kanal::Tag).max_by(|a, b| (a.name.get(4..14), &a.datum).cmp(&(b.name.get(4..14), &b.datum)));
+    // (nach dem Datum: Ein Name mit Datum, „dev-2026-12-08-probe“, ginge sonst für immer allen mit Nummer vor)
+    let tag = suche(Kanal::Tag).max_by(|a, b| a.datum.cmp(&b.datum));
     let liste = [stabil, suche(Kanal::Dev).next(), tag];
     liste.into_iter().flatten().filter(|v| !nur_stabil || v.kanal == Kanal::Stabil).cloned().collect()
 }
@@ -291,7 +376,8 @@ pub async fn auf_github(http: &reqwest::Client, alter: Duration) -> Result<Angeb
     let liste = if status == StatusCode::NOT_FOUND {
         Angebot::default()
     } else if status.is_success() {
-        let alle = versionen(&res.json().await.map_err(|_| Fehler::Offline)?);
+        let github: Value = res.json().await.map_err(|_| Fehler::Offline)?;
+        let alle = versionen(&github);
         let lauf = Lauf {
             eigener: eigener(),
             nur_stabil: nur_stabil(),
@@ -302,7 +388,7 @@ pub async fn auf_github(http: &reqwest::Client, alter: Duration) -> Result<Angeb
             fehlerhaft: &crate::web::broken_version(),
         };
         let vorige = vorige(&alle, &lauf);
-        Angebot { neueste: neueste(&alle, nur_stabil()), vorige }
+        Angebot { neueste: neueste(&alle, nur_stabil()), vorige, neu: was_ist_neu(&github, &alle, &lauf) }
     } else {
         crate::diagnose::dienst_fehler(crate::diagnose::ereignis::Dienst::Github, crate::diagnose::ereignis::DienstFehlerArt::Status, Some(status.as_u16()));
         let Some(bis) = gebremst(status, res.headers(), jetzt) else { return Err(Fehler::Offline) };
@@ -490,6 +576,115 @@ mod tests {
         assert!(!verlassen(1, "1818181", "18"), "von selbst zurückgekehrt: Das meldet VERSION.fehlerhaft");
         assert!(!verlassen(1, "", "18") && !verlassen(1, "unbekannt", "18"));
         assert!(!zurueckgelassen(&alle[1], "1919191", ""), "ohne bekannten Stand wie bisher");
+    }
+
+    fn mit_neu(sha: &str, tag: &str, punkte: &[&str]) -> String {
+        format!("{}\n\n{NEU_KOPF}\n\n{}\n", text(sha, tag), punkte.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n"))
+    }
+
+    #[test]
+    fn neues_trennt_den_text_fuer_eltern_ab() {
+        let lang = "ä".repeat(200);
+        let body = mit_neu("1111111", "10", &["Stand: 2027-01-01T00:00:00Z gebaut aus 9999999", " <b>fett</b>\u{7}\u{1b}", "", &lang, "vier", "fünf", "sechs"]) + "kein Punkt\r\n";
+        let v = version(&r("dev-0.0.5", true, &body)).unwrap();
+        assert_eq!((v.version.as_str(), v.datum.as_str()), ("1111111", "2026-12-10T10:00:00Z"), "der Satz verfälscht Kennung und Datum nicht");
+        let p = punkte(&body);
+        assert_eq!((p.len(), p[1].as_str(), p[2].chars().count()), (5, "<b>fett</b>", NEU_ZEICHEN));
+        // (Zeilenenden von GitHub, und ein Text ohne Abschnitt)
+        assert_eq!(punkte("Stand: x\r\n\r\n## Was ist neu?\r\n- eins\r\n"), ["eins"]);
+        assert!(punkte("Text\n- kein Abschnitt").is_empty());
+    }
+
+    /// Jede Zeile der Tabelle in docs/was-ist-neu-konzept.md
+    #[test]
+    fn was_ist_neu_zaehlt_die_richtigen_versionen() {
+        let ein = |name: &str, vorab: bool, sha: &str, tag: &str| r(name, vorab, &mit_neu(sha, tag, &[name]));
+        let alle = |ohne: &[&str]| {
+            let mut l = vec![
+                ein("dev-0.0.1", true, "0000001", "01"), ein("dev-0.0.2", true, "0000002", "02"), ein("v1.0", false, "1000000", "03"), ein("dev-0.0.3", true, "0000003", "04"),
+                ein("v1.1", false, "1100000", "06"), ein("v1.0.5", false, "1050000", "07"), r("dev-2026-12-08-probe", true, &text("0000008", "08")), ein("dev-0.0.10", true, "0000010", "10"),
+                ein("v1.2", false, "1200000", "12"), r("dev", true, &text("ddddddd", "14")),
+            ];
+            l.retain(|r| !ohne.contains(&r["tag_name"].as_str().unwrap()));
+            Value::Array(l)
+        };
+        let neu = |github: &Value, wahl: &str, kennung: &str, tag: &str, nur_stabil: bool, vorher: &str, fehlerhaft: &str| {
+            let (kanal, name) = wahl.split_once(' ').unwrap_or((wahl, ""));
+            let w = Wahl::lesen(kanal, name).unwrap();
+            let stand = format!("2026-12-{tag}T10:00:00Z");
+            let n = was_ist_neu(github, &versionen(github), &Lauf { eigener: w.kanal, nur_stabil, installiert: &w, kennung, stand: &stand, vorher, fehlerhaft });
+            n.versionen.into_iter().map(|v| v.name).collect::<Vec<_>>().join(" ")
+        };
+        let a = alle(&[]);
+        // Vor dem Update: fester Stand, stabil, „Entwicklung“ (mit und ohne feste Stände dazwischen)
+        assert_eq!(neu(&a, "tag dev-0.0.1", "0000001", "01", false, "", ""), "dev-0.0.10 dev-0.0.3 dev-0.0.2");
+        assert_eq!(neu(&a, "tag dev-0.0.3", "0000003", "04", false, "0000002", ""), "dev-0.0.10");
+        assert_eq!(neu(&a, "stabil v1.0", "1000000", "03", true, "", ""), "v1.2 v1.1 v1.0.5");
+        assert_eq!(neu(&a, "stabil v1.1", "1100000", "06", true, "", ""), "v1.2", "v1.0.5 erschien später und ist trotzdem älter");
+        assert_eq!(neu(&a, "dev", "eeeeeee", "03", false, "", ""), "dev-0.0.10 dev-0.0.3");
+        assert_eq!(neu(&a, "dev", "eeeeeee", "13", false, "", ""), "");
+        // Danach: was dieses Update brachte
+        assert_eq!(neu(&a, "tag dev-0.0.10", "0000010abc", "10", false, "0000002abcdef", ""), "dev-0.0.10 dev-0.0.3");
+        assert_eq!(neu(&a, "stabil v1.2", "1200000", "12", true, "1000000", ""), "v1.2 v1.1 v1.0.5");
+        assert_eq!(neu(&a, "dev", "ddddddd", "14", false, "0000003", ""), "dev-0.0.10");
+        // Von Entwicklung zu stabil nur deren Text, von stabil zu Entwicklung nur spätere feste Stände
+        assert_eq!(neu(&a, "stabil v1.2", "1200000", "12", false, "0000002", ""), "v1.2");
+        assert_eq!(neu(&a, "tag dev-0.0.10", "0000010", "10", false, "1000000", ""), "dev-0.0.10 dev-0.0.3");
+        // Davor unbekannt: nur die installierte, und nur, wenn sie einen Text hat
+        for vorher in ["", "unbekannt", "abcdef0"] {
+            assert_eq!(neu(&a, "tag dev-0.0.10", "0000010", "10", false, vorher, ""), "dev-0.0.10");
+            assert_eq!(neu(&a, "dev", "ddddddd", "14", false, vorher, ""), "");
+        }
+        // Zurückgegangen, von selbst zurückgekehrt, lief hier nicht: nichts
+        assert_eq!(neu(&a, "tag dev-0.0.3", "0000003", "04", false, "0000010", ""), "");
+        assert_eq!(neu(&a, "stabil v1.1", "1100000", "06", true, "1200000", ""), "");
+        assert_eq!(neu(&a, "tag dev-0.0.10", "0000010", "10", false, "0000010", ""), "");
+        assert_eq!(neu(&a, "tag dev-0.0.3", "0000003", "04", false, "0000003", "0000010"), "");
+        // … und nach dem Rückweg zählt bei der nächsten neuen wieder alles ab der installierten
+        assert_eq!(neu(&a, "tag dev-0.0.2", "0000002", "02", false, "0000003", ""), "dev-0.0.10 dev-0.0.3");
+        // Kein Stand bekannt, kein Text, gar nichts auf GitHub
+        assert_eq!(neu(&alle(&["dev-0.0.10", "dev-0.0.3"]), "tag dev-0.0.2", "0000002", "02", false, "", ""), "");
+        assert_eq!(neu(&json!([]), "dev", "ddddddd", "14", false, "", ""), "");
+        let w = Wahl { kanal: Kanal::Tag, name: "dev-0.0.2".into() };
+        assert_eq!(was_ist_neu(&a, &versionen(&a), &Lauf { eigener: Kanal::Tag, nur_stabil: false, installiert: &w, kennung: "abcdef0", stand: "", vorher: "", fehlerhaft: "" }), WasIstNeu::default());
+    }
+
+    #[test]
+    fn neues_hoechstens_fuenf_versionen() {
+        let github = Value::Array((1..=9).map(|n| r(&format!("dev-0.0.{n}"), true, &mit_neu(&format!("000000{n}"), &format!("0{n}"), &["x"]))).collect());
+        let w = Wahl { kanal: Kanal::Tag, name: "dev-0.0.1".into() };
+        let n = was_ist_neu(&github, &versionen(&github), &Lauf { eigener: Kanal::Tag, nur_stabil: false, installiert: &w, kennung: "0000001", stand: "2026-12-01T10:00:00Z", vorher: "", fehlerhaft: "" });
+        assert_eq!((n.versionen.len(), n.versionen[0].name.as_str(), n.weitere), (5, "dev-0.0.9", 3));
+    }
+
+    /// Die Texte selbst (docs/was-ist-neu.md): Ein Fehler soll beim Bauen auffallen und nicht erst beim Veröffentlichen
+    #[test]
+    fn texte_fuer_eltern_haben_die_richtige_form() {
+        let datei = include_str!("../docs/was-ist-neu.md").replace('\r', "");
+        let mut marken = Vec::new();
+        for abschnitt in datei.split("\n## ").skip(1) {
+            let (marke, rest) = abschnitt.split_once('\n').unwrap();
+            assert!(tag_name(marke) || stabiler_name(marke), "keine Marke: {marke}");
+            assert!(!marken.contains(&marke), "{marke} steht doppelt da");
+            marken.push(marke);
+            let zeilen: Vec<&str> = rest.lines().filter(|z| !z.trim().is_empty()).collect();
+            assert!((1..=NEU_PUNKTE).contains(&zeilen.len()), "{marke}: 1 bis {NEU_PUNKTE} Punkte, jeder in einer Zeile");
+            for z in zeilen {
+                let p = z.strip_prefix("- ").unwrap_or_else(|| panic!("{marke}: beginnt nicht mit „- “: {z}"));
+                assert!(p.chars().count() <= NEU_ZEICHEN, "{marke}: zu lang: {p}");
+                assert!(!p.contains("http") && !p.contains(['<', '`', '[']), "{marke}: nur einfacher Text: {p}");
+            }
+            // Was der Bau daraus macht, liest die Box genauso
+            #[cfg(target_os = "linux")]
+            {
+                let o = std::process::Command::new("bash").args(["tools/was-ist-neu.sh", marke]).output().unwrap();
+                assert!(o.status.success(), "{marke}");
+                assert_eq!(punkte(&format!("{}{}", text("1111111", "10"), String::from_utf8_lossy(&o.stdout))), rest.lines().filter_map(|z| z.strip_prefix("- ")).collect::<Vec<_>>());
+            }
+        }
+        assert!(!marken.is_empty());
+        #[cfg(target_os = "linux")]
+        assert!(!std::process::Command::new("bash").args(["tools/was-ist-neu.sh", "dev-0.0"]).output().unwrap().status.success(), "eine Marke ohne Abschnitt fällt auf");
     }
 
     #[test]

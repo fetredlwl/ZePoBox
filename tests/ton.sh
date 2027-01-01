@@ -61,10 +61,11 @@ warten_auf() { local ende=$((SECONDS + $1)); shift; until "$@" > /dev/null 2>&1;
 
 # Der Abschnitt aus install.sh, der WirePlumber einstellt, in diesem Ordner statt auf der Box
 einrichten() {
-	sed -n '/^# Bluetooth-Kopfhörer auch ohne/,/^# BlueZ einstellen/p' "${HIER}/packaging/install.sh" | sed "s#/var/lib/zepobox#${HOME}#g; s#-o zepobox -g zepobox##" > "${W}/abschnitt.sh"
+	sed -n '/^# Bluetooth-Kopfhörer auch ohne/,/^# BlueZ einstellen/p' "${HIER}/packaging/install.sh" | sed "s#/var/lib/zepobox#${HOME}#g; s#/etc/wireplumber#${XDG_CONFIG_HOME}/wireplumber#g; s#-o zepobox -g zepobox##" > "${W}/abschnitt.sh"
 	grep -q 'WP_CONF=' "${W}/abschnitt.sh" || aufhoeren "Abschnitt in install.sh nicht gefunden"
 	(
 		chown() { :; }
+		setpriv() { while [[ "$1" == --* ]]; do shift; done; "$@"; }
 		warnung() { echo "!! $*"; }
 		systemctl() { # --user -M zepobox@ stop|start|try-restart wireplumber.service
 			case "$4" in stop) wp_aus ;; start) [ ! -S "${XDG_RUNTIME_DIR}/pipewire-0" ] || wp_an ;; try-restart | restart) [ ! -f "${W}/pid.wp" ] || { wp_aus; wp_an; } ;; esac
@@ -121,16 +122,46 @@ horchen() { # Sekunden
 	done
 	echo "${ist}"
 }
+urteil() { # wann, Name des Tons, gehört
+	if grep -qE "(^| )$2(:|$)" <<< "$3"; then echo "ok: $1: $3"; else schlecht "$1: zu hören ist „$3“, erwartet „$2“"; fi
+	GEHOERT=$3
+}
 hoert() { # wann, Name des Tons, Sekunden
-	local ist
-	ist=$(horchen "${3:-2}")
-	if grep -qE "(^| )$2(:|$)" <<< "${ist}"; then echo "ok: $1: ${ist}"; else schlecht "$1: zu hören ist „${ist}“, erwartet „$2“"; fi
-	GEHOERT=${ist}
+	urteil "$1" "$2" "$(horchen "${3:-2}")"
+}
+# Die Ansage klingt nur einmal: Erst läuft die Aufnahme, dann kommt die Durchsage. Und lange genug, denn auf einem vollen
+# Rechner beginnt sie Sekunden später
+aufgenommen() { [ "$(stat -c %s "${W}/aufnahme.wav" 2> /dev/null || echo 0)" -gt 20000 ]; }
+# Wie lange es dauerte, steht immer dabei. In Ruhe sind mehr als 4 s ein Fehler; auf einem vollen Rechner zählt nur, dass sie kommt
+ANSAGE_MAX=4 LAST_AB=8
+ansage_hoeren() { # wann
+	local mal ist aufnahme ab von last
+	for mal in 1 2 3; do
+		rm -f "${W}/aufnahme.wav"
+		timeout --signal=INT 15 pw-record --target=testton -P '{ stream.capture.sink = true }' --rate=48000 --channels=2 --format=s16 "${W}/aufnahme.wav" 2> /dev/null &
+		aufnahme=$!
+		warten_auf 10 aufgenommen || true
+		# (so viele Sekunden waren schon aufgenommen, als die Durchsage verlangt wurde: 48000 × 2 Spuren × 2 Byte)
+		ab=$(($(stat -c %s "${W}/aufnahme.wav" 2> /dev/null || echo 44) - 44))
+		ansage
+		wait "${aufnahme}" || true
+		ist=$(python3 "${HIER}/tests/ton/toene.py" hoeren "${W}/aufnahme.wav")
+		[ "${ist}" = kaputt ] || break
+	done
+	urteil "$1" ansage "${ist}"
+	von=$(python3 "${HIER}/tests/ton/toene.py" beginn "${W}/aufnahme.wav" ansage)
+	[ -n "${von}" ] || return 0
+	read -r last _ < /proc/loadavg
+	von=$(LC_ALL=C awk -v v="${von}" -v b="${ab}" 'BEGIN { s = v - b / 192000; printf "%.1f", (s > 0 ? s : 0) }')
+	echo "Ansage begann nach ${von} s (Last ${last})"
+	if LC_ALL=C awk -v v="${von}" -v l="${last}" -v m="${ANSAGE_MAX}" -v g="${LAST_AB}" 'BEGIN { exit !(v > m && l < g) }'; then
+		schlecht "$1: begann erst nach ${von} s, in Ruhe höchstens ${ANSAGE_MAX}"
+	fi
 }
 # Alle drei Abspieler nacheinander
 alle_drei() { # wann
 	podcast; spielt "Podcast"; sleep 1; hoert "$1, Podcast" podcast; stopp
-	ansage; hoert "$1, Ansage" ansage 5
+	ansage_hoeren "$1, Ansage"
 	album album2; spielt "Spotify"; sleep 1; hoert "$1, Spotify" lied0; stopp
 }
 
@@ -207,7 +238,7 @@ abbruch() {
 	touch "${SOLOIST}/haengt"
 	album album1; sleep 1.2
 	podcast; spielt Podcast; sleep 1; hoert "Vorspulen hängt, Podcast angetippt" podcast; stopp
-	ansage; hoert "danach Ansage" ansage 5
+	ansage_hoeren "danach Ansage"
 	# Der Spotify-Player stürzt dabei ab
 	album album1; sleep 1.2
 	rm -f "${SOLOIST}/haengt"
@@ -282,7 +313,7 @@ selbst() {
 	sleep 7; hoert "stumm, dann Pause und weiter" podcast
 	alle_stroeme set-mute 1
 	ansage; sleep 14; hoert "stumm, dann eine Ansage, danach Podcast" podcast; stopp
-	ansage; hoert "danach Ansage" ansage 5
+	ansage_hoeren "danach Ansage"
 	album album2; spielt Spotify; sleep 9
 	alle_stroeme set-volume 0
 	sleep 3; hoert "Gegenprobe, Spotify mitten im Lied auf 0" nichts
@@ -327,6 +358,6 @@ vorbereiten
 "$1"
 if [ "${ERFOLG}" = 0 ]; then
 	echo "-- Protokoll der Box:"
-	grep -ahE ' (WARN|ERROR) |Ausgang|bestätigt|panicked' "${W}"/protokoll/box* | cut -c1-200 | tail -15
+	grep -ahE ' (WARN|ERROR) |Ausgang|bestätigt|panicked|Ansage|Durchsage' "${W}"/protokoll/box* | cut -c1-200 | tail -25
 	exit 1
 fi

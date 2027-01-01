@@ -2,10 +2,10 @@
 //!
 //! Die Box lädt Soloist selbst von Spotify (weitergeben dürfen wir es nicht), startet es mit dem
 //! Schlüssel der Eltern und steuert es über seine WebSocket-Schnittstelle. Ein Build läuft 90 Tage;
-//! danach beendet sich Soloist mit Code 10 und die Box holt einen neuen.
+//! danach beendet sich Soloist mit Code 10. Vorher holt die Box einen neuen (`erneuern`).
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -15,14 +15,17 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_tungstenite::tungstenite::Message;
 
+mod erneuern;
+pub use erneuern::{anmeldung_vergessen, set_spielt};
+
 use crate::titel::Platz;
-use crate::diagnose::{self, ereignis::{Ereignis as D, Haengt, SoloistStatus, SprungEnde, SprungWeg, SprungWeite, StummWo}};
+use crate::diagnose::{self, ereignis::{Ereignis as D, Haengt, Rueckweg, SoloistStatus, SprungEnde, SprungWeg, SprungWeite, StummWo}};
 use crate::player::{EngineEvent, EngineKind, Events, NowPlaying, SpotifyCmd, SpotifyState, Status, now_ms};
 
 /// Exit-Code von Soloist, wenn der Build abgelaufen ist
 pub(crate) const EXIT_EXPIRED: i32 = 10;
-/// Nach so vielen Tagen holt die Box beim Start einen frischen Build
-const REFRESH_AFTER_DAYS: u64 = 30;
+/// Auch der frisch geladene Build ist abgelaufen: erst nach so langer Zeit wieder laden
+const FRISCH_ABGELAUFEN: Duration = Duration::from_secs(3600);
 /// Ohne Antwort von Soloist auf „play“: nach so langer Zeit einmal wiederholen, dann neu starten
 const ANTWORT_MAX_MS: u64 = 10_000;
 /// Nach einem Neustart wegen „keine Antwort“ den Wunsch nur so lange noch nachholen
@@ -68,7 +71,8 @@ impl SpotifyHandle {
 
 pub fn spawn(settings: Settings, events: Events, http: reqwest::Client) -> SpotifyHandle {
     let (tx, rx) = unbounded_channel();
-    tokio::spawn(supervise(settings, events, http, rx));
+    let erneuern = std::sync::Arc::new(erneuern::Erneuern::neu(http, settings.binary.clone(), settings.data_dir.clone()));
+    tokio::spawn(supervise(settings, events, erneuern, rx));
     SpotifyHandle { tx }
 }
 
@@ -81,13 +85,17 @@ fn error(events: &Events, text: impl Into<String>) {
 }
 
 /// Hält Soloist am Laufen: laden, starten, verbinden, bei Absturz neu
-async fn supervise(settings: Settings, events: Events, http: reqwest::Client, mut rx: UnboundedReceiver<SpotifyCmd>) {
+async fn supervise(settings: Settings, events: Events, erneuern: std::sync::Arc<erneuern::Erneuern>, mut rx: UnboundedReceiver<SpotifyCmd>) {
     let mut backoff = Duration::from_secs(2);
-    let mut refreshed = false;
+    // Code 10 kam: Es braucht einen neuen Build. Und: Der jetzige ist gerade erst geladen
+    let (mut abgelaufen, mut frisch, mut abgelaufen_vermerkt) = (false, false, false);
     let mut ohne_schluessel = false;
     // Nach einem Neustart: den Abspiel-Wunsch nachholen
     let mut nachholen: Option<(SpotifyCmd, std::time::Instant)> = None;
     let mut zuletzt_nachgeholt: Option<std::time::Instant> = None;
+    if settings.auto_update {
+        erneuern.beim_start().await;
+    }
     loop {
         // Schlüssel
         let key = match std::fs::read_to_string(&settings.key_file) {
@@ -107,14 +115,14 @@ async fn supervise(settings: Settings, events: Events, http: reqwest::Client, mu
 
         // Programm
         state(&events, SpotifyState::Starting);
-        let stale = !refreshed && settings.auto_update && older_than_days(&settings.binary, REFRESH_AFTER_DAYS);
-        if settings.auto_update && (!settings.binary.exists() || stale) {
-            refreshed = true;
-            let geladen = download(&http, &settings.binary).await;
-            diagnose::ereignis(D::SoloistLaden { ergebnis: laden_ergebnis(&geladen) });
-            match geladen {
-                Ok(()) => log::info!("Soloist geladen nach {}", settings.binary.display()),
-                Err(e) if settings.binary.exists() => log::warn!("Soloist nicht erneuert ({e:#}), nehme den alten"),
+        if settings.auto_update && (abgelaufen || !settings.binary.exists()) {
+            // (klappt es nicht, versucht es die Box erst noch einmal mit dem alten: Vielleicht ging nur die Uhr falsch)
+            abgelaufen = false;
+            match erneuern.beschaffen().await {
+                Ok(von_spotify) => {
+                    log::info!("Soloist liegt in {}", settings.binary.display());
+                    (frisch, backoff) = (von_spotify, Duration::from_secs(2));
+                }
                 Err(e) => {
                     state(&events, SpotifyState::Broken(format!("Soloist nicht geladen: {e:#}")));
                     if wait_or_drain(&mut rx, &events, backoff, "Spotify startet noch", &mut nachholen).await {
@@ -139,7 +147,7 @@ async fn supervise(settings: Settings, events: Events, http: reqwest::Client, mu
             zuletzt_nachgeholt = Some(std::time::Instant::now());
         }
         let start = std::time::Instant::now();
-        let ergebnis = run_once(&settings, &key, &events, &mut rx, wunsch, &mut nachholen).await;
+        let ergebnis = run_once(&settings, &erneuern, &key, &events, &mut rx, wunsch, &mut nachholen).await;
         if nachholen.is_some() && zuletzt_nachgeholt.is_some_and(|t| t.elapsed() < WEITER_ABSTAND) {
             // Es hing gleich wieder: nicht im Kreis neu starten, sondern sagen, dass es nicht geht
             nachholen = None;
@@ -147,14 +155,27 @@ async fn supervise(settings: Settings, events: Events, http: reqwest::Client, mu
             error(&events, "Spotify hängt trotz Neustart");
         }
         if start.elapsed() >= LIEF_GUT {
-            backoff = Duration::from_secs(2);
+            (backoff, frisch) = (Duration::from_secs(2), false);
         }
         match ergebnis {
+            Ok(Some(EXIT_EXPIRED)) if erneuern.abgelaufen_auf_probe().await => {
+                if wait_or_drain(&mut rx, &events, backoff, "Spotify startet neu", &mut nachholen).await {
+                    return;
+                }
+                continue;
+            }
             Ok(Some(EXIT_EXPIRED)) => {
-                diagnose::ereignis(D::SoloistAbgelaufen);
-                log::warn!("Soloist-Build abgelaufen, hole einen neuen");
-                let _ = std::fs::remove_file(&settings.binary);
-                backoff = Duration::from_secs(2);
+                if !std::mem::replace(&mut abgelaufen_vermerkt, true) {
+                    diagnose::ereignis(D::SoloistAbgelaufen);
+                }
+                log::warn!("Soloist-Build abgelaufen");
+                abgelaufen = true;
+                if frisch || !settings.auto_update {
+                    state(&events, SpotifyState::Broken("Soloist ist abgelaufen".into()));
+                    if wait_or_drain(&mut rx, &events, FRISCH_ABGELAUFEN, "Spotify geht gerade nicht", &mut nachholen).await {
+                        return;
+                    }
+                }
                 continue;
             }
             Ok(Some(EXIT_GEWOLLT)) => {
@@ -207,18 +228,6 @@ async fn wait_or_drain(rx: &mut UnboundedReceiver<SpotifyCmd>, events: &Events, 
     }
 }
 
-/// Wie das Laden von Soloist ausging (für die Diagnose)
-fn laden_ergebnis(r: &anyhow::Result<()>) -> crate::diagnose::ereignis::Laden {
-    use crate::diagnose::ereignis::Laden;
-    match r {
-        Ok(()) => Laden::Ok,
-        Err(e) if e.downcast_ref::<reqwest::Error>().is_some() => Laden::Netz,
-        Err(e) if e.to_string().contains("kein Soloist-Build") => Laden::Architektur,
-        Err(e) if e.to_string().contains("tar") || e.to_string().contains("Archiv") => Laden::Archiv,
-        Err(_) => Laden::Datei,
-    }
-}
-
 /// Soloist ist beendet: Code, Signal und Laufzeit für die Diagnose
 fn beendet(status: std::process::ExitStatus, start: std::time::Instant) -> Option<i32> {
     #[cfg(unix)]
@@ -229,78 +238,20 @@ fn beendet(status: std::process::ExitStatus, start: std::time::Instant) -> Optio
     status.code()
 }
 
-fn older_than_days(path: &Path, days: u64) -> bool {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age > Duration::from_secs(days * 86_400))
-}
-
-/// Lädt den passenden Build von Spotify und legt die Datei `soloist` nach `target`
-async fn download(http: &reqwest::Client, target: &Path) -> anyhow::Result<()> {
-    let arch = match std::env::consts::ARCH {
-        "aarch64" => "arm64",
-        "arm" => "arm32",
-        "x86_64" => "x86_64",
-        other => anyhow::bail!("kein Soloist-Build für {other}"),
-    };
-    let url = format!("https://soloist-builds.spotifycdn.com/soloist_release_{arch}.tar.gz");
-    let dir = target.parent().ok_or_else(|| anyhow::anyhow!("kein Ordner für Soloist"))?;
-    let work = dir.join("laden");
-    let _ = tokio::fs::remove_dir_all(&work).await;
-    tokio::fs::create_dir_all(&work).await?;
-    let res = http.get(&url).timeout(Duration::from_secs(300)).send().await?.error_for_status()?;
-    let archive = work.join("soloist.tar.gz");
-    in_datei(res, &archive).await?;
-    let status = Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&work).status().await?;
-    anyhow::ensure!(status.success(), "tar: {status}");
-    let found = find_file(&work, "soloist").ok_or_else(|| anyhow::anyhow!("im Archiv ist keine Datei soloist"))?;
-    let tmp = target.with_extension("neu");
-    tokio::fs::copy(&found, &tmp).await?;
+/// Von selbst schiefgegangen? (0: gewollt, 10: abgelaufen; beim Ausschalten kommen Signale von außen)
+fn abgestuerzt(status: &std::process::ExitStatus) -> bool {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).await?;
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(status) {
+        // (SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV)
+        return [4, 6, 7, 8, 11].contains(&signal);
     }
-    tokio::fs::rename(&tmp, target).await?;
-    let _ = tokio::fs::remove_dir_all(&work).await;
-    Ok(())
-}
-
-/// Antwort Stück für Stück auf die Karte schreiben, statt das ganze Archiv im Speicher zu halten
-async fn in_datei(mut res: reqwest::Response, ziel: &Path) -> anyhow::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let gross = res.content_length();
-    let mut datei = tokio::fs::File::create(ziel).await?;
-    let mut da = 0u64;
-    while let Some(stueck) = res.chunk().await? {
-        da += stueck.len() as u64;
-        datei.write_all(&stueck).await?;
-    }
-    anyhow::ensure!(gross.is_none_or(|n| n == da), "unvollständig ({da} von {} Bytes)", gross.unwrap_or(0));
-    datei.flush().await?;
-    datei.sync_all().await?;
-    Ok(())
-}
-
-fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if let Some(found) = find_file(&path, name) {
-                return Some(found);
-            }
-        } else if path.file_name().is_some_and(|n| n == name) {
-            return Some(path);
-        }
-    }
-    None
+    !matches!(status.code(), Some(0 | EXIT_EXPIRED))
 }
 
 /// Startet Soloist einmal und steuert es, bis es endet. Ergebnis: sein Exit-Code
 async fn run_once(
     settings: &Settings,
+    erneuern: &std::sync::Arc<erneuern::Erneuern>,
     key: &str,
     events: &Events,
     rx: &mut UnboundedReceiver<SpotifyCmd>,
@@ -334,12 +285,16 @@ async fn run_once(
         .spawn()?;
     let start = std::time::Instant::now();
     diagnose::ereignis(D::SoloistStart);
+    crate::startzeiten::marke(crate::startzeiten::Marke::SoloistStart);
     forward_output(&mut child);
 
     // Auf die Adresse der Schnittstelle warten
     let mut url = None;
     for _ in 0..100 {
         if let Some(status) = child.try_wait()? {
+            if abgestuerzt(&status) {
+                erneuern.fehlschlag(Rueckweg::Absturz).await;
+            }
             return Ok(beendet(status, start));
         }
         if let (Ok(addr), Ok(port)) = (std::fs::read_to_string(&addr_file), std::fs::read_to_string(&port_file)) {
@@ -355,15 +310,22 @@ async fn run_once(
     let Some(url) = url else {
         diagnose::ereignis(D::SoloistKeineWsAdresse);
         let _ = child.kill().await;
+        erneuern.fehlschlag(Rueckweg::KeineAdresse).await;
         anyhow::bail!("Soloist meldet keine WebSocket-Adresse");
     };
     diagnose::ereignis(D::SoloistWsAdresse { ms: start.elapsed().as_millis() as u64 });
     log::info!("Soloist läuft, verbinde mit {url}");
 
     let mut session = Session::new(events.clone());
+    // (ein nachgeholter Wunsch ist kein zweiter Tipp)
+    let nachgeholt = wunsch.is_some();
     session.nachholen = wunsch;
     // (was kam, während die Verbindung weg war)
     let mut wartend: VecDeque<SpotifyCmd> = VecDeque::new();
+    // So lange lief ein Lied voran, und wo es zuletzt stand
+    let (mut gelaufen, mut stand) = (0, 0);
+    let mut nachsehen = tokio::time::interval(Duration::from_secs(1));
+    let mut fertig = false;
     loop {
         let (ws, _) = match tokio_tungstenite::connect_async(url.as_str()).await {
             Ok(ok) => ok,
@@ -373,9 +335,19 @@ async fn run_once(
                     wartend.push_back(c);
                 }
                 session.noch_getrennt(&wartend);
+                if !fertig && erneuern.nachsehen(false, false, start.elapsed()).await.is_err() {
+                    let _ = child.kill().await;
+                    session.wunsch_retten(nachholen);
+                    neuestes(&mut wartend, nachholen, events);
+                    return Ok(None);
+                }
                 tokio::select! {
                     status = child.wait() => {
-                        let code = beendet(status?, start);
+                        let status = status?;
+                        if !session.logged_in && abgestuerzt(&status) {
+                            erneuern.fehlschlag(Rueckweg::Absturz).await;
+                        }
+                        let code = beendet(status, start);
                         session.nach_absturz(code, nachholen);
                         neuestes(&mut wartend, nachholen, events);
                         return Ok(code);
@@ -385,6 +357,7 @@ async fn run_once(
             }
         };
         diagnose::ereignis(D::SoloistWsVerbunden);
+        crate::startzeiten::marke(crate::startzeiten::Marke::SoloistDa);
         let (mut sink, mut stream) = ws.split();
         while let Ok(c) = rx.try_recv() {
             wartend.push_back(c);
@@ -397,7 +370,11 @@ async fn run_once(
             tokio::select! {
                 status = child.wait() => {
                     state(events, SpotifyState::Starting);
-                    let code = beendet(status?, start);
+                    let status = status?;
+                    if !session.logged_in && abgestuerzt(&status) {
+                        erneuern.fehlschlag(Rueckweg::Absturz).await;
+                    }
+                    let code = beendet(status, start);
                     session.nach_absturz(code, nachholen);
                     neuestes(&mut wartend, nachholen, events);
                     return Ok(code);
@@ -432,6 +409,26 @@ async fn run_once(
                         offen = senden(&mut sink, session.befehl(cmd)).await;
                     }
                 },
+                _ = nachsehen.tick(), if !fertig => {
+                    let jetzt = session.stelle();
+                    let voran = jetzt.saturating_sub(stand);
+                    if session.now.status == Status::Playing && !session.stumm() && session.position_anchor.2 > 0.0 && (1..=3_000).contains(&voran) {
+                        gelaufen += voran;
+                        erneuern.ton().await;
+                    }
+                    stand = jetzt;
+                    match erneuern.nachsehen(session.logged_in, gelaufen >= erneuern::PROBE_TON_MS, start.elapsed()).await {
+                        Ok(f) => fertig = f,
+                        // (kein schneller neuer Versuch: die üblichen Wartezeiten)
+                        Err(()) => {
+                            let _ = child.kill().await;
+                            state(events, SpotifyState::Starting);
+                            session.wunsch_retten(nachholen);
+                            neuestes(&mut wartend, nachholen, events);
+                            return Ok(None);
+                        }
+                    }
+                }
                 _ = tokio::time::sleep(Duration::from_secs(1)), if session.needs_tick() => {
                     offen = senden(&mut sink, session.on_tick()).await;
                     if offen.is_empty() && std::mem::take(&mut session.ping) && let Err(e) = sink.send(Message::Ping(Default::default())).await {
@@ -462,6 +459,10 @@ async fn run_once(
                         // Soloist antwortet nicht mehr: neu starten und den Wunsch danach nachholen
                         log::warn!("Soloist antwortet nicht, starte neu");
                         diagnose::ereignis(D::SoloistNeustart { grund: crate::diagnose::ereignis::Neustart::KeineAntwort });
+                        // (ein gesperrtes Lied beantwortet Soloist; gar keine Antwort liegt nicht am Lied)
+                        if session.logged_in && !nachgeholt {
+                            erneuern.fehlschlag(Rueckweg::OhneAntwort).await;
+                        }
                         *nachholen = Some((cmd, std::time::Instant::now()));
                         let _ = child.kill().await;
                         state(events, SpotifyState::Starting);
@@ -891,14 +892,22 @@ struct Session {
     shuffle: bool,
     /// Nach dem Vorspulen „Zufall“ wieder einschalten
     danach_mischen: bool,
-    /// Bei Zufall noch einmal getippt, während die Box zum vorigen Titel springt: Dorthin geht es gleich danach
-    tipp: Option<(u32, String)>,
+    /// Bei Zufall noch einmal getippt, während die Box zum vorigen Titel springt: Dorthin geht es gleich danach.
+    /// Das Lied zählt, nicht nur die Zeile: Bis dahin kann die Liste neu gemischt sein
+    tipp: Option<(u32, Platz)>,
     now: NowPlaying,
     position_anchor: (u64, u64, f64),
     resume: Option<PendingResume>,
     sprung: Option<Sprung>,
     /// Dann hat das Kind ein Lied angetippt (None: Weiterhören und anderes)
     tipp_seit: Option<u64>,
+    /// Für die Diagnose: das zuletzt angetippte Lied, bis es geprüft ist, und ob die Anzeige gerade abweicht
+    pruefung: Option<crate::liedpruefung::Tipp>,
+    anzeige: crate::liedpruefung::Anzeige,
+    falsch_gemeldet: Vec<std::time::Instant>,
+    #[cfg(test)]
+    geurteilt: Vec<crate::liedpruefung::Urteil>,
+    anders_gemeldet: Vec<std::time::Instant>,
     /// Der Start, der gerade beginnt, ist ein neuer Versuch nach einem Sprung
     nachsehen: bool,
     /// Dieses Lied hat das Kind angetippt (für den Start oder Sprung, der gerade beginnt)
@@ -1114,6 +1123,15 @@ fn eindeutig(liste: &[String]) -> bool {
     namen.len() == liste.len()
 }
 
+/// Was ein Start verlangt: Liste, Titel, Stelle, Zufall
+fn start_von(c: &SpotifyCmd) -> Option<(&String, u32, u64, bool)> {
+    match c {
+        SpotifyCmd::Play { uri, track, position_ms, shuffle } => Some((uri, *track, *position_ms, *shuffle)),
+        SpotifyCmd::Weiter { uri, track, position_ms, .. } => Some((uri, *track, *position_ms, false)),
+        _ => None,
+    }
+}
+
 /// „Weiterhören“ mit dem gemerkten Lied. An eine Stelle im Lied geht es nur dabei, ein Tipp beginnt vorn
 fn mit_lied(start: SpotifyCmd, lied: Option<&Platz>) -> SpotifyCmd {
     match (start, lied) {
@@ -1150,6 +1168,12 @@ impl Session {
             gesucht: None,
             nachsehen: false,
             tipp_seit: None,
+            pruefung: None,
+            anzeige: Default::default(),
+            falsch_gemeldet: Vec::new(),
+            #[cfg(test)]
+            geurteilt: Vec::new(),
+            anders_gemeldet: Vec::new(),
             bild: String::new(),
             kennung: String::new(),
             schritte: Default::default(),
@@ -1300,6 +1324,12 @@ impl Session {
     fn verbunden(&mut self, neu: &mut VecDeque<SpotifyCmd>) -> Vec<Value> {
         self.noch_getrennt(neu);
         let mut out = self.wunsch_nachholen();
+        // (nochmal getippt, während die Verbindung weg war: Über die neue beginnen Frist und Zähler von vorn)
+        if neu.iter().any(|c| matches!(c, SpotifyCmd::Play { .. } | SpotifyCmd::Weiter { .. }))
+            && let Some((seit, _, versuch)) = &mut self.warte
+        {
+            (*seit, *versuch) = (now_ms(), 0);
+        }
         // (vor einem Neustart ist alles andere gleich)
         if neu.iter().any(|c| matches!(c, SpotifyCmd::Restart(_))) {
             return out;
@@ -1318,6 +1348,8 @@ impl Session {
         if self.abriss.is_some() && let Some((_, befehl, _)) = self.warte.clone() {
             log::info!("Spotify: Wunsch nach dem Abriss nachgeholt");
             let (tipp, seit) = (self.tipp.take(), self.tipp_seit);
+            // (über die neue Verbindung beginnen Frist und Zähler von vorn, sonst startete Soloist gleich neu)
+            self.warte = None;
             let out = self.on_command(befehl);
             (self.tipp, self.tipp_seit) = (tipp, seit);
             return out;
@@ -1577,6 +1609,7 @@ impl Session {
         let davor: Vec<Platz> = vec![Platz::default(); p - d].into_iter().chain(f.davor).collect();
         if !alt.is_empty() && let Some((neu, versatz)) = geaendert(&alt, &davor, &hier, &f.danach, self.ganz.gesprungen) {
             log::info!("Spotify: Die Playlist hat sich beim Hören geändert");
+            self.pruefung = None;
             (self.now.tracks, self.now.kennungen) = Platz::trennen(neu);
             // (war es die ganze Liste, ist es auch die verrutschte)
             let ganz = versatz.is_some() && self.ganz.bestaetigt.is_some();
@@ -1619,6 +1652,7 @@ impl Session {
             self.now.track_index = nummer;
         }
         self.schritte.clear();
+        self.pruefung = None;
         (self.vorwaerts, self.am_letzten) = (0, false);
         self.shuffle = an;
         self.ganz.gesprungen = true;
@@ -1630,7 +1664,12 @@ impl Session {
         let Some(s) = &self.sprung else { return vec![] };
         let (track, laut) = (s.ziel, s.restore_volume);
         // („Zufall“, und das Lied steht nicht an: Es ist dann nicht irgendein anderes, sondern beginnt neu an seinem Platz im Album)
-        if let Some(lied) = s.lied.clone().filter(|_| self.shuffle && self.logged_in) {
+        // (inzwischen noch einmal getippt, und der Tipp wartet auf diesen Sprung: Dann gleich zu diesem Lied)
+        let lied = match self.tipp.take_if(|_| self.shuffle && self.logged_in) {
+            Some((_, lied)) => Some(lied).filter(|l| !l.name.is_empty()),
+            None => s.lied.clone(),
+        };
+        if let Some(lied) = lied.filter(|_| self.shuffle && self.logged_in) {
             let Some(platz) = self.geordnet.iter().position(|p| p.gleich(&lied)) else { return self.nicht_geschafft() };
             log::warn!("Spotify: das gewählte Lied steht nicht an, starte die Liste dafür neu");
             (self.sprung, self.nachsehen) = (None, true);
@@ -1723,8 +1762,10 @@ impl Session {
             self.danach_mischen = danach_mischen;
             return (out, false);
         }
+        // (ein Tipp, der darauf wartet, gilt weiter)
+        let tipp = self.tipp.take();
         let out = self.on_command(a);
-        self.danach_mischen = danach_mischen;
+        (self.tipp, self.danach_mischen) = (tipp, danach_mischen);
         if let Some(a) = &mut self.anfang {
             a.zweiter = true;
         }
@@ -1771,6 +1812,7 @@ impl Session {
     /// Jemand hat am Handy etwas gestartet (`uri`, wenn Soloist es nennt)
     fn vom_handy(&mut self, uri: Option<String>) -> Vec<Value> {
         log::info!("Spotify: am Handy gestartet");
+        self.pruefung = None;
         let mut out = Vec::new();
         let anderes = uri.is_some() && uri != self.context_uri;
         if self.stumm() {
@@ -1849,14 +1891,11 @@ impl Session {
         if self.tipp.is_none() || self.stumm() || self.warte.is_some() || self.now.status == Status::Idle {
             return vec![];
         }
-        let Some((n, name)) = self.tipp.take() else { return vec![] };
+        let Some((n, lied)) = self.tipp.take() else { return vec![] };
         // (die Liste kann sich verschoben haben; Titel, deren Namen noch fehlen, findet nur die Nummer)
-        let da = &self.now.tracks;
-        let hier = name.is_empty() || da.get(n as usize) == Some(&name);
-        let n = if hier { n } else { da.iter().position(|t| *t == name).map_or(n, |i| i as u32) };
         // (angetippt, bevor „Zufall“ gedrückt wurde: Die Nummer zählt in der Reihenfolge, die Soloist noch hat)
         let umstellen = self.umstellen.take();
-        let out = self.on_command(SpotifyCmd::Track(n));
+        let out = self.on_command(if lied.name.is_empty() { SpotifyCmd::Track(n) } else { SpotifyCmd::Lied(n, lied) });
         self.umstellen = umstellen;
         out
     }
@@ -2046,6 +2085,7 @@ impl Session {
     /// Das angetippte Lied kommt nicht: anhalten und es sagen, statt ein anderes zu spielen oder weiter stumm zu laden
     fn nicht_geschafft(&mut self) -> Vec<Value> {
         log::warn!("Spotify: das gewählte Lied kommt nicht, angehalten");
+        self.pruefung = None;
         let laut = self.eigentliche_lautstaerke();
         let ziel = self.sprung.as_ref().map(|s| s.ziel).or(self.resume.as_ref().map(|r| r.ziel)).unwrap_or(0);
         self.berichten(ziel, SprungEnde::ZuLange);
@@ -2061,6 +2101,7 @@ impl Session {
     /// Das angetippte Lied steht nicht mehr in der Playlist: kein anderes spielen, sondern anhalten und es sagen
     fn lied_fehlt(&mut self) -> Vec<Value> {
         let Some(s) = self.sprung.take() else { return vec![] };
+        self.pruefung = None;
         if s.weiter.is_some() {
             log::info!("Spotify: Das gemerkte Lied steht nicht mehr in der Playlist, weiter mit dem an seinem Platz");
             self.berichten(s.ziel, SprungEnde::Fehlt);
@@ -2167,6 +2208,14 @@ impl Session {
     }
 
     /// Soloist ist von selbst ausgegangen, während er spielte: nach dem Neustart weiterspielen
+    /// Die Box beendet Soloist, weil er sich auf Probe nicht anmeldet: Ein offener Wunsch geht mit zum nächsten. Auch der
+    /// noch nicht verschickte, der auf die Anmeldung wartete
+    fn wunsch_retten(&mut self, nachholen: &mut Option<(SpotifyCmd, Instant)>) {
+        if let Some(c) = self.weiter().or_else(|| self.nachholen.take()) {
+            *nachholen = Some((c, Instant::now()));
+        }
+    }
+
     fn nach_absturz(&self, code: Option<i32>, nachholen: &mut Option<(SpotifyCmd, Instant)>) {
         if code != Some(0) {
             *nachholen = self.weiter().map(|c| (c, Instant::now()));
@@ -2254,6 +2303,78 @@ impl Session {
         })
     }
 
+    /// Ein Tipp auf ein bestimmtes Lied wird gemerkt; jeder andere Befehl macht die offene Prüfung hinfällig
+    fn pruefung_merken(&mut self, command: &SpotifyCmd) {
+        let soll = match command {
+            SpotifyCmd::Lied(n, lied) => Some((*n, lied.clone())),
+            SpotifyCmd::Track(n) => Some((*n, self.now.platz(*n as usize))),
+            SpotifyCmd::AlbumLied(n, lied) => Some((*n, lied.clone())),
+            // (die Nummer gilt in der neu geladenen Liste, die es hier noch nicht gibt: zählt als nicht prüfbar)
+            SpotifyCmd::AlbumTitel(n) => Some((*n, Default::default())),
+            // (Lautstärke und Ähnliches ändern nichts daran, welches Lied laufen soll)
+            SpotifyCmd::Play { .. } | SpotifyCmd::Weiter { .. } | SpotifyCmd::Pause | SpotifyCmd::Next | SpotifyCmd::Prev | SpotifyCmd::Shuffle(_) => {
+                self.pruefung = None;
+                return;
+            }
+            _ => return,
+        };
+        let bei = self.now.track_index.unwrap_or(0);
+        self.pruefung = soll.map(|(n, soll)| crate::liedpruefung::Tipp::neu(soll, bei.abs_diff(n), now_ms()));
+    }
+
+    /// Jede Sekunde: Läuft das angetippte Lied, und zeigt die Box, was läuft?
+    fn diagnose_pruefen(&mut self, jetzt: u64) {
+        use crate::liedpruefung::Urteil;
+        let spielt = self.now.status == Status::Playing && self.sprung.is_none() && self.resume.is_none() && self.anfang.is_none() && self.warte.is_none();
+        let hier = self.laeuft();
+        let (pos, stamp, speed) = self.position_anchor;
+        let stelle = if speed > 0.0 { pos + (jetzt.saturating_sub(stamp) as f64 * speed) as u64 } else { self.now.position_ms };
+        let rest = if self.now.duration_ms == 0 { u64::MAX } else { self.now.duration_ms.saturating_sub(stelle) };
+        if let Some(t) = &mut self.pruefung {
+            let (getippt, weite) = (t.getippt, t.weite);
+            match t.sehen(jetzt, spielt.then_some((&hier, rest))) {
+                Some(urteil) => {
+                    self.pruefung = None;
+                    #[cfg(test)]
+                    self.geurteilt.push(urteil);
+                    match urteil {
+                        Urteil::Richtig => diagnose::lied_geprueft(Some(true)),
+                        Urteil::NichtPruefbar => diagnose::lied_geprueft(None),
+                        Urteil::Falsch => {
+                            log::warn!("Spotify: Es läuft ein anderes Lied als angetippt");
+                            if crate::liedpruefung::noch_melden(&mut self.falsch_gemeldet, std::time::Instant::now()) {
+                                self.melden(D::LiedFalsch { weite: crate::diagnose::ereignis::SprungWeite::aus(weite) });
+                            }
+                        }
+                    }
+                }
+                // (spielte nie ungestört: Das steht schon als aufgegebener Sprung da)
+                None if jetzt.saturating_sub(getippt) > TIPP_MAX_MS + 2 * crate::liedpruefung::RUHE_MS => self.pruefung = None,
+                None => {}
+            }
+        }
+        // (a) eine andere Liste als nach dem eigenen Start genannt, ohne dass die Box das Handy erkannt hat
+        let andere_liste = self.now.fremd.is_none()
+            && self.kontext.as_ref().zip(self.kontext_eigen.as_ref()).is_some_and(|(k, e)| art_und_kennung(k).is_some() && k != e);
+        // (b) die markierte Zeile heißt anders als das laufende Lied
+        let andere_zeile = !self.shuffle
+            && self.now.track_index.is_some_and(|n| {
+                let zeile = self.now.platz(n as usize);
+                !zeile.name.is_empty() && !hier.name.is_empty() && !zeile.gleich(&hier)
+            });
+        let ruhig = spielt && jetzt.saturating_sub(self.eigen_seit) >= 2 * crate::liedpruefung::RUHE_MS;
+        if self.anzeige.sehen(jetzt, ruhig && (andere_liste || andere_zeile)) && crate::liedpruefung::noch_melden(&mut self.anders_gemeldet, std::time::Instant::now()) {
+            log::warn!("Spotify: Die Box zeigt etwas anderes, als läuft");
+            self.melden(D::AnzeigeAnders { liste: andere_liste });
+        }
+    }
+
+    fn melden(&mut self, e: D) {
+        #[cfg(test)]
+        self.berichtet.push(e.clone());
+        diagnose::ereignis(e);
+    }
+
     fn needs_tick(&self) -> bool {
         self.logged_in || self.stumm() || self.warte.is_some() || self.haenger.as_ref().is_some_and(|h| !h.gefragt)
     }
@@ -2274,6 +2395,7 @@ impl Session {
             SpotifyCmd::Play { uri, position_ms, .. } | SpotifyCmd::Weiter { uri, position_ms, .. } => self.tipp_seit = self.ist_tipp(uri, *position_ms).then(now_ms),
             _ => {}
         }
+        self.pruefung_merken(&command);
         self.messen(&command);
         self.on_command(command)
     }
@@ -2371,7 +2493,11 @@ impl Session {
                     self.ueberlagert = Some(now_ms());
                 }
                 let offen = self.warte.is_some() || now_ms().saturating_sub(self.schritte_seit) < SPRUNG_MAX_MS;
-                self.warte = Some((now_ms(), SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle }, 0));
+                // (derselbe Wunsch noch einmal, ehe Soloist geantwortet hat: Die Frist läuft weiter. Wer weitertippt, schöbe
+                // sonst Wiederholung und Neustart immer wieder hinaus)
+                let bisher = self.warte.as_ref().filter(|(_, b, _)| start_von(b) == Some((&uri, track, position_ms, shuffle)));
+                let (seit, versuch) = bisher.map_or((now_ms(), 0), |(seit, _, versuch)| (*seit, *versuch));
+                self.warte = Some((seit, SpotifyCmd::Play { uri: uri.clone(), track, position_ms, shuffle }, versuch));
                 self.startet = Some(Startet { seit: now_ms(), status: SoloistStatus::Keiner, titel_gewechselt: false });
                 self.shuffle = shuffle;
                 self.danach_mischen = false;
@@ -2591,7 +2717,8 @@ impl Session {
                 }
                 // (Zufall: ein neues Abspielen finge in Album-Reihenfolge an)
                 if self.shuffle {
-                    self.tipp = self.now.tracks.get(n as usize).map(|t| (n, t.clone()));
+                    let lied = self.gesucht.take().filter(|l| !l.name.is_empty()).unwrap_or_else(|| self.now.platz(n as usize));
+                    self.tipp = ((n as usize) < self.now.tracks.len()).then_some((n, lied));
                     return vec![];
                 }
                 // Sonst wie Weiterhören: vom Anfang des Albums n Titel weiter, leise bis dahin
@@ -2673,6 +2800,7 @@ impl Session {
         }
         out.extend(self.haenger_tick());
         out.extend(self.waechter());
+        self.diagnose_pruefen(now_ms());
         out
     }
 
@@ -2820,7 +2948,10 @@ impl Session {
             "queue_changed" => {
                 let mut requested = std::mem::take(&mut self.queue_requested);
                 // (gerade etwas Neues gestartet, und noch kein Titel davon da: Das ist die Liste von vorher)
-                if self.warte.is_some() && self.now.title.is_empty() {
+                // (auch nach einer Antwort auf eine Frage von davor: Nennt sie kein Lied, heißt sie nicht, dass die neue Liste läuft.
+                // Hat die Box beim Weiterhören selbst nachgefragt, zählt die Antwort)
+                let gefragt = self.resume.as_ref().is_some_and(|r| r.gefragt);
+                if self.now.title.is_empty() && (self.warte.is_some() || self.liste_beginnt() && !gefragt) {
                     return out;
                 }
                 self.schritte_pruefen();
@@ -3140,30 +3271,21 @@ mod ton;
 mod tests {
     use super::*;
 
-    /// Das Archiv landet Stück für Stück ganz auf der Karte; reißt die Verbindung ab, ist das ein Fehler
-    #[tokio::test]
-    async fn archiv_direkt_auf_die_karte() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let inhalt: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
-        let ziel = std::env::temp_dir().join(format!("zepobox-soloist-{}", std::process::id()));
-        for ganz in [true, false] {
-            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let adresse = format!("http://{}/", l.local_addr().unwrap());
-            let daten = inhalt.clone();
-            tokio::spawn(async move {
-                let (mut s, _) = l.accept().await.unwrap();
-                let _ = s.read(&mut [0; 2048]).await;
-                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", daten.len()).as_bytes()).await;
-                let _ = s.write_all(if ganz { &daten } else { &daten[..100_000] }).await;
-                let _ = s.shutdown().await;
-            });
-            let res = crate::episodes::http_client().get(adresse).send().await.unwrap();
-            assert_eq!(in_datei(res, &ziel).await.is_ok(), ganz);
-            if ganz {
-                assert!(std::fs::read(&ziel).unwrap() == inhalt);
-            }
-        }
-        let _ = std::fs::remove_file(ziel);
+    #[test]
+    fn wunsch_ueberlebt_den_wechsel_zurueck() {
+        let play = SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false };
+        let (tx, _rx) = unbounded_channel();
+        let mut s = Session::new(tx);
+        let mut nachholen = None;
+        s.wunsch_retten(&mut nachholen);
+        assert!(nachholen.is_none());
+        s.nachholen = Some(play.clone());
+        s.wunsch_retten(&mut nachholen);
+        assert!(matches!(nachholen.take(), Some((SpotifyCmd::Play { .. }, _))), "wartete auf die Anmeldung");
+        let (mut s, _rx) = session();
+        s.on_command(play);
+        s.wunsch_retten(&mut nachholen);
+        assert!(matches!(nachholen, Some((SpotifyCmd::Play { .. }, _))), "noch ohne Antwort");
     }
 
     fn session() -> (Session, UnboundedReceiver<EngineEvent>) {
@@ -3335,6 +3457,140 @@ mod tests {
         assert_eq!(names(&s.on_command(SpotifyCmd::Track(3))), ["seek"]);
         s.on_message(r#"{"type":"playback_changed","status":"paused"}"#);
         assert_eq!(names(&s.on_command(SpotifyCmd::Track(4))), ["set_volume", "skip_next", "play"]);
+    }
+
+    /// Angetippt war Titel 3: Läuft danach Titel 3, zählt es nur; läuft ein anderer, steht es im Bericht
+    #[test]
+    fn falsches_lied_steht_im_bericht() {
+        for (lief, falsch) in [(3, 0), (4, 1)] {
+            let (mut s, _rx) = album(0);
+            s.on_message(&schlange(0, 81));
+            s.befehl(SpotifyCmd::Track(3));
+            (1..=3).for_each(|n| drop(s.on_message(&wechsel(n))));
+            s.on_message(&schlange(3, 81));
+            (s.sprung, s.resume, s.anfang, s.warte, s.now.status) = (None, None, None, None, Status::Playing);
+            if lief != 3 {
+                s.on_message(&wechsel(lief));
+            }
+            s.diagnose_pruefen(now_ms() + 20_000);
+            s.diagnose_pruefen(now_ms() + 26_000);
+            assert_eq!(s.berichtet.iter().filter(|e| matches!(e, D::LiedFalsch { .. })).count(), falsch, "{lief}");
+        }
+    }
+
+    /// Nach einem Tipp startet jemand am Handy etwas anderes: Das ist kein falsches Lied und keine falsche Anzeige
+    #[test]
+    fn handy_nach_dem_tipp_bleibt_still() {
+        let (mut s, _rx) = album(0);
+        s.on_message(&schlange(0, 81));
+        s.befehl(SpotifyCmd::Track(3));
+        s.vom_handy(Some("spotify:playlist:vomhandy".into()));
+        s.on_message(&wechsel(40));
+        (s.sprung, s.resume, s.anfang, s.warte, s.now.status) = (None, None, None, None, Status::Playing);
+        s.diagnose_pruefen(now_ms() + 20_000);
+        s.diagnose_pruefen(now_ms() + 26_000);
+        assert!(s.geurteilt.is_empty() && !s.berichtet.iter().any(|e| matches!(e, D::LiedFalsch { .. } | D::AnzeigeAnders { .. })), "{:?}", s.berichtet);
+    }
+
+    /// Der Reihe nach weiter, nachdem das angetippte Lied lief: zählt einmal als richtig, sonst nichts
+    #[test]
+    fn titelwechsel_nach_dem_richtigen_lied_bleibt_still() {
+        let (mut s, _rx) = album(0);
+        s.on_message(&schlange(0, 81));
+        s.befehl(SpotifyCmd::Track(3));
+        (1..=3).for_each(|n| drop(s.on_message(&wechsel(n))));
+        s.on_message(&schlange(3, 81));
+        (s.sprung, s.resume, s.anfang, s.warte, s.now.status) = (None, None, None, None, Status::Playing);
+        s.diagnose_pruefen(now_ms() + 20_000);
+        s.diagnose_pruefen(now_ms() + 26_000);
+        for n in 4..=8 {
+            s.on_message(&wechsel(n));
+            s.on_message(&schlange(n, 81));
+            s.now.status = Status::Playing;
+            s.diagnose_pruefen(now_ms() + 20_000 + n as u64 * 10_000);
+            s.diagnose_pruefen(now_ms() + 26_000 + n as u64 * 10_000);
+        }
+        assert_eq!(s.geurteilt, [crate::liedpruefung::Urteil::Richtig]);
+        assert!(!s.berichtet.iter().any(|e| matches!(e, D::LiedFalsch { .. } | D::AnzeigeAnders { .. })), "{:?}", s.berichtet);
+    }
+
+    /// Was die Diagnose nach Ankunft und Ruhe urteilt
+    fn urteile(s: &mut Session) -> Vec<crate::liedpruefung::Urteil> {
+        s.now.status = Status::Playing;
+        s.diagnose_pruefen(now_ms() + 20_000);
+        s.diagnose_pruefen(now_ms() + 26_000);
+        s.geurteilt.clone()
+    }
+
+    fn titel(n: usize) -> Platz {
+        Platz { name: format!("Titel {n}"), kennung: String::new() }
+    }
+
+    fn falsch_gemeldet(s: &Session) -> bool {
+        s.berichtet.iter().any(|e| matches!(e, D::LiedFalsch { .. }))
+    }
+
+    /// „Weiter“ nach einem Tipp und danach ein neuerer Tipp: Geprüft wird nur der neuere, und „Weiter“ verschiebt ihn nicht
+    #[test]
+    fn weiter_vor_neuerem_tipp_ist_kein_falsches_lied() {
+        let (mut s, _rx) = album(0);
+        s.on_message(&schlange(0, 81));
+        s.befehl(SpotifyCmd::Lied(6, titel(6)));
+        s.befehl(SpotifyCmd::Next);
+        s.befehl(SpotifyCmd::Lied(3, titel(3)));
+        assert!(s.sprung.as_ref().is_some_and(|x| x.ziel == 3));
+        for n in [1, 2, 3, 4, 5, 6, 7, 6, 5, 4, 3] {
+            s.on_message(&wechsel(n));
+        }
+        s.on_message(&schlange(3, 81));
+        assert!(s.sprung.is_none() && s.resume.is_none(), "angekommen");
+        assert_eq!(urteile(&mut s), [crate::liedpruefung::Urteil::Richtig]);
+        assert!(!falsch_gemeldet(&s), "{:?}", s.berichtet);
+    }
+
+    /// „Zufall“ wartet auf die Ankunft: Der Druck verwirft die Prüfung, danach urteilt nichts mehr
+    #[test]
+    fn zufall_wartet_auf_die_ankunft_ist_kein_falsches_lied() {
+        let (mut s, _rx) = album(0);
+        s.on_message(&schlange(0, 81));
+        s.befehl(SpotifyCmd::Lied(3, titel(3)));
+        let out = names(&s.befehl(SpotifyCmd::Shuffle(true)));
+        assert!(!out.contains(&"set_shuffle".to_string()) && s.umstellen == Some(true), "erst ankommen: {out:?}");
+        let out: Vec<Value> = (1..=3).flat_map(|n| s.on_message(&wechsel(n))).collect();
+        let out = [out, s.on_message(&schlange(3, 81)), s.on_tick()].concat();
+        assert!(names(&out).contains(&"set_shuffle".to_string()) && s.umstellen.is_none(), "{:?}", names(&out));
+        s.on_message(&wechsel(40));
+        assert!(urteile(&mut s).is_empty() && !falsch_gemeldet(&s), "{:?}", s.berichtet);
+    }
+
+    /// Die Wache holt das angetippte Lied einmal still zurück: Läuft es am Ende, war es richtig
+    #[test]
+    fn wache_holt_zurueck_ist_kein_falsches_lied() {
+        let (mut s, _rx) = bewacht();
+        // (der Start der Liste ist längst durch)
+        (s.anfang, s.warte, s.resume) = (None, None, None);
+        s.pruefung_merken(&SpotifyCmd::Lied(3, titel(3)));
+        s.on_message(&wechsel(4));
+        assert!(s.sprung.is_some(), "die Wache ist unterwegs");
+        assert!(urteile(&mut s).is_empty(), "unterwegs wird nicht geurteilt");
+        s.schritte.clear();
+        s.on_message(&wechsel(3));
+        assert!(s.sprung.is_none(), "wieder da");
+        assert_eq!(urteile(&mut s), [crate::liedpruefung::Urteil::Richtig]);
+        assert!(!falsch_gemeldet(&s), "{:?}", s.berichtet);
+    }
+
+    /// Ein Tipp in der Playlist-Liste (`AlbumLied`) ersetzt die Prüfung des Tipps davor
+    #[test]
+    fn tipp_in_der_playlist_ersetzt_die_alte_pruefung() {
+        let (mut s, _rx) = album(0);
+        s.on_message(&schlange(0, 81));
+        s.befehl(SpotifyCmd::Track(3));
+        s.befehl(SpotifyCmd::AlbumLied(5, titel(5)));
+        s.on_message(&wechsel(5));
+        (s.sprung, s.resume, s.anfang, s.warte) = (None, None, None, None);
+        assert_eq!(urteile(&mut s), [crate::liedpruefung::Urteil::Richtig]);
+        assert!(!falsch_gemeldet(&s), "{:?}", s.berichtet);
     }
 
     /// Soloist nennt nur 20 vorige: Im Bericht stehen seine Zahlen neben der gezählten Nummer. Nie ein Titel
@@ -3876,6 +4132,21 @@ mod tests {
         assert_eq!((s.now.tracks.len(), s.now.track_index), (5, Some(0)));
     }
 
+    /// „Zufall“ gestartet und gleich ein Lied angetippt, aber Soloist mischt nicht: Die Liste beginnt noch einmal, der Tipp gilt weiter
+    #[test]
+    fn der_tipp_wartet_auch_wenn_die_liste_noch_einmal_beginnt() {
+        let (mut s, _rx) = session();
+        s.mischt = None;
+        s.on_command(SpotifyCmd::Play { uri: "spotify:playlist:beispiel".into(), track: 0, position_ms: 0, shuffle: true });
+        s.on_message(&wechsel(0));
+        s.on_message(&schlange(0, 6));
+        s.on_command(SpotifyCmd::Track(3));
+        assert!(s.tipp.is_some(), "er wartet, bis klar ist, ob Soloist mischt");
+        let out = s.on_message(&json!({ "type": "playback_state", "status": "playing", "options": { "shuffle": false } }).to_string());
+        assert!(names(&out).contains(&"play".into()), "{out:?}");
+        assert!(s.tipp.is_some(), "der Tipp ist verloren");
+    }
+
     /// Soloist mischt noch vom letzten Mal, obwohl „Zufall“ aus ist: noch einmal beginnen, jetzt mit geladener Liste.
     /// Bis das geklärt ist, ist nichts zu hören
     #[test]
@@ -4035,6 +4306,68 @@ mod tests {
         assert!(s.warte.is_none());
     }
 
+    /// Weitertippen auf dasselbe schiebt Wiederholung und Neustart nicht hinaus; ein anderer Wunsch beginnt von vorn
+    #[test]
+    fn derselbe_wunsch_behaelt_seine_frist() {
+        let play = |uri: &str| SpotifyCmd::Play { uri: uri.into(), track: 0, position_ms: 0, shuffle: false };
+        let (mut s, _rx) = session();
+        s.on_command(play("spotify:album:beispiel"));
+        s.warte.as_mut().unwrap().0 -= ANTWORT_MAX_MS - 4_000;
+        assert_eq!(names(&s.on_command(play("spotify:album:beispiel"))).iter().filter(|n| *n == "play").count(), 1, "der Tipp selbst geht hinaus");
+        s.warte.as_mut().unwrap().0 -= 4_000;
+        assert_eq!(names(&s.on_tick()), ["play"], "10 s nach dem ersten");
+        s.on_command(play("spotify:album:beispiel"));
+        s.warte.as_mut().unwrap().0 -= ANTWORT_MAX_MS;
+        s.on_tick();
+        assert!(s.neustart.is_some(), "der Zähler blieb");
+
+        s.neustart = None;
+        s.on_command(play("spotify:album:beispiel"));
+        s.warte.as_mut().unwrap().0 -= ANTWORT_MAX_MS - 1_000;
+        s.on_command(play("spotify:album:anderes"));
+        s.warte.as_mut().unwrap().0 -= 2_000;
+        assert!(s.on_tick().is_empty(), "ein anderer Wunsch beginnt neu");
+    }
+
+    /// Antwortet Soloist erst nach 8 s, kommt von der Box selbst kein zweites „play“
+    #[test]
+    fn langsame_antwort_keine_wiederholung() {
+        let (mut s, _rx) = session();
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
+        s.warte.as_mut().unwrap().0 -= 8_000;
+        assert!(!names(&s.on_tick()).contains(&"play".to_string()));
+        s.on_message(r#"{"type":"playback_changed","status":"playing"}"#);
+        assert!(s.warte.is_none());
+    }
+
+    /// Nachholen nach einem Abriss: neue Frist, sonst startete Soloist gleich neu
+    #[test]
+    fn nachgeholt_beginnt_die_frist_neu() {
+        let (mut s, _rx) = session();
+        s.on_command(SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false });
+        let w = s.warte.as_mut().unwrap();
+        (w.0, w.2) = (w.0 - 20_000, 1);
+        s.getrennt(vec![]);
+        assert!(names(&s.verbunden(&mut VecDeque::new())).contains(&"play".to_string()));
+        assert!(!names(&s.on_tick()).contains(&"play".to_string()));
+        assert!(s.neustart.is_none() && s.warte.as_ref().is_some_and(|w| w.2 == 0));
+    }
+
+    /// Nochmal getippt, während die Verbindung weg war: Über die neue beginnt die Frist des Tipps von vorn
+    #[test]
+    fn nochmal_getippt_beim_abriss_beginnt_die_frist_neu() {
+        let play = || SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false };
+        let (mut s, _rx) = session();
+        s.on_command(play());
+        let w = s.warte.as_mut().unwrap();
+        (w.0, w.2) = (w.0 - 20_000, 1);
+        s.getrennt(vec![]);
+        let out = names(&s.verbunden(&mut VecDeque::from([play()])));
+        assert_eq!(out.iter().filter(|n| *n == "play").count(), 1, "{out:?}");
+        assert!(!names(&s.on_tick()).contains(&"play".to_string()));
+        assert!(s.neustart.is_none() && s.warte.as_ref().is_some_and(|w| w.2 == 0));
+    }
+
     /// Als wäre so viel Zeit vergangen
     fn vor(d: Duration) -> Instant {
         Instant::now().checked_sub(d).unwrap()
@@ -4159,7 +4492,8 @@ mod tests {
         let settings = Settings { device_name: "Test".into(), binary, key_file: ordner.join("key"), data_dir: ordner.join("d"), cache_dir: ordner.join("c"), auto_update: false };
         let (events, _ereignisse) = unbounded_channel();
         let (tx, mut rx) = unbounded_channel();
-        let box_ = async { run_once(&settings, "erfunden", &events, &mut rx, None, &mut None).await.map(|_| ()) };
+        let erneuern = std::sync::Arc::new(erneuern::Erneuern::neu(crate::episodes::http_client(), settings.binary.clone(), settings.data_dir.clone()));
+        let box_ = async { run_once(&settings, &erneuern, "erfunden", &events, &mut rx, None, &mut None).await.map(|_| ()) };
         let play = |uri: &str| SpotifyCmd::Play { uri: uri.into(), track: 0, position_ms: 0, shuffle: false };
         let anmeldung = || Message::text(r#"{"type":"auth_state","logged_in":true,"is_active":false,"device_name":"Test"}"#);
         let soloist = async {

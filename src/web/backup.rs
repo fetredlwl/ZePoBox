@@ -88,6 +88,8 @@ pub async fn einspielen(
     let _lock = web.media_lock.lock().await;
     let _schreibt = crate::diagnose::startseite::Schreibt::neu(&web.config, crate::diagnose::ereignis::Ausloeser::Backup);
     let c = &web.config;
+    // (nichts Eingereihtes darf das Zurückgespielte überschreiben, und die Sicherung braucht den neuesten Stand)
+    crate::schreiber::abwarten().await;
     if let Err(e) = vorher.merken([c.media_file(), c.parent_settings_file(), c.spotify.sync_file.clone(), c.state_file()].into_iter().chain(web.suche.dateien())) {
         return Err(vorher.abbrechen(web, e));
     }

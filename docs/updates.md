@@ -37,6 +37,13 @@ Dasselbe macht eine Marke mit so einem Namen, die mit Git hochgeladen wird (`v1.
 `dev-0.0.1`). Den Namen zeigt die Eltern-App unter Einstellungen › Name & Speicher und unter Updates.
 Eine Nummer gibt es nur einmal; für eine Korrektur die nächste nehmen (`v1.0.1`).
 
+## Sicherheits-Updates nach dem ersten Update
+
+Beim ersten Update von einer Version, die eine neue Version noch nicht selbst bestätigt, prüft erst der nächste Start.
+Bis dahin holt die Box keine Sicherheits-Updates des Betriebssystems. Wer in dieser Zeit auf „Aktualisieren“ tippt, wird
+vorgemerkt (die Vormerkung gilt sieben Tage). Die Eltern-App sagt: „Die Sicherheits-Updates sind vorgemerkt. Sie kommen
+gleich oder beim nächsten Einschalten.“
+
 ## SD-Karten, die nur stabile Versionen holen
 
 Es gibt zwei fertige Abbilder:

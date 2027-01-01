@@ -57,6 +57,16 @@ jobs:
           if [ -n "${name}" ] && gh release view "${name}" >/dev/null 2>&1; then
             fehler "Die Version ${name} gibt es schon"
           fi
+          # „Was ist neu?“ für die Eltern, gleich am Anfang: Marken mit Nummer und stabile Versionen brauchen ihren Abschnitt
+          # (hier oder in main), von Hand gestartete Stände dürfen ohne sein
+          : > was-neu.md
+          if [ -n "${name}" ] && ! bash tools/was-ist-neu.sh "${name}" > was-neu.md 2> was-neu.fehlt; then
+            : > was-neu.md
+            if ! { git fetch -q --depth 1 origin main && git show FETCH_HEAD:docs/was-ist-neu.md > main-neu.md && bash tools/was-ist-neu.sh "${name}" main-neu.md > was-neu.md; } 2> /dev/null; then
+              : > was-neu.md
+              if [[ "${name}" =~ ^(v[0-9]|dev-[0-9]+(\.[0-9]+)+$) ]]; then fehler "$(cat was-neu.fehlt)"; fi
+            fi
+          fi
           echo "art=${art}" >> "$GITHUB_OUTPUT"
           echo "name=${name}" >> "$GITHUB_OUTPUT"
           echo "Kanal: ${art} ${name}"
@@ -108,16 +118,19 @@ jobs:
           for f in packaging/*.sh tests/*.sh; do bash -n "$f"; done
 
       - name: "Poweruser-Modus: an, zurück, Stromausfall an jeder Stelle (Box in einem Ordner)"
-        run: bash tests/poweruser.sh && bash tests/adresse.sh
+        run: bash tests/poweruser.sh && bash tests/adresse.sh && bash tests/ersetzen.sh && bash tests/pruefen.sh
 
       - name: "Boot-Einstellungen: Ein Update startet die Box nicht ohne Grund neu"
-        run: bash tests/boot.sh
+        run: bash tests/boot.sh && bash tests/rechte.sh
 
       - name: "Wache: Nichts erscheint ohne die digitale Testbox"
         run: python3 tests/veroeffentlichen.py
 
       - name: "Update-Kanäle: Was holt sich die Box?"
         run: bash tests/kanal.sh
+
+      - name: "Betriebssystem: nur Sicherheits-Updates, heikle Pakete bleiben liegen"
+        run: bash tests/system-update.sh
 
       - name: Bauen
         id: bauen
@@ -139,11 +152,13 @@ jobs:
           cp packaging/zepobox.service packaging/config.example.toml packaging/media.example.json dist/
           cp packaging/install.sh packaging/update.sh packaging/zepobox-update.service dist/
           cp packaging/system-update.sh packaging/zepobox-system-update.service dist/
+          cp packaging/pruefen.sh packaging/zepobox-pruefen.service dist/
           cp packaging/startbild.sh packaging/zepobox-startbild.service dist/
           cp packaging/led.sh packaging/zepobox-led.service dist/
           cp packaging/adresse.sh packaging/zepobox-adresse.service dist/
           cp packaging/poweruser.sh packaging/zepobox-poweruser.service packaging/zepobox-poweruser.timer dist/
           cp packaging/bericht.sh packaging/zepobox-bericht.service packaging/zepobox-bericht.timer dist/
+          cp packaging/zepobox-system-nachholen.service dist/
           echo "${GITHUB_SHA::7}" > dist/VERSION
           # (daran erkennt die Box, aus welchem Kanal sie ihre nächsten Updates holt)
           case "${ART}" in stabil|tag) echo "${ART} ${NAME}" ;; *) echo dev ;; esac > dist/KANAL
@@ -155,6 +170,13 @@ jobs:
         with:
           name: zepobox-aarch64
           path: zepobox-aarch64.tar.gz
+          retention-days: 1
+
+      # (leer, wenn diese Version keinen Text hat; „Veröffentlichen“ hängt ihn nur an)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: was-neu
+          path: was-neu.md
           retention-days: 1
 
       - name: Display-Prüfung (Bilder aller Seiten)
@@ -290,4 +312,4 @@ jobs:
     uses: ./.github/workflows/testbox.yml
     with:
       paket: zepobox-aarch64
-      laeufe: '[{"nr": 1, "von": "dev-0.0.24"}, {"nr": 2, "von": "dev-0.0.24"}]'
+      laeufe: '[{"nr": 1, "von": "dev-0.0.24"}, {"nr": 2, "von": "dev-0.0.25"}]'

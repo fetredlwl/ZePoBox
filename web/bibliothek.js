@@ -20,7 +20,7 @@ const COLORS = ['#F2B45A', '#7FC7F0', '#9ED8A6', '#F4A3B4', '#C9B6F2', '#8FD6C8'
 const POOL_HELP = '„Nur in der Suche“: nicht auf der Startseite. Das Kind findet es mit der Suche am Display, kann es abspielen und selbst in eine Rubrik holen.'
 const POOL_IN = 'In der Suche am Display. „Aus der Suche nehmen“: das Kind findet es nicht mehr – was es schon auf die Startseite geholt hat, bleibt dort.'
 
-export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$, esc, api, errText, toast, card, note, nochNichtAlle, openSheet, confirmSheet, go, every, app, currentId, loadMedia, newId, coverSrc, spotifyText, catSeg, itemForm, readForm, wireSeg, openItemSheet, spotifySearchSetup }) {
+export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$, esc, api, errText, toast, card, note, nochNichtAlle, openSheet, confirmSheet, go, every, app, currentId, loadMedia, newId, coverSrc, spotifyText, catSeg, itemForm, readForm, wireSeg, openItemSheet, spotifySearchSetup, hasEpisodes }) {
   const norm = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   const byName = (a, b) => a.localeCompare(b, 'de', { numeric: true })
   const initials = (name) => {
@@ -402,7 +402,7 @@ export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$
       wireRows(el, { albums: rows })
       $('#s-amore', box).innerHTML = a.complete
         ? ''
-        : `<p class="help tight">${a.albums.length} von ${a.total} Alben geladen. Jede weitere Seite ist eine Anfrage an Spotify. Willst du alle auf der Box, abonniere den Künstler: Die Box holt sie dann nach und nach, ohne dass Spotify sie sperrt.</p>
+        : `<p class="help tight">${a.albums.length} von ${a.total} Alben. Zum Abonnieren${pool ? ' oder für „Nur in der Suche“' : ''} musst du hier nichts laden: Die Box holt die übrigen selbst.</p>
           <div class="btns"><button class="btn" id="s-more" ${a.loading ? 'disabled' : ''}>Weitere 10 laden</button></div>`
       if (a.complete) return
       $('#s-more', box).onclick = moreAlbums
@@ -774,10 +774,12 @@ export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$
     const count = shown.reduce((n, g) => n + g.items.length, 0)
     const total = app.media.items.length
     $('#lib-count').textContent = count === total ? `${total} ${total === 1 ? 'Eintrag' : 'Einträge'}` : `${count} von ${total} Einträgen`
+    // (genau ein Eintrag hinter der Zeile, wie in openGroup: kein Ordner, kein Abo)
+    const einzeln = (g) => (g.items.length === 1 && !g.abo && !(g.sync && abosOf(g.items, g.artist).length) && (!isFolder(g) || isHit(g)) ? g.items[0] : null)
     list.innerHTML =
       shown
         .map(
-          (g, i) => `<button class="entry lib-row" data-group="${i}"><span class="lib-thumb"><b>${esc(initials(g.artist))}</b>${img(g.cover)}</span>
+          (g, i) => `<button class="entry lib-row" data-group="${i}"><span class="lib-thumb"><b>${esc(initials(g.artist))}</b>${img(g.cover)}${spielbar(einzeln(g)) ? zeichen('am-bild') : ''}</span>
           <span class="lbl"><b>${isFolder(g) && !isHit(g) ? `<span class="lib-folder">${icon('folder', 16)}</span>` : ''}${esc(rowTitle(g))}</b><small>${esc(sub(g))}</small></span><span class="chip cat-${g.cat}">${esc(catShort(g.cat))}</span><span class="chev">${icon('chevron', 18)}</span></button>`,
         )
         .join('') || `<p class="help covers-empty">${lib.q ? 'Nichts gefunden.' : 'Hier ist noch nichts. Mit „Hinzufügen“ kommt etwas auf die Box.'}</p>`
@@ -896,6 +898,11 @@ export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$
     )
   }
 
+  // Kleines Zeichen an Zeilen, hinter denen genau ein Eintrag steht, der gleich spielen kann: Im geöffneten Eintrag steht
+  // dann „Auf der Box abspielen“. Kein eigener Knopf: Ein Fehltipp beim Blättern soll im Kinderzimmer nichts starten
+  const spielbar = (item) => !!item && !hasEpisodes(item)
+  const zeichen = (klasse) => `<span class="lib-spielt ${klasse}" aria-hidden="true">${icon('play', 12)}</span><span class="sr-only">, zum Abspielen öffnen</span>`
+
   // Eine Gruppe: ein einzelner Eintrag öffnet sich gleich, mehrere stehen erst in einer Liste, ein Ordner immer
   function openGroup(g) {
     const again = () => openGroup({ ...g, items: app.media.items.filter((i) => g.items.some((x) => x.id === i.id)) })
@@ -907,7 +914,7 @@ export function bibliothekPages({ route, artOf, artText, inFolder, spInfo, $, $$
     openSheet(
       `<h2>${esc(g.artist)}</h2><p class="help tight">${esc(sub(g))}</p>
       ${abo ? `<div class="section-label">Abo</div><p class="help tight">${esc(aboSummary(abo))}</p>${aboControls(abo)}<div class="section-label">Auf der Box</div>` : ''}
-      ${items.length ? `<div class="rows">${items.map((i, n) => `<button class="entry lib-row" data-entry="${n}"><span class="lbl"><b>${esc(i.title)}</b>${folder || !items.every(isAlbum) ? `<small>${esc(artOf(i))}</small>` : ''}</span><span class="chev">${icon('chevron', 18)}</span></button>`).join('')}</div>` : '<p class="help tight">Noch keine Folgen auf der Box. Was der Bereich und die Schalter zulassen, holt die Box beim nächsten Mal.</p>'}
+      ${items.length ? `<div class="rows">${items.map((i, n) => `<button class="entry lib-row" data-entry="${n}"><span class="lbl"><b>${esc(i.title)}</b>${folder || !items.every(isAlbum) ? `<small>${esc(artOf(i))}</small>` : ''}</span>${spielbar(i) ? zeichen('') : ''}<span class="chev">${icon('chevron', 18)}</span></button>`).join('')}</div>` : '<p class="help tight">Noch keine Folgen auf der Box. Was der Bereich und die Schalter zulassen, holt die Box beim nächsten Mal.</p>'}
       <div class="btns">${abo ? '<button class="btn danger" data-end>Abo beenden</button>' : `${g.sync ? '' : `<button class="btn primary" data-folder>${icon('folder', 18)}${folder ? 'Ordner ändern' : 'Name und Einträge ändern'}</button>`}<button class="btn danger" data-all>${items.length === 1 ? 'Von der Box löschen' : 'Alle von der Box löschen'}</button>`}<button class="btn" data-close>Schließen</button></div>`,
       (s, close) => {
         $('[data-close]', s).onclick = close

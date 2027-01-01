@@ -46,14 +46,22 @@ pub(super) enum TlsBody {
 }
 
 pub(super) async fn set_tls(State(web): Ctx, headers: HeaderMap, Json(b): Json<TlsBody>) -> Response {
-    if let Err(r) = guard_eltern(&web, &headers) {
-        return r;
-    }
+    let token = match guard_eltern(&web, &headers) {
+        Ok(token) => token,
+        Err(r) => return r,
+    };
     let h = &web.https;
     let saved = |r: std::io::Result<()>| r.map_or_else(internal, |()| ok());
     match b {
         TlsBody::Only { on: true } if !h.listening() => fail(StatusCode::CONFLICT, "HTTPS läuft auf der Box gerade nicht."),
-        TlsBody::Only { on } => saved(h.set_only(on)),
+        TlsBody::Only { on } => {
+            let mut res = saved(h.set_only(on));
+            // (gleich hier: Der nächste Aufruf kommt vielleicht schon über http)
+            if !h.only() && sicheres_cookie(&headers) {
+                cookie_tauschen(&mut res, &token, false);
+            }
+            res
+        }
         TlsBody::Host { host } => match h.set_link_host(&host) {
             Ok(()) => ok(),
             Err(None) => bad("Das ist kein gültiger Name."),

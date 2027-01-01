@@ -69,6 +69,7 @@ impl Welt {
                 continue;
             }
             // 0,15 s vergehen
+            self.sp.hoeren();
             ruhig += 1;
             self.sp.uhr += 1;
             self.sp.scheitern();
