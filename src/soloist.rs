@@ -927,6 +927,10 @@ struct Session {
     /// Neu gestartet: Nach so vielen Titelwechseln läuft das erste Lied. Mehr als einer, wenn vom vorigen Start oder Sprung noch
     /// welche unterwegs sind
     erstes: u8,
+    /// Dabei lief schon eins von diesen: Was Soloist jetzt nennt, gehört noch zur Liste davor
+    noch_alt: bool,
+    /// Das angetippte Lied kam nicht: Der nächste Tipp beginnt die Liste neu, denn vielleicht stimmt die Nummer nicht
+    verzaehlt: bool,
     /// Zuletzt hat die Box selbst angehalten oder weitergespielt
     taste_seit: u64,
     /// Angetippt, als eben „Pause“ hinausging: Soloist meldet sie vielleicht erst noch, muss danach aber wieder spielen
@@ -1158,6 +1162,8 @@ impl Session {
             am_letzten: false,
             schritte_seit: 0,
             erstes: 0,
+            noch_alt: false,
+            verzaehlt: false,
             taste_seit: 0,
             wecken: false,
             umstellen: None,
@@ -1476,6 +1482,7 @@ impl Session {
         if self.erstes > 0 {
             // (das erste Lied einer neu gestarteten Liste; mitgekommen ist dafür kein Schritt)
             self.erstes -= 1;
+            self.noch_alt = self.erstes > 0;
             (self.now.track_index, self.vorwaerts) = (Some(0), 0);
             self.schritte.clear();
             return;
@@ -2041,6 +2048,7 @@ impl Session {
         let laut = self.eigentliche_lautstaerke();
         let ziel = self.sprung.as_ref().map(|s| s.ziel).or(self.resume.as_ref().map(|r| r.ziel)).unwrap_or(0);
         self.berichten(ziel, SprungEnde::ZuLange);
+        self.verzaehlt = true;
         (self.sprung, self.resume, self.anfang, self.warte, self.tipp_seit) = (None, None, None, None, None);
         (self.danach_mischen, self.now.mischt_vielleicht) = (false, false);
         // (kommt doch noch etwas an, hält die Box es wieder an)
@@ -2408,6 +2416,7 @@ impl Session {
                 }
                 self.context_uri = Some(uri.clone());
                 self.liste_fragen = is_list.then(|| (now_ms(), 0));
+                (self.verzaehlt, self.noch_alt) = (false, false);
                 self.ganz = Ganz::default();
                 self.bild.clear();
                 self.schritte_pruefen();
@@ -2539,10 +2548,9 @@ impl Session {
                 let Some(uri) = self.context_uri.clone() else { return vec![] };
                 // (der Start war zurückgenommen: Soloist hat die Liste vielleicht gar nicht. Oder „Zufall“ ist schon wieder aus und wartet
                 // nur auf den Sprung davor: Soloist mischt noch, die Zeile zählt aber der Reihe nach)
-                if zurueck.is_some() && !self.shuffle || self.shuffle && self.umstellen == Some(false) {
-                    if self.umstellen.take().is_some() {
-                        self.umgestellt(false);
-                    }
+                if (zurueck.is_some() || self.verzaehlt) && !self.shuffle || self.shuffle && self.umstellen == Some(false) {
+                    // (nicht `umgestellt`: Es vergäße die Schritte, die noch unterwegs sind, und ihre Titelwechsel gälten als neue Liste)
+                    self.umstellen = None;
                     return self.on_command(SpotifyCmd::Play { uri, track: n, position_ms: 0, shuffle: false });
                 }
                 // Das Album läuft schon: von hier aus springen. Die Nummer zählt in der gezeigten Reihenfolge, das
@@ -2819,7 +2827,9 @@ impl Session {
                 if self.erstes > 1 && requested && now_ms().saturating_sub(self.schritte_seit) >= SCHRITTE_STILL_MS && v["previous"].as_array().is_some_and(Vec::is_empty) {
                     self.erstes = 0;
                 }
-                if self.erstes > 1 && self.resume.as_ref().is_none_or(|r| !r.gefragt) {
+                // (ebenso das letzte Lied von vorher: Gemischt trüge die Box dessen Reihenfolge in die neue Liste ein)
+                let von_vorher = self.erstes > 1 || self.liste_beginnt() && self.noch_alt;
+                if von_vorher && self.resume.as_ref().is_none_or(|r| !r.gefragt) {
                     return out;
                 }
                 let mut f = Fenster::lesen(&v);
@@ -4300,6 +4310,15 @@ mod tests {
             hinweis |= matches!(e, EngineEvent::Now(_, n) if n.nicht_geschafft && n.status == Status::Paused);
         }
         assert!(hinweis && !s.stumm());
+        // dieselbe Zeile noch einmal: Jetzt kommen die Schritte an, und sie spielt
+        s.on_message(r#"{"type":"playback_changed","status":"paused"}"#);
+        let out = names(&s.befehl(SpotifyCmd::Track(3)));
+        assert!(out.contains(&"play".into()) && out.iter().filter(|c| *c == "skip_next").count() == 2, "{out:?}");
+        s.on_message(&wechsel(2));
+        s.on_message(&wechsel(3));
+        s.on_message(r#"{"type":"playback_changed","status":"playing"}"#);
+        s.on_message(&schlange(3, 6));
+        assert_eq!((s.now.track_index, s.now.title.as_str(), s.now.status, s.stumm(), s.sprung.is_none()), (Some(3), "Titel 3", Status::Playing, false, true));
     }
 
     /// Angehalten und „Zurück“ beim ersten Lied mit „Zufall“: an den Anfang, und die Box hält sich nicht für spielend
