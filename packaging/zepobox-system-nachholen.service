@@ -1,0 +1,14 @@
+# Wurde ein Update des Betriebssystems unterbrochen (Strom weg), richtet die Box die angefangenen Pakete beim nächsten
+# Start zu Ende ein. Ohne Unterbrechung läuft hier nichts.
+
+[Unit]
+Description=ZePoBox: abgebrochenes Update des Betriebssystems zu Ende bringen
+ConditionPathExists=/var/lib/zepobox-system/laeuft
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/zepobox/system-update.sh nachholen
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=multi-user.target

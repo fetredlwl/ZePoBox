@@ -861,7 +861,7 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
                         Ereignis::DienstFehler { .. } | Ereignis::SeiteFehler { .. } | Ereignis::Wps { .. } | Ereignis::UpdateErgebnis { .. } | Ereignis::BtEinschalten { .. } | Ereignis::WlanWaechter { .. } | Ereignis::SystemUpdate { .. } | Ereignis::AnsageStumm | Ereignis::Panik { .. } | Ereignis::LautstaerkeUnlesbar | Ereignis::KernHaengt { .. } | Ereignis::ImStillstandAus { .. } => {
                             *stoerungen.entry(kurz(e)).or_default() += 1;
                         }
-                        Ereignis::StartZeiten { .. } | Ereignis::BtSuche { .. } | Ereignis::VomHandy { .. } | Ereignis::TitelListe { .. } => *messungen.entry(kurz(e)).or_default() += 1,
+                        Ereignis::StartZeiten { .. } | Ereignis::ErstesLied { .. } | Ereignis::VorDemProgramm { .. } | Ereignis::SpotifyTag { .. } | Ereignis::BtSuche { .. } | Ereignis::VomHandy { .. } | Ereignis::TitelListe { .. } | Ereignis::SystemStand { .. } | Ereignis::SoloistGewechselt { .. } | Ereignis::SoloistZurueck { .. } | Ereignis::SoloistBestanden | Ereignis::SoloistLaden { .. } | Ereignis::SoloistAbgelaufen | Ereignis::SoloistOhneInternet | Ereignis::SoloistWiederDa { .. } => *messungen.entry(kurz(e)).or_default() += 1,
                         Ereignis::SpotifyBremst { minuten, davor, genau } => bremsen.push((version.clone(), *minuten, davor.clone(), genau.clone())),
                         Ereignis::SpotifyPauseEnde { abgewiesen } => nach_pausen.push(*abgewiesen),
                         Ereignis::SpotifyTrotzPause { ruht, geht } => *trotz_pause.entry(format!("{} ruht, {} geht", name(ruht), name(geht))).or_default() += 1,
@@ -875,6 +875,13 @@ fn bericht(berichte: &[Bericht], unlesbar: usize, alter: &Alter) -> String {
             }
         }
         for (lauf, liste) in &je_lauf {
+            // Ausfälle, nachdem beim Einschalten ein neuer Soloist kam (0 und Signal 15: gewollt)
+            if let Some(ab) = liste.iter().find(|(_, e)| matches!(e, Ereignis::SoloistGewechselt { gut: true })).map(|(t, _)| *t) {
+                let aus = liste.iter().filter(|(t, e)| *t >= ab && matches!(e, Ereignis::SoloistEnde { code, signal, .. } if *code != Some(0) && *signal != Some(15))).count();
+                if aus > 0 {
+                    *messungen.entry("SOLOIST_ENDE nach einem Wechsel (Abstürze)".into()).or_default() += aus as u32;
+                }
+            }
             for (t, e) in liste {
                 if let Ereignis::ProblemGemeldet { bereich } = e {
                     let vorher = liste.iter().filter(|(te, _)| *te + 300_000 >= *t && te < t).cloned().collect();
@@ -1134,6 +1141,23 @@ mod tests {
         let z = pruefen(alt).expect("die Zeile einer älteren Box");
         assert_eq!(serde_json::to_value(&z).unwrap(), serde_json::from_str::<Value>(alt).unwrap(), "ohne Neubeginn schreibt sie auch die neue so");
         assert!(pruefen(&alt.replace(r#""ms":2500"#, r#""ms":2500,"neustart":true"#)).is_some());
+    }
+
+    /// Ohne Internet eingeschaltet: Der Bericht sagt, wie oft, und wie die Anmeldung danach kam
+    #[test]
+    fn start_ohne_internet_steht_bei_den_messungen() {
+        let zeilen = [
+            r#"{"lauf":1,"t":5,"art":"ereignis","e":"SOLOIST_OHNE_INTERNET"}"#,
+            r#"{"lauf":1,"t":9000,"art":"ereignis","e":"SOLOIST_WIEDER_DA","wie":"von_selbst"}"#,
+            r#"{"lauf":2,"t":5,"art":"ereignis","e":"SOLOIST_OHNE_INTERNET"}"#,
+            r#"{"lauf":2,"t":9000,"art":"ereignis","e":"SOLOIST_WIEDER_DA","wie":"gesichert","blind":true}"#,
+            r#"{"lauf":3,"t":9000,"art":"ereignis","e":"SOLOIST_WIEDER_DA","wie":"nicht"}"#,
+        ];
+        let b = Bericht { name: "20270101-a.age".into(), zeilen: zeilen.iter().map(|z| pruefen(z).expect(z)).collect(), verworfen: 0 };
+        let o = bericht(&[b], 0, &Alter::new());
+        for soll in ["SOLOIST_OHNE_INTERNET", "SOLOIST_WIEDER_DA wie=von_selbst", "wie=gesichert", "blind=true", "SOLOIST_WIEDER_DA wie=nicht"] {
+            assert!(o.contains(soll), "{soll} fehlt:\n{o}");
+        }
     }
 
     #[test]

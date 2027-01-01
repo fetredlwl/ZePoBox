@@ -71,6 +71,8 @@ pub enum SpotifyState {
     NoKey,
     /// Soloist wird geladen oder startet
     Starting,
+    /// Wartet auf das Internet
+    OhneInternet,
     /// Läuft, aber noch mit keinem Konto verbunden (in der Spotify-App die Box als Gerät wählen)
     NotPaired,
     Ready,

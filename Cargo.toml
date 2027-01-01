@@ -44,7 +44,7 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 tokio-tungstenite = "0.30.0"
 toml = "1.2.3"
 # WPS: mit wpa_supplicant über D-Bus sprechen
-zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+zbus = { version = "6.12", default-features = false, features = ["tokio", "proxy"] }
 x509-parser = "0.18"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 

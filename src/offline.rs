@@ -515,7 +515,7 @@ fn name_ok(name: &str) -> bool {
 }
 
 /// Freier Platz in Bytes (am PC: genug)
-async fn frei(dir: &std::path::Path) -> u64 {
+pub(crate) async fn frei(dir: &std::path::Path) -> u64 {
     if !cfg!(target_os = "linux") {
         return u64::MAX;
     }

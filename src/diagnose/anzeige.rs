@@ -11,6 +11,9 @@ use crate::config::Config;
 /// Titel und Hilfe-Satz eines Befunds
 pub fn befund_text(b: Befund) -> (&'static str, &'static str) {
     match b {
+        // (nur für den Bericht: stehen nicht in der Liste für die Eltern)
+        Befund::LiedFalsch => ("Falsches Lied", "Die Box hat ein anderes Lied gespielt als angetippt."),
+        Befund::AnzeigeAnders => ("Anzeige passte nicht", "Die Box zeigte etwas anderes, als lief."),
         Befund::StoppUnerwartet => ("Wiedergabe hörte von selbst auf", "Niemand hat gedrückt, und der Inhalt war nicht zu Ende."),
         Befund::StartOhneTon => ("Wiedergabe startete nicht", "Eine Kachel wurde angetippt, aber nach 15 Sekunden lief nichts."),
         Befund::WiedergabeFehler => ("Inhalt ließ sich nicht abspielen", "Der Abspieler hat einen Fehler gemeldet."),
@@ -162,7 +165,7 @@ pub fn uebersicht(z: Option<&Zustand>, tage: &[String], config: &Config, zuletzt
     let mut befunde = Vec::new();
     for (n, tag) in tage.iter().enumerate() {
         let mut gezaehlt: BTreeMap<(Befund, String), (Ursache, usize)> = BTreeMap::new();
-        for (b, u) in &tag.befunde {
+        for (b, u) in tag.befunde.iter().filter(|(b, _)| !matches!(b, Befund::LiedFalsch | Befund::AnzeigeAnders)) {
             gezaehlt.entry((*b, format!("{u:?}"))).or_insert((*u, 0)).1 += 1;
         }
         for ((b, _), (u, anzahl)) in gezaehlt {

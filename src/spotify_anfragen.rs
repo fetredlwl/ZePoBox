@@ -210,6 +210,8 @@ struct Buch {
     halb_bis: u64,
     /// Wann ein Kind weitergeblättert hat
     geblaettert: Vec<u64>,
+    /// Für welchen Tag (Tage seit 1970) der vorige schon in der Diagnose steht
+    tag_gemeldet: u64,
 }
 
 fn dazu(liste: &mut Vec<SpotifyAnfragen>, was: SpotifyWas, von: SpotifyVon, n: u32) {
@@ -244,6 +246,21 @@ impl Buch {
         if self.stunden.len() > MAX_STUNDEN {
             self.stunden.remove(0);
         }
+    }
+
+    /// Beim ersten Mal an einem neuen Tag: die Anfragen vom vorigen, das meiste zuerst
+    fn gestern(&mut self, jetzt: u64) -> Option<Vec<SpotifyAnfragen>> {
+        let heute = jetzt / TAG;
+        if jetzt < UHR_AB || self.tag_gemeldet == heute {
+            return None;
+        }
+        self.tag_gemeldet = heute;
+        let mut out = Vec::new();
+        for a in self.stunden.iter().filter(|s| s.ab / TAG + 1 == heute).flat_map(|s| &s.zahl) {
+            dazu(&mut out, a.was, a.von, a.n);
+        }
+        out.sort_by_key(|a| std::cmp::Reverse(a.n));
+        (!out.is_empty()).then_some(out)
     }
 
     /// Die letzten 24 Stunden, das meiste zuerst
@@ -404,6 +421,12 @@ impl Stand {
         self.buch.einzeln.get_mut(platz)
     }
 
+    /// 2, solange nach einem aufgebrauchten Kontingent nur das halbe Budget gilt.
+    /// (Liegt das Ende weiter weg als eine Woche, ging die Uhr damals vor)
+    fn teiler(&self, jetzt: u64, dann: u64) -> u32 {
+        if (dann..=jetzt + HALB).contains(&self.buch.halb_bis) { 2 } else { 1 }
+    }
+
     /// Darf `von` in `in_sekunden` fragen?
     fn frei(&self, jetzt: u64, von: SpotifyVon, in_sekunden: u64) -> bool {
         if von == SpotifyVon::Wunsch {
@@ -413,8 +436,7 @@ impl Stand {
             return false;
         }
         let dann = jetzt + in_sekunden;
-        // (liegt das Ende weiter weg als eine Woche, ging die Uhr damals vor)
-        let teiler = if (dann..=jetzt + HALB).contains(&self.buch.halb_bis) { 2 } else { 1 };
+        let teiler = self.teiler(jetzt, dann);
         let gezaehlt = |spanne: u64, nur: Option<SpotifyVon>| {
             let laufend = self.laufend.iter().filter(|(t, v)| nur.is_none_or(|n| n == *v) && t.elapsed().as_secs() + in_sekunden < spanne).count() as u32;
             self.buch.hintergrund(dann, spanne, nur).max(laufend)
@@ -437,15 +459,13 @@ impl Stand {
     }
 }
 
-/// Schreibt immer nur einer, und zwar den neuesten Stand
+/// Reiht immer nur einer ein, und zwar den neuesten Stand
 static KARTE: Mutex<()> = Mutex::new(());
 
 fn schreiben() {
     let _einer = KARTE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((datei, text)) = mit(Stand::auftrag)
-        && let Err(e) = crate::state::write_atomic(&datei, &text)
-    {
-        log::warn!("Spotify-Anfragen nicht gemerkt: {e}");
+    if let Some((datei, text)) = mit(Stand::auftrag) {
+        crate::schreiber::global().auftrag(datei, text);
     }
 }
 
@@ -616,6 +636,15 @@ pub fn zuletzt_abgewiesen() -> u32 {
     mit(|s| s.buch.pausen.last().map_or(0, |p| p.abgewiesen))
 }
 
+/// Jede Sekunde: an einem neuen Tag die Zahlen vom vorigen in die Diagnose
+pub fn tageswechsel() {
+    if let Some(zahl) = mit(|s| s.buch.gestern(now_secs())) {
+        crate::diagnose::ereignis(Ereignis::SpotifyTag { zahl });
+        // (sonst stünde derselbe Tag nach dem Ausschalten noch einmal darin)
+        std::thread::spawn(schreiben);
+    }
+}
+
 /// Am Display hieß es: „Spotify macht gerade Pause“
 pub fn abgewiesen() {
     let planen = mit(|s| s.buch.abgewiesen(now_secs()) && !std::mem::replace(&mut s.geplant, true));
@@ -640,11 +669,18 @@ pub fn eingeschaltet(seit: Duration, kuenstler: usize, offen: usize) {
     schreiben();
 }
 
-/// Für die Eltern-App: die letzten 24 Stunden, die Pausen (jüngste zuerst) und was zuletzt gefragt wurde
-pub fn uebersicht() -> Value {
+/// Für die Eltern-App: die letzten 24 Stunden, die Pausen (jüngste zuerst) und was zuletzt gefragt wurde.
+/// `freigegeben`: Künstler für die Suche jetzt, und wie viele davon noch nicht ganz gelesen sind
+pub fn uebersicht(freigegeben: (usize, usize)) -> Value {
     mit(|s| {
+        let jetzt = now_secs();
+        let teiler = s.teiler(jetzt, jetzt);
         json!({
-            "tag": s.buch.tag(now_secs()),
+            "tag": s.buch.tag(jetzt),
+            // (so oft fragt die Box von selbst höchstens am Tag; halbiert: bis wann, sonst 0)
+            "grenze": BUDGET_TAG / teiler,
+            "grenze_bis": if teiler > 1 { s.buch.halb_bis } else { 0 },
+            "freigegeben": { "kuenstler": freigegeben.0, "offen": freigegeben.1 },
             "pausen": s.buch.pausen.iter().rev().collect::<Vec<_>>(),
             "start": s.buch.starts.last(),
             "listen": crate::kuenstler::offen(),
@@ -822,14 +858,15 @@ mod tests {
         for _ in 0..2 {
             init(&datei, now_secs() + 599);
         }
-        let u = uebersicht();
+        let u = uebersicht((7, 1));
+        assert_eq!((&u["freigegeben"]["kuenstler"], &u["freigegeben"]["offen"]), (&json!(7), &json!(1)), "von jetzt, nicht vom Einschalten");
         let p = u["pausen"].as_array().unwrap();
         assert_eq!(p.len(), 3, "{u}");
         assert_eq!((&p[0]["genau"]["grund"], &p[0]["genau"]["seite"], &p[0]["sekunden"], &p[1]["seit"], &p[1]["bis"], &p[2]["seit"]), (&json!("keiner"), &json!(4), &Value::Null, &json!(0), &json!(jetzt - 100), &json!(jetzt - 9000)));
         assert_eq!((&u["start"]["kuenstler"], &u["start"]["offen"], &u["verlauf"][0]["status"]), (&json!(5), &json!(2), &json!(429)));
         // derselbe Künstler nach dem Einschalten: eine neue Zahl, keine alte doppelt
         nehmen(KuenstlerAlben, &format!("{ADRESSE}0")).unwrap();
-        assert_eq!(uebersicht()["verlauf"][0]["kuenstler"], json!(2));
+        assert_eq!(uebersicht((0, 0))["verlauf"][0]["kuenstler"], json!(2));
         assert!(!std::fs::read_to_string(&datei).unwrap().contains("Erfundene"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -883,6 +920,21 @@ mod tests {
         assert!(l.frei(start + 30 * TAG, Vorrat, 0));
     }
 
+    /// Die Eltern-App nennt die Grenze, die gerade gilt
+    #[test]
+    fn genannte_grenze_ist_die_geltende() {
+        let grenze = |halb_bis: u64| {
+            mit(|s| s.buch.halb_bis = halb_bis);
+            let u = uebersicht((0, 0));
+            (u["grenze"].as_u64().unwrap() as u32, u["grenze_bis"].as_u64().unwrap())
+        };
+        let jetzt = now_secs();
+        assert_eq!(grenze(0), (BUDGET_TAG, 0));
+        assert_eq!(grenze(jetzt + TAG), (BUDGET_TAG / 2, jetzt + TAG));
+        assert_eq!(grenze(jetzt - 1), (BUDGET_TAG, 0));
+        assert_eq!(grenze(jetzt + 30 * TAG), (BUDGET_TAG, 0), "die Uhr ging damals vor");
+    }
+
     #[test]
     fn nach_einer_pause_langsam_anfangen() {
         let start = 1_798_000_000 / TAG * TAG;
@@ -931,5 +983,33 @@ mod tests {
         ] {
             assert_eq!(was(art), soll, "{art}");
         }
+    }
+
+    #[test]
+    fn die_zahlen_vom_vorigen_tag_einmal() {
+        let tag = (UHR_AB / TAG + 1) * TAG;
+        let mut b = Buch::default();
+        b.zaehlen(tag + 10, SpotifyWas::Suche, SpotifyVon::Wunsch);
+        b.zaehlen(tag + 2 * STUNDE, SpotifyWas::Suche, SpotifyVon::Wunsch);
+        assert_eq!(b.gestern(tag + 3 * STUNDE), None, "der Tag läuft noch");
+        b.zaehlen(tag + TAG + 5, SpotifyWas::KuenstlerAlben, SpotifyVon::Vorrat);
+        assert_eq!(b.gestern(tag + TAG + 10), Some(vec![SpotifyAnfragen { was: SpotifyWas::Suche, von: SpotifyVon::Wunsch, n: 2 }]));
+        assert_eq!(b.gestern(tag + TAG + 20), None, "nur einmal");
+        assert_eq!(b.gestern(tag + 5 * TAG), None, "ein Tag ohne Anfragen");
+        assert_eq!(Buch::default().gestern(1000), None, "die Uhr geht falsch");
+    }
+
+    #[test]
+    fn der_gemeldete_tag_uebersteht_den_neustart() {
+        let tag = (UHR_AB / TAG + 1) * TAG;
+        let mut b = Buch::default();
+        b.zaehlen(tag + 10, SpotifyWas::Suche, SpotifyVon::Wunsch);
+        // eine Datei von vorher kennt das Feld nicht: Die Zahlen bleiben, und der vorige Tag wird noch gemeldet
+        let mut alt = serde_json::to_value(&b).unwrap();
+        assert!(alt.as_object_mut().unwrap().remove("tag_gemeldet").is_some());
+        let mut b: Buch = serde_json::from_value(alt).unwrap();
+        assert!(b.gestern(tag + TAG + 10).is_some());
+        let mut b: Buch = serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
+        assert_eq!(b.gestern(tag + TAG + 20), None, "nach dem Neustart noch einmal gemeldet");
     }
 }

@@ -22,6 +22,7 @@
 # Stand, den sie davor hatte (poweruser.sh aus). poweruser.sh benutzt auch die Funktionen dieser Datei.
 
 set -euo pipefail
+# MELDET-GESUND: Das Programm dieses Pakets meldet, wenn Kern und Oberfläche leben
 
 REPO="fetredlwl/ZePoBox"
 QUELLE="https://github.com/${REPO}/releases"
@@ -49,12 +50,23 @@ holen() {
 	return 1
 }
 
-# Läuft die Box? Zwei Minuten Zeit zum Hochkommen, dann muss sie 20 Sekunden ohne Neustart durchhalten
+# Kennung der installierten Version (nur die Zeichen einer Commit-Kennung)
+kennung() { tr -dc '0-9a-f' 2>/dev/null < "${ZIEL}/VERSION" | head -c 40 || true; }
+
+# Meldet die Box, dass Kern und Oberfläche der Version $1 leben (src/gesund.rs)? Ohne $1 (ältere Version): nicht gefragt
+gesund() {
+	[ -z "${1:-}" ] || [ "$(tr -dc '0-9a-f' 2>/dev/null < "${W}/run/zepobox/gesund" | head -c 40)" = "$1" ]
+}
+
+# Läuft die Box? Zwei Minuten Zeit zum Hochkommen (fünf, wenn auf „gesund“ gewartet wird: Ein Pi Zero braucht allein zum
+# Starten über eine Minute), dann muss sie 20 Sekunden ohne Neustart durchhalten
 laeuft() {
-	local n vorher jetzt
-	for n in $(seq 24); do
+	local n vorher jetzt anlaeufe=24
+	[ -z "${1:-}" ] || anlaeufe=60
+	for n in $(seq "${anlaeufe}"); do
 		sleep 5
 		curl -s -o /dev/null --max-time 3 http://127.0.0.1/ || continue
+		gesund "${1:-}" || continue
 		vorher=$(systemctl show zepobox.service -p NRestarts --value)
 		sleep 20
 		jetzt=$(systemctl show zepobox.service -p NRestarts --value)
@@ -124,6 +136,10 @@ main() {
 
 # Paket von PAKET_URL einspielen. ERZWINGEN=1: auch wenn die Kennung schon stimmt (Wahl in der Eltern-App, Wechsel des Pakets)
 aktualisieren() {
+	# (pruefen.sh darf während des Einspielens weder zurücksetzen noch den Merker anfassen)
+	mkdir -p "${W}/run"
+	exec 8> "${W}/run/zepobox-update.lock"
+	flock 8
 	ARBEIT=$(mktemp -d)
 	trap 'rm -rf "${ARBEIT}"' EXIT
 
@@ -147,12 +163,25 @@ aktualisieren() {
 	fi
 
 	echo "Update ${ALT:-?} -> ${NEU}"
-	cp -p "${ZIEL}/zepobox" "${ZIEL}/zepobox.vorher"
-	cp -p "${ZIEL}/VERSION" "${ZIEL}/VERSION.vorher" 2>/dev/null || echo unbekannt > "${ZIEL}/VERSION.vorher"
-	cp -p "${ZIEL}/KANAL" "${ZIEL}/KANAL.vorher" 2>/dev/null || echo dev > "${ZIEL}/KANAL.vorher"
+	# Liegt noch der Merker eines Updates, dessen Prüfung nicht zu Ende kam, ist das Installierte nicht bestätigt: Dann
+	# bleibt das gesicherte „vorher“, sonst wäre der Rückweg zur letzten guten Version weg
+	[ ! -f "${ZIEL}/unbestaetigt" ] || ! gesund "${ALT}" || rm -f "${ZIEL}/unbestaetigt"
+	if [ ! -f "${ZIEL}/unbestaetigt" ] || [ ! -s "${ZIEL}/zepobox.vorher" ]; then
+		cp -p "${ZIEL}/zepobox" "${ZIEL}/zepobox.vorher"
+		cp -p "${ZIEL}/VERSION" "${ZIEL}/VERSION.vorher" 2>/dev/null || echo unbekannt > "${ZIEL}/VERSION.vorher"
+		cp -p "${ZIEL}/KANAL" "${ZIEL}/KANAL.vorher" 2>/dev/null || echo dev > "${ZIEL}/KANAL.vorher"
+	fi
+	# (eine ältere Version meldet nichts und darf deshalb nie als „läuft nicht“ gelten)
+	if grep -q '^# MELDET-GESUND' "${ARBEIT}/inhalt/update.sh" 2>/dev/null; then
+		echo 0 > "${ZIEL}/unbestaetigt"
+		sync "${ZIEL}/unbestaetigt" 2>/dev/null || true
+	else
+		rm -f "${ZIEL}/unbestaetigt"
+	fi
 	if ! bash "${ARBEIT}/inhalt/install.sh" --update --paket "${ARBEIT}/paket.tar.gz"; then
 		ergebnis einspielen
 		zurueck
+		rm -f "${ZIEL}/unbestaetigt"
 		exit 1
 	fi
 	# (neue Boot-Einstellungen: Die Box startet gerade ganz neu, prüfen geht dann nicht)
@@ -160,15 +189,22 @@ aktualisieren() {
 		ergebnis ok
 		exit 0
 	fi
-	if laeuft; then
-		rm -f "${ZIEL}/VERSION.fehlerhaft"
+	# (nur ein Paket, dessen update.sh die Zeile unten trägt, meldet „gesund“; eine ältere Version bliebe sonst nie)
+	local melden=""
+	grep -q '^# MELDET-GESUND' "${ARBEIT}/inhalt/update.sh" 2>/dev/null && melden="${NEU}"
+	if laeuft "${melden}"; then
+		rm -f "${ZIEL}/VERSION.fehlerhaft" "${ZIEL}/unbestaetigt"
 		ergebnis ok
 		echo "Version ${NEU} läuft"
+	elif [ "$(systemctl is-system-running 2>/dev/null)" = stopping ]; then
+		# (während der Prüfung ausgeschaltet: Daraus folgt nichts über die neue Version)
+		ergebnis ok
 	else
 		ergebnis zurueck
 		echo "${NEU}" > "${ZIEL}/VERSION.fehlerhaft"
 		echo "Version ${NEU} läuft nicht: zurück zu ${ALT:-?}" >&2
 		zurueck
+		rm -f "${ZIEL}/unbestaetigt"
 		exit 1
 	fi
 }

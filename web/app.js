@@ -143,6 +143,8 @@ const bib = bibliothekPages({
   newId: () => newId(),
   coverSrc: (c) => coverSrc(c),
   spotifyText: (s) => SPOTIFY_TEXT[s] || '',
+  // (erst beim Gebrauch auflösen: hasEpisodes wird weiter unten festgelegt)
+  hasEpisodes: (i) => hasEpisodes(i),
 })
 // Adresse eines Covers für die Eltern-App: aus dem Internet oder ein eigenes Bild (liegt auf der Box)
 const coverSrc = (c) => (/^https?:\/\//.test(c || '') ? c : /^eigen:[0-9a-f]{16}\.(jpg|png)$/.test(c || '') ? `/api/cover/${c.slice(6)}` : '')
@@ -633,6 +635,7 @@ const SPOTIFY_TEXT = {
   starting: 'startet …',
   nokey: 'noch nicht eingerichtet',
   notpaired: 'mit keinem Konto gekoppelt',
+  offline: 'wartet auf das Internet',
   off: 'ausgeschaltet',
   broken: 'geht gerade nicht',
 }
@@ -696,10 +699,22 @@ async function checkVersion() {
   const r = await api('/api/update')
   if (!r.ok || !r.body.reachable) versionAt = Date.now() - 5.5 * 3600 * 1000
   else newVersion = r.body.available && !r.body.broken && !r.body.left && !r.body.testmodus ? r.body : null
+  const sys = await api('/api/system-update')
+  systemStand = sys.ok && !(r.ok && r.body.testmodus) ? sys.body : null
+}
+// Sicherheits-Updates des Betriebssystems: ab 30 Tagen (oder noch nie) steht es wie eine neue Version auf der Startseite
+let systemStand = null
+const systemAlt = (s) => !s.erfolg || Date.now() / 1000 - s.erfolg > 30 * 86400
+const systemTag = (s) => new Date(s.erfolg * 1000).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' })
+function systemNotice() {
+  const s = systemStand
+  if (!s || !systemAlt(s) || s.wartet || s.zustand === 'laeuft' || remembered('zb-system-weg') === String(s.erfolg || 0)) return ''
+  const text = s.erfolg ? `Zuletzt geholt am ${systemTag(s)}.` : 'Noch nie geholt.'
+  return `<div class="you-row">${youRow('updates', 'sync', 'Sicherheits-Updates', text)}<button class="notice-x" id="sys-close" aria-label="Hinweis schließen">${icon('close', 18)}</button></div>`
 }
 function updateNotice() {
   const v = newVersion
-  if (!v || remembered('zb-update-weg') === v.latest) return ''
+  if (!v || remembered('zb-update-weg') === v.latest) return systemNotice()
   return `<div class="you-row">${youRow('updates', 'sync', 'Neue Version', `${vomTag(v.published)}Dauert 5 bis 15 Minuten.`)}<button class="notice-x" id="up-close" aria-label="Hinweis schließen">${icon('close', 18)}</button></div>`
 }
 
@@ -741,6 +756,10 @@ async function refreshStart() {
       for (const was of el.dataset.schaden.split(' ')) api('/api/schaden', { method: 'POST', body: { was } })
       go(el.dataset.go)
     }
+  $('#sys-close', main)?.addEventListener('click', () => {
+    remember('zb-system-weg', String(systemStand.erfolg || 0))
+    refreshStart()
+  })
   $('#up-close', main)?.addEventListener('click', () => {
     remember('zb-update-weg', newVersion.latest)
     main.dataset.html = ''
@@ -764,12 +783,15 @@ function lockStart(main) {
   if (vol) vol.disabled = true
 }
 
+// (einen Schlüssel hat die Box dann schon, sonst hieße es „noch nicht eingerichtet“)
+const OHNE_INTERNET = 'Spotify verbindet sich danach von selbst.'
 const noticeCard = (page, ic, title, text) =>
   `<button class="notice-body notice" id="blocker" data-go="${page}">${icon(ic, 20)}<span class="lbl"><b>${esc(title)}</b><small>${esc(text)}</small></span><span class="chev">${icon('chevron', 18)}</span></button>`
 function blocker(s) {
   if (s.schaden?.includes('spielzeit')) return noticeCard('spielzeit', 'time', 'Spielzeit einstellen', 'Die Regeln für die Spielzeit sind beschädigt. Gerade gilt keine Begrenzung. Bitte stelle sie neu ein.')
   if (limitReached(s.playtime)) return unlockCard(s)
   if (s.setup) return noticeCard('einrichten', 'check', 'Einrichtung fortsetzen', 'Noch ein paar Schritte, dann ist die Box bereit.')
+  if (s.spotify === 'offline') return noticeCard('wlan', 'info', 'Die Box hat kein Internet', OHNE_INTERNET)
   if (!['ready', 'off', 'starting'].includes(s.spotify)) return noticeCard('spotify', 'music', `Spotify: ${SPOTIFY_TEXT[s.spotify] || s.spotify}`, 'Ansehen und einrichten.')
   if (!s.items) return noticeCard('inhalte', 'bulb', 'Noch keine Hörspiele auf der Box', 'So kommen Hörspiele, Musik und Radio drauf.')
   return ''
@@ -1797,7 +1819,7 @@ function openItemSheet(item, after, back = null) {
   const playable = !hasEpisodes(item)
   const artist = artistIdOf(item)
   openSheet(`${back ? `<button class="sheet-back" id="i-back">${icon('back', 18)}${esc(back.title)}</button>` : ''}<h2>${esc(item.title)}</h2><p class="help tight" id="i-art">${esc([artText(item), item.sync ? 'automatisch geholt' : '', item.kid ? 'vom Kind geholt' : ''].filter(Boolean).join(' · '))}</p><p class="help tight" id="i-name" hidden></p>
-    <div class="btns">${playable ? `<button class="btn" id="i-play">${icon('play', 18)}Abspielen</button>` : `<button class="btn" id="i-eps">${icon('text', 18)}Folgen ansehen</button>`}${spLink(item) ? `<a class="btn" id="i-open" href="${esc(spLink(item))}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Bei Spotify öffnen</a>` : ''}${linkOf(item) ? '<button class="btn" id="i-copy">Link kopieren</button>' : ''}</div>
+    <div class="btns">${playable ? `<button class="btn primary" id="i-play">${icon('play', 18)}Auf der Box abspielen</button>` : `<button class="btn" id="i-eps">${icon('text', 18)}Folgen ansehen</button>`}${spLink(item) ? `<a class="btn" id="i-open" href="${esc(spLink(item))}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}Bei Spotify öffnen</a>` : ''}${linkOf(item) ? '<button class="btn" id="i-copy">Link kopieren</button>' : ''}</div>
     ${searchOf(item) ? `<div class="field"><label for="f-query">Suchbegriff</label><input class="input" id="f-query" maxlength="200" value="${esc(searchOf(item))}"></div>` : ''}${itemForm(item)}
     ${artist ? '<h3 class="hits-title">Alben</h3><div id="i-albums"><p class="help">Alben werden geladen …</p></div>' : ''}
     <div class="btns"><button class="btn danger" id="i-del">Löschen</button></div>
@@ -2009,16 +2031,17 @@ function spVerlauf(verlauf) {
 }
 
 function spotifyAnfragenHtml(sp) {
-  const { tag = [], pausen = [], start, verlauf = [] } = sp.anfragen || {}
+  const { tag = [], pausen = [], start, verlauf = [], freigegeben, grenze = 60, grenze_bis = 0 } = sp.anfragen || {}
   const jetzt = Date.now() / 1000
   // (Aufgeklapptes bleibt offen, wenn sich die Zahlen erneuern)
   const offen = (id) => ($(`#${id}`)?.open ? ' open' : '')
-  const seit = start ? `<p class="help"><b>Zuletzt eingeschaltet:</b> ${esc(spZeit(start.um))}. Künstler, die du für die Suche freigegeben hast: ${start.kuenstler}, davon noch nicht ganz gelesen: ${start.offen}.</p>` : ''
+  const kuenstler = freigegeben ? `<p class="help">Künstler, die du für die Suche freigegeben hast: ${freigegeben.kuenstler}, davon noch nicht ganz gelesen: ${freigegeben.offen}.</p>` : ''
+  const seit = `${start ? `<p class="help"><b>Zuletzt eingeschaltet:</b> ${esc(spZeit(start.um))}.</p>` : ''}${kuenstler}`
   const rest = sp.anfragen?.listen ? `<p class="help">${sp.anfragen.listen === 1 ? 'Von einem Künstler' : `Von ${sp.anfragen.listen} Künstlern`} auf der Box holt sie noch die übrigen Alben, nach und nach. Das kann bei großen Reihen ein paar Tage dauern.</p>` : ''
   const mehr = pausen.length > 1 ? `<details class="fold" id="sp-pausen"${offen('sp-pausen')}><summary>Frühere Pausen (${pausen.length - 1})</summary>${pausen.slice(1).map((p) => spPause(p, jetzt)).join('')}</details>` : ''
   return card(
     'Anfragen an Spotify',
-    `<p class="help">Fragt die Box zu oft, verlangt Spotify eine Pause. Von selbst fragt sie darum höchstens 60-mal am Tag. Hier siehst du, wofür sie gefragt hat, nie wonach. „Künstler 1, 2, 3“ sind nur Nummern; nach dem Einschalten bekommt jeder eine neue.</p>
+    `<p class="help">Fragt die Box zu oft, verlangt Spotify eine Pause. Von selbst fragt sie darum höchstens ${grenze}-mal am Tag${grenze_bis ? `, nach der letzten Pause weniger als sonst (bis ${esc(spZeit(grenze_bis))})` : ''}. Hier siehst du, wofür sie gefragt hat, nie wonach. „Künstler 1, 2, 3“ sind nur Nummern; nach dem Einschalten bekommt jeder eine neue.</p>
     <p class="help"><b>Letzte 24 Stunden:</b> ${tag.length ? `${spSumme(tag)} Anfragen` : 'keine Anfragen'}</p>${spListe(tag)}${seit}${rest}
     ${pausen.length ? spPause(pausen[0], jetzt) + mehr : '<p class="help">Seit die Box mitzählt, hat Spotify noch keine Pause verlangt.</p>'}
     <details class="fold" id="sp-verlauf"${offen('sp-verlauf')}><summary>Die letzten Anfragen einzeln</summary>${spVerlauf(verlauf)}</details>`,
@@ -2110,6 +2133,10 @@ async function pageSpotify(main) {
       return
     }
     shownReady = false
+    if (sp.state === 'offline' && sp.hasKey) {
+      main.innerHTML = card('', note(`Die Box hat kein Internet. ${OHNE_INTERNET}`))
+      return
+    }
     drawSteps(sp, false)
   }
   const drawSteps = (sp, forceKey) => {
@@ -2322,9 +2349,9 @@ async function pageSetup(main) {
       {
         done: spotifyOk,
         title: 'Spotify verbinden',
-        text: spotifyOk ? `Verbunden. In der Spotify-App heißt die Box „${esc(s.box_name)}“.` : `Für Hörspiele und Musik von Spotify (Konto mit Premium). Ohne Spotify gehen ARD Sounds, Podcasts und Radio trotzdem.`,
+        text: spotifyOk ? `Verbunden. In der Spotify-App heißt die Box „${esc(s.box_name)}“.` : s.spotify === 'offline' ? `Die Box hat kein Internet. ${OHNE_INTERNET}` : `Für Hörspiele und Musik von Spotify (Konto mit Premium). Ohne Spotify gehen ARD Sounds, Podcasts und Radio trotzdem.`,
         go: 'spotify',
-        btn: spotifyOk ? 'Ansehen' : 'Einrichten',
+        btn: spotifyOk || s.spotify === 'offline' ? 'Ansehen' : 'Einrichten',
       },
       {
         done: s.items > 0,
@@ -2396,6 +2423,7 @@ async function pageContent(main) {
   const s = (await loadSnap()) || {}
   await loadMedia()
   const spotifyOk = s.spotify === 'ready'
+  const offline = s.spotify === 'offline'
   const way = (title, text, buttons, extra = '') => card(title, `<p class="help">${text}</p>${extra}<div class="btns">${buttons}</div>`)
   const add = (page, label) => `<button class="btn primary" data-go="${page}">${icon(page === 'link' ? 'link' : 'search', 18)}${label}</button>`
   const ext = (href, label) => `<a class="btn" href="${href}" target="_blank" rel="noopener noreferrer">${icon('ext', 18)}${label}</a>`
@@ -2405,8 +2433,8 @@ async function pageContent(main) {
     ${way(
       'Hörspiele und Musik von Spotify',
       'Alben, Playlists und Künstler – oder ein Link aus der Spotify-App (⋯ › Teilen › Link kopieren).',
-      `${spotifyOk ? '' : '<button class="btn primary" data-go="spotify">Erst Spotify einrichten</button>'}${add('spotifysuche', 'Auf Spotify suchen')}${add('link', 'Link einfügen')}`,
-      spotifyOk ? '' : note('Spotify ist noch nicht eingerichtet: Einträge lassen sich schon anlegen, spielen aber erst danach.', true),
+      `${spotifyOk || offline ? '' : '<button class="btn primary" data-go="spotify">Erst Spotify einrichten</button>'}${add('spotifysuche', 'Auf Spotify suchen')}${add('link', 'Link einfügen')}`,
+      offline ? note(`Die Box hat kein Internet. ${OHNE_INTERNET}`) : spotifyOk ? '' : note('Spotify ist noch nicht eingerichtet: Einträge lassen sich schon anlegen, spielen aber erst danach.', true),
     )}
     ${way('Podcasts und ARD Sounds', 'Kostenlos und ohne Konto, z. B. „Kakadu“ oder „Gute Nacht“. Neue Folgen kommen von selbst.', `${add('podsuche', 'Podcasts suchen')}${ext('https://www.ardaudiothek.de/', 'ARD Sounds ansehen')}`)}
     ${way('Radio', 'Kinderradio und Sender aus vielen Ländern.', add('radiosuche', 'Radio suchen'))}
@@ -3029,14 +3057,67 @@ const KANAL = {
 function testmodusCard(main, u) {
   main.innerHTML = card('ZePoBox', `${kv([['Installiert', versionText(u.installed, u.installed_date)]])}
     ${note('Diese Box testet sich gerade selbst (Entwickler-Modus) und hat erfundene Testdaten. „Jetzt aktualisieren“ bringt sie zurück: Programm, Bibliothek und Einstellungen genau wie davor.', true)}
-    <div class="btns"><button class="btn primary" id="upd">${icon('download', 18)}Jetzt aktualisieren</button></div>`)
+    <div class="btns"><button class="btn primary" id="upd">${icon('download', 18)}Jetzt aktualisieren</button></div>
+    <p class="help">Die Sicherheits-Updates des Betriebssystems holt die Box in diesem Modus nicht.</p>`)
   $('#upd').onclick = () =>
     confirmSheet('Aktualisieren', 'Die Box verlässt den Entwickler-Modus und hat danach wieder alles wie davor. Die Testdaten verschwinden.', 'Aktualisieren', () => updateStarten(main, { channel: 'dev', name: '' }), false)
 }
 
+// Stand des Betriebssystems in der Karte „Updates“; ohne neue ZePoBox mit dem Knopf „Aktualisieren“. `gesehen`: Die
+// Seite hat den Lauf selbst mitverfolgt und sagt am Ende, wie er ausging
+function systemTeil(s, fresh, gesehen, vorher) {
+  const stand = s.erfolg ? `System-Stand vom ${systemTag(s)}` : 'System-Stand: noch keine Sicherheits-Updates geholt'
+  const warum = {
+    uhr: 'Die Uhr der Box war noch nicht gestellt.',
+    platz: 'Auf der Speicherkarte war zu wenig Platz.',
+    netz: 'Die Box kam nicht ins Internet.',
+    paket: 'Ein Teil ließ sich nicht einspielen.',
+    belegt: 'Ein Update der ZePoBox lief noch.',
+    testmodus: 'Die Box ist im Testmodus, dann wird das Betriebssystem nicht aktualisiert.',
+  }[s.grund]
+  const laeuft = s.zustand === 'laeuft'
+  const zeilen = (s.ausgabe || []).join('\n')
+  const schritt = zeilen.includes('Sicherheits-Updates einspielen') ? 'Die Updates werden eingespielt.' : zeilen.includes('Sicherheits-Updates laden') ? 'Die Updates werden geladen.' : zeilen.includes('Liste der Sicherheits-Updates') ? 'Die Liste der Updates wird geholt.' : 'Die Box bereitet sich vor.'
+  const lage = laeuft
+    ? `Das System wird gerade aktualisiert. ${schritt}`
+    : s.wartet
+      ? 'Die Sicherheits-Updates sind vorgemerkt. Sie kommen gleich oder beim nächsten Einschalten.'
+      : gesehen && s.erfolg && s.erfolg !== vorher
+        ? 'Fertig: Die Sicherheits-Updates sind eingespielt.'
+        : warum
+          ? `Das letzte Mal hat es nicht geklappt. ${warum}`
+          : gesehen
+            ? 'Es ging nicht los. Bitte noch einmal auf „Aktualisieren“ tippen.'
+            : ''
+  const hinweis = laeuft ? ' Musik kann dabei weiterlaufen. Bitte nicht den Stecker ziehen.' : ''
+  const knopf = fresh || laeuft || s.wartet ? '' : `<div class="btns"><button class="btn${systemAlt(s) ? ' primary' : ''}" id="sys-go">${icon('download', 18)}Aktualisieren</button></div>`
+  return `<p class="help">${esc(stand)}. ${lage}${hinweis}</p>${knopf}`
+}
+// Solange etwas ansteht oder läuft, frischt sich nur dieser Teil auf
+// (`vorher`: der letzte Erfolg, als die Seite zu schauen begann; „Fertig“ gibt es nur, wenn er sich geändert hat)
+function systemZeigen(main, s, fresh, gesehen = false, vorher = s.erfolg) {
+  const box = $('#sys-teil', main)
+  if (!box) return
+  box.innerHTML = systemTeil(s, fresh, gesehen, vorher)
+  const go = $('#sys-go', box)
+  if (go)
+    go.onclick = async () => {
+      const r = await api('/api/system-update', { method: 'POST' })
+      if (!r.ok) return toast(errText(r), 'info')
+      systemStand = null
+      systemZeigen(main, { ...s, wartet: true }, fresh, false, s.erfolg)
+    }
+  if (s.wartet || s.zustand === 'laeuft')
+    setTimeout(async () => {
+      if (!box.isConnected) return
+      const r = await api('/api/system-update')
+      if (box.isConnected) systemZeigen(main, r.ok ? r.body : s, fresh, true, vorher)
+    }, 3000)
+}
+
 async function updateStarten(main, body, u = {}) {
   const r = await api('/api/update', { method: 'POST', body })
-  if (!r.ok) return toast(errText(r), 'info')
+  if (!r.ok) return void toast(errText(r), 'info')
   main.innerHTML = card('', '<div class="loading"><p>Update läuft. Das dauert 5 bis 15 Minuten. Bitte die Box nicht ausschalten. Diese Seite lädt sich danach von selbst neu.</p></div>')
   // Erst neu laden, wenn eine andere Version läuft oder das Update ein Ergebnis hat (die alte Version antwortet
   // noch eine Weile, ein frühes Neuladen zeigte wieder die alte Version)
@@ -3053,6 +3134,7 @@ async function updateStarten(main, body, u = {}) {
       main.innerHTML = card('', note('Das dauert länger als sonst. Bitte am Display nachsehen.', true))
     }
   })
+  return true
 }
 
 async function zepoboxUpdateCard(main) {
@@ -3063,6 +3145,9 @@ async function zepoboxUpdateCard(main) {
   if (!r.ok) throw new Error(errText(r))
   const u = r.body
   if (u.testmodus) return testmodusCard(main, u)
+  const sr = await api('/api/system-update')
+  if (!main.isConnected) return
+  const sys = sr.ok ? sr.body : null
   const from = u.installed_from
   const [ownName] = KANAL[u.channel]
   const row = (id) => {
@@ -3111,10 +3196,20 @@ async function zepoboxUpdateCard(main) {
         : u.left
           ? note('Du bist zur vorigen Version zurückgegangen. Sobald es eine neuere gibt, steht sie hier.')
           : fresh
-          ? `<div class="btns"><button class="btn primary" data-kanal-go="${u.channel}">${icon('download', 18)}Aktualisieren</button></div><p class="help">Dauert 5 bis 15 Minuten. Bitte nicht ausschalten.</p>`
+          ? `<div class="btns"><button class="btn primary" data-kanal-go="${u.channel}">${icon('download', 18)}Aktualisieren</button></div><p class="help">Dauert 5 bis 15 Minuten. Bitte nicht ausschalten. Gleich danach holt die Box auch die Sicherheits-Updates des Betriebssystems.</p>`
           : ''
+  // Eine zugeklappte Zeile: was das Update bringt, danach, was es gebracht hat (die Box wählt aus, src/kanal.rs)
+  const { versionen = [], weitere = 0 } = u.news || {}
+  const mehrere = versionen.length > 1 || weitere > 0
+  const neu = versionen.length
+    ? `<details class="fold" data-fold="neu" ${moreOpen.has('neu') ? 'open' : ''}><summary>Was ist neu?</summary>
+    ${versionen.map((v) => `${mehrere ? `<p><b>${esc(v.name)}</b>${tagOf(v.datum) ? ` · ${tagOf(v.datum)}` : ''}</p>` : ''}<ul>${v.punkte.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>`).join('')}
+    ${weitere ? `<p class="help">Dazu kommen Verbesserungen aus ${weitere === 1 ? 'einer älteren Version' : `${weitere} älteren Versionen`}.</p>` : ''}</details>`
+    : ''
   const title = fresh ? `Neue Version${tagOf(own.datum) ? ` vom ${tagOf(own.datum)}` : ''}` : u.reachable && u.latest && !u.broken && !u.left ? 'Deine Box ist aktuell.' : 'ZePoBox'
   main.innerHTML = card(title, `${failed}${answer}
+    ${neu}
+    <div id="sys-teil"></div>
     ${u.reachable ? backFold : ''}
     <details class="fold" data-fold="versionen" ${moreOpen.has('versionen') ? 'open' : ''}><summary>Andere Versionen</summary>
     ${kv([['Installiert', `${name} · ${versionText(u.installed, u.installed_date)}`]])}
@@ -3123,6 +3218,7 @@ async function zepoboxUpdateCard(main) {
     <div class="btns"><button class="btn" id="chk">Nochmal prüfen</button></div></details>`)
   wireFolds(main)
   $('#chk', main).onclick = () => zepoboxUpdateCard(main)
+  if (sys) systemZeigen(main, sys, fresh)
   const zurueck = $('[data-kanal-zurueck]', main)
   if (zurueck)
     zurueck.onclick = () =>
@@ -3137,7 +3233,13 @@ async function zepoboxUpdateCard(main) {
         id === 'stabil' ? '' : 'Das ist keine geprüfte Version, sie kann Fehler haben. Startet sie nicht, kommt die vorige von selbst zurück.',
         id === u.channel ? '' : `Danach kommen auch die nächsten Updates aus „${label}“.`,
       ]
-      confirmSheet(b.textContent, text.filter(Boolean).join(' '), b.textContent, () => updateStarten(main, { channel: id, name: v.name }, u), id !== 'stabil')
+      // (nur der Knopf „Aktualisieren“ holt auch das System, ein Versionswechsel unter „Andere Versionen“ nicht)
+      const mitSystem = 'kanalGo' in b.dataset
+      const los = async () => {
+        // (erst wenn die ZePoBox angenommen ist: bei einer Ablehnung wird nichts vorgemerkt)
+        if ((await updateStarten(main, { channel: id, name: v.name }, u)) && mitSystem) await api('/api/system-update', { method: 'POST' })
+      }
+      confirmSheet(b.textContent, text.filter(Boolean).join(' '), b.textContent, los, id !== 'stabil')
     }
 }
 
@@ -3242,12 +3344,12 @@ const DIAG_DETAIL = `
   <p class="help">Geht etwas nicht (z. B. Spotify hört auf), merkt sich die Box, was davor passiert ist. Einmal am Tag sendet sie das verschlüsselt an die Entwickler der ZePoBox, damit die Box besser wird: die Diagnose-Datei des Vortags. Lesen kann sie nur, wer den privaten Schlüssel der Entwickler hat.</p>
   <p class="help"><b>Enthalten:</b></p>
   <ul class="help steps">
-    <li><b>Was schiefging:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“) und was am Display nicht geklappt hat und warum (z. B. „Podcast ließ sich nicht öffnen“).</li>
+    <li><b>Was schiefging:</b> Fehler-Nummern (z. B. „Spotify-Player abgestürzt“) und wie alt der Stand des Betriebssystems ist und ob dessen Sicherheits-Updates geklappt haben (nur in Stufen), was am Display nicht geklappt hat und warum (z. B. „Podcast ließ sich nicht öffnen“).</li>
     <li><b>Was davor geschah:</b> was die Box nacheinander tat (in Millisekunden seit dem Start), was für etwas lief (z. B. „Spotify-Album“, „Podcast“) und ob es am Handy gestartet wurde.</li>
     <li><b>Startseite:</b> wie etwas dazukam oder verschwand (z. B. am Display oder über die Eltern-App), Art und Reiter (z. B. Musik), wie viele Einträge es waren, ob das Kind es geholt hat, wie schnell dabei getippt wurde, seit wann es da war (heute, bis 7 Tage, länger) und ob es schon einmal da war. Nie, welcher Eintrag.</li>
     <li><b>Ton:</b> ob er nach dem Start zu laut war und wie sehr (etwas, deutlich, viel) und ob ein Abspieler stumm war.</li>
-    <li><b>Internet und Spotify:</b> welcher Dienst nicht antwortete, wie viele Anfragen einer Spotify-Pause vorausgingen und wie weit und wie lange bei Spotify vorgespult wurde. Bei langen Playlists auch, ob die Playlist dafür neu beginnen musste, ob Spotify zu den Titeln eine Kennung mitschickt (nur ja oder nein, nie die Kennung) und an wie vielen Stellen die Titelliste nicht passte. Nie, wonach gesucht wurde, und nie, welche Titel.</li>
-    <li><b>Das Gerät:</b> Programmversion, Gerätetyp, wie lange das Einschalten dauerte, wie viele Geräte eine Bluetooth-Suche fand (nie welche), wie oft sich ein Kopfhörer verband und warum sich Bluetooth nicht einschalten ließ (z. B. „antwortet nicht“, „Strom war zu schwach“), Bildmodus des Displays, Bauart des WLAN-Empfängers und gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung).</li>
+    <li><b>Internet und Spotify:</b> welcher Dienst nicht antwortete, wie viele Anfragen die Box je Tag an Spotify gestellt hat und wie viele einer Spotify-Pause vorausgingen und wie weit und wie lange bei Spotify vorgespult wurde. Ob nach dem Antippen ein anderes Lied lief oder die Box etwas anderes zeigte, als lief (nie welches), und wie oft das richtige kam. Bei langen Playlists auch, ob die Playlist dafür neu beginnen musste, ob Spotify zu den Titeln eine Kennung mitschickt (nur ja oder nein, nie die Kennung) und an wie vielen Stellen die Titelliste nicht passte. Nie, wonach gesucht wurde, und nie, welche Titel.</li>
+    <li><b>Das Gerät:</b> Programmversion, Gerätetyp, wie lange das Einschalten und seine einzelnen Schritte dauerten, wie schnell nach dem ersten Antippen Ton kam (nie welches Lied), wie viele Geräte eine Bluetooth-Suche fand (nie welche), wie oft sich ein Kopfhörer verband und warum sich Bluetooth nicht einschalten ließ (z. B. „antwortet nicht“, „Strom war zu schwach“), Bildmodus des Displays, Bauart des WLAN-Empfängers und gerundete Messwerte (Temperatur in 5-°C-Stufen, freier Speicher, WLAN-Signal gut/mittel/schwach, Stromversorgung). War das Schreiben auf die Speicherkarte ungewöhnlich langsam, auch wie lange es dauerte und welche Art von Datei.</li>
   </ul>
   <p class="help"><b>Nie enthalten:</b> Titel, Sender, Podcasts, welche Einträge, Suchbegriffe, Namen (auch nicht der Box), WLAN-Name, Adressen, Uhrzeiten, genaues Datum, Spielzeit-Regeln, eingestellte Lautstärke, Protokolle. Es gibt keine Kennung der Box und keine Seriennummer.</p>
   <p class="help">Die Box nimmt über diesen Weg nichts an – keine Befehle, keinen Fernzugang. Ausschalten löscht noch nicht gesendete Berichte sofort.</p>

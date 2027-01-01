@@ -188,6 +188,94 @@ async fn b39_nachgeholtes_ausschalten_wartet_auf_die_pruefung() {
     assert!(p.app.shutdown_later.is_none() && !p.app.aus_nach_update_datei().exists(), "nach der Prüfung nicht ausgeschaltet");
 }
 
+/// Ein vorgemerktes System-Update läuft vor dem Selbst-Ausschalten, und wer währenddessen etwas antippt, hört es ganz
+/// normal
+#[tokio::test]
+async fn b40_vorgemerktes_system_update_geht_vor_dem_ausschalten() {
+    let mut p = play("b40", SearchConfig::default());
+    p.app.config.timers.idle_off_minutes = 5;
+    let wunsch = p.app.config.data_dir.join("system-wunsch");
+    std::fs::create_dir_all(&p.app.config.data_dir).unwrap();
+    std::fs::write(&wunsch, "1").unwrap();
+    let lange_her = Instant::now().checked_sub(Duration::from_secs(360)).unwrap();
+    (p.app.last_touch, p.app.last_playing) = (lange_her, lange_her);
+    p.app.on_tick().await;
+    assert!(crate::system_update::laeuft(&p.app.config).await, "nicht gestartet");
+    assert!(!p.app.shutting_down && p.app.shutdown_later.is_none() && !wunsch.exists(), "ging aus statt zu aktualisieren");
+    p.app.play_item("r1", false, Screen::Home);
+    p.app.on_tick().await;
+    assert!(!p.app.shutting_down && p.app.shutdown_later.is_none() && p.app.current.is_some(), "spielt nicht normal");
+    // Lauf fertig: Danach steht dem Ausschalten nichts mehr im Weg
+    let lauf = p.app.config.data_dir.join("sim-system-update");
+    std::fs::File::options().write(true).open(&lauf).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    p.app.system_gefragt = None;
+    assert!(!p.app.system_update_zuerst().await, "bleibt nach dem Lauf an");
+}
+
+/// Das System-Update startet sofort, während etwas spielt, und die Musik läuft weiter. „Ausschalten“ währenddessen
+/// wartet, bis der Lauf fertig ist, dann geht die Box aus
+#[tokio::test]
+async fn b41_system_update_sofort_und_ausschalten_erst_danach() {
+    let mut p = play("b41", SearchConfig::default());
+    p.app.play_item("r1", false, Screen::Home);
+    let vorher = (p.app.current.as_ref().map(|c| c.engine), p.app.now.status);
+    let wunsch = p.app.config.data_dir.join("system-wunsch");
+    std::fs::create_dir_all(&p.app.config.data_dir).unwrap();
+    std::fs::write(&wunsch, "1").unwrap();
+    p.app.on_tick().await;
+    assert!(crate::system_update::laeuft(&p.app.config).await && !wunsch.exists(), "nicht sofort gestartet");
+    assert_eq!((p.app.current.as_ref().map(|c| c.engine), p.app.now.status), vorher, "beim Start angehalten");
+    assert!(vorher.0.is_some());
+    std::fs::write(p.app.config.data_dir.join("sim-system-update-richtet"), "").unwrap();
+    p.app.on_command(Command::PowerButton).await;
+    assert!(!p.app.shutting_down && p.app.shutdown_later.is_some(), "Ausschalten mitten im Einrichten");
+    let lauf = p.app.config.data_dir.join("sim-system-update");
+    std::fs::File::options().write(true).open(&lauf).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    let (why, reboot, _) = p.app.shutdown_later.clone().unwrap();
+    p.app.shutdown_later = Some((why, reboot, Instant::now() - Duration::from_secs(11)));
+    p.app.on_tick().await;
+    assert!(p.app.shutdown_later.is_none() && !p.app.aus_nach_update_datei().exists(), "nach dem Lauf nicht ausgeschaltet");
+}
+
+/// Das System-Update hält die Box nicht beliebig lange wach: nach der Obergrenze geht sie normal aus, auch mitten im
+/// Lauf (den bringt „nachholen“ beim nächsten Start zu Ende)
+#[tokio::test]
+async fn b42_system_update_haelt_nicht_beliebig_lange_wach() {
+    let mut p = play("b42", SearchConfig::default());
+    std::fs::create_dir_all(&p.app.config.data_dir).unwrap();
+    std::fs::write(p.app.config.data_dir.join("sim-system-update"), "").unwrap();
+    assert!(p.app.system_update_zuerst().await, "geht mitten im Lauf aus");
+    p.app.system_hoechstens = Duration::ZERO;
+    p.app.system_gefragt = None;
+    assert!(!p.app.system_update_zuerst().await, "keine Obergrenze");
+    p.app.shutdown("nichts lief", false).await;
+    assert!(p.app.shutdown_later.is_none(), "wartet trotz Obergrenze auf den Lauf");
+}
+
+/// Wird erst gewartet oder geladen, geht „Ausschalten“ sofort; das Update kommt beim nächsten Start wieder dran
+#[tokio::test]
+async fn b43_ausschalten_waehrend_nur_geladen_wird_geht_sofort() {
+    let mut p = play("b43", SearchConfig::default());
+    std::fs::create_dir_all(&p.app.config.data_dir).unwrap();
+    std::fs::write(p.app.config.data_dir.join("sim-system-update"), "").unwrap();
+    p.app.on_command(Command::PowerButton).await;
+    assert!(p.app.shutdown_later.is_none(), "wartet, obwohl noch nichts eingerichtet wird");
+    assert!(p.app.config.data_dir.join("system-wunsch").exists(), "das Update ist vergessen");
+}
+
+/// Auch beim Einrichten wartet „Ausschalten“ nur eine begrenzte Zeit
+#[tokio::test]
+async fn b44_ausschalten_wartet_nicht_beliebig_lange() {
+    let mut p = play("b44", SearchConfig::default());
+    std::fs::create_dir_all(&p.app.config.data_dir).unwrap();
+    for datei in ["sim-system-update", "sim-system-update-richtet"] {
+        std::fs::write(p.app.config.data_dir.join(datei), "").unwrap();
+    }
+    p.app.system_von_hand = Duration::ZERO;
+    p.app.on_command(Command::PowerButton).await;
+    assert!(p.app.shutdown_later.is_none(), "keine Obergrenze");
+}
+
 /// BUG-13: Ohne Tageslimit lehnt die Box „+15 min“ ab, statt Erfolg zu melden und nichts zu ändern
 #[tokio::test]
 async fn b13_bonus_ohne_tageslimit_abgelehnt() {

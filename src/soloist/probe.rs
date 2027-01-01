@@ -59,6 +59,20 @@ impl Probe {
         s.on_tick()
     }
 
+    /// Die Prüfung für die Diagnose, als lägen 20 s Ruhe dazwischen (die Box selbst merkt davon nichts).
+    /// Ergebnis: (als falsches Lied gemeldet, als falsche Anzeige gemeldet, als richtig gezählt)
+    pub(crate) fn diagnose(&mut self) -> (bool, bool, usize) {
+        let s = &mut self.s;
+        s.berichtet.retain(|e| !matches!(e, D::LiedFalsch { .. } | D::AnzeigeAnders { .. }));
+        (s.anzeige, s.falsch_gemeldet, s.anders_gemeldet) = Default::default();
+        s.geurteilt.clear();
+        s.diagnose_pruefen(now_ms() + 20_000);
+        s.diagnose_pruefen(now_ms() + 26_000);
+        let gab = |f: fn(&D) -> bool| s.berichtet.iter().any(f);
+        let richtig = s.geurteilt.iter().filter(|u| **u == crate::liedpruefung::Urteil::Richtig).count();
+        (gab(|e| matches!(e, D::LiedFalsch { .. })), gab(|e| matches!(e, D::AnzeigeAnders { .. })), richtig)
+    }
+
     pub(crate) fn ereignis(&mut self) -> Option<EngineEvent> {
         self.rx.try_recv().ok()
     }

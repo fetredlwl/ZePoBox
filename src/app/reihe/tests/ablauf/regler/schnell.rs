@@ -15,6 +15,14 @@ enum Tut {
     Zufall,
     Kachel,
     Pause,
+    /// Radio antippen (Podcast und Hörbuch ohne Spotify gehen denselben Weg)
+    Radio,
+    /// Eine andere Spotify-Playlist antippen
+    Andere,
+    /// Den Player beenden
+    Stopp,
+    /// Die Box aus- und wieder einschalten. Soloist mischt noch vom letzten Mal
+    AusAn,
 }
 
 /// Erst warten (Schritte zu 0,15 s; `RUHE`: bis nichts mehr geschieht), dann das tun
@@ -113,6 +121,7 @@ impl Welt {
                 out.into_iter().for_each(|v| self.auftrag(v));
                 stellen(self);
             }
+            self.sp.hoeren();
             self.hintergrund().await;
             for v in self.probe.warten(150) {
                 self.auftrag(v);
@@ -208,8 +217,8 @@ async fn spiele(p: &Plan, laut: bool) -> Vec<(usize, Vec<String>)> {
         let liste = w.zeigt().tracks;
         let mut was = format!("{tut:?}");
         spielt = match tut {
-            Tut::Pause => false,
-            Tut::Tipp(_) | Tut::Kachel => true,
+            Tut::Pause | Tut::Radio | Tut::Stopp | Tut::AusAn => false,
+            Tut::Tipp(_) | Tut::Kachel | Tut::Andere => true,
             _ => spielt,
         };
         match tut {
@@ -234,11 +243,41 @@ async fn spiele(p: &Plan, laut: bool) -> Vec<(usize, Vec<String>)> {
             Tut::Zufall => w.p.app.on_command(Command::Shuffle).await,
             Tut::Kachel => {
                 soll = None;
+                if p.lange_fremde.is_none() {
+                    w.sp.fremd.clear();
+                }
                 let eintrag = w.eintrag.clone();
                 w.p.app.play_item(&eintrag, false, Screen::Home);
             }
+            Tut::Radio | Tut::Andere => {
+                soll = None;
+                let radio = *tut == Tut::Radio;
+                let mut neu = w.p.app.media.items[0].clone();
+                neu.id = if radio { "radio" } else { "andere" }.into();
+                neu.source = if radio { Source::Radio { stream: "http://127.0.0.1/r".into() } } else { Source::Spotify { uri: "spotify:playlist:Andere".into() } };
+                w.p.app.media.items.push(neu.clone());
+                if !radio {
+                    w.sp.fremd = (1..=20).map(|n| format!("Anderes {n}")).collect();
+                    seite::fremd_mit(&w.sp.fremd);
+                }
+                w.p.app.play_item(&neu.id, false, Screen::Home);
+            }
+            Tut::Stopp => {
+                soll = None;
+                w.p.app.stop_playing();
+            }
+            Tut::AusAn => {
+                soll = None;
+                let bisher = std::mem::take(&mut w.sp.gehoert_laut);
+                let war = w.sp.zufall;
+                w.aus_und_an(p.r).await;
+                (w.sp.zufall, w.sp.takt, w.sp.gehoert_laut) = (war, p.r.takt, bisher);
+            }
         }
         if laut {
+            // (bis zu diesem Zug, samt den Hinweisen, die seit der letzten Ruhe kamen)
+            let hinweise = w.p.app.popups.lock().unwrap().len();
+            println!("     zu hören: {:?}, Hinweise {hinweise}", std::mem::take(&mut w.sp.gehoert_laut).iter().map(|(l, n)| format!("{l} {:.1} s", *n as f64 * 0.15)).collect::<Vec<_>>());
             println!("  nach {} {was}", if *pause == RUHE { "Ruhe".into() } else { format!("{:.2} s", *pause as f64 * 0.15) });
         }
         if p.zuege.get(i + 1).is_none_or(|z| z.0 == RUHE) {
@@ -249,6 +288,7 @@ async fn spiele(p: &Plan, laut: bool) -> Vec<(usize, Vec<String>)> {
             let f = falsch(&w, &soll, spielt);
             if laut {
                 let z = w.zeigt();
+                println!("     zu hören: {:?}, Hinweise {}", std::mem::take(&mut w.sp.gehoert_laut).iter().map(|(l, n)| format!("{l} {:.1} s", *n as f64 * 0.15)).collect::<Vec<_>>(), w.p.app.popups.lock().unwrap().len());
                 println!("  -> läuft {:?}, oben {:?}, Zahl {:?}, {} Zeilen, Zufall {}: {f:?}", w.sp.jetzt, z.track, z.counter, z.tracks.len(), w.p.app.shuffle);
             }
             if !f.is_empty() && !funde.iter().any(|(_, g)| nur_anzeige(g) == nur_anzeige(&f)) {
@@ -375,6 +415,10 @@ fn schnelle_tipps() {
                 "Zurueck" => Zurueck,
                 "Zufall" => Zufall,
                 "Pause" => Pause,
+                "Radio" => Radio,
+                "Andere" => Andere,
+                "Stopp" => Stopp,
+                "AusAn" => AusAn,
                 _ => Kachel,
             };
             p.zuege = z.split(", ").map(|z| z.split(' ').collect::<Vec<_>>()).map(|z| Zug(z[0].parse().unwrap_or(RUHE), tut(&z))).collect();
@@ -393,6 +437,8 @@ use Tut::*;
 /// Die gekürzten Abfolgen, die am 31.12.2026 rot waren
 #[rustfmt::skip]
 const GEFUNDEN: &[Fest] = &[
+    // BLEIBT STEHEN: Zufall und gleich ein Tipp, als die Liste eben erst neu begonnen hatte
+    (9056, None, Vorige::Playlist, Takt::Langsam, true, &[(RUHE, Zufall), (18, Tipp(4835)), (0, Zufall), (RUHE, Tipp(2128)), (2, Zufall), (0, Tipp(1048))]),
     // BLEIBT STEHEN: nach dem Hinweis dieselbe Zeile noch einmal
     (5106, None, Vorige::Playlist, Takt::Langsam, false, &[(RUHE, Zufall), (5, Tipp(2972)), (0, Zufall), (2, Tipp(1683)), (0, Zufall), (4, Tipp(1111)), (0, Tipp(1980)), (200, Tipp(0)), (200, Tipp(0))]),
     // ANZEIGE Länge
@@ -498,9 +544,17 @@ fn schnelle_tipps_gefunden() {
         rot.extend(allein(&plan(nr), false).into_iter().map(|(_, f)| format!("ganz {nr}: {f:?}")));
     }
     // (Zufall aus und gleich ein Tipp: Was noch von der gemischten Liste kam, zählte zur neuen)
-    for nr in [5039, 5055, 5105, 5106, 5124] {
+    for nr in [5039, 5055, 5105, 5106, 5124, 9056, 11131] {
         rot.extend(allein(&plan_gruppe(nr, 'c'), false).into_iter().map(|(_, f)| format!("c {nr}: {f:?}")));
     }
-    println!("GEFUNDEN: {} Fehler in {} Abfolgen", rot.len(), GEFUNDEN.len() + 13);
+    // (11131: Der Sprung misslingt, und die Liste beginnt dafür neu. Auch wer währenddessen weitertippt, bekommt das letzte Lied)
+    let weiter: [&[(usize, usize)]; 12] = [&[(1, 3)], &[(2, 8)], &[(3, 3)], &[(4, 8)], &[(6, 3)], &[(8, 8)], &[(10, 3)], &[(12, 8)], &[(14, 3)], &[(18, 8)], &[(3, 3), (3, 7), (1, 9)], &[(9, 3), (0, 8)]];
+    for w in weiter {
+        let mut p = plan_gruppe(11131, 'c');
+        p.zuege.truncate(6);
+        p.zuege.extend(w.iter().map(|(nach, n)| Zug(*nach, Tipp(*n))));
+        rot.extend(allein(&p, false).into_iter().map(|(_, f)| format!("c 11131, dann {w:?}: {f:?}")));
+    }
+    println!("GEFUNDEN: {} Fehler in {} Abfolgen", rot.len(), GEFUNDEN.len() + 15 + weiter.len());
     assert!(rot.is_empty(), "{} rot:\n{}", rot.len(), rot.join("\n"));
 }

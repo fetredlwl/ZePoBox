@@ -226,6 +226,11 @@ auf „Aktualisieren“ und lass die Box 5 bis 15 Minuten in Ruhe. Startet die n
 selbst zurück. Läuft sie, macht aber Ärger, hilft dir [dieser Abschnitt](#nach-einem-update-stimmt-etwas-nicht). Was die
 verschiedenen Versionen bedeuten, steht unter [Updates](updates.md).
 
+**Sicherheits-Updates:** „Aktualisieren“ holt auch die Sicherheits-Updates des Betriebssystems, und zwar sofort, bei
+einer neuen ZePoBox gleich nach dieser. Musik kann dabei weiterlaufen. Bitte nicht den Stecker ziehen. Schaltest du die
+Box aus, während gerade eingespielt wird, geht sie danach aus (spätestens nach 15 Minuten). Unter Updates steht der „System-Stand“. Ist er älter als 30 Tage,
+erinnert dich die Startseite der Eltern-App. Von selbst holt die Box nichts, schau also ab und zu hinein.
+
 **Backup:** Unter **Einstellungen › Backup & Zurücksetzen** lädst du Bibliothek, Cover, Einstellungen und Spielzeit als Datei
 herunter. Auf einer neuen Karte spielst du sie dort wieder ein. Passwort und Spotify-Schlüssel sind aus
 Sicherheitsgründen nicht dabei; Spotify verbindest du also neu.

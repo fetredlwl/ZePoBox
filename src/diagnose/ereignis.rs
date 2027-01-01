@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Format der Datei (steigt, wenn sich Felder ändern)
-pub const FORMAT: u32 = 18;
+pub const FORMAT: u32 = 19;
 
 /// Eine Zeile der Diagnose-Datei
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -203,6 +203,18 @@ pub enum WsEnde {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum Rueckweg {
+    Absturz,
+    KeineAdresse,
+    NichtAngemeldet,
+    /// Angemeldet, aber „play“ blieb ohne Antwort
+    OhneAntwort,
+    /// Der neue meldete sich auf Probe als abgelaufen
+    Abgelaufen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Laden {
     Ok,
     Netz,
@@ -221,6 +233,21 @@ pub enum Neustart {
     Haengt,
     /// „Spotify neu starten“ in der Eltern-App
     Eltern,
+    /// Abgemeldet, obwohl das Internet da ist (seit Format 19)
+    Abgemeldet,
+}
+
+/// Wie sich Spotify wieder angemeldet hat, nachdem das Internet fehlte oder die Anmeldung weg war
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnmeldungWie {
+    VonSelbst,
+    /// Erst nach einem Neustart von Soloist
+    Neustart,
+    /// Erst mit der gesicherten Anmeldung
+    Gesichert,
+    /// Gar nicht, auch nach allen Neustarts
+    Nicht,
 }
 
 /// Wie Soloist hängt: sagt nichts mehr, oder meldet „spielt“ und kommt nicht voran
@@ -500,6 +527,41 @@ pub enum UpdateErgebnis {
     Zurueck,
 }
 
+/// Tage seit den letzten erfolgreichen Sicherheits-Updates
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemAlter {
+    Nie,
+    Bis7,
+    Bis30,
+    Bis90,
+    Aelter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemErgebnis {
+    Ok,
+    Uhr,
+    Platz,
+    Netz,
+    Paket,
+    /// Ein Update der ZePoBox lief zu lange
+    Belegt,
+    /// Entwickler-Box im Testmodus
+    Testmodus,
+}
+
+/// Zahl der heiklen Pakete, die noch warten
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemWartend {
+    Keine,
+    Bis5,
+    Bis20,
+    Mehr,
+}
+
 /// Dienste im Internet, die die Box fragt (nur welcher, nie wonach)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -680,6 +742,34 @@ pub enum Ereignis {
         hochgefahren: Option<bool>,
     },
     AppEnde { grund: Grund },
+    /// Einmal nach dem Hochfahren das erste Lied, das läuft. `nach_tipp`: so lange nach dem letzten Antippen am Display
+    /// (fehlt: ohne Antippen, z. B. vom Handy aus gestartet); seit Format 19
+    ErstesLied {
+        seit_start: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nach_tipp: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quelle: Option<Quelle>,
+    },
+    /// Einmal nach dem Hochfahren: wann das System vor der ZePoBox was fertig hatte, in Millisekunden seit dem Start des
+    /// Kernels; seit Format 19
+    VorDemProgramm {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        initrd: Option<u64>,
+        /// Der Kernel ist fertig, die Dienste beginnen
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kern: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        netzwerk: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        online: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nutzer: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dienst: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cloud: Option<u64>,
+    },
     /// Einmal nach dem Hochfahren: wann was so weit war, in Millisekunden seit dem Einschalten des Systems (seit Format 14;
     /// was fehlt, war nach zwei Minuten noch nicht so weit)
     StartZeiten {
@@ -698,6 +788,12 @@ pub enum Ereignis {
         /// Alles zusammen: voll nutzbar
         #[serde(default, skip_serializing_if = "Option::is_none")]
         alles: Option<u64>,
+        /// Das Programm Soloist ist gestartet (seit Format 19)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        soloist_start: Option<u64>,
+        /// Soloist ist geladen: Die Box ist mit ihm verbunden (seit Format 19)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        soloist_da: Option<u64>,
     },
     Panik {
         /// Stelle im Quellcode, z. B. "src/soloist.rs" (Code außerhalb: "extern")
@@ -736,6 +832,8 @@ pub enum Ereignis {
     /// Der Lauf davor endete, während etwas stand (seit Format 8)
     ImStillstandAus { was: Stillstand },
     SdFehler { datei: DateiArt },
+    /// Die Karte brauchte für ein Schreiben so lange (ab 500 ms, höchstens 3 je Stunde; seit Format 19)
+    LangsamGeschrieben { datei: DateiArt, ms: u64 },
 
     // ----- Bedienung und Wiedergabe -----
     WiedergabeAngefordert { quelle: Quelle },
@@ -819,6 +917,20 @@ pub enum Ereignis {
     SoloistNeustart { grund: Neustart },
     SoloistLaden { ergebnis: Laden },
     SoloistAbgelaufen,
+    /// Beim Einschalten lag ein neuer Stand bereit: übernommen, oder verworfen, weil er nicht lief (seit Format 16)
+    SoloistGewechselt { gut: bool },
+    /// Der neue Stand lief nicht: wieder der alte (seit Format 19)
+    SoloistZurueck { grund: Rueckweg },
+    /// Der neue Stand hat die Probe bestanden: angemeldet, und ein Lied lief (seit Format 19)
+    SoloistBestanden,
+    /// Das Internet fehlt: Soloist wartet mit dem Start, oder er ist deshalb abgemeldet (seit Format 19)
+    SoloistOhneInternet,
+    /// Wie es danach mit der Anmeldung ging. `blind`: gestartet, obwohl das Internet zu fehlen schien (seit Format 19)
+    SoloistWiederDa {
+        wie: AnmeldungWie,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        blind: bool,
+    },
     SoloistKeinSchluessel,
     SoloistAnderesGeraet,
     SoloistKeineAntwort { versuch: u8 },
@@ -937,6 +1049,15 @@ pub enum Ereignis {
     WlanWaechter { geholfen: bool },
     /// Das Betriebssystem wurde aktualisiert
     SystemUpdate { geklappt: bool },
+    /// Wie alt der Stand des Betriebssystems ist, wie der letzte Lauf ausging und wie viele heikle Pakete warten, alles
+    /// nur in Stufen (seit Format 19; einmal je Start und nach jedem Lauf)
+    SystemStand {
+        alter: SystemAlter,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ergebnis: Option<SystemErgebnis>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wartend: Option<SystemWartend>,
+    },
     /// Ein Dienst im Internet antwortete nicht wie erwartet
     DienstFehler {
         dienst: Dienst,
@@ -954,11 +1075,20 @@ pub enum Ereignis {
     },
     /// Die erste Anfrage nach einer Pause. `abgewiesen`: So oft kam ein Kind am Display deswegen nicht weiter (seit Format 9)
     SpotifyPauseEnde { abgewiesen: u32 },
+    /// Die Anfragen an Spotify vom vorigen Tag, einmal je Tag (seit Format 19)
+    SpotifyTag { zahl: Vec<SpotifyAnfragen> },
     /// Während ein Bereich ruht, hat Spotify eine Anfrage aus einem anderen beantwortet: Die Kontingente sind getrennt
     /// (einmal je Pause; seit Format 10)
     SpotifyTrotzPause { ruht: SpotifyBereich, geht: SpotifyBereich },
     /// Der Ton einer Ansage ließ sich nicht abspielen
     AnsageStumm,
+    /// Angetippt war ein bestimmtes Lied, 5 s nach dem Ankommen lief ein anderes (fehlt: kein Sprung). Nie Titel (seit Format 19)
+    LiedFalsch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weite: Option<SprungWeite>,
+    },
+    /// Die Box zeigte etwas anderes, als lief: eine andere Liste, oder (`liste: false`) die markierte Zeile passte nicht
+    AnzeigeAnders { liste: bool },
     /// Programmfehler in der Eltern-App (Datei und Zeile)
     SeiteFehler {
         stelle: Stelle,
@@ -1356,6 +1486,10 @@ impl AbsageGrund {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Befund {
     StoppUnerwartet,
+    /// Ein anderes Lied als angetippt
+    LiedFalsch,
+    /// Die Box zeigt etwas anderes, als läuft
+    AnzeigeAnders,
     StartOhneTon,
     WiedergabeFehler,
     TonStumm,
@@ -1518,6 +1652,12 @@ pub struct Zaehler {
     /// Bilder, die sich nicht laden ließen
     #[serde(default, skip_serializing_if = "null")]
     pub bild_fehler: u32,
+    /// Angetippte Lieder, bei denen das richtige kam, und solche, bei denen es nicht zu prüfen war (seit Format 19).
+    /// Sonst hieße „kein Befund“ auch „nichts geprüft“
+    #[serde(default, skip_serializing_if = "null")]
+    pub lied_richtig: u32,
+    #[serde(default, skip_serializing_if = "null")]
+    pub lied_nicht_pruefbar: u32,
 }
 
 fn null(n: &u32) -> bool {

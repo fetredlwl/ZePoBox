@@ -227,6 +227,7 @@ export const KAPITEL = [
       p('In dieser Datei stehen wie bei der MuPiBox auch die Spotify-Zugangsdaten. Bitte sicher aufheben. Einzelne Lieder nimmt sie nicht mit, und Podcasts liegen dort nicht mehr in einem Ordner. Was das bei dir betrifft, steht vor dem Herunterladen da.') +
       h('Updates') +
       p('Gibt es eine neue Version, steht das auf der Startseite. Einstellungen › Updates › „Aktualisieren“: Das dauert 5 bis 15 Minuten, dabei nicht ausschalten. Startet die neue Version nicht, kommt die vorige von selbst zurück. Läuft sie, macht aber Ärger: siehe „Wenn etwas nicht geht“.') +
+      p('„Aktualisieren“ holt auch die <b>Sicherheits-Updates</b> des Betriebssystems, und zwar sofort, bei einer neuen ZePoBox gleich nach dieser. Musik kann dabei weiterlaufen. Bitte nicht den Stecker ziehen. Schaltest du die Box aus, während gerade eingespielt wird, geht sie danach aus (spätestens nach 15 Minuten). Unter Updates steht der „System-Stand“. Ist er älter als 30 Tage, erinnert dich die Startseite. Von selbst holt die Box nichts.') +
       p('Unter „Andere Versionen“ wählst du, woher die Box ihre Versionen holt:') +
       li('<b>Stabil</b>: die geprüfte Version für den Alltag. Sie heißt v1.0, v1.1 …', '<b>Entwicklung</b>: der allerneueste Stand, kann Fehler haben.', '<b>Fester Entwicklungsstand</b>: ein festgehaltener Entwicklungsstand mit Datum im Namen.') +
       p('Die nächsten Updates kommen aus dem Kanal, den du zuletzt installiert hast. Manche Boxen bieten nur „Stabil“ an: Das wurde beim Bau ihrer SD-Karte so festgelegt.'),

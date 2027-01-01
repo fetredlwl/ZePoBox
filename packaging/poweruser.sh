@@ -80,6 +80,8 @@ testdaten_anlegen() {
 	for f in ${MITNEHMEN}; do
 		[ ! -e "${VORHER}/daten/${f}" ] || cp -a "${VORHER}/daten/${f}" "${DATEN}/${f}"
 	done
+	# (die beim Erneuern von Soloist gesicherte Anmeldung braucht das Testprogramm nicht)
+	rm -rf "${DATEN}/soloist/soloist.anmeldung" "${DATEN}/soloist/soloist.halb"
 	# Nur Lampe und Taster liest das Testprogramm daraus und löscht die Datei dann (src/poweruser/mod.rs)
 	[ ! -f "${VORHER}/daten/settings.json" ] || cp -a "${VORHER}/daten/settings.json" "${DATEN}/settings-vorher.json"
 	if [ -d "${CACHE}" ] && [ ! -d "${VORHER}/cache" ]; then mv "${CACHE}" "${VORHER}/cache"; fi

@@ -55,7 +55,7 @@ box() {
 	export ZEPOBOX_WURZEL="$T/$1"
 	W=$ZEPOBOX_WURZEL
 	rm -rf "$W"
-	mkdir -p "$W"/{run,opt/zepobox,etc/zepobox,etc/systemd/system,etc/polkit-1/rules.d,boot/firmware,var/cache/zepobox,var/lib/zepobox/.config/wireplumber,var/lib/zepobox/soloist-data,var/lib/zepobox/cover}
+	mkdir -p "$W"/{run,opt/zepobox,etc/zepobox,etc/systemd/system,etc/polkit-1/rules.d,boot/firmware,var/cache/zepobox,var/lib/zepobox/.config/wireplumber,var/lib/zepobox/soloist-data,var/lib/zepobox/soloist/soloist.anmeldung,var/lib/zepobox/cover}
 	# (das „Programm“: gültig ist die Freigabe, in der „gut“ steht)
 	printf '#!/bin/bash\n# normal\n[ "$1" = --entwickler-pruefen ] && grep -q gut "$2"\n' > "$W/opt/zepobox/zepobox"
 	chmod +x "$W/opt/zepobox/zepobox"
@@ -70,6 +70,7 @@ box() {
 	echo '{}' > "$W/var/lib/zepobox/settings.json"
 	echo geheim > "$W/var/lib/zepobox/soloist.key"
 	echo x > "$W/var/lib/zepobox/soloist-data/x"
+	echo geheim > "$W/var/lib/zepobox/soloist/soloist.anmeldung/x"
 	echo bild > "$W/var/lib/zepobox/cover/a.jpg"
 	echo bild > "$W/var/cache/zepobox/b.jpg"
 	: > "$PROTOKOLL"
@@ -113,6 +114,7 @@ freigabe gut; lauf poweruser.sh
 pruefe "eingeschaltet: Testprogramm läuft" 'grep -q "# poweruser" "$W/opt/zepobox/zepobox" && [ -e "$W/etc/zepobox/poweruser.json" ]'
 pruefe "eingeschaltet: Daten der Familie sind weg vom Testprogramm" '[ ! -e "$W/var/lib/zepobox/name.txt" ] && [ ! -e "$W/var/lib/zepobox/media.json" ] && [ ! -e "$W/var/lib/zepobox/cover" ] && [ -z "$(ls "$W/var/cache/zepobox")" ]'
 pruefe "eingeschaltet: Spotify-Zugang ist da" '[ -e "$W/var/lib/zepobox/soloist.key" ] && [ -e "$W/var/lib/zepobox/soloist-data/x" ]'
+pruefe "eingeschaltet: die gesicherte Anmeldung nicht" '[ -d "$W/var/lib/zepobox/soloist" ] && [ ! -e "$W/var/lib/zepobox/soloist/soloist.anmeldung" ]'
 echo '{"items":["test"]}' > "$W/var/lib/zepobox/media.json"
 mkdir -p "$W/var/lib/zepobox/diagnose"; echo '{"art":"kopf"}' > "$W/var/lib/zepobox/diagnose/tag-0.jsonl"
 lauf poweruser.sh; pruefe "Nachsehen: bleibt an" '[ -e "$W/etc/zepobox/poweruser.json" ] && grep -q "neuesten Stand" "$T/ausgabe"'

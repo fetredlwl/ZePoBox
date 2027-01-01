@@ -34,7 +34,8 @@ jobs:
         lauf: ${{ fromJSON(inputs.laeufe || '[{"nr":1,"von":"dev-0.0.16"}, {"nr":2,"von":"dev-0.0.16"}, {"nr":3,"von":"dev-0.0.17"}, {"nr":4,"von":"dev-0.0.17"}, {"nr":5,"von":""}]') }}
     env:
       VON: ${{ matrix.lauf.von }}
-    timeout-minutes: 45
+    # (der längste Teil, „wechsel“, braucht mit den Neustarts gut 40 Minuten)
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,6 +107,14 @@ jobs:
       - name: Ein Update erneuert keine Programme des Systems
         if: matrix.teil == 'wechsel'
         run: sudo bash tests/testbox/testbox.sh pakete zepobox-aarch64.tar.gz
+
+      - name: Sicherheits-Updates des Betriebssystems (eigenes Paketarchiv)
+        if: inputs.paket && matrix.teil == 'betrieb'
+        run: sudo bash tests/testbox/testbox.sh system zepobox-aarch64.tar.gz
+
+      - name: Übersprungene Prüfungen
+        if: ${{ !cancelled() }}
+        run: sudo bash tests/testbox/testbox.sh uebersprungen
 
       - name: Protokoll der Testbox
         if: failure()

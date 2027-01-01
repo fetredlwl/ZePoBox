@@ -9,19 +9,21 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::Command;
 use crate::config::Config;
 
-/// Lang gedrückt. Lebt der Kern, entscheidet er; sonst geht die Box direkt aus, nach einem laufenden Update
+/// Lang gedrückt. Lebt der Kern, entscheidet er; sonst geht die Box direkt aus, nach einem laufenden Update (auf das
+/// Betriebssystem wartet auch dieser Weg nur begrenzt)
 pub(super) async fn gehalten<F: Future>(config: &Config, kern: &UnboundedSender<Command>, aus: impl FnOnce() -> F) {
     if kern.send(Command::PowerButton).is_ok() {
         return;
     }
     let datei = super::aus_nach_update_datei(config);
-    if super::update_laeuft(config).await.is_some() {
+    let system = Some((std::time::Instant::now(), super::SYSTEM_VON_HAND));
+    if super::update_haelt_auf(config, system).await.is_some() {
         log::warn!("Ausschalten (Taster, ohne Kern) wartet auf das Update");
         // (startet das Programm nach dem Update neu, holt es das Ausschalten nach)
         if let Err(e) = std::fs::write(&datei, "aus") {
             log::warn!("Ausschalten nach dem Update merken: {e}");
         }
-        while super::update_laeuft(config).await.is_some() {
+        while super::update_haelt_auf(config, system).await.is_some() {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }

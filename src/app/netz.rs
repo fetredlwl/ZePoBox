@@ -37,26 +37,36 @@ fn vorgabe() -> Option<bool> {
     None
 }
 
-/// Nimmt eines der Ziele eine Verbindung an?
-async fn erreichbar(ziele: Vec<String>) -> bool {
+/// Nimmt eines der Ziele in dieser Zeit eine Verbindung an?
+pub(crate) async fn erreichbar(ziele: Vec<String>, frist: Duration) -> bool {
     let mut offen = tokio::task::JoinSet::new();
     for ziel in ziele {
         offen.spawn(async move {
             let Ok(adressen) = tokio::net::lookup_host(ziel).await else { return false };
             // (ein Werbeblocker im Heimnetz nennt für Gesperrtes 0.0.0.0: Das wäre die Box selbst)
             let adressen: Vec<_> = adressen.filter(|a| !a.ip().is_unspecified() && !a.ip().is_loopback()).collect();
-            !adressen.is_empty() && tokio::net::TcpStream::connect(&adressen[..]).await.is_ok()
+            eine_nimmt_an(adressen).await
         });
     }
-    let eines = async {
-        while let Some(r) = offen.join_next().await {
-            if matches!(r, Ok(true)) {
-                return true;
-            }
+    tokio::time::timeout(frist, eines(offen)).await.unwrap_or(false)
+}
+
+/// Alle Adressen zugleich: Hängt die erste (gestörtes IPv6), zählt trotzdem die, die antwortet
+async fn eine_nimmt_an(adressen: Vec<std::net::SocketAddr>) -> bool {
+    let mut offen = tokio::task::JoinSet::new();
+    for a in adressen {
+        offen.spawn(async move { tokio::net::TcpStream::connect(a).await.is_ok() });
+    }
+    eines(offen).await
+}
+
+async fn eines(mut offen: tokio::task::JoinSet<bool>) -> bool {
+    while let Some(r) = offen.join_next().await {
+        if matches!(r, Ok(true)) {
+            return true;
         }
-        false
-    };
-    tokio::time::timeout(FRAGE, eines).await.unwrap_or(false)
+    }
+    false
 }
 
 /// Rechner und Anschluss einer Adresse (keine: `spotify:…`, eine Datei)
@@ -112,7 +122,7 @@ impl App {
             tokio::time::sleep(warten).await;
             let da = match vorgabe {
                 Some(da) => da,
-                None => erreichbar(ziele).await,
+                None => erreichbar(ziele, FRAGE).await,
             };
             let _ = tx.send(Internal::Netz { nr, dann, da });
         });

@@ -164,6 +164,7 @@ static ENDET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 
 /// Aus der Schleife des Kerns, mindestens jede Sekunde: Er lebt
 pub fn kern_lebt() {
+    crate::gesund::kern_lebt();
     if let Some(d) = D.get() {
         KERN.store(d.t().max(1), std::sync::atomic::Ordering::Relaxed);
     }
@@ -260,6 +261,7 @@ fn stelle_aus(n: u8) -> UiStelle {
 
 /// Aus dem Slint-Timer: Die Oberfläche lebt
 pub fn herzschlag() {
+    crate::gesund::oberflaeche_lebt();
     ui_stelle(UiStelle::Sonstiges);
     if let Some(d) = D.get() {
         let arbeit = ARBEIT.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -388,6 +390,46 @@ fn waechter() {
     });
 }
 
+/// Das Ergebnis eines Updates, falls seit `gesehen` ein neues dasteht; `lesen` ist [`geraet::update_ergebnis`].
+/// Jeden Takt, schon den ersten: Beginnt gleich das nächste Update, ersetzt es das Programm und überschreibt beim eigenen
+/// Ende die Datei. Geschrieben wird nur, wenn es etwas Neues gibt.
+fn update_abholen(ablage: &datei::Ablage, gesehen: &mut u64, lesen: impl Fn(u64) -> Option<(u64, ereignis::UpdateErgebnis)>) -> Option<Ereignis> {
+    let (zeit, ergebnis) = lesen(*gesehen)?;
+    *gesehen = zeit;
+    let mut stand = ablage.stand();
+    stand.update = zeit;
+    ablage.stand_speichern(&stand);
+    Some(Ereignis::UpdateErgebnis { ergebnis })
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::ereignis::UpdateErgebnis;
+    use super::*;
+
+    /// Wie `geraet::update_ergebnis`: nur, was nach `seit` geschrieben wurde
+    fn datei_von(zeit: u64) -> impl Fn(u64) -> Option<(u64, UpdateErgebnis)> {
+        move |seit| (zeit > seit).then_some((zeit, UpdateErgebnis::Zurueck))
+    }
+
+    #[test]
+    fn schon_beim_start_und_nach_einem_neustart_nicht_noch_einmal() {
+        let dir = std::env::temp_dir().join(format!("zepobox-update-abholen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ablage = datei::Ablage::new(dir.clone());
+        // Das nächste Update ersetzt das Programm womöglich gleich wieder: Schon der erste Takt holt das Ergebnis
+        let mut gesehen = ablage.stand().update;
+        assert!(update_abholen(&ablage, &mut gesehen, datei_von(100)).is_some(), "erster Takt");
+        assert!((2..200).all(|_| update_abholen(&ablage, &mut gesehen, datei_von(100)).is_none()), "nur einmal");
+        // Neustart des Programms: Gemerkt ist es auf der Karte
+        let mut gesehen = ablage.stand().update;
+        assert!((1..200).all(|_| update_abholen(&ablage, &mut gesehen, datei_von(100)).is_none()), "nicht doppelt");
+        // Der zweite Rückweg überschreibt die Datei: wieder genau eines
+        assert!(update_abholen(&ablage, &mut gesehen, datei_von(200)).is_some(), "das zweite");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// Im Hintergrund: Regeln (jede Sekunde), Messen (alle 10 s), Schreiben (jede Minute), Senden
 pub async fn laufen(config: Config, shared: Shared) {
     let Some(d) = D.get() else { return };
@@ -396,6 +438,7 @@ pub async fn laufen(config: Config, shared: Shared) {
     let mut n: u64 = 0;
     let mut letztes_schreiben = Instant::now();
     let mut internet: Option<bool> = None;
+    let mut update_gesehen = d.ablage.stand().update;
     loop {
         takt.tick().await;
         n += 1;
@@ -427,16 +470,16 @@ pub async fn laufen(config: Config, shared: Shared) {
                 });
             }
         }
-        if n % 60 == 30 {
-            if let Some(g) = geraet::messen() {
-                d.mit(|i, t| d.geraet(i, t, g));
-            }
-            let mut stand = d.ablage.stand();
-            if let Some((zeit, e)) = geraet::update_ergebnis(stand.update) {
-                stand.update = zeit;
-                d.ablage.stand_speichern(&stand);
-                ereignis(Ereignis::UpdateErgebnis { ergebnis: e });
-            }
+        if n == 30 {
+            crate::system_update::melden();
+        }
+        if n % 60 == 30
+            && let Some(g) = geraet::messen()
+        {
+            d.mit(|i, t| d.geraet(i, t, g));
+        }
+        if let Some(e) = update_abholen(&d.ablage, &mut update_gesehen, geraet::update_ergebnis) {
+            ereignis(e);
         }
         let sofort = d.mit(|i, _| i.sofort).unwrap_or(false);
         if sofort || letztes_schreiben.elapsed() >= SCHREIBEN {
@@ -700,6 +743,37 @@ pub fn start_abgebrochen() {
     signal(Signal::StartAbgebrochen);
 }
 
+/// Ein angetipptes Lied wurde geprüft (`Some(true)`: das richtige kam) oder war nicht zu prüfen (`None`). Ein falsches
+/// Lied ist ein eigener Befund und zählt hier nicht.
+pub fn lied_geprueft(richtig: Option<bool>) {
+    if let Some(d) = D.get() {
+        d.mit(|i, _| lied_zaehlen(&mut i.zaehler, richtig));
+    }
+}
+
+fn lied_zaehlen(z: &mut Zaehler, richtig: Option<bool>) {
+    match richtig {
+        Some(true) => z.lied_richtig += 1,
+        Some(false) => {}
+        None => z.lied_nicht_pruefbar += 1,
+    }
+}
+
+#[cfg(test)]
+mod lied_tests {
+    use super::*;
+
+    #[test]
+    fn richtig_und_nicht_pruefbar_zaehlen_je_fuer_sich() {
+        let mut z = Zaehler::default();
+        assert!(!serde_json::to_string(&z).unwrap().contains("lied"), "ohne Tipp steht nichts da");
+        for r in [Some(true), Some(true), None, Some(false)] {
+            lied_zaehlen(&mut z, r);
+        }
+        assert_eq!((z.lied_richtig, z.lied_nicht_pruefbar), (2, 1));
+    }
+}
+
 /// Eine Beobachtung für die Regeln (kommt nicht in die Datei)
 pub fn signal(s: Signal) {
     if let Some(d) = D.get() {
@@ -767,7 +841,7 @@ pub fn spotify_zustand(s: &SpotifyState) {
     let z = match s {
         SpotifyState::Off => SpotifyZ::Aus,
         SpotifyState::NoKey => SpotifyZ::KeinSchluessel,
-        SpotifyState::Starting => SpotifyZ::Startet,
+        SpotifyState::Starting | SpotifyState::OhneInternet => SpotifyZ::Startet,
         SpotifyState::NotPaired => SpotifyZ::NichtGekoppelt,
         SpotifyState::Ready => SpotifyZ::Bereit,
         SpotifyState::Broken(_) => SpotifyZ::Defekt,
@@ -812,8 +886,38 @@ pub fn wiedergabe_fehler(kind: EngineKind, quelle: Option<Quelle>, text: &str) {
 
 /// Eine Datei der Box ließ sich nicht schreiben
 pub fn sd_fehler(path: &Path) {
+    ereignis(Ereignis::SdFehler { datei: datei_art(path) });
+}
+
+/// Ab dieser Dauer gilt ein Schreiben als langsam
+const LANGSAM: Duration = Duration::from_millis(500);
+const LANGSAM_JE_STUNDE: usize = 3;
+
+/// Nach jedem Schreiben: Langsames steht im Protokoll, wenige davon auch in der Diagnose
+pub fn geschrieben(path: &Path, dauer: Duration) {
+    if dauer < LANGSAM {
+        return;
+    }
+    let datei = datei_art(path);
+    log::warn!("Die Karte brauchte {} ms ({datei:?})", dauer.as_millis());
+    static GEMELDET: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+    if noch_melden(&mut GEMELDET.lock().unwrap_or_else(|e| e.into_inner()), Instant::now()) {
+        ereignis(Ereignis::LangsamGeschrieben { datei, ms: dauer.as_millis() as u64 });
+    }
+}
+
+fn noch_melden(gemeldet: &mut Vec<Instant>, jetzt: Instant) -> bool {
+    gemeldet.retain(|t| jetzt.saturating_duration_since(*t) < Duration::from_secs(3600));
+    let ja = gemeldet.len() < LANGSAM_JE_STUNDE;
+    if ja {
+        gemeldet.push(jetzt);
+    }
+    ja
+}
+
+fn datei_art(path: &Path) -> DateiArt {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let datei = match name.as_str() {
+    match name.as_str() {
         "state.json" => DateiArt::Zustand,
         "settings.json" | "name.txt" | "setup.json" => DateiArt::Einstellungen,
         "media.json" => DateiArt::Medienliste,
@@ -821,8 +925,7 @@ pub fn sd_fehler(path: &Path) {
         "playtime.json" | "playtime-state.json" => DateiArt::Spielzeit,
         "auth.json" => DateiArt::Anmeldung,
         _ => DateiArt::Sonstige,
-    };
-    ereignis(Ereignis::SdFehler { datei });
+    }
 }
 
 /// Sauber beenden (Ausschalten, Neustart, neuer Name, Update): kein „unsauber“ beim nächsten Start
@@ -1107,5 +1210,17 @@ mod tests {
         for zeile in text.lines().filter(|z| !z.is_empty()) {
             assert!(auswerten::pruefen(zeile).is_some(), "Zeile nicht im Format: {zeile}");
         }
+    }
+}
+
+#[cfg(test)]
+mod langsam_tests {
+    use super::*;
+
+    #[test]
+    fn hoechstens_drei_je_stunde() {
+        let (mut g, t) = (Vec::new(), Instant::now());
+        assert_eq!((0..5).filter(|_| noch_melden(&mut g, t)).count(), 3);
+        assert!(noch_melden(&mut g, t + Duration::from_secs(3600)));
     }
 }

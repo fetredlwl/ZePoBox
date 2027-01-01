@@ -791,6 +791,13 @@ impl Suche {
         self.data().pool.clone()
     }
 
+    /// Künstler, die die Eltern für die Suche freigegeben haben, und wie viele davon noch nicht ganz gelesen sind
+    pub fn freigegebene_kuenstler(&self) -> (usize, usize) {
+        let d = self.data();
+        let alle = || d.pool.iter().filter(|p| p.ding.art == Art::Artist);
+        (alle().count(), alle().filter(|p| !p.singles || p.mehr).count())
+    }
+
     /// Eltern: „Nur in der Suche“
     pub fn pool_add(&self, ding: Ding) -> R<Put> {
         if ding.art == Art::Track || ding.art == Art::Radio {
@@ -2145,11 +2152,7 @@ impl Suche {
         // (erst fertig hochfahren)
         let start = Instant::now();
         tokio::time::sleep(Duration::from_secs(45)).await;
-        let (kuenstler, offen) = {
-            let d = self.data();
-            let alle = || d.pool.iter().filter(|p| p.ding.art == Art::Artist);
-            (alle().count(), alle().filter(|p| !p.singles || p.mehr).count())
-        };
+        let (kuenstler, offen) = self.freigegebene_kuenstler();
         crate::spotify_anfragen::eingeschaltet(start.elapsed(), kuenstler, offen);
         loop {
             if hourly.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {

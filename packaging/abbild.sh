@@ -124,6 +124,13 @@ schritt "Aufräumen"
 rm -f "${WURZEL}/usr/sbin/policy-rc.d"
 rm -f "${RESOLV}"
 if [ -e "${RESOLV}.zepobox" ] || [ -L "${RESOLV}.zepobox" ]; then mv "${RESOLV}.zepobox" "${RESOLV}"; fi
+# Woher jedes Paket stammt: Fassungen von Raspberry Pi („+rpt“) stehen über den Sicherheits-Updates von Debian
+# shellcheck disable=SC2046
+chroot "${WURZEL}" apt-cache policy $(chroot "${WURZEL}" dpkg-query -W -f='${binary:Package}\n') \
+	| awk '/^[^ ]/ { p = $1; sub(/:$/, "", p) } /^ \*\*\* / { v = $2; if ((getline) > 0) print p, v, $2, $3 }' > "${ARBEIT}/paket-herkunft.txt" || true
+echo "Paket-Herkunft (Paket Fassung Quelle Suite):"
+cat "${ARBEIT}/paket-herkunft.txt"
+hinweis "Pakete je Quelle: $(awk '{ z[$3 " " $4]++ } END { for (q in z) printf "%s: %d, ", q, z[q] }' "${ARBEIT}/paket-herkunft.txt")"
 chroot "${WURZEL}" apt-get clean
 rm -rf "${WURZEL}"/var/lib/apt/lists/*
 # Kennungen entstehen auf jeder Box neu (wie bei Raspberry Pi OS selbst: dessen erster Start erledigt das)

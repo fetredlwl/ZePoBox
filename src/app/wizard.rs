@@ -111,6 +111,7 @@ impl App {
             SpotifyState::NoKey => (false, "noch nicht eingerichtet".to_string()),
             SpotifyState::NotPaired => (false, format!("in der Spotify-App „{}“ wählen", self.config.device_name)),
             SpotifyState::Starting => (false, "startet …".to_string()),
+            SpotifyState::OhneInternet => (false, "wartet auf das Internet".to_string()),
             SpotifyState::Broken(_) => (false, "geht gerade nicht".to_string()),
         };
         let update_text = match w.update {
@@ -406,6 +407,7 @@ impl App {
         self.ui.send(UiMsg::Busy(text.into()));
         self.save_progress(true);
         tokio::time::sleep(Duration::from_secs(1)).await;
+        self.schreiber.warten(crate::schreiber::FRIST);
         log::info!("Programm startet neu");
         crate::diagnose::beenden(crate::diagnose::ereignis::Grund::Neustart);
         std::process::exit(0);
@@ -421,11 +423,43 @@ pub(super) async fn update_dienst_laeuft(config: &crate::config::Config) -> bool
     if config.simulate {
         return config.runtime_dir.join("sim-update-dienst-laeuft").exists();
     }
-    tokio::process::Command::new("systemctl")
-        .args(["is-active", "zepobox-update.service"])
-        .output()
-        .await
-        .is_ok_and(|o| matches!(String::from_utf8_lossy(&o.stdout).trim(), "active" | "activating" | "reloading"))
+    let frage = tokio::process::Command::new("systemctl").args(["is-active", "zepobox-update.service"]).kill_on_drop(true).output();
+    static SCHWEIGEN: std::sync::Mutex<Schweigen> = std::sync::Mutex::new(Schweigen { seit: None, zuletzt: None });
+    let antwort = tokio::time::timeout(Duration::from_secs(3), frage).await;
+    let mut schweigen = SCHWEIGEN.lock().unwrap_or_else(|e| e.into_inner());
+    match antwort {
+        Ok(o) => {
+            *schweigen = Schweigen::default();
+            o.is_ok_and(|o| matches!(String::from_utf8_lossy(&o.stdout).trim(), "active" | "activating" | "reloading"))
+        }
+        Err(_) => schweigen.ohne_antwort(Instant::now()),
+    }
+}
+
+/// So lange gilt ein Update als „läuft“, wenn systemd nicht antwortet: Sonst ginge die Box nie mehr aus
+const SCHWEIGEN_MAX: Duration = Duration::from_secs(120);
+/// Liegt die letzte unbeantwortete Frage länger zurück, beginnt die Frist neu (die Box fragt sonst alle 5 bis 10 s)
+const SCHWEIGEN_NEU: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct Schweigen {
+    seit: Option<Instant>,
+    zuletzt: Option<Instant>,
+}
+
+impl Schweigen {
+    /// Wieder keine Antwort. true: Lieber noch nicht ausschalten
+    fn ohne_antwort(&mut self, jetzt: Instant) -> bool {
+        if self.zuletzt.is_none_or(|z| jetzt.saturating_duration_since(z) > SCHWEIGEN_NEU) {
+            self.seit = Some(jetzt);
+        }
+        self.zuletzt = Some(jetzt);
+        let laeuft = self.seit.is_some_and(|s| jetzt.saturating_duration_since(s) < SCHWEIGEN_MAX);
+        if !laeuft {
+            log::warn!("systemd antwortet seit 2 Minuten nicht: Das Ausschalten wartet nicht länger");
+        }
+        laeuft
+    }
 }
 
 async fn watch_update(simulated: bool) -> bool {
@@ -450,4 +484,19 @@ async fn watch_update(simulated: bool) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod schweigen_tests {
+    use super::*;
+
+    #[test]
+    fn schweigt_systemd_wird_nach_zwei_minuten_ausgeschaltet() {
+        let (mut s, t) = (Schweigen::default(), Instant::now());
+        let nach = |sek| t + Duration::from_secs(sek);
+        assert!((0..120).step_by(13).all(|sek| s.ohne_antwort(nach(sek))));
+        assert!(!s.ohne_antwort(nach(130)) && !s.ohne_antwort(nach(143)), "dauerhaft stumm");
+        // Stunden später ein neues Ausschalten: wieder von vorn
+        assert!(s.ohne_antwort(nach(9000)));
+    }
 }
