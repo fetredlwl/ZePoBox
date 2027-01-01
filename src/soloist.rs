@@ -616,6 +616,8 @@ struct PendingResume {
     ist_es: bool,
     /// So viele kommende Lieder nannte Soloist dabei schon
     gesehen: usize,
+    /// Der Name steht mehrfach in der Liste, oder das ist unklar: Es geht bis `ziel`, gleich welcher Name unterwegs läuft
+    nummer_zaehlt: bool,
 }
 
 /// Spielt Soloist so lange, ohne den Titelwechsel zu melden, fragt die Box beim Weiterhören nach, wo er ist
@@ -2400,6 +2402,7 @@ impl Session {
                         nachsehen: std::mem::take(&mut self.nachsehen),
                         ist_es: false,
                         gesehen: 0,
+                        nummer_zaehlt: false,
                     });
                     out.push(self.laut(0));
                 } else {
@@ -2929,25 +2932,28 @@ impl Session {
         out
     }
 
-    /// Es läuft das gesuchte Lied, aber die Nummer liegt weiter hinten: Kommt es dort noch einmal, geht es weiter, sonst ist es da
+    /// Es läuft ein Lied mit dem gesuchten Namen, aber die Nummer liegt weiter hinten. Da ist die Box nur, wenn es der einzige ist und
+    /// die Warteschlange bis dorthin oder bis zum Ende der Liste reicht. Sonst zählt die Nummer
     fn ist_es(&mut self, f: &Fenster, p: Option<usize>, antwort: bool) -> Vec<Value> {
         let Some(bei) = self.now.track_index.filter(|n| p.is_none_or(|p| p as u32 == *n)) else { return vec![] };
         let Some(r) = self.resume.as_ref().filter(|r| r.ist_es) else { return vec![] };
         let (Some(lied), Some(weit)) = (&r.lied, r.ziel.checked_sub(bei + 1)) else { return vec![] };
-        let noch_einmal = match f.danach.get(weit as usize) {
-            Some(dort) => dort.gleich(lied),
-            // (gleich nach dem Start kennt Soloist erst wenige Lieder, dann mehr: nachfragen, bis es keine weiteren werden)
-            None if r.fragen == 0 || r.fragen < WEITER_FRAGEN && (!antwort || f.danach.len() > r.gesehen) => {
-                let r = self.resume.as_mut().expect("da");
-                r.gesehen = r.gesehen.max(f.danach.len());
-                return vec![];
-            }
-            None => !f.danach.is_empty() && self.now.platz(r.ziel as usize).gleich(lied),
-        };
+        let (weit, viele) = (weit as usize, f.danach.len());
+        // (mehr als so viele nennt Soloist nie)
+        let offen = viele <= weit && viele < VORAUS_HOECHSTENS;
+        let mehr = !antwort || viele > r.gesehen;
+        // (gleich nach dem Start kennt Soloist erst wenige Lieder, dann mehr: nachfragen, bis es keine weiteren werden)
+        if offen && (r.fragen == 0 || r.fragen < WEITER_FRAGEN && mehr) {
+            let r = self.resume.as_mut().expect("da");
+            r.gesehen = r.gesehen.max(viele);
+            return vec![];
+        }
+        let bekannt = viele > weit || offen && !mehr;
+        let noch_einmal = !bekannt || f.danach.iter().any(|d| d.gleich(lied));
         let r = self.resume.as_mut().expect("da");
         r.ist_es = false;
         if noch_einmal {
-            (r.started_ms, r.gefragt) = (now_ms(), false);
+            (r.nummer_zaehlt, r.started_ms, r.gefragt) = (true, now_ms(), false);
             return vec![self.schritt(true)];
         }
         r.ziel = bei;
@@ -2965,7 +2971,7 @@ impl Session {
             return vec![];
         }
         // (das gesuchte Lied, früher als gedacht: Die Playlist ist kürzer geworden. Oder es steht zweimal darin; das zeigt die Warteschlange)
-        r.ist_es = r.skips_left > 0 && r.lied.as_ref().is_some_and(|l| !laeuft.name.is_empty() && l.gleich(&laeuft));
+        r.ist_es = r.skips_left > 0 && !r.nummer_zaehlt && r.lied.as_ref().is_some_and(|l| !laeuft.name.is_empty() && l.gleich(&laeuft));
         if r.ist_es {
             return vec![];
         }
