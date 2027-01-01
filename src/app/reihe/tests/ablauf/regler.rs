@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod geduld;
 mod schnell;
 use crate::titel::tests as seite;
 

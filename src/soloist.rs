@@ -614,6 +614,8 @@ struct PendingResume {
     nachsehen: bool,
     /// Das gesuchte Lied läuft schon vor der Stelle `ziel`: Die Warteschlange zeigt, ob es dort noch einmal kommt
     ist_es: bool,
+    /// So viele kommende Lieder nannte Soloist dabei schon
+    gesehen: usize,
 }
 
 /// Spielt Soloist so lange, ohne den Titelwechsel zu melden, fragt die Box beim Weiterhören nach, wo er ist
@@ -929,8 +931,6 @@ struct Session {
     erstes: u8,
     /// Dabei lief schon eins von diesen: Was Soloist jetzt nennt, gehört noch zur Liste davor
     noch_alt: bool,
-    /// Das angetippte Lied kam nicht: Der nächste Tipp beginnt die Liste neu, denn vielleicht stimmt die Nummer nicht
-    verzaehlt: bool,
     /// Zuletzt hat die Box selbst angehalten oder weitergespielt
     taste_seit: u64,
     /// Angetippt, als eben „Pause“ hinausging: Soloist meldet sie vielleicht erst noch, muss danach aber wieder spielen
@@ -1163,7 +1163,6 @@ impl Session {
             schritte_seit: 0,
             erstes: 0,
             noch_alt: false,
-            verzaehlt: false,
             taste_seit: 0,
             wecken: false,
             umstellen: None,
@@ -2048,7 +2047,6 @@ impl Session {
         let laut = self.eigentliche_lautstaerke();
         let ziel = self.sprung.as_ref().map(|s| s.ziel).or(self.resume.as_ref().map(|r| r.ziel)).unwrap_or(0);
         self.berichten(ziel, SprungEnde::ZuLange);
-        self.verzaehlt = true;
         (self.sprung, self.resume, self.anfang, self.warte, self.tipp_seit) = (None, None, None, None, None);
         (self.danach_mischen, self.now.mischt_vielleicht) = (false, false);
         // (kommt doch noch etwas an, hält die Box es wieder an)
@@ -2401,6 +2399,7 @@ impl Session {
                         lied: gesucht,
                         nachsehen: std::mem::take(&mut self.nachsehen),
                         ist_es: false,
+                        gesehen: 0,
                     });
                     out.push(self.laut(0));
                 } else {
@@ -2416,7 +2415,7 @@ impl Session {
                 }
                 self.context_uri = Some(uri.clone());
                 self.liste_fragen = is_list.then(|| (now_ms(), 0));
-                (self.verzaehlt, self.noch_alt) = (false, false);
+                self.noch_alt = false;
                 self.ganz = Ganz::default();
                 self.bild.clear();
                 self.schritte_pruefen();
@@ -2548,7 +2547,7 @@ impl Session {
                 let Some(uri) = self.context_uri.clone() else { return vec![] };
                 // (der Start war zurückgenommen: Soloist hat die Liste vielleicht gar nicht. Oder „Zufall“ ist schon wieder aus und wartet
                 // nur auf den Sprung davor: Soloist mischt noch, die Zeile zählt aber der Reihe nach)
-                if (zurueck.is_some() || self.verzaehlt) && !self.shuffle || self.shuffle && self.umstellen == Some(false) {
+                if zurueck.is_some() && !self.shuffle || self.shuffle && self.umstellen == Some(false) {
                     // (nicht `umgestellt`: Es vergäße die Schritte, die noch unterwegs sind, und ihre Titelwechsel gälten als neue Liste)
                     self.umstellen = None;
                     return self.on_command(SpotifyCmd::Play { uri, track: n, position_ms: 0, shuffle: false });
@@ -2896,7 +2895,7 @@ impl Session {
                     self.schritte.clear();
                     out.extend(self.advance_resume());
                 }
-                out.extend(self.ist_es(&f, p));
+                out.extend(self.ist_es(&f, p, requested));
                 if requested {
                     out.extend(self.weiter_pruefen(p));
                 }
@@ -2931,18 +2930,24 @@ impl Session {
     }
 
     /// Es läuft das gesuchte Lied, aber die Nummer liegt weiter hinten: Kommt es dort noch einmal, geht es weiter, sonst ist es da
-    fn ist_es(&mut self, f: &Fenster, p: Option<usize>) -> Vec<Value> {
+    fn ist_es(&mut self, f: &Fenster, p: Option<usize>, antwort: bool) -> Vec<Value> {
         let Some(bei) = self.now.track_index.filter(|n| p.is_none_or(|p| p as u32 == *n)) else { return vec![] };
         let Some(r) = self.resume.as_ref().filter(|r| r.ist_es) else { return vec![] };
         let (Some(lied), Some(weit)) = (&r.lied, r.ziel.checked_sub(bei + 1)) else { return vec![] };
         let noch_einmal = match f.danach.get(weit as usize) {
             Some(dort) => dort.gleich(lied),
+            // (gleich nach dem Start kennt Soloist erst wenige Lieder, dann mehr: nachfragen, bis es keine weiteren werden)
+            None if r.fragen == 0 || r.fragen < WEITER_FRAGEN && (!antwort || f.danach.len() > r.gesehen) => {
+                let r = self.resume.as_mut().expect("da");
+                r.gesehen = r.gesehen.max(f.danach.len());
+                return vec![];
+            }
             None => !f.danach.is_empty() && self.now.platz(r.ziel as usize).gleich(lied),
         };
         let r = self.resume.as_mut().expect("da");
         r.ist_es = false;
         if noch_einmal {
-            r.started_ms = now_ms();
+            (r.started_ms, r.gefragt) = (now_ms(), false);
             return vec![self.schritt(true)];
         }
         r.ziel = bei;
