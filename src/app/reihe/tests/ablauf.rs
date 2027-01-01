@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::soloist::probe::Probe;
 
+mod doppelt;
 mod lang;
 mod nummer;
 mod regler;
