@@ -1002,6 +1002,33 @@ try {
   pruefe(/Spotify macht zum Teil Pause\s+Es ruht: .+ Alles andere geht\./.test(await text()), 'Spotify zum Teil in Pause: steht auf „Start“')
   await page.unroute('**/api/state')
 
+  // Ohne Internet: kein „Einrichten“ und kein „Koppeln“, Spotify verbindet sich danach von selbst. Fehlt noch der Schlüssel, geht es wie immer
+  let spStand = 'offline'
+  let mitSchluessel = true
+  await page.route('**/api/state', async (r) => {
+    const antwort = await r.fetch()
+    return r.fulfill({ response: antwort, json: { ...(await antwort.json()), spotify: spStand, setup: false } })
+  })
+  await page.route('**/api/spotify', async (r) => {
+    const antwort = await r.fetch()
+    return r.fulfill({ response: antwort, json: { ...(await antwort.json()), state: spStand, hasKey: mitSchluessel } })
+  })
+  const seiteNeu = async (id) => {
+    await page.evaluate(() => (location.hash = '#/rechtliches'))
+    await warte(300)
+    await page.evaluate((s) => (location.hash = `#/${s}`), id)
+    await warte(1500)
+    return text()
+  }
+  const vonSelbst = /Die Box hat kein Internet\.?\s+Spotify verbindet sich danach von selbst\./
+  const ohneNetz = []
+  for (const id of ['start', 'spotify', 'inhalte']) ohneNetz.push([id, await seiteNeu(id)])
+  for (const [id, t] of ohneNetz) pruefe(vonSelbst.test(t) && !/Ansehen und einrichten|Schlüssel holen|Koppeln|Spotify einrichten|noch nicht eingerichtet/.test(t), `Ohne Internet: Seite ${id} sagt es und verlangt nichts`)
+  ;[spStand, mitSchluessel] = ['nokey', false]
+  pruefe(/Schlüssel holen/.test(await seiteNeu('spotify')), 'Ohne Schlüssel bleibt das Einrichten erreichbar')
+  await page.unroute('**/api/state')
+  await page.unroute('**/api/spotify')
+
   // Karte voll oder defekt: Die Meldung bleibt stehen, und die Eingaben auch
   absicht = '/api/password'
   await page.route('**/api/password', (r) => r.fulfill({ status: 500, json: { error: 'Nicht gespeichert. Es gilt weiter das bisherige Passwort.' } }))

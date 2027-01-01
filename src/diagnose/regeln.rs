@@ -4,11 +4,10 @@
 
 use std::collections::VecDeque;
 
-use super::ereignis::{AbsageGrund, Befund, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Massnahme, Quelle, Sicher, SoloistStatus, SpotifyZ, UpdateErgebnis, Ursache, WlanErgebnis, Zustand};
+use super::ereignis::{AbsageGrund, AnmeldungWie, Befund, Dienst, DienstFehlerArt, Ereignis, Geraet, Grund, Massnahme, Quelle, Sicher, SoloistStatus, SpotifyZ, UpdateErgebnis, Ursache, WlanErgebnis, Zustand};
 
 /// Ein Stopp innerhalb dieser Zeit nach einer Bedienung oder einem bekannten Grund ist erwartet
 const ERWARTET_MS: u64 = 5_000;
-/// So lange darf Spotify nach einem Neustart abgemeldet sein, bis es ein Befund ist
 /// Kürzere Stille mitten im Titel bemerkt niemand; gleich nach einer Bedienung (Vorspulen, anderer Titel) lädt es immer kurz
 const STOCKT_MS: u64 = 500;
 const STOCKT_BEDIENT_MS: u64 = 3_000;
@@ -16,7 +15,6 @@ const STOCKT_BEDIENT_MS: u64 = 3_000;
 const DAVOR_MS: u64 = 10 * 60_000;
 /// So viele je Stunde kommen in die Datei (bei schlechtem Netz stockt es sonst ohne Ende)
 const STOCKT_JE_STUNDE: usize = 60;
-const ABGEMELDET_MS: u64 = 20_000;
 /// So lange wartet die Regel auf einen nachträglich gemeldeten Grund
 const STOPP_PRUEFEN_MS: u64 = 3_000;
 /// Wiedergabe angefordert, aber nach so langer Zeit läuft nichts
@@ -92,15 +90,12 @@ pub struct Beobachter {
     am_schluss: Option<u64>,
     ausgang_seit: Option<u64>,
     ws_kandidat: Option<u64>,
-    /// Seit wann Spotify abgemeldet ist (noch nicht gemeldet)
-    abgemeldet: Option<u64>,
     stumm_seit: Option<u64>,
     stumm_gemeldet: bool,
     /// Soloist: läuft seit, WebSocket-Adresse schon da
     soloist_start: Option<u64>,
     soloist_adresse: bool,
     neustart_gewollt: Option<u64>,
-    war_angemeldet: bool,
     /// Die Box schaltet aus oder startet neu (seit)
     beendet: Option<u64>,
     spotify: SpotifyZ,
@@ -202,15 +197,11 @@ impl Beobachter {
             }
             Ereignis::SoloistAnmeldung { angemeldet } => {
                 if *angemeldet {
-                    self.war_angemeldet = true;
-                    self.abgemeldet = None;
                     self.heilung_geklappt(&mut r, t, |b| matches!(b, Befund::SpotifyAbsturz | Befund::SpotifyWsAbbruch | Befund::SpotifyHaengt));
-                } else if self.war_angemeldet {
-                    // (nach jedem Neustart meldet sich Soloist erst als „nicht angemeldet“ und gleich darauf doch)
-                    self.war_angemeldet = false;
-                    self.abgemeldet = Some(t);
                 }
             }
+            // (abgemeldet allein ist kein Befund: Ob das Internet fehlt und ob die Box sich noch selbst hilft, weiß nur `soloist`)
+            Ereignis::SoloistWiederDa { wie: AnmeldungWie::Nicht, .. } => self.melde(&mut r, Befund::SpotifyNichtAngemeldet, None, t, z),
             Ereignis::SoloistAnderesGeraet => self.bedient = Some((t, Grund::AnderesGeraet)),
             Ereignis::SoloistKeineAntwort { versuch } => {
                 if *versuch == 1 {
@@ -400,12 +391,6 @@ impl Beobachter {
             self.ws_kandidat = None;
             self.melde(&mut r, Befund::SpotifyWsAbbruch, self.laeuft.map(|(_, q)| q).filter(|q| q.spotify()), t0, z);
             self.heile(&mut r, t0, Befund::SpotifyWsAbbruch, Massnahme::Neuverbinden);
-        }
-        if let Some(t0) = self.abgemeldet
-            && t.saturating_sub(t0) >= ABGEMELDET_MS
-        {
-            self.abgemeldet = None;
-            self.melde(&mut r, Befund::SpotifyNichtAngemeldet, None, t0, z);
         }
         // Läuft, aber das Tongerät ist still
         match (self.laeuft, z.ton.laeuft) {
@@ -814,9 +799,20 @@ mod tests {
         b.ereignis(10_600, &an(true), &z);
         assert!(b.tick(60_000, &z).befunde.is_empty(), "gleich wieder da");
         b.ereignis(70_000, &an(false), &z);
-        assert!(b.tick(75_000, &z).befunde.is_empty());
-        assert_eq!(befunde(&b.tick(70_000 + ABGEMELDET_MS, &z)), [Befund::SpotifyNichtAngemeldet], "wirklich abgemeldet");
+        assert!(b.tick(100_000, &z).befunde.is_empty(), "die Box hilft sich noch selbst");
+        assert_eq!(befunde(&b.ereignis(150_000, &Ereignis::SoloistWiederDa { wie: AnmeldungWie::Nicht, blind: false }, &z)), [Befund::SpotifyNichtAngemeldet], "wirklich abgemeldet");
         assert!(b.tick(200_000, &z).befunde.is_empty(), "nur einmal");
+    }
+
+    /// Ohne Internet eingeschaltet und danach nie angemeldet: Auch das ist ein Befund, aber nur, wenn kein Neustart half
+    #[test]
+    fn nach_dem_start_ohne_internet_nie_angemeldet() {
+        for (wie, soll) in [(AnmeldungWie::Nicht, vec![Befund::SpotifyNichtAngemeldet]), (AnmeldungWie::VonSelbst, vec![]), (AnmeldungWie::Neustart, vec![])] {
+            let mut b = Beobachter::default();
+            b.ereignis(0, &Ereignis::SoloistOhneInternet, &z());
+            b.ereignis(1_000, &Ereignis::SoloistAnmeldung { angemeldet: false }, &z());
+            assert_eq!(befunde(&b.ereignis(900_000, &Ereignis::SoloistWiederDa { wie, blind: false }, &z())), soll);
+        }
     }
 
     #[test]

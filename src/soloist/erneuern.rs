@@ -53,6 +53,8 @@ pub fn anmeldung_vergessen(soloist: &Path) {
     for ordner in [soloist.with_extension("anmeldung"), soloist.with_extension("halb")] {
         let _ = std::fs::remove_dir_all(ordner);
     }
+    // (so gewollt: Bleibt Spotify abgemeldet, holt die Box es nicht von selbst zurück)
+    let _ = std::fs::remove_file(soloist.with_extension("angemeldet"));
 }
 
 /// Spielt gerade etwas, egal womit? (Dann beginnt kein Laden auf Vorrat)
@@ -74,9 +76,7 @@ pub(super) struct Erneuern {
     pruefen_max: Duration,
     spielt: watch::Receiver<bool>,
     anmelden_max: Duration,
-    /// Im Test: statt im Internet nachzusehen
-    #[cfg(test)]
-    erreichbar: bool,
+    pub(super) internet: super::internet::Internet,
     /// Nie zweimal zugleich laden
     laedt: Mutex<()>,
 }
@@ -99,8 +99,7 @@ impl Erneuern {
             pruefen_max: PRUEFEN_MAX,
             spielt: SPIELT.subscribe(),
             anmelden_max: ANMELDEN_MAX,
-            #[cfg(test)]
-            erreichbar: true,
+            internet: super::internet::Internet::neu(),
             laedt: Mutex::new(()),
         }
     }
@@ -169,10 +168,7 @@ impl Erneuern {
 
     /// Ohne Internet liegt es nicht an Soloist
     async fn erreichbar(&self) -> bool {
-        #[cfg(test)]
-        return self.erreichbar;
-        #[cfg(not(test))]
-        super::spotify_erreichbar().await
+        self.internet.da().await
     }
 
     fn schlechte(&self) -> Vec<String> {
@@ -278,19 +274,68 @@ impl Erneuern {
         umbenennen(&halb, &ziel)
     }
 
+    /// Trotz Internet abgemeldet: Darf die Box Soloist deshalb neu starten? Nur wenn er schon einmal angemeldet war und die Eltern
+    /// nicht getrennt haben. Auf Probe und danach entscheiden `nachsehen` und `anmeldung_zuruecklegen`
+    pub(super) fn darf_neu_anmelden(&self) -> bool {
+        self.angemeldet_marke().exists() && !self.auf_probe() && !self.zurueck().exists()
+    }
+
+    /// Gleich startet Soloist, obwohl das Internet zu fehlen scheint. Verwirft er dabei seine Anmeldung, liegt sie noch hier.
+    /// (Eine schon gesicherte bleibt: Die jetzige kann bereits verworfen sein)
+    pub(super) async fn vor_start_ohne_internet(self: &Arc<Self>) {
+        self.abseits(|e| {
+            if e.darf_neu_anmelden() && !e.anmeldung().exists() && let Err(f) = e.anmeldung_sichern() {
+                log::warn!("Soloist-Anmeldung nicht gesichert: {f}");
+            }
+        })
+        .await;
+    }
+
+    /// Die gesicherte Anmeldung und die jetzige tauschen die Plätze, Soloist läuft dabei nicht. Keine geht verloren; die übrige
+    /// löscht erst die nächste gelungene Anmeldung (`nachsehen`). false: Es gibt keine gesicherte
+    pub(super) async fn anmeldung_wechseln(self: &Arc<Self>) -> bool {
+        self.abseits(|e| e.darf_neu_anmelden() && e.anmeldung_tauschen()).await == Some(true)
+    }
+
+    fn weg(&self) -> PathBuf {
+        self.daten.with_extension("weg")
+    }
+
+    fn anmeldung_tauschen(&self) -> bool {
+        self.tausch_aufraeumen();
+        if !self.anmeldung().is_dir() {
+            return false;
+        }
+        let _ = umbenennen(&self.daten, &self.weg());
+        let ging = umbenennen(&self.anmeldung(), &self.daten);
+        if let Err(e) = &ging {
+            log::warn!("Soloist-Anmeldung nicht zurückgelegt: {e}");
+        }
+        self.tausch_aufraeumen();
+        ging.is_ok()
+    }
+
+    /// Nach dem Einschalten, ehe Soloist läuft: Ging mitten im Tausch der Strom weg, liegt die jetzige Anmeldung noch beiseite
+    pub(super) async fn tausch_beenden(self: &Arc<Self>) {
+        self.abseits(|e| e.tausch_aufraeumen()).await;
+    }
+
+    fn tausch_aufraeumen(&self) {
+        for ziel in [self.daten.clone(), self.anmeldung()] {
+            if self.weg().exists() && !ziel.exists() {
+                let _ = umbenennen(&self.weg(), &ziel);
+            }
+        }
+        let _ = std::fs::remove_dir_all(self.weg());
+    }
+
     fn anmeldung_zuruecklegen(&self) {
         let Ok(z) = std::fs::read_to_string(self.zurueck()) else { return };
         let mut zeilen = z.lines();
         let (Some(summe), Some(WIEDERHERSTELLEN)) = (zeilen.next(), zeilen.next()) else { return };
-        if self.anmeldung().is_dir() {
-            let weg = self.daten.with_extension("weg");
-            let _ = std::fs::remove_dir_all(&weg);
-            let _ = umbenennen(&self.daten, &weg);
-            if let Err(e) = umbenennen(&self.anmeldung(), &self.daten) {
-                log::warn!("Soloist-Anmeldung nicht zurückgelegt: {e}");
-                let _ = umbenennen(&weg, &self.daten);
-            }
-            let _ = std::fs::remove_dir_all(&weg);
+        if self.anmeldung_tauschen() {
+            // (hier gehörte die jetzige zum neuen Stand, den es nicht mehr gibt)
+            let _ = std::fs::remove_dir_all(self.anmeldung());
         }
         let _ = crate::state::write_private(&self.zurueck(), summe.as_bytes());
     }
@@ -304,7 +349,13 @@ impl Erneuern {
         // (war die Box nie angemeldet, liegt es nicht am Stand)
         let ohne_anmeldung = !angemeldet && laeuft >= self.anmelden_max && self.angemeldet_marke().exists();
         if !self.auf_probe() {
-            let Ok(z) = std::fs::read_to_string(self.zurueck()) else { return Ok(angemeldet) };
+            let Ok(z) = std::fs::read_to_string(self.zurueck()) else {
+                // (gesichert vor einem Start ohne Internet: nicht mehr nötig)
+                if angemeldet && self.anmeldung().exists() {
+                    self.abseits(|e| std::fs::remove_dir_all(e.anmeldung())).await;
+                }
+                return Ok(angemeldet);
+            };
             if angemeldet {
                 self.abseits(|e| e.aufraeumen()).await;
             } else if z.lines().nth(1) == Some(WIEDERHERSTELLEN) {
@@ -817,8 +868,9 @@ mod tests {
         for ordner in ["soloist.anmeldung/unten", "soloist.halb", "daten"] {
             std::fs::create_dir_all(o.0.join(ordner)).unwrap();
         }
+        std::fs::write(o.0.join("soloist.angemeldet"), "").unwrap();
         anmeldung_vergessen(&o.0.join("soloist"));
-        assert!(!o.0.join("soloist.anmeldung").exists() && !o.0.join("soloist.halb").exists() && o.0.join("daten").exists());
+        assert!(!o.0.join("soloist.anmeldung").exists() && !o.0.join("soloist.halb").exists() && !o.0.join("soloist.angemeldet").exists() && o.0.join("daten").exists());
     }
 
     /// Der ganze Ablauf: Der neue Stand besteht `--version`, stürzt aber beim Starten ab. Nach zwei Versuchen läuft wieder der alte
@@ -869,15 +921,15 @@ mod tests {
     /// Nie angemeldet gewesen oder ohne Internet zählt nicht; ein Lied dazwischen setzt den Zähler zurück
     #[tokio::test]
     async fn was_kein_fehlschlag_ist() {
-        let (o, mut e) = auf_probe("keiner").await;
+        let (o, e) = auf_probe("keiner").await;
         assert_eq!(e.nachsehen(false, false, ANMELDEN_MAX).await, Ok(false), "nie angemeldet gewesen");
         assert_eq!(e.nachsehen(true, false, Duration::ZERO).await, Ok(false));
         assert_eq!(e.nachsehen(false, false, Duration::ZERO).await, Ok(false), "noch Zeit");
-        Arc::get_mut(&mut e).unwrap().erreichbar = false;
+        e.internet.probe.da.store(false, Ordering::SeqCst);
         assert_eq!(e.nachsehen(false, false, ANMELDEN_MAX).await, Ok(false), "ohne Internet");
         e.fehlschlag(Rueckweg::Absturz).await;
         assert_eq!(o.lesen("soloist.probe"), "0");
-        Arc::get_mut(&mut e).unwrap().erreichbar = true;
+        e.internet.probe.da.store(true, Ordering::SeqCst);
         e.fehlschlag(Rueckweg::OhneAntwort).await;
         e.ton().await;
         e.fehlschlag(Rueckweg::OhneAntwort).await;
@@ -1168,5 +1220,277 @@ mod tests {
             }
         }
         let _ = std::fs::remove_file(ziel);
+    }
+
+    /// Ein erfundener Soloist, der nur beim Start ins Internet sieht: Fehlte es da oder seine Anmeldung, meldet er sich abgemeldet und
+    /// bleibt es. `verwirft`: Ohne Internet löscht er seine Anmeldung. Zählt die Starts und die „play“
+    struct Stur {
+        o: Ordner,
+        e: Arc<Erneuern>,
+        starts: Arc<AtomicUsize>,
+        plays: Arc<AtomicUsize>,
+        /// Spotify nimmt gerade niemanden an
+        gestoert: Arc<std::sync::atomic::AtomicBool>,
+        /// Alle verbundenen sagen jetzt: abgemeldet
+        raus: Arc<tokio::sync::Notify>,
+        meldungen: tokio::sync::mpsc::UnboundedReceiver<EngineEvent>,
+        befehle: tokio::sync::mpsc::UnboundedSender<crate::player::SpotifyCmd>,
+        laeuft: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Stur {
+        fn drop(&mut self) {
+            self.laeuft.abort();
+        }
+    }
+
+    impl Stur {
+        /// `spaetestens`: danach startet er auch ohne Internet
+        async fn neu(name: &str, internet: bool, war_angemeldet: bool, verwirft: bool, spaetestens: Duration) -> Stur {
+            Stur::mit(name, internet, war_angemeldet, verwirft, spaetestens, None).await
+        }
+
+        /// `kopie`: So eine Anmeldung liegt noch gesichert da (nur „erfunden“ gilt), und Spotify ist zuerst gestört
+        async fn mit(name: &str, internet: bool, war_angemeldet: bool, verwirft: bool, spaetestens: Duration, kopie: Option<&str>) -> Stur {
+            use futures_util::{SinkExt, StreamExt};
+            use tokio_tungstenite::tungstenite::Message;
+            let o = Ordner::neu(name);
+            std::fs::create_dir_all(o.0.join("daten")).unwrap();
+            let datei = o.0.join("daten/anmeldung");
+            if war_angemeldet {
+                std::fs::write(&datei, "erfunden").unwrap();
+                std::fs::write(o.0.join("soloist.angemeldet"), "").unwrap();
+            }
+            if let Some(k) = kopie {
+                std::fs::create_dir_all(o.0.join("soloist.anmeldung")).unwrap();
+                std::fs::write(o.0.join("soloist.anmeldung/anmeldung"), k).unwrap();
+            }
+            let gestoert = Arc::new(std::sync::atomic::AtomicBool::new(kopie.is_some()));
+            let (mut e, _s) = o.erneuern(KEIN_NETZ);
+            {
+                let e = Arc::get_mut(&mut e).unwrap();
+                e.ruhe = Duration::from_secs(600);
+                e.internet.spaetestens = spaetestens;
+                e.internet.warten = [Duration::from_millis(400); 4];
+                e.internet.probe.da.store(internet, Ordering::SeqCst);
+            }
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            o.skript("soloist", &format!("echo 127.0.0.1 > \"$6/ws.addr\"\necho {port} > \"$6/ws.port\"\nexec sleep 60"));
+            let (starts, plays, raus) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(tokio::sync::Notify::new()));
+            let (z, p, r, probe, stoerung) = (starts.clone(), plays.clone(), raus.clone(), e.internet.probe.clone(), gestoert.clone());
+            tokio::spawn(async move {
+                while let Ok((s, _)) = l.accept().await {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(s).await else { continue };
+                    let da = probe.da.load(Ordering::SeqCst);
+                    if !da && verwirft {
+                        let _ = std::fs::remove_file(&datei);
+                    }
+                    let drin = da && !stoerung.load(Ordering::SeqCst) && std::fs::read_to_string(&datei).is_ok_and(|a| a == "erfunden");
+                    z.fetch_add(1, Ordering::SeqCst);
+                    let _ = ws.send(Message::text(format!(r#"{{"type":"auth_state","logged_in":{drin}}}"#))).await;
+                    let (p, r) = (p.clone(), r.clone());
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::select! {
+                                _ = r.notified() => { let _ = ws.send(Message::text(r#"{"type":"auth_state","logged_in":false}"#)).await; }
+                                m = ws.next() => match m {
+                                    Some(Ok(Message::Text(t))) if t.contains(r#""command":"play""#) => { p.fetch_add(1, Ordering::SeqCst); }
+                                    Some(Ok(_)) => {}
+                                    _ => return,
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            let (events, meldungen) = unbounded_channel();
+            let (befehle, rx) = unbounded_channel();
+            let laeuft = tokio::spawn(supervise(einstellungen(&o), events, e.clone(), rx));
+            Stur { o, e, starts, plays, gestoert, raus, meldungen, befehle, laeuft }
+        }
+
+        fn internet(&self, da: bool) {
+            self.e.internet.probe.da.store(da, Ordering::SeqCst);
+            self.e.internet.probe.meldung.notify_one();
+        }
+
+        fn starts(&self) -> usize {
+            self.starts.load(Ordering::SeqCst)
+        }
+
+        /// Alles, was seit dem letzten Mal gemeldet wurde
+        fn zustaende(&mut self) -> Vec<SpotifyState> {
+            std::iter::from_fn(|| self.meldungen.try_recv().ok()).filter_map(|m| if let EngineEvent::Spotify(s) = m { Some(s) } else { None }).collect()
+        }
+
+        /// Bis er angemeldet ist, höchstens so viele Sekunden; was bis dahin gemeldet wurde
+        async fn bis_bereit(&mut self, s: u64) -> Vec<SpotifyState> {
+            let mut alle = vec![];
+            for _ in 0..s * 10 {
+                alle.extend(self.zustaende());
+                if alle.last() == Some(&SpotifyState::Ready) {
+                    return alle;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("nach {s} s nicht angemeldet, {} Starts: {alle:?}", self.starts());
+        }
+    }
+
+    const LANGE: Duration = Duration::from_secs(600);
+    const GLEICH: Duration = Duration::from_millis(300);
+
+    /// Ohne Internet eingeschaltet: Soloist startet erst, wenn es da ist, und meldet sich gleich an, auch wenn er ohne Internet seine
+    /// Anmeldung verwürfe. Bis dahin heißt es nie „mit keinem Konto verbunden“. Ein Tipp dazwischen geht nicht später von selbst los
+    #[tokio::test]
+    async fn start_ohne_internet_wartet() {
+        for verwirft in [false, true] {
+            let mut t = Stur::neu(if verwirft { "wartet-verwirft" } else { "wartet" }, false, true, verwirft, LANGE).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(t.starts(), 0, "noch kein Internet");
+            t.befehle.send(crate::player::SpotifyCmd::Play { uri: "spotify:album:beispiel".into(), track: 0, position_ms: 0, shuffle: false }).unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            t.internet(true);
+            let gemeldet = t.bis_bereit(5).await;
+            assert!(gemeldet.contains(&SpotifyState::OhneInternet) && !gemeldet.contains(&SpotifyState::NotPaired), "{gemeldet:?}");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!((t.starts(), t.plays.load(Ordering::SeqCst)), (1, 0));
+            assert!(t.o.0.join("daten/anmeldung").exists());
+        }
+    }
+
+    /// Ganz ohne Netz startet er nie, auch nicht nach der Zeit, nach der er es sonst trotzdem versuchte
+    #[tokio::test]
+    async fn ganz_ohne_netz_kein_start() {
+        let o = Ordner::neu("auto");
+        o.skript("soloist", &format!("echo x >> '{}'\nexec sleep 60", o.0.join("lief").display()));
+        let (mut e, _s) = o.erneuern(KEIN_NETZ);
+        Arc::get_mut(&mut e).unwrap().internet.spaetestens = GLEICH;
+        e.internet.probe.da.store(false, Ordering::SeqCst);
+        e.internet.probe.netz.store(false, Ordering::SeqCst);
+        let (events, _meldungen) = unbounded_channel();
+        let (_befehle, rx) = unbounded_channel();
+        let laeuft = tokio::spawn(supervise(einstellungen(&o), events, e.clone(), rx));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(o.lesen("lief"), "");
+        e.internet.probe.netz.store(true, Ordering::SeqCst);
+        e.internet.probe.meldung.notify_one();
+        bis("mit Netz doch", || o.lesen("lief") == "x\n").await;
+        laeuft.abort();
+    }
+
+    /// Spotify ist nur gestört, die Anmeldung gilt, und eine alte Kopie liegt noch da: Der Versuch mit der Kopie kostet die gültige
+    /// nicht. Nachher ist die Box angemeldet, und es liegt keine Kopie mehr herum
+    #[tokio::test]
+    async fn gestoert_mit_alter_kopie() {
+        for (name, gestoert_bis, starts) in [("gestoert-kurz", 3, 4), ("gestoert-lang", 4, 5)] {
+            let mut t = Stur::mit(name, true, true, false, LANGE, Some("alt")).await;
+            bis("so viele Starts", || t.starts() == gestoert_bis).await;
+            t.gestoert.store(false, Ordering::SeqCst);
+            t.bis_bereit(10).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!((t.starts(), t.o.lesen("daten/anmeldung").as_str()), (starts, "erfunden"), "{name}");
+            assert!(!t.o.0.join("soloist.anmeldung").exists() && !t.o.0.join("daten.weg").exists(), "{name}");
+        }
+    }
+
+    /// Strom weg mitten im Tausch: Die jetzige Anmeldung ist danach noch da, und die gesicherte auch
+    #[tokio::test]
+    async fn strom_weg_mitten_im_tausch() {
+        for schritt in [1, 2] {
+            let o = Ordner::neu(&format!("tausch-{schritt}"));
+            let (jetzige, kopie) = if schritt == 1 { ("daten.weg", "soloist.anmeldung") } else { ("daten.weg", "daten") };
+            for (ordner, inhalt) in [(jetzige, "jetzige"), (kopie, "kopie")] {
+                std::fs::create_dir_all(o.0.join(ordner)).unwrap();
+                std::fs::write(o.0.join(ordner).join("anmeldung"), inhalt).unwrap();
+            }
+            let (e, _s) = o.erneuern(KEIN_NETZ);
+            e.tausch_beenden().await;
+            let (da, daneben) = if schritt == 1 { ("jetzige", "kopie") } else { ("kopie", "jetzige") };
+            assert_eq!((o.lesen("daten/anmeldung").as_str(), o.lesen("soloist.anmeldung/anmeldung").as_str()), (da, daneben));
+            assert!(!o.0.join("daten.weg").exists());
+        }
+    }
+
+    /// Mit Internet ist alles wie immer: ein Start, gleich
+    #[tokio::test]
+    async fn start_mit_internet_wie_immer() {
+        let mut t = Stur::neu("mit", true, true, true, LANGE).await;
+        let gemeldet = t.bis_bereit(3).await;
+        assert!(!gemeldet.contains(&SpotifyState::OhneInternet) && !gemeldet.contains(&SpotifyState::NotPaired), "{gemeldet:?}");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(t.starts(), 1);
+    }
+
+    /// Die Box hat doch ohne Internet gestartet: Kommt es, hilft ein Neustart, und verwarf Soloist seine Anmeldung, die gesicherte
+    #[tokio::test]
+    async fn doch_ohne_internet_gestartet() {
+        for (verwirft, starts) in [(false, 2), (true, 3)] {
+            let mut t = Stur::neu(if verwirft { "blind-verwirft" } else { "blind" }, false, true, verwirft, GLEICH).await;
+            bis("er startet trotzdem", || t.starts() == 1).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(t.starts(), 1, "ohne Internet kein Neustart");
+            t.internet(true);
+            let gemeldet = t.bis_bereit(15).await;
+            assert!(!gemeldet.contains(&SpotifyState::NotPaired), "{gemeldet:?}");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(t.starts(), starts);
+            assert!(t.o.0.join("daten/anmeldung").exists() && !t.o.0.join("soloist.anmeldung").exists());
+        }
+    }
+
+    /// Das Internet geht im Betrieb weg, und Soloist meldet sich ab: Neu gestartet wird erst, wenn es wieder da ist
+    #[tokio::test]
+    async fn internet_weg_im_betrieb() {
+        let mut t = Stur::neu("betrieb", true, true, false, LANGE).await;
+        t.bis_bereit(3).await;
+        t.internet(false);
+        t.raus.notify_waiters();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let gemeldet = t.zustaende();
+        assert!(t.starts() == 1 && gemeldet.last() == Some(&SpotifyState::OhneInternet) && !gemeldet.contains(&SpotifyState::NotPaired), "{gemeldet:?}");
+        t.internet(true);
+        t.bis_bereit(10).await;
+        assert_eq!(t.starts(), 2);
+    }
+
+    /// Abgemeldet, und die Box hilft sich nicht selbst (getrennt): Das steht einmal in der Diagnose, aber nicht, solange das Internet
+    /// fehlt. Solange sie sich noch hilft, steht es nie da
+    #[tokio::test]
+    async fn abgemeldet_steht_erst_am_ende_in_der_diagnose() {
+        for getrennt in [true, false] {
+            let mut t = Stur::neu(if getrennt { "diagnose-getrennt" } else { "diagnose-hilft" }, true, true, false, LANGE).await;
+            t.bis_bereit(3).await;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            if getrennt {
+                anmeldung_vergessen(&t.o.0.join("soloist"));
+            }
+            let gemeldet = |t: &Stur| t.e.internet.probe.aufgegeben.load(Ordering::SeqCst);
+            t.internet(false);
+            t.raus.notify_waiters();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!((gemeldet(&t), t.starts()), (0, 1), "ohne Internet");
+            t.internet(true);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert_eq!((gemeldet(&t), t.starts()), if getrennt { (1, 1) } else { (0, 2) });
+        }
+    }
+
+    /// Hilft nichts: vier Neustarts, dann ist Schluss, und die Box sagt, dass sie mit keinem Konto verbunden ist. War sie es nie oder
+    /// haben die Eltern getrennt, startet sie gar nicht neu
+    #[tokio::test]
+    async fn nie_im_kreis() {
+        for (name, war, getrennt, starts) in [("kreis", true, false, 5), ("nie", false, false, 1), ("getrennt", true, true, 1)] {
+            let mut t = Stur::neu(name, true, war, false, LANGE).await;
+            std::fs::remove_file(t.o.0.join("daten/anmeldung")).ok();
+            if getrennt {
+                anmeldung_vergessen(&t.o.0.join("soloist"));
+            }
+            tokio::time::sleep(Duration::from_secs(16)).await;
+            assert_eq!(t.starts(), starts, "{name}");
+            assert_eq!(t.e.internet.probe.aufgegeben.load(Ordering::SeqCst), usize::from(name == "kreis"), "{name}");
+            assert_eq!(t.zustaende().last(), Some(&SpotifyState::NotPaired), "{name}");
+        }
     }
 }
